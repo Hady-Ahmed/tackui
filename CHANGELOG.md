@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: the builder form's create mode no longer promises knowledge on
+  deployments where it's disabled.** The create-mode preview fetched
+  nothing, so a knowledge-disabled deployment showed the capability as
+  present and reversed the message only after the first save. It now
+  fetches the deployment-level capability signal
+  (`GET /api/knowledge/config`) once per mount and, when knowledge is off
+  (or the deployment predates it), swaps the preview for the same
+  one-line explanation the edit page shows. A failed fetch keeps the
+  preview — a transport failure never reads as "knowledge is off". Edit
+  mode is unchanged.
 - **Fixed: a degraded knowledge signal no longer makes the API-keys page
   look like it permanently dropped a provider.** While the platform's
   knowledge capability signal is down, the key catalog stays live minus

@@ -215,6 +215,14 @@ export function BuilderForm({
     useState<string | null>(null);
   const [knowledgeDocs, setKnowledgeDocs] = useState<KnowledgeDocRow[] | null>(null);
   const [knowledgeDocsError, setKnowledgeDocsError] = useState<string | null>(null);
+  // The DEPLOYMENT capability signal (GET /api/knowledge/config) — the
+  // create-mode preview's gate. Create mode has no agent id to address the
+  // per-agent proxy with, and the capability is deployment-wide anyway;
+  // edit mode keeps the per-agent flow above untouched (#282).
+  const [deploymentCapability, setDeploymentCapability] =
+    useState<KnowledgeCapability | null>(null);
+  const [deploymentCapabilityError, setDeploymentCapabilityError] =
+    useState<string | null>(null);
   // Upload/delete errors render INSIDE the section (the page-level banner
   // is far from the user's cursor here — same rule as the KeyForm's
   // inline error).
@@ -322,7 +330,11 @@ export function BuilderForm({
   }, [isPending, mode, loadAgent]);
 
   /* -------------------------------------------------------------------- */
-  /* Knowledge — capability + corpus loads (edit mode only)                 */
+  /* Knowledge — capability + corpus loads                                  */
+  /*                                                                        */
+  /* Two capability flows, deliberately separate: edit mode addresses the   */
+  /* per-agent proxy (the agent's own URL), create mode addresses the       */
+  /* deployment-level route once per mount (there is no agent id yet).      */
   /* -------------------------------------------------------------------- */
 
   const loadKnowledgeCapability = useCallback(async () => {
@@ -380,6 +392,42 @@ export function BuilderForm({
     };
     load();
   }, [mode, agentId, loadKnowledgeCapability, loadKnowledgeDocs]);
+
+  /**
+   * The create-mode capability load — the DEPLOYMENT signal, fetched ONCE
+   * per create-mode mount (ref-guarded: no polling, no re-fetch on
+   * re-renders). A failure lands in deploymentCapabilityError, which the
+   * preview reads as "unreachable → keep the preview" — a fetch failure
+   * must never read as "knowledge is off" (the per-agent route's
+   * contract, same posture here).
+   */
+  const deploymentCapabilityLoadedRef = useRef(false);
+  const loadDeploymentCapability = useCallback(async () => {
+    try {
+      const res = await fetch("/api/knowledge/config");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setDeploymentCapabilityError(
+          extractErrorMessage(data, `Failed to load the knowledge settings (${res.status})`),
+        );
+        return;
+      }
+      setDeploymentCapability(data as KnowledgeCapability);
+      setDeploymentCapabilityError(null);
+    } catch {
+      setDeploymentCapabilityError("Couldn't reach the server — try again shortly.");
+    }
+  }, []);
+
+  useEffect(() => {
+    if (mode !== "create" || deploymentCapabilityLoadedRef.current) return;
+    deploymentCapabilityLoadedRef.current = true;
+    // Wrapper indirection satisfies react-hooks/set-state-in-effect.
+    const load = async () => {
+      await loadDeploymentCapability();
+    };
+    void load();
+  }, [mode, loadDeploymentCapability]);
 
   // Status polling — agno ingests async, so a just-uploaded row reads
   // "processing" until the service finishes. While any row is
@@ -484,10 +532,15 @@ export function BuilderForm({
     ? groupToolsByToolkit(filterTools(tools, toolQuery))
     : [];
 
-  // --- Knowledge (edit mode only; create shows the one-line note) ---
+  // --- Knowledge (edit: the per-agent signal; create: the deployment
+  // signal gating the preview) ---
   const knowledgeCap: KnowledgeCapabilityState | null =
     mode === "edit" && agentId
       ? knowledgeCapabilityState(knowledgeCapability, knowledgeCapabilityError)
+      : null;
+  const createKnowledgeCap: KnowledgeCapabilityState | null =
+    mode === "create"
+      ? knowledgeCapabilityState(deploymentCapability, deploymentCapabilityError)
       : null;
   const knowledgeBadge =
     knowledgeCap?.kind === "available"
@@ -1395,11 +1448,32 @@ export function BuilderForm({
             delete, capability-gated) exists only in edit mode; create
             mode renders the section as an inert preview (#259) so a
             first-time builder SEES the capability exists before saving —
-            the one-line note alone didn't register (Nov 26 demo). Edit
-            mode gates the section on the capability signal (hidden with
-            an explanation when off/unsupported, the error banner when
-            unreachable — empty-vs-unreachable, same as the palette). */}
-        {mode === "create" && <KnowledgeCreatePreview />}
+            the one-line note alone didn't register (Nov 26 demo). The
+            preview gates on the deployment-level capability signal
+            (#282): when knowledge is off (or the deployment predates it)
+            the preview is swapped for the same one-line explanation the
+            edit section's hidden state carries — no over-promise; when
+            the signal is loading, unreachable, or enabled, the preview
+            shows (a fetch failure must never read as "knowledge is
+            off"). Edit mode gates the live section on the per-agent
+            signal (hidden with an explanation when off/unsupported, the
+            error banner when unreachable — empty-vs-unreachable, same as
+            the palette). */}
+        {mode === "create" &&
+          (createKnowledgeCap?.kind === "hidden" ? (
+            <fieldset className="min-w-0 space-y-2 border-0 p-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                  Knowledge
+                </span>
+              </div>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                {knowledgeHiddenCopy(createKnowledgeCap.reason)}
+              </p>
+            </fieldset>
+          ) : (
+            <KnowledgeCreatePreview />
+          ))}
         {mode === "edit" && knowledgeCap && knowledgeCap.kind !== "loading" && (
           <fieldset className="min-w-0 space-y-2 border-0 p-0">
             <div className="flex flex-wrap items-center gap-2">
@@ -2101,9 +2175,14 @@ function KnowledgeKeyBadgeView({
  * header and the same three upload rows the edit section carries, every
  * control genuinely disabled and nothing wired — inert-but-real, not
  * clickable-and-broken — with the note explaining the save-first gate.
- * No capability fetch fires (there is no agent yet); the preview shows
- * the capability where it will live, and the edit mode's capability
- * gate takes over after the save.
+ * The section-level gate is the DEPLOYMENT capability signal
+ * (GET /api/knowledge/config, fetched once per mount — there is no
+ * agent id to address the per-agent proxy with): when knowledge is off
+ * the caller swaps this preview for the quiet disabled note instead
+ * (#282), and when the signal is loading, unreachable, or enabled the
+ * preview shows — a fetch failure must never read as "knowledge is
+ * off". After the save, the edit mode's per-agent capability gate takes
+ * over.
  */
 function KnowledgeCreatePreview() {
   return (
