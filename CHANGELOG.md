@@ -4,15 +4,6 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
-- **Fixed: knowledge URL ingest now rides a hardened per-hop fetch
-  transport (#251).** A submit-time-clean URL could previously be fetched
-  following redirects from the service's network position — a redirect or
-  DNS rebinding to a private address was reachable at fetch time. Every
-  hop's DNS must now resolve to a global address (fail-closed), the IP is
-  pinned to the connection, and redirects must stay on the submitted
-  origin. URL ingest is consequently https-only and single-page, and
-  refuses sitemap URLs (a crawl) and document-format URLs (use the file
-  upload). File/text uploads are unchanged.
 - **Fixed: the builder form's create mode no longer promises knowledge on
   deployments where it's disabled.** The create-mode preview fetched
   nothing, so a knowledge-disabled deployment showed the capability as
@@ -32,75 +23,16 @@ All notable changes to this project will be documented in this file. The format 
   and the page shows a one-line transient notice until the signal
   recovers. Unknown providers in a healthy catalog still get the
   permanent 400.
-- **Fixed: a database role that cannot install pgvector no longer shows
-  knowledge as enabled and then fails every route (#257).** The capability
-  probe only read `pg_available_extensions`, so a self-hosted deployment
-  whose connecting role lacks the install privilege advertised knowledge
-  while list/upload/delete all 503'd. The probe now also attempts the
-  `CREATE EXTENSION` (rolled back — a GET persists no DDL) and reports
-  knowledge disabled with a generic `reason`; construction privilege
-  failures surface an actionable 503. Docs note the role privilege
-  requirement.
-- **Changed: knowledge URL uploads that set the Advanced chunk
-  size/overlap fields are now rejected with a 400 instead of silently
-  ignoring the values (#269).** URL ingest uses the platform's page
-  reader (#251), which owns its own chunking, so preset chunk
-  params could never apply — the author got a 202 with no signal the
-  values were dropped. The builder form now blocks the combination with
-  an inline error before any request, and both the proxy route and the
-  builder service reject it with a 400 naming the reason.
-- **Fixed: derived knowledge display names (multipart filename, URL) are
-  now bounded by the same 300-character cap as the explicit `name`
-  field (#265).** An over-long filename or URL previously reached the
-  contents row and the content-hash input unbounded. The upload is now
-  rejected with a 400 after name derivation — fail-closed rather than
-  truncated, since the content hash feeds on the name and truncation
-  would rewrite the dedupe identity.
-- **Fixed: the knowledge upload picker no longer offers legacy `.doc`
-  files.** The service rejects `.doc` (its Word reader mis-parses the
-  legacy binary format, so every such upload failed ingest), but the
-  agent builder still suggested it — the file was rejected only deep in
-  the pipeline as a generic "Refresh and try again" error. A `.doc`
-  upload is now stopped up front with the accepted-formats message
-  naming `.docx`; re-save legacy `.doc` files as `.docx` to upload them.
-- **Added: knowledge for builder agents — the tackui half (#235).** The
-  app now proxies the builder service's knowledge management routes for
-  the agent's author: `GET/POST /api/agents/[id]/knowledge` and
-  `DELETE .../knowledge/[contentId]` (list, upload, remove), author-gated
-  with the builder PATCH/DELETE semantics (403 anyone-but-author, no
-  admin override; 404 for missing/non-builder rows). Cheap gates run
-  before anything is forwarded — exactly one of file/text/url, the
-  format allowlist, the 10 MB cap (oversized content-length rejected
-  before the body is buffered), URL shape, and the SSRF guard on URL
-  uploads — then the upload is forwarded multipart with the author's own
-  OpenAI key (`embedding_key`, resolved server-side from the credential
-  store; rides in the request body only, never in a response, a log
-  line, or an error detail — the ingest's own error path skips upstream
-  detail extraction entirely, so even a service echoing form input in
-  validation errors can't leak it); an author without the key gets a 400
-  pointing at the API-keys page). `agentosRequest` grew a FormData
-  pass-through branch (no JSON encoding, no Content-Type — fetch sets
-  the multipart boundary). First upload on a knowledge-less agent
-  attaches the corpus: the stored config publishes a new version with
-  the `knowledge` ref (`kb-<component_id>` — both sides derive it from
-  the component id) and the requirements snapshot gains
-  `knowledge: {provider, model}` (a new optional-without-default
-  requirementsSchema field, round-tripped both ways); deleting the last
-  doc detaches both. Attach/detach reuse the builder PATCH flow's
-  local-first + guarded-publish + compensating-revert machinery, with
-  the uploaded doc never deleted as compensation (the service dedupes
-  re-uploads by content hash, so retries converge). Config-publishing
-  builder PATCHes preserve the ref through unrelated edits, and the
-  credentials catalog adds the embedding provider when knowledge is
-  enabled and no model carries it (otherwise the required key could
-  never be saved), and the knowledge signal degrades independently: a
-  failed knowledge fetch (transport or malformed payload) drops only
-  that extension row — the rest of the catalog stays live and every
-  other provider's key-saving is unaffected. The knowledge config's 404
-  reads as "unsupported" (the service predates knowledge), distinct
-  from unreachable; an `enabled` answer naming no embedder is rejected
-  at the read as a malformed payload (502) instead of failing the
-  attach later with a generic 500.
+- **Added: knowledge for builder agents — the tackui half (#235).** Authors
+  manage an agent's documents — file, pasted text, or one web page — from the
+  builder UI (author-only; 10 MB cap; .doc refused up front; names, including
+  derived ones, cap at 300 chars). URL ingest is https-only and single-page;
+  chunk size/overlap apply to file/text uploads only. Uploads require the
+  author's own embedding key — the API-keys page gains the embedding provider
+  when knowledge is on, and keyless uploads are refused. The first upload
+  attaches the corpus (a new config version carries the knowledge requirement);
+  deleting the last document detaches it, and unrelated edits keep the
+  attachment. A database that can't support it reports knowledge off.
 - **Added: the builder UI's Knowledge section + the run-gate 402 for
   knowledge-attached agents (#236).** The builder form (edit mode) now
   curates the agent's knowledge corpus directly: multi-file upload (a
