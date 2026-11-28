@@ -190,7 +190,21 @@ export interface CredentialsCatalogFetch {
   /** null when the platform was unreachable — the caller degrades, not fails. */
   catalog: CredentialsCatalog | null;
   catalogError?: string;
+  /** true when the knowledge-signal fetch REJECTED while models/tools
+   *  succeeded: the catalog is live but INCOMPLETE (the knowledge extension
+   *  row is missing until the signal recovers). A provider the incomplete
+   *  catalog can't find is "unknown right now", not permanently unknown —
+   *  PUT surfaces that as a retryable 503 instead of the 400. Absent on the
+   *  healthy path, on a legitimately-disabled signal (the config answered),
+   *  and on the unreachable path (catalog null already says "try again"). */
+  knowledgeDegraded?: boolean;
 }
+
+/** The transient save-blocked copy while the knowledge signal is degraded —
+ *  the catalog is live but incomplete, so a missing provider must not read
+ *  as permanently unknown. */
+export const KNOWLEDGE_DEGRADED_SAVE_MESSAGE =
+  "The knowledge capability signal is temporarily unavailable — the agent builder can't confirm this provider's key contract right now. Try again shortly.";
 
 /**
  * Live-fetch the platform catalogs and derive the credentials catalog.
@@ -200,7 +214,9 @@ export interface CredentialsCatalogFetch {
  * its failure (transport or malformed payload) degrades ONLY the
  * knowledge extension row — the models/tools catalog stays live, so the
  * API-keys page keeps every provider and the row simply returns when the
- * signal recovers.
+ * signal recovers. That degraded window is marked (`knowledgeDegraded`):
+ * the incomplete catalog must not present a would-return row as a
+ * permanent `Unknown provider` (see the PUT route).
  */
 export async function fetchCredentialsCatalog(): Promise<CredentialsCatalogFetch> {
   // Models and tools are all-or-nothing: the derivation needs both, and a
@@ -215,9 +231,11 @@ export async function fetchCredentialsCatalog(): Promise<CredentialsCatalogFetch
     return { catalog: null, catalogError: CATALOG_UNREACHABLE_MESSAGE };
   }
   let knowledge: KnowledgeConfig | undefined;
+  let knowledgeDegraded = false;
   if (knowledgeResult.status === "rejected") {
     // The degradation is observable — without this the page would silently
     // miss the embedding provider's row with zero explanation.
+    knowledgeDegraded = true;
     console.warn(
       "[credentials] the knowledge capability signal failed — the catalog renders without the knowledge extension row",
       {
@@ -230,5 +248,8 @@ export async function fetchCredentialsCatalog(): Promise<CredentialsCatalogFetch
   } else {
     knowledge = knowledgeResult.value;
   }
-  return { catalog: deriveCredentialsCatalog(modelsResult.value, toolsResult.value, knowledge) };
+  return {
+    catalog: deriveCredentialsCatalog(modelsResult.value, toolsResult.value, knowledge),
+    ...(knowledgeDegraded ? { knowledgeDegraded: true } : {}),
+  };
 }

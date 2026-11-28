@@ -5,12 +5,16 @@
  * account menu (and linked from the builder's inline connect forms).
  *
  * Wire contract (app/api/credentials):
- *  - GET  → {credentials: [...saved...], catalog: {...} | null, catalogError?}
+ *  - GET  → {credentials: [...saved...], catalog: {...} | null, catalogError?,
+ *    knowledgeDegraded?}
  *    The saved rows come from the local DB and ALWAYS render. The catalog
  *    is derived live from the AgentOS platform — when unreachable it comes
  *    back null and the page degrades: saved keys are still listed and
  *    deletable, only NEW keys can't be added (PUT validates against the
- *    live catalog, fail-closed).
+ *    live catalog, fail-closed). A degraded knowledge signal is lesser:
+ *    the catalog stays live minus the embedding provider's row, marked by
+ *    `knowledgeDegraded` — the page shows a one-line transient notice, and
+ *    the row returns when the signal recovers.
  *  - PUT  → {provider, fields: {name: value}} — the provider's full
  *    contract, validated field-by-field against the live catalog. The
  *    semantics are position-aware: a NEW provider needs every declared
@@ -63,6 +67,7 @@ interface CredentialsResponse {
   credentials: SavedCredential[];
   catalog: Record<string, CredentialMeta> | null;
   catalogError?: string;
+  knowledgeDegraded?: boolean;
   error?: string;
 }
 
@@ -74,6 +79,7 @@ export function CredentialsPage() {
   const [credentials, setCredentials] = useState<SavedCredential[] | null>(null);
   const [catalog, setCatalog] = useState<Record<string, CredentialMeta> | null>(null);
   const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [knowledgeDegraded, setKnowledgeDegraded] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -100,6 +106,7 @@ export function CredentialsPage() {
       setCredentials(data.credentials ?? []);
       setCatalog(data.catalog ?? null);
       setCatalogError(data.catalogError ?? null);
+      setKnowledgeDegraded(data.knowledgeDegraded === true);
     } catch {
       // Own-proxy failure — without this the page strands on "Loading…".
       setError("Couldn't reach the server — try again shortly.");
@@ -306,6 +313,17 @@ export function CredentialsPage() {
             {catalog === null && catalogError && (
               <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-700 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-300">
                 {catalogError}
+              </div>
+            )}
+
+            {/* Knowledge-signal degradation — a lesser failure: the catalog
+                is live but may be missing the embedding provider's row (it
+                returns when the signal recovers). Same banner slot, distinct
+                state from catalogError (which means the catalog is GONE). */}
+            {catalog !== null && knowledgeDegraded && (
+              <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-700 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-300">
+                Some providers may be missing from this list — a key-catalog
+                signal is temporarily unavailable. Try reloading shortly.
               </div>
             )}
 

@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: a degraded knowledge signal no longer makes the API-keys page
+  look like it permanently dropped a provider.** While the platform's
+  knowledge capability signal is down, the key catalog stays live minus
+  the embedding provider's row; saving a key for a provider that
+  incomplete catalog can't confirm now answers a transient 503 with a
+  try-again hint instead of a permanent-looking `Unknown provider` 400,
+  and the page shows a one-line transient notice until the signal
+  recovers. Unknown providers in a healthy catalog still get the
+  permanent 400.
 - **Fixed: a database role that cannot install pgvector no longer shows
   knowledge as enabled and then fails every route (#257).** The capability
   probe only read `pg_available_extensions`, so a self-hosted deployment

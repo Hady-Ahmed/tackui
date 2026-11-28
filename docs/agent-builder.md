@@ -627,8 +627,17 @@ requirements; runners keep their keys here.
   `{catalog: null, catalogError}` — never throws, so saved rows still
   render. The knowledge extension degrades independently: a failed
   knowledge-signal fetch drops only the embedding provider's row (a
-  server warn makes it observable) — the rest of the catalog, and every
-  other provider's key-saving, stays live.
+  server warn makes it observable) and sets `knowledgeDegraded: true` on
+  the fetch result — GET relays the marker so the API-keys page can show
+  a one-line transient notice — while the rest of the catalog, and every
+  other provider's key-saving, stays live. The marker also reshapes
+  PUT's unknown-provider failure: with the catalog incomplete, a missing
+  provider answers a transient 503 (try-again copy) instead of the
+  permanent-looking `Unknown provider` 400 — during the window the route
+  can't tell a row that would have existed from a genuinely unknown
+  provider, so both get the retryable answer (the accepted cost); with a
+  healthy catalog the 400 stays byte-identical, and a provider that IS
+  in the degraded catalog saves normally.
 - **The store is catalog-agnostic:** it accepts any slug-shaped provider
   (`providerSchema` is a loose slug regex) and a `kind` the route passes
   from the catalog. This is what makes provider removal graceful — see

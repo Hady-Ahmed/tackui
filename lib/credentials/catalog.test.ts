@@ -278,8 +278,10 @@ describe("fetchCredentialsCatalog", () => {
     mockFetchModels.mockResolvedValue(MODELS);
     mockFetchTools.mockResolvedValue(TOOLS);
     mockFetchKnowledgeConfig.mockResolvedValue({ enabled: true, provider: "openai", model: "text-embedding-3-small" });
-    const { catalog, catalogError } = await fetchCredentialsCatalog();
+    const { catalog, catalogError, knowledgeDegraded } = await fetchCredentialsCatalog();
     expect(catalogError).toBeUndefined();
+    // Healthy window: no degrade marker — PUT's unknown-provider 400 stays.
+    expect(knowledgeDegraded).toBeUndefined();
     expect(catalog?.openai).toMatchObject({ kind: "llm", keyName: "openai_api_key" });
   });
 
@@ -289,6 +291,19 @@ describe("fetchCredentialsCatalog", () => {
     mockFetchKnowledgeConfig.mockResolvedValue({ enabled: false, provider: "", model: "", unsupported: true });
     const { catalog } = await fetchCredentialsCatalog();
     expect(catalog?.openai).toMatchObject({ kind: "llm" });
+  });
+
+  it("answers enabled:false with no degrade marker (legitimately disabled ≠ degraded)", async () => {
+    // The config ANSWERED — the catalog is complete for what the platform
+    // offers; the embedding row is legitimately absent, so nothing may
+    // hint at a transient failure (PUT keeps the permanent 400).
+    mockFetchModels.mockResolvedValue(NO_OPENAI_MODELS);
+    mockFetchTools.mockResolvedValue(TOOLS);
+    mockFetchKnowledgeConfig.mockResolvedValue({ enabled: false, provider: "", model: "" });
+    const { catalog, knowledgeDegraded } = await fetchCredentialsCatalog();
+    expect(catalog).not.toBeNull();
+    expect(catalog?.openai).toBeUndefined();
+    expect(knowledgeDegraded).toBeUndefined();
   });
 
   it("includes the knowledge extension row end-to-end when the signal is fine and no model carries it", async () => {
@@ -305,10 +320,13 @@ describe("fetchCredentialsCatalog", () => {
     mockFetchTools.mockResolvedValue(TOOLS);
     mockFetchKnowledgeConfig.mockRejectedValue(new Error("knowledge signal down"));
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const { catalog, catalogError } = await fetchCredentialsCatalog();
+    const { catalog, catalogError, knowledgeDegraded } = await fetchCredentialsCatalog();
     // Reachable-but-degraded, not unreachable: no error-banner copy.
     expect(catalog).not.toBeNull();
     expect(catalogError).toBeUndefined();
+    // The degrade is MARKED — PUT reads it as "can't confirm right now"
+    // (retryable 503) instead of the permanent unknown-provider 400.
+    expect(knowledgeDegraded).toBe(true);
     // The knowledge extension row is absent...
     expect(catalog?.openai).toBeUndefined();
     // ...and every other provider survives — the API-keys page loses
@@ -318,6 +336,21 @@ describe("fetchCredentialsCatalog", () => {
     expect(catalog?.x).toBeDefined();
     // The degradation is loud, not silent.
     expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+  });
+
+  it("carries no degrade marker on the unreachable path (catalog null already says try again)", async () => {
+    // The marker's meaning is "live catalog, missing row" — when
+    // models/tools fail too, the response is the plain unreachable
+    // posture and the marker would conflate the two.
+    mockFetchModels.mockRejectedValue(new Error("down"));
+    mockFetchTools.mockRejectedValue(new Error("down"));
+    mockFetchKnowledgeConfig.mockRejectedValue(new Error("knowledge down"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const result = await fetchCredentialsCatalog();
+    expect(result.catalog).toBeNull();
+    expect(result.catalogError).toBeTruthy();
+    expect(result.knowledgeDegraded).toBeUndefined();
     warn.mockRestore();
   });
 

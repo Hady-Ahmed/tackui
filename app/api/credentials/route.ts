@@ -16,6 +16,10 @@
  * render from the local DB; when the platform is unreachable the catalog
  * comes back null with `catalogError`, and new keys can't be added (PUT is
  * fail-closed — it validates against the live catalog) until it's back.
+ * A degraded knowledge signal is a lesser failure the GET still marks
+ * (`knowledgeDegraded`): the catalog stays live minus the embedding
+ * provider's row, and PUT answers a save for any missing provider with a
+ * transient 503 instead of the permanent-looking unknown-provider 400.
  *
  * PUT validates the field set against the provider's derived contract. The
  * semantics are position-aware:
@@ -43,6 +47,7 @@ import { withTransaction } from "@/lib/db/pg";
 import { withKeyedLock, KeyedLockUnavailableError } from "@/lib/db/keyed-lock";
 import {
   fetchCredentialsCatalog,
+  KNOWLEDGE_DEGRADED_SAVE_MESSAGE,
   type CredentialCatalogEntry,
 } from "@/lib/credentials/catalog";
 import {
@@ -108,6 +113,7 @@ export async function GET() {
     })),
     catalog: catalogResult.catalog ? catalogToWire(catalogResult.catalog) : null,
     ...(catalogResult.catalogError ? { catalogError: catalogResult.catalogError } : {}),
+    ...(catalogResult.knowledgeDegraded ? { knowledgeDegraded: true } : {}),
   });
 }
 
@@ -127,7 +133,7 @@ export async function PUT(request: NextRequest) {
 
   // The platform is the single source of truth: a provider it doesn't know
   // (or can't be asked about right now) gets no key saved.
-  const { catalog, catalogError } = await fetchCredentialsCatalog();
+  const { catalog, catalogError, knowledgeDegraded } = await fetchCredentialsCatalog();
   if (!catalog) {
     return NextResponse.json(
       { error: catalogError ?? "Can't reach the agent builder — try again shortly." },
@@ -136,6 +142,17 @@ export async function PUT(request: NextRequest) {
   }
   const entry = catalog[parsed.data.provider];
   if (!entry) {
+    // A degraded knowledge signal leaves the catalog LIVE but INCOMPLETE —
+    // the missing row may be the embedding provider's, and it returns when
+    // the signal recovers. In that window a missing provider reads as
+    // "can't confirm right now" (retryable 503), never as the
+    // permanent-looking `Unknown provider` 400. The route can't know
+    // whether the row WOULD have existed, so a made-up provider gets the
+    // 503 too during degradation — the accepted cost; with a healthy
+    // catalog the 400 below stays byte-identical.
+    if (knowledgeDegraded) {
+      return NextResponse.json({ error: KNOWLEDGE_DEGRADED_SAVE_MESSAGE }, { status: 503 });
+    }
     return NextResponse.json(
       { error: `Unknown provider "${parsed.data.provider}"` },
       { status: 400 },
