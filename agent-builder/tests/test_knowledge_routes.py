@@ -81,10 +81,37 @@ def test_capability_endpoint_with_a_custom_embedder_env(client, monkeypatch):
 def test_capability_endpoint_on_malformed_embedder_env(client, monkeypatch):
     """A malformed KNOWLEDGE_EMBEDDER must NOT crash boot or the endpoint: enabled=false,
     provider/model EMPTY (the configured value is never echoed — the payload reaches
-    browsers through tackui's proxy)."""
+    browsers through tackui's proxy), and the generic misconfigured reason (#257)."""
     monkeypatch.setenv("KNOWLEDGE_EMBEDDER", "openai-no-colon")
     body = client.get("/platform/knowledge/config", headers=admin_headers()).json()
-    assert body == {"enabled": False, "provider": "", "model": ""}
+    assert body == {
+        "enabled": False,
+        "provider": "",
+        "model": "",
+        "reason": "embedder-misconfigured",
+    }
+
+
+def test_capability_endpoint_reports_cannot_install_as_disabled(client, monkeypatch):
+    """The #257 blind spot: a role that cannot CREATE the extension answers
+    enabled=false WITH the not-installable reason — the section renders
+    disabled (with a why) instead of enabled-then-everything-503s. The probe
+    is stubbed at the module seam; the probe's own behavior is pinned in
+    test_knowledge.py."""
+    monkeypatch.setattr(
+        knowledge_store,
+        "pgvector_probe",
+        lambda db_url=None, connect_timeout=5: knowledge_store.PgVectorProbe(
+            ok=False, reason=knowledge_store.PGVECTOR_EXTENSION_NOT_INSTALLABLE
+        ),
+    )
+    body = client.get("/platform/knowledge/config", headers=admin_headers()).json()
+    assert body == {
+        "enabled": False,
+        "provider": "openai",
+        "model": "text-embedding-3-small",
+        "reason": "extension-not-installable",
+    }
 
 
 # -- authz: the routes are service-token scope only ---------------------------
@@ -365,6 +392,49 @@ def test_persistent_construction_failure_is_a_clean_503_on_every_route(client, m
     )
     assert deleted.status_code == 503
     assert deleted.json()["detail"] == "knowledge storage failed to initialize"
+
+
+def test_insufficient_privilege_construction_is_an_actionable_503(client, monkeypatch):
+    """The privilege subcase of the construction failure (#257) gets its own
+    actionable detail on every management route — naming the remedy (the
+    role lacks the privileges to install the extension / create the table)
+    instead of the generic 'failed to initialize'. The exception travels
+    SQLAlchemy-wrapped (agno's PgVector.create runs the CREATE through a
+    session), so the fake raises exactly that shape; the detail is
+    client-safe: no DSN, no role name, no exception text."""
+    import psycopg
+    from sqlalchemy.exc import ProgrammingError
+
+    def privilege_failure(component_id, db, api_key=None, *, db_url=None, name=None):
+        raise ProgrammingError(
+            "CREATE EXTENSION IF NOT EXISTS vector;",
+            {},
+            psycopg.errors.InsufficientPrivilege(
+                "permission denied to create extension vector"
+            ),
+        )
+
+    monkeypatch.setattr(knowledge_store, "build_knowledge_for", privilege_failure)
+    listed = client.get("/platform/knowledge/route-agent", headers=admin_headers())
+    assert listed.status_code == 503
+    assert listed.json()["detail"] == (
+        "knowledge storage is unavailable: the database role lacks the "
+        "privileges to install the pgvector extension or create its table"
+    )
+    upload = _post_text(client, text="The rye harvest ripens.")
+    assert upload.status_code == 503
+    assert upload.json()["detail"] == (
+        "knowledge storage is unavailable: the database role lacks the "
+        "privileges to install the pgvector extension or create its table"
+    )
+    deleted = client.delete(
+        "/platform/knowledge/route-agent/content/whatever", headers=admin_headers()
+    )
+    assert deleted.status_code == 503
+    assert deleted.json()["detail"] == (
+        "knowledge storage is unavailable: the database role lacks the "
+        "privileges to install the pgvector extension or create its table"
+    )
 
 
 # -- the full route lifecycle (upload → list → delete) ------------------------

@@ -12,10 +12,11 @@ keys across concurrent requests.
 Routes:
 
 - ``GET  /platform/knowledge/config`` — the capability signal tackui gates the
-  builder's Knowledge section on (``{enabled, provider, model}``). Never
-  errors: ``enabled=false`` with the config echoed is how tackui distinguishes
-  "the service answered, knowledge is off" from "the service is unreachable"
-  (a failed fetch — its own rendering path).
+  builder's Knowledge section on (``{enabled, provider, model}``; a disabled
+  answer adds a generic, client-safe ``reason``). Never errors: ``enabled=false``
+  with the config echoed is how tackui distinguishes "the service answered,
+  knowledge is off" from "the service is unreachable" (a failed fetch — its
+  own rendering path).
 - ``GET  /platform/knowledge/{component_id}`` — the corpus's content list
   (camelCase payload, the frontend consumes these directly). Includes
   failed/processing rows — the UI renders status chips.
@@ -159,8 +160,9 @@ def _knowledge_for(request: Request, component_id: str, api_key: Optional[str]):
     Raises:
         HTTPException: 503 with an operator-readable, client-safe detail when
             ``KNOWLEDGE_EMBEDDER`` is malformed or the vector store cannot be
-            initialized (unreachable, or a first-use table-creation failure —
-            the cold-start duplicate-table race is absorbed by
+            initialized (unreachable; a privilege failure — #257's actionable
+            detail; or a first-use table-creation failure — the cold-start
+            duplicate-table race is absorbed by
             :func:`knowledge.build_knowledge`'s one retry; a persistent
             failure surfaces as 503). The malformed-env message deliberately
             does not echo the configured value (the detail reaches browsers
@@ -186,8 +188,21 @@ def _knowledge_for(request: Request, component_id: str, api_key: Optional[str]):
         # not the whole surface): a reachable store whose first-use table
         # creation failed persistently (CREATE EXTENSION permission denied,
         # a plain Postgres without pgvector — the duplicate-table race is
-        # absorbed by the build layer's retry). Type name only — never the
-        # exception text, which can carry DSN detail.
+        # absorbed by the build layer's retry). The privilege subcase gets
+        # an actionable detail (#257): the capability probe reports
+        # installability, but a probe/privilege race (or a run sliding past
+        # a stale capability answer) still lands here — name the remedy,
+        # generically (never the DSN, the role, or the exception text).
+        if knowledge_store.is_insufficient_privilege(e):
+            log_error(f"knowledge: vector store setup lacks privileges: {type(e).__name__}")
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    "knowledge storage is unavailable: the database role lacks "
+                    "the privileges to install the pgvector extension or create "
+                    "its table"
+                ),
+            )
         log_error(f"knowledge: vector store failed to initialize: {type(e).__name__}")
         raise HTTPException(
             status_code=503, detail="knowledge storage failed to initialize"
@@ -195,21 +210,50 @@ def _knowledge_for(request: Request, component_id: str, api_key: Optional[str]):
 
 
 def _capability_payload() -> Dict[str, Any]:
-    """The ``{enabled, provider, model}`` capability payload (see the config route).
+    """The ``{enabled, provider, model[, reason]}`` capability payload.
 
     Returns:
-        The payload. On a malformed ``KNOWLEDGE_EMBEDDER``: ``enabled=false``
-        with EMPTY provider/model — the configured value is never echoed (the
-        payload reaches browsers through tackui's proxy); the parse error is
-        logged server-side instead.
+        The payload. ``enabled`` is true only when the env is well-formed AND
+        the embedder is importable AND the vector store probes usable
+        (reachable + extension available + installable by the connecting
+        role). A DISABLED answer additionally carries ``reason`` — a generic,
+        client-safe classification (never a DSN, a role name, or error
+        text): ``unreachable`` (no DSN / Postgres not reachable),
+        ``extension-missing`` (pgvector not available on the server),
+        ``extension-not-installable`` (the connecting role lacks the
+        privilege to install it — #257), ``embedder-unavailable`` (the
+        embedder module is not importable), or ``embedder-misconfigured``
+        (a malformed ``KNOWLEDGE_EMBEDDER`` — provider/model come back EMPTY
+        then: the configured value is never echoed, the payload reaches
+        browsers through tackui's proxy, and the parse error is logged
+        server-side instead). An ENABLED answer carries no ``reason``.
     """
     try:
         config = knowledge_store.parse_embedder_config()
     except knowledge_store.KnowledgeConfigError as e:
         log_error(f"knowledge: embedder misconfigured — {e}")
-        return {"enabled": False, "provider": "", "model": ""}
-    enabled = knowledge_store.embedder_importable() and knowledge_store.pgvector_available()
-    return {"enabled": enabled, "provider": config.provider, "model": config.model}
+        return {
+            "enabled": False,
+            "provider": "",
+            "model": "",
+            "reason": "embedder-misconfigured",
+        }
+    probe = knowledge_store.pgvector_probe()
+    if not probe.ok:
+        return {
+            "enabled": False,
+            "provider": config.provider,
+            "model": config.model,
+            "reason": probe.reason,
+        }
+    if not knowledge_store.embedder_importable():
+        return {
+            "enabled": False,
+            "provider": config.provider,
+            "model": config.model,
+            "reason": "embedder-unavailable",
+        }
+    return {"enabled": True, "provider": config.provider, "model": config.model}
 
 
 def _content_entry(content) -> Dict[str, Any]:
@@ -295,11 +339,12 @@ def attach_knowledge_routes(app: FastAPI) -> None:
 
         SYNC def — the pgvector probe is a blocking connect; FastAPI runs it
         on the threadpool (the same discipline as /platform/models). Never
-        errors: enabled=false (pgvector unreachable, extension unavailable,
-        embedder not importable, or a malformed ``KNOWLEDGE_EMBEDDER``) is
-        answered as a normal 200 with the config echoed, so tackui can render
-        "the service answered, knowledge is off" differently from "the service
-        is unreachable" (its own fetch failure).
+        errors: enabled=false (pgvector unreachable, extension unavailable or
+        not installable by the connecting role, embedder not importable, or a
+        malformed ``KNOWLEDGE_EMBEDDER``) is answered as a normal 200 with the
+        config echoed plus a generic ``reason`` naming which (#257), so tackui
+        can render "the service answered, knowledge is off" differently from
+        "the service is unreachable" (its own fetch failure).
         """
         return _capability_payload()
 

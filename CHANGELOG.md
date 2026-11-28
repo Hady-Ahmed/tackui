@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: a database role that cannot install pgvector no longer shows
+  knowledge as enabled and then fails every route (#257).** The capability
+  probe only read `pg_available_extensions`, so a self-hosted deployment
+  whose connecting role lacks the install privilege advertised knowledge
+  while list/upload/delete all 503'd. The probe now also attempts the
+  `CREATE EXTENSION` (rolled back — a GET persists no DDL) and reports
+  knowledge disabled with a generic `reason`; construction privilege
+  failures surface an actionable 503. Docs note the role privilege
+  requirement.
 - **Changed: knowledge URL uploads that set the Advanced chunk
   size/overlap fields are now rejected with a 400 instead of silently
   ignoring the values (#269).** URL ingest uses the platform's
