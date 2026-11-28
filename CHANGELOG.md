@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: knowledge URL ingest now rides a hardened per-hop fetch
+  transport (#251).** A submit-time-clean URL could previously be fetched
+  following redirects from the service's network position — a redirect or
+  DNS rebinding to a private address was reachable at fetch time. Every
+  hop's DNS must now resolve to a global address (fail-closed), the IP is
+  pinned to the connection, and redirects must stay on the submitted
+  origin. URL ingest is consequently https-only and single-page, and
+  refuses sitemap URLs (a crawl) and document-format URLs (use the file
+  upload). File/text uploads are unchanged.
 - **Fixed: the builder form's create mode no longer promises knowledge on
   deployments where it's disabled.** The create-mode preview fetched
   nothing, so a knowledge-disabled deployment showed the capability as
@@ -34,8 +43,8 @@ All notable changes to this project will be documented in this file. The format 
   requirement.
 - **Changed: knowledge URL uploads that set the Advanced chunk
   size/overlap fields are now rejected with a 400 instead of silently
-  ignoring the values (#269).** URL ingest uses the platform's
-  auto-detected reader, which owns its own chunking, so preset chunk
+  ignoring the values (#269).** URL ingest uses the platform's page
+  reader (#251), which owns its own chunking, so preset chunk
   params could never apply — the author got a 202 with no signal the
   values were dropped. The builder form now blocks the combination with
   an inline error before any request, and both the proxy route and the

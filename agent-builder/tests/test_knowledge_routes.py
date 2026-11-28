@@ -21,6 +21,7 @@ import pytest
 from agno.knowledge.content import Content, ContentStatus
 
 import knowledge as knowledge_store
+import knowledge_api
 from knowledge_api import _content_entry
 from knowledge_test_helpers import FakeEmbedder, RejectingEmbedder, build_fake_knowledge
 
@@ -252,6 +253,130 @@ def test_upload_rejects_malformed_urls(client):
         assert res.status_code == 400, bad
 
 
+def test_upload_requires_https_urls(client):
+    """URL ingest is https-only (#251): the hardened transport pins every
+    redirect to the submitted origin — scheme included — so an ``http://``
+    submission that redirects to ``https://`` could never be fetched.
+    Refused at the gate with that reason; https passes it."""
+    res = client.post(
+        "/platform/knowledge/gate-https/content",
+        headers=admin_headers(),
+        data={"embedding_key": "k", "url": "http://example.test/docs/handbook"},
+    )
+    assert res.status_code == 400
+    detail = res.json()["detail"]
+    assert "https" in detail
+    assert "same-origin" in detail
+    # Negative space: the refused URL stored nothing and started no task.
+    assert client.get("/platform/knowledge/gate-https", headers=admin_headers()).json() == []
+    res = client.post(
+        "/platform/knowledge/route-agent/content",
+        headers=admin_headers(),
+        data={"embedding_key": "k", "url": "https://example.test/docs/handbook"},
+    )
+    assert res.status_code == 202
+
+
+def test_upload_rejects_sitemap_urls(client):
+    """A sitemap-shaped URL is refused (#251): the factory sitemap reader's
+    job is a site crawl (up to max_pages pages through its own transport) —
+    exactly what the one-page decision (#260) and the hardened single-page
+    transport do not do. Detection is agno's own ``is_sitemap_url``
+    predicate, the same one its URL path uses for auto-detection — not a
+    reinvented heuristic."""
+    for bad in (
+        "https://example.test/sitemap.xml",
+        "https://example.test/sitemap_index.xml",
+        "https://example.test/sitemap.xml.gz",
+    ):
+        res = client.post(
+            "/platform/knowledge/gate-sitemap/content",
+            headers=admin_headers(),
+            data={"embedding_key": "k", "url": bad},
+        )
+        assert res.status_code == 400, bad
+        assert "single page" in res.json()["detail"], bad
+    # Negative space: the refused URLs stored nothing and started no task.
+    assert client.get("/platform/knowledge/gate-sitemap", headers=admin_headers()).json() == []
+    # A non-sitemap .xml is not a sitemap — it rides the hardened page reader.
+    res = client.post(
+        "/platform/knowledge/route-agent/content",
+        headers=admin_headers(),
+        data={"embedding_key": "k", "url": "https://example.test/feed.xml"},
+    )
+    assert res.status_code == 202
+
+
+def test_upload_rejects_document_format_urls(client):
+    """A document-format URL is refused with the remedy (#251): the hardened
+    page reader fetches pages, not documents — agno's document readers parse
+    pre-downloaded bytes, and the first-class route for those formats is the
+    file upload (the same allowlist the file path enforces). A page-shaped
+    extension passes the gate."""
+    for bad in ("https://example.test/report.pdf", "https://example.test/data.csv"):
+        res = client.post(
+            "/platform/knowledge/gate-docext/content",
+            headers=admin_headers(),
+            data={"embedding_key": "k", "url": bad},
+        )
+        assert res.status_code == 400, bad
+        assert "file upload" in res.json()["detail"], bad
+    # Negative space: the refused URLs stored nothing and started no task.
+    assert client.get("/platform/knowledge/gate-docext", headers=admin_headers()).json() == []
+    res = client.post(
+        "/platform/knowledge/route-agent/content",
+        headers=admin_headers(),
+        data={"embedding_key": "k", "url": "https://example.test/docs/handbook.html"},
+    )
+    assert res.status_code == 202
+
+
+def test_url_ingest_rides_the_hardened_reader(client, offline_embedder, monkeypatch):
+    """THE FIX, end to end (#251): the upload attaches the public-only reader
+    to the Content, so the background ingest runs agno's hardened transport
+    (per-hop resolve + global-address classification, DNS pinning,
+    same-origin redirects) — never the raw ``follow_redirects`` crawl loop
+    and never the extension pre-download. Pinned at the exact seam the
+    background task calls."""
+    captured: dict = {}
+
+    async def recording_process_content(knowledge, content, chunker=None, chunk_size=None, chunk_overlap=None):
+        captured["reader"] = content.reader
+        captured["url"] = content.url
+
+    monkeypatch.setattr(knowledge_api, "process_content", recording_process_content)
+    res = client.post(
+        "/platform/knowledge/route-agent/content",
+        headers=admin_headers(),
+        data={"embedding_key": "k", "url": "https://example.test/docs/handbook"},
+    )
+    assert res.status_code == 202
+    reader = captured["reader"]
+    assert reader is not None
+    assert reader.public_only is True
+    assert reader.max_links == 1
+    assert captured["url"] == "https://example.test/docs/handbook"
+
+
+def test_url_ingest_without_the_website_reader_is_a_clean_503(client, offline_embedder, monkeypatch):
+    """The stripped-install fallback is FAIL-CLOSED (#251): without the agno
+    website reader, URL ingest answers 503 with client-safe copy — never a
+    silent factory-default fetch. File/text ingest is unaffected (its readers
+    never touch the website key)."""
+    monkeypatch.setattr(knowledge_store, "WebsiteReader", None)
+    res = client.post(
+        "/platform/knowledge/route-agent/content",
+        headers=admin_headers(),
+        data={"embedding_key": "k", "url": "https://example.test/docs/handbook"},
+    )
+    assert res.status_code == 503
+    detail = res.json()["detail"]
+    assert "unavailable" in detail
+    assert "file and text uploads are unaffected" in detail
+    res = _post_text(client, component_id="fallback-text-ok", text="The rye harvest ripens.")
+    assert res.status_code == 202
+
+
 def test_upload_rejects_an_over_long_name(client, offline_embedder):
     """The optional display name is bounded (#241): it lands verbatim in the
     contents row and feeds the content-hash input, so a multi-MB name is a
@@ -330,7 +455,7 @@ def test_upload_rejects_invalid_chunk_params(client):
 
 def test_upload_rejects_chunk_params_on_a_url_upload(client):
     """A URL upload carrying chunk params is a 400 naming the reason (#269) —
-    URL ingest is agno's auto-detected reader, so the values could never apply
+    the URL reader owns its chunking, so the values could never apply
     and a 202 would read as if they did."""
     for params in ({"chunk_size": 500}, {"chunk_overlap": 5}, {"chunk_size": 500, "chunk_overlap": 0}):
         res = client.post(
@@ -341,7 +466,7 @@ def test_upload_rejects_chunk_params_on_a_url_upload(client):
         assert res.status_code == 400, params
         detail = res.json()["detail"]
         assert "file and text uploads only" in detail, params
-        assert "auto-detected reader" in detail, params
+        assert "page reader" in detail, params
 
 
 def test_chunk_params_still_apply_to_file_and_text_uploads(client, offline_embedder):

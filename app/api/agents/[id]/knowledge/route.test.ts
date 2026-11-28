@@ -385,12 +385,29 @@ describe("POST /api/agents/[id]/knowledge — validation", () => {
     mockAssertSafeUrl.mockRejectedValue(
       new UnsafeUrlError("hostname resolves to a private address"),
     );
-    const res = await postKnowledge(agent.id, textForm({ url: "http://169.254.169.254/latest/meta-data" }));
+    const res = await postKnowledge(agent.id, textForm({ url: "https://169.254.169.254/latest/meta-data" }));
     expect(res.status).toBe(400);
     // The guard saw the trimmed URL before anything was forwarded.
-    expect(mockAssertSafeUrl).toHaveBeenCalledWith("http://169.254.169.254/latest/meta-data");
+    expect(mockAssertSafeUrl).toHaveBeenCalledWith("https://169.254.169.254/latest/meta-data");
     expect(mockUploadKnowledgeContent).not.toHaveBeenCalled();
     expect(mockFetchKnowledgeList).not.toHaveBeenCalled();
+  });
+
+  it("rejects an http URL at the first gate — https required (#251)", async () => {
+    // The key is set on purpose: with it, an ungated request would have been
+    // forwarded and 202'd — the 400 + no-service-call proves the gate, not
+    // an incidental failure. The service's fetch transport pins every
+    // redirect to the submitted origin (scheme included), so an http
+    // submission that redirects to https could never be fetched; both
+    // layers refuse it.
+    await setCredential({ userId: authorId, provider: "openai", kind: "llm", fields: { api_key: "sk-author-1" } });
+    const res = await postKnowledge(agent.id, textForm({ url: "http://example.com/doc" }));
+    expect(res.status).toBe(400);
+    const body = await res.json();
+    expect(body.error).toContain("https");
+    expect(body.error).toContain("same-origin");
+    expect(mockAssertSafeUrl).not.toHaveBeenCalled();
+    expect(mockUploadKnowledgeContent).not.toHaveBeenCalled();
   });
 
   it("validates the chunk params", async () => {

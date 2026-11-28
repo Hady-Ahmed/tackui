@@ -1086,12 +1086,14 @@ describe("knowledgeFileError / knowledgeTextError / knowledgeUrlError", () => {
     expect(knowledgeTextError(big)).toContain("10 MB");
   });
 
-  it("url: blank, relative, and non-http schemes rejected; http(s) accepted", () => {
+  it("url: blank, relative, and non-https schemes rejected; https accepted (#251)", () => {
     expect(knowledgeUrlError("")).not.toBeNull();
     expect(knowledgeUrlError("not-a-url")).not.toBeNull();
-    expect(knowledgeUrlError("ftp://example.com/x")).toContain("http");
+    expect(knowledgeUrlError("ftp://example.com/x")).toContain("https");
+    // The service's fetch transport pins redirects to the submitted origin,
+    // so http submissions can never redirect to https — refused up front.
+    expect(knowledgeUrlError("http://example.com/doc")).toContain("https");
     expect(knowledgeUrlError("https://example.com/doc")).toBeNull();
-    expect(knowledgeUrlError("http://example.com/doc")).toBeNull();
   });
 });
 
@@ -1270,5 +1272,21 @@ describe("knowledge upload allowlist lockstep", () => {
     expect(SERVICE_ALLOWLIST).not.toHaveLength(0);
     expect(ROUTE_ALLOWLIST).toEqual(SERVICE_ALLOWLIST);
     expect(KNOWLEDGE_ACCEPT_EXTENSIONS).toEqual(SERVICE_ALLOWLIST);
+  });
+});
+
+describe("URL combo 400 copy lockstep (#251)", () => {
+  // The #269 combo gate lives at three layers; the reader it names must be
+  // the same on both server-facing copies (the #251 reader attachment made
+  // "auto-detected" stale). Anchored on the shared phrase, read from the
+  // sources — a copy drift on either side fails the pin.
+  it("both server-facing copies name the platform's page reader", () => {
+    const proxy = readFileSync(
+      join(process.cwd(), "app", "api", "agents", "[id]", "knowledge", "route.ts"),
+      "utf8",
+    );
+    const service = readFileSync(join(process.cwd(), "agent-builder", "knowledge_api.py"), "utf8");
+    expect(proxy).toMatch(/URL ingest uses the platform's page reader/);
+    expect(service).toMatch(/URL ingest uses the platform's page reader/);
   });
 });

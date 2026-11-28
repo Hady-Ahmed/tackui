@@ -12,8 +12,9 @@
  * service token, enforcing the cheap gates FIRST — clean 400s before
  * anything is forwarded (the service is the second gate, not the first):
  * content-length pre-parse gate, the 10 MB post-parse cap, URL shape +
- * SSRF guard, and the URL + chunk-params combo (both layers reject it —
- * URL ingest is the platform's auto-detected reader). Only the
+ * https + SSRF guard, and the URL + chunk-params combo (both layers
+ * reject it — URL ingest is the platform's single hardened page reader).
+ * Only the
  * content-length gate runs before buffering; the
  * post-parse gates read the parsed body. The creator's
  * embedding key is resolved server-side from the credential store and
@@ -188,16 +189,16 @@ export async function POST(
     );
   }
   // The URL + chunk-params combo is refused at the first gate (#269): URL
-  // ingest is the platform's auto-detected reader (it owns the reader and
-  // its chunking), so forwarded values could never apply — a silent ignore
-  // with a 202 would read as success. Invalid params above stay
-  // shape-agnostic (400 whatever the source); only the COMBINATION is
-  // source-specific.
+  // ingest uses the platform's page reader, attached to the upload (#251) —
+  // it owns the reader and its chunking, so forwarded values could never
+  // apply — a silent ignore with a 202 would read as success. Invalid params
+  // above stay shape-agnostic (400 whatever the source); only the
+  // COMBINATION is source-specific.
   if (!hasFile && !hasText && (chunkSize !== undefined || chunkOverlap !== undefined)) {
     return NextResponse.json(
       {
         error:
-          "chunkSize/chunkOverlap apply to file and text uploads only — URL ingest uses the platform's auto-detected reader. Clear the Advanced chunk fields, or add this content as a file or pasted text.",
+          "chunkSize/chunkOverlap apply to file and text uploads only — URL ingest uses the platform's page reader. Clear the Advanced chunk fields, or add this content as a file or pasted text.",
       },
       { status: 400 },
     );
@@ -228,14 +229,28 @@ export async function POST(
     }
   } else {
     const url = urlRaw!.trim();
+    let parsed: URL;
     try {
-      const parsed = new URL(url);
+      parsed = new URL(url);
       if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
         throw new Error("scheme");
       }
     } catch {
       return NextResponse.json(
         { error: "url must be an absolute http(s) URL" },
+        { status: 400 },
+      );
+    }
+    // The service's fetch transport pins every redirect to the submitted
+    // origin — scheme included (#251) — so an http submission that redirects
+    // to https could never be fetched; https is required at the first gate
+    // (the service rejects it again at its own).
+    if (parsed.protocol !== "https:") {
+      return NextResponse.json(
+        {
+          error:
+            "URL ingest requires https — the page fetch allows only same-origin redirects on the submitted origin.",
+        },
         { status: 400 },
       );
     }

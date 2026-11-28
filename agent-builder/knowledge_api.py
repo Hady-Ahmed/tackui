@@ -23,12 +23,14 @@ Routes:
 - ``POST /platform/knowledge/{component_id}/content`` — multipart ingest:
   ``file`` | ``text_content`` | ``url``, plus optional ``name``,
   ``chunk_size``/``chunk_overlap`` (file/text uploads only — a URL upload
-  carrying them is a 400, agno's URL auto-detection owns the reader and
-  its chunking), and the REQUIRED ``embedding_key`` — the
+  carrying them is a 400, the URL reader owns its own chunking), and the
+  REQUIRED ``embedding_key`` — the
   creator's per-call key. **Never logged, never persisted**: this module must
   not log any request body or form value (a leaked key in a log is the
   incident); processing runs as a background task holding the key only for
-  the embedding calls.
+  the embedding calls. URL ingest is https-only, single-page, and rides the
+  hardened public-only reader attached to the Content (#251) — sitemap
+  URLs and document-format URLs are refused with a clean 400.
 - ``DELETE /platform/knowledge/{component_id}/content/{content_id}`` —
   idempotent (mirrors the connector-registry delete posture: an unknown id is
   still ``{ok: true}`` — the delete IS the state, and tackui's delete flow
@@ -50,6 +52,7 @@ from sqlalchemy.exc import OperationalError
 
 from agno.knowledge.content import Content, ContentStatus, FileData
 from agno.knowledge.reader.reader_factory import ReaderFactory
+from agno.knowledge.reader.utils.urls import is_sitemap_url
 from agno.os.routers.knowledge.knowledge import process_content
 from agno.utils.log import log_error
 from agno.utils.string import generate_id
@@ -85,9 +88,9 @@ ALLOWED_EXTENSIONS = (".pdf", ".csv", ".xlsx", ".xls", ".docx", ".pptx", ".json"
 # is agno's own lazy default strategy (``Reader.chunk_document`` falls back to
 # ``FixedSizeChunking(chunk_size=5000)``), so naming it explicitly preserves
 # the default strategy while honoring the client's numbers. URL ingestion is
-# REJECTED when it carries chunk params (#269): a pre-set reader would defeat
-# agno's auto-detection (YouTube/sitemap/website), so the params could never
-# apply — a 400 beats a silent ignore.
+# REJECTED when it carries chunk params (#269): the URL reader owns its own
+# chunking (agno's URL readers never take the caller's numbers), so the
+# params could never apply — a 400 beats a silent ignore.
 DEFAULT_CHUNKER = "FixedSizeChunker"
 
 
@@ -386,10 +389,12 @@ def attach_knowledge_routes(app: FastAPI) -> None:
         Raises:
             HTTPException: 400 for a missing/misshapen request (no source,
                 multiple sources, missing key, oversized upload, rejected
-                format, over-long name, malformed URL, invalid chunk
+                format, over-long name, malformed URL, non-https URL,
+                sitemap URL, document-format URL, invalid chunk
                 params, chunk params on a URL upload); 503 for
                 service-side conditions (misconfigured embedder,
-                unreachable storage) via :func:`_knowledge_for`.
+                unreachable storage, URL ingest unavailable on a
+                stripped install) via :func:`_knowledge_for`.
         """
         sources = [bool(file), bool(text_content), bool(url and url.strip())]
         if sum(sources) == 0:
@@ -418,6 +423,7 @@ def attach_knowledge_routes(app: FastAPI) -> None:
 
         read_bytes: Optional[bytes] = None
         display_name = name
+        url_reader = None
         if file is not None:
             # Reject before buffering when the multipart parser reported the
             # size; double-check after the read (a missing report must not
@@ -460,10 +466,63 @@ def attach_knowledge_routes(app: FastAPI) -> None:
         else:
             parsed = urlparse(url or "")
             if parsed.scheme not in ("http", "https") or not parsed.netloc:
-                # Shape only — this service fetches what the client passed; the
-                # SSRF decision (private-address refusal) is the CLIENT's guard
-                # (tackui runs assertSafeUrl before forwarding — #233's posture).
+                # Shape only — the SSRF decision (private-address refusal) is
+                # the CLIENT's guard (tackui runs assertSafeUrl before
+                # forwarding — #233's posture) plus the fetch transport's
+                # per-hop check below.
                 raise HTTPException(status_code=400, detail="url must be an absolute http(s) URL")
+            if parsed.scheme != "https":
+                # The hardened transport pins every redirect to the submitted
+                # origin — scheme included (#251) — so an http submission that
+                # redirects to https could never be fetched; requiring https
+                # up front turns that dead end into a clean 400.
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        "URL ingest requires https — the page fetch allows only "
+                        "same-origin redirects on the submitted origin."
+                    ),
+                )
+            if is_sitemap_url(url):
+                # The same predicate agno's URL path uses for its sitemap
+                # auto-detection. Refused, not hardened-and-proceeded: the
+                # sitemap reader's job is a site crawl (up to max_pages
+                # pages), and a site crawl is exactly what the one-page
+                # decision (#260) does not want — the hardened transport
+                # fetches one page.
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        "Sitemap URLs are not supported — URL ingest fetches a "
+                        "single page, not a site crawl. Add individual page URLs."
+                    ),
+                )
+            if Path(parsed.path).suffix.lower() in ALLOWED_EXTENSIONS:
+                # A document-format URL would otherwise ride agno's extension
+                # path (pre-download the bytes, then the document reader).
+                # The pre-download is gone (the hardened reader below owns the
+                # fetch), but the document readers parse bytes, not pages —
+                # refused with the remedy instead of ingesting garbage. This
+                # gate is UX, not the security boundary: with the reader
+                # attached, every extension rides the hardened transport, so
+                # drift against agno's own extension table is cosmetic.
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        "URL ingest is for web pages — download the document and "
+                        f"add it as a file upload instead (supported: "
+                        f"{', '.join(ALLOWED_EXTENSIONS)})."
+                    ),
+                )
+            # The hardened reader is constructed HERE so a stripped install is
+            # a clean 503 for URL ingest — never agno's unguarded factory
+            # defaults (#251). File/text ingest never constructs it.
+            url_reader = knowledge_store.url_ingest_reader()
+            if url_reader is None:
+                raise HTTPException(
+                    status_code=503,
+                    detail="URL ingest is unavailable on this deployment — file and text uploads are unaffected.",
+                )
             display_name = display_name or url
 
         # ONE post-derivation bound for every display-name source (#265): the
@@ -501,16 +560,17 @@ def attach_knowledge_routes(app: FastAPI) -> None:
             file_data = None
 
         # Chunk params + URL ingest is a REJECTED combo (#269), not a silent
-        # ignore: agno's URL auto-detection owns the reader and its chunking,
-        # so the author's numbers could never apply — a 202 here would leave
-        # them believing they did. (The shape validation above is
-        # source-agnostic on purpose: invalid params 400 whatever the source.)
+        # ignore: the URL reader owns its chunking (agno's URL readers never
+        # take the caller's numbers), so the author's values could never
+        # apply — a 202 here would leave them believing they did. (The shape
+        # validation above is source-agnostic on purpose: invalid params 400
+        # whatever the source.)
         if file_data is None and (chunk_size is not None or chunk_overlap is not None):
             raise HTTPException(
                 status_code=400,
                 detail=(
                     "chunk_size/chunk_overlap apply to file and text uploads only — "
-                    "URL ingest uses the platform's auto-detected reader, which owns "
+                    "URL ingest uses the platform's page reader, which owns "
                     "its own chunking."
                 ),
             )
@@ -529,14 +589,25 @@ def attach_knowledge_routes(app: FastAPI) -> None:
             size=len(read_bytes) if read_bytes is not None else None,
             user_id=None,
         )
+        # URL ingest rides the hardened reader ATTACHED (#251): a set
+        # ``content.reader`` is what makes agno's URL path skip its own
+        # transports — the extension pre-download (a raw unguarded fetch)
+        # and the sitemap auto-detection (the factory site crawl) — and
+        # read the one submitted page through ``public_fetch`` instead
+        # (per-hop global-address classification, DNS pinning, same-origin
+        # redirects). The sync ``process_content`` bridge runs agno's ASYNC
+        # load path (``_aload_content`` → ``async_read`` →
+        # ``afetch_public_page``); the sync ``read`` twin carries the same
+        # ``public_only`` gate, so both are hardened by the flag.
+        if url_reader is not None:
+            content.reader = url_reader
         # Pinned BEFORE the background task, exactly like the stock router:
         # the id is the content hash's id — the caller's delete/list handle.
         content.content_hash = knowledge._build_content_hash(content)
         content.id = generate_id(content.content_hash)
 
         # Chunk params reach here only on a file/text upload — the URL combo
-        # was 400'd above (a pre-set reader would defeat agno's URL
-        # auto-detection — YouTube/sitemap/website readers).
+        # was 400'd above, so this overwrite never touches the URL reader.
         chunker = None
         if chunk_size is not None or chunk_overlap is not None:
             hint = Path(file.filename or "").suffix.lower() if file is not None else "manual"
