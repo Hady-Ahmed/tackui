@@ -42,9 +42,12 @@ const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB
 const MAX_UPLOAD_CONTENT_LENGTH = 10.5 * 1024 * 1024; // 10.5 MB
 
 /** The extensions the service ships a real reader for (agno's fallback
- *  would ingest binary noise as garbage chunks). */
+ *  would ingest binary noise as garbage chunks) — legacy binary .doc is
+ *  deliberately ABSENT (agno maps it to DocxReader, which parses the
+ *  OOXML .docx container, so a genuine .doc reliably fails ingest; see
+ *  the ALLOWED_EXTENSIONS tuple in agent-builder/knowledge_api.py). */
 const ALLOWED_EXTENSIONS = [
-  ".pdf", ".csv", ".xlsx", ".xls", ".docx", ".doc", ".pptx", ".json", ".md", ".txt",
+  ".pdf", ".csv", ".xlsx", ".xls", ".docx", ".pptx", ".json", ".md", ".txt",
 ];
 const ACCEPTED_FORMATS_COPY = `Unsupported file format — accepted formats: ${ALLOWED_EXTENSIONS.join(", ")}`;
 

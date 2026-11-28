@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: the knowledge upload picker no longer offers legacy `.doc`
+  files.** The service rejects `.doc` (its Word reader mis-parses the
+  legacy binary format, so every such upload failed ingest), but the
+  agent builder still suggested it — the file was rejected only deep in
+  the pipeline as a generic "Refresh and try again" error. A `.doc`
+  upload is now stopped up front with the accepted-formats message
+  naming `.docx`; re-save legacy `.doc` files as `.docx` to upload them.
 - **Added: knowledge for builder agents — the tackui half (#235).** The
   app now proxies the builder service's knowledge management routes for
   the agent's author: `GET/POST /api/agents/[id]/knowledge` and

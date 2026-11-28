@@ -317,6 +317,22 @@ describe("POST /api/agents/[id]/knowledge — validation", () => {
     expect(mockUploadKnowledgeContent).not.toHaveBeenCalled();
   });
 
+  it("rejects a legacy .doc at the first gate — never forwarded (a service 400 here would surface as the generic refresh-and-retry)", async () => {
+    // .doc was dropped from the service allowlist (#238): agno's DocxReader
+    // mis-parses the legacy binary format, so a forwarded upload would 400
+    // there and reach the author as the generic "Refresh and try again" —
+    // the proxy's first gate must name the accepted formats instead.
+    const form = new FormData();
+    form.set("file", new File([new Uint8Array([1])], "legacy.doc"));
+    const res = await postKnowledge(agent.id, form);
+    expect(res.status).toBe(400);
+    const body = await res.json();
+    expect(body.error).toContain("accepted formats");
+    expect(body.error).toContain(".docx");
+    expect(body.error).not.toMatch(/\.doc\b/); // .docx stays, bare .doc is gone
+    expect(mockUploadKnowledgeContent).not.toHaveBeenCalled();
+  });
+
   it("returns 400 for a file with no extension", async () => {
     const form = new FormData();
     form.set("file", new File([new Uint8Array([1])], "README"));
