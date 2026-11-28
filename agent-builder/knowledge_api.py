@@ -419,6 +419,18 @@ def attach_knowledge_routes(app: FastAPI) -> None:
                 raise HTTPException(status_code=400, detail="url must be an absolute http(s) URL")
             display_name = display_name or url
 
+        # ONE post-derivation bound for every display-name source (#265): the
+        # multipart filename and the URL are client-controlled too, and the
+        # derived name lands in the contents row and feeds the content hash
+        # exactly like the explicit form field. 400, not truncate — a silent
+        # truncation would rewrite the dedupe identity (the hash feeds on the
+        # name), collapsing uploads that differ only past the cap onto one row.
+        if display_name is not None and len(display_name) > MAX_NAME_CHARS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"display name exceeds the {MAX_NAME_CHARS}-character cap.",
+            )
+
         # Fresh instance per request, off-loop (construction round-trips to the
         # vector store; the upload route is async — same discipline as the
         # dispatcher's to_thread-wrapped construction). The key is stripped

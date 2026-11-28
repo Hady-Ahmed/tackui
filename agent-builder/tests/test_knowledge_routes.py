@@ -238,6 +238,58 @@ def test_upload_rejects_an_over_long_name(client, offline_embedder):
     assert res.json()["name"] == "x" * 300
 
 
+def test_upload_rejects_an_over_long_derived_filename(client, offline_embedder):
+    """A multipart filename derives the display name when no explicit name is
+    sent (#265), so the same 300-char cap applies post-derivation. Semantics
+    pinned: a 400, fail-closed — NOT a truncate, because the content hash
+    feeds on the name and silent truncation would rewrite the dedupe identity
+    (two uploads differing only past the cap would collapse onto one row).
+    Exactly at the cap is accepted: a cap, not a ban."""
+    res = client.post(
+        "/platform/knowledge/route-agent/content",
+        headers=admin_headers(),
+        data={"embedding_key": "k"},
+        files={"file": ("long" * 200 + ".txt", b"data", "text/plain")},
+    )
+    assert res.status_code == 400
+    assert "300" in res.json()["detail"]
+    boundary = "f" * 296 + ".txt"
+    assert len(boundary) == 300
+    res = client.post(
+        "/platform/knowledge/route-agent/content",
+        headers=admin_headers(),
+        data={"embedding_key": "k"},
+        files={"file": (boundary, b"data", "text/plain")},
+    )
+    assert res.status_code == 202
+    assert res.json()["name"] == boundary
+
+
+def test_upload_rejects_an_over_long_derived_url(client, offline_embedder):
+    """A URL derives the display name when no explicit name is sent (#265) —
+    and the URL itself is unbounded (the shape check bounds its form, not its
+    length), so the same 300-char cap applies post-derivation. Semantics
+    pinned: a 400, fail-closed — NOT a truncate, because the content hash
+    feeds on the name and silent truncation would rewrite the dedupe identity.
+    Exactly at the cap is accepted: a cap, not a ban."""
+    res = client.post(
+        "/platform/knowledge/route-agent/content",
+        headers=admin_headers(),
+        data={"embedding_key": "k", "url": "https://example.test/" + "p" * 300},
+    )
+    assert res.status_code == 400
+    assert "300" in res.json()["detail"]
+    boundary = "https://example.test/" + "q" * 279
+    assert len(boundary) == 300
+    res = client.post(
+        "/platform/knowledge/route-agent/content",
+        headers=admin_headers(),
+        data={"embedding_key": "k", "url": boundary},
+    )
+    assert res.status_code == 202
+    assert res.json()["name"] == boundary
+
+
 def test_upload_rejects_invalid_chunk_params(client):
     """Chunk params are validated at the route (agno would only fail the whole ingest
     later — a FAILED row instead of a clean 400)."""
