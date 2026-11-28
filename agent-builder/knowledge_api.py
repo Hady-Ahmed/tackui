@@ -21,8 +21,8 @@ Routes:
   failed/processing rows — the UI renders status chips.
 - ``POST /platform/knowledge/{component_id}/content`` — multipart ingest:
   ``file`` | ``text_content`` | ``url``, plus optional ``name``,
-  ``chunk_size``/``chunk_overlap`` (file/text uploads only — URL uploads
-  validate but ignore them, agno's URL auto-detection owns the reader and
+  ``chunk_size``/``chunk_overlap`` (file/text uploads only — a URL upload
+  carrying them is a 400, agno's URL auto-detection owns the reader and
   its chunking), and the REQUIRED ``embedding_key`` — the
   creator's per-call key. **Never logged, never persisted**: this module must
   not log any request body or form value (a leaked key in a log is the
@@ -84,8 +84,9 @@ ALLOWED_EXTENSIONS = (".pdf", ".csv", ".xlsx", ".xls", ".docx", ".pptx", ".json"
 # is agno's own lazy default strategy (``Reader.chunk_document`` falls back to
 # ``FixedSizeChunking(chunk_size=5000)``), so naming it explicitly preserves
 # the default strategy while honoring the client's numbers. URL ingestion is
-# exempt: a pre-set reader would defeat agno's auto-detection (YouTube/
-# sitemap/website), so chunk params apply to file/text uploads only.
+# REJECTED when it carries chunk params (#269): a pre-set reader would defeat
+# agno's auto-detection (YouTube/sitemap/website), so the params could never
+# apply — a 400 beats a silent ignore.
 DEFAULT_CHUNKER = "FixedSizeChunker"
 
 
@@ -341,8 +342,9 @@ def attach_knowledge_routes(app: FastAPI) -> None:
             HTTPException: 400 for a missing/misshapen request (no source,
                 multiple sources, missing key, oversized upload, rejected
                 format, over-long name, malformed URL, invalid chunk
-                params); 503 for service-side conditions (misconfigured
-                embedder, unreachable storage) via :func:`_knowledge_for`.
+                params, chunk params on a URL upload); 503 for
+                service-side conditions (misconfigured embedder,
+                unreachable storage) via :func:`_knowledge_for`.
         """
         sources = [bool(file), bool(text_content), bool(url and url.strip())]
         if sum(sources) == 0:
@@ -453,6 +455,21 @@ def attach_knowledge_routes(app: FastAPI) -> None:
         else:
             file_data = None
 
+        # Chunk params + URL ingest is a REJECTED combo (#269), not a silent
+        # ignore: agno's URL auto-detection owns the reader and its chunking,
+        # so the author's numbers could never apply — a 202 here would leave
+        # them believing they did. (The shape validation above is
+        # source-agnostic on purpose: invalid params 400 whatever the source.)
+        if file_data is None and (chunk_size is not None or chunk_overlap is not None):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "chunk_size/chunk_overlap apply to file and text uploads only — "
+                    "URL ingest uses the platform's auto-detected reader, which owns "
+                    "its own chunking."
+                ),
+            )
+
         # The corpus stamp makes this content's hash (and therefore its id)
         # corpus-unique — see knowledge.corpus_stamp for the shared-table
         # collisions this closes. user_id=None is the shared bucket by design:
@@ -472,10 +489,11 @@ def attach_knowledge_routes(app: FastAPI) -> None:
         content.content_hash = knowledge._build_content_hash(content)
         content.id = generate_id(content.content_hash)
 
-        # Chunk params apply to file/text only (a pre-set reader would defeat
-        # agno's URL auto-detection — YouTube/sitemap/website readers).
+        # Chunk params reach here only on a file/text upload — the URL combo
+        # was 400'd above (a pre-set reader would defeat agno's URL
+        # auto-detection — YouTube/sitemap/website readers).
         chunker = None
-        if (chunk_size is not None or chunk_overlap is not None) and file_data is not None:
+        if chunk_size is not None or chunk_overlap is not None:
             hint = Path(file.filename or "").suffix.lower() if file is not None else "manual"
             content.reader = ReaderFactory.get_reader_for_extension(hint)
             chunker = DEFAULT_CHUNKER

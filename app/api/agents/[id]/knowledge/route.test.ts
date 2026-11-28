@@ -405,6 +405,44 @@ describe("POST /api/agents/[id]/knowledge — validation", () => {
     expect(ok.status).toBe(202);
   });
 
+  it("rejects chunk params on a URL upload at the first gate — never forwarded (#269)", async () => {
+    // The key is set on purpose: with it, an ungated request would have been
+    // forwarded and 202'd — the 400 + no-service-call proves the gate, not
+    // an incidental failure.
+    await setCredential({ userId: authorId, provider: "openai", kind: "llm", fields: { api_key: "sk-author-1" } });
+    const combos: Record<string, string>[] = [
+      { chunkSize: "500" },
+      { chunkOverlap: "5" },
+      { chunkSize: "500", chunkOverlap: "0" },
+    ];
+    for (const chunk of combos) {
+      const res = await postKnowledge(agent.id, textForm({ url: "https://example.com/doc", ...chunk }));
+      expect(res.status).toBe(400);
+      const body = await res.json();
+      expect(body.error).toContain("file and text uploads only");
+      expect(body.error).toContain("URL");
+      expect(mockUploadKnowledgeContent).not.toHaveBeenCalled();
+    }
+  });
+
+  it("still forwards chunk params on a file upload (the gate is URL-only)", async () => {
+    await setCredential({ userId: authorId, provider: "openai", kind: "llm", fields: { api_key: "sk-author-1" } });
+    const form = new FormData();
+    form.set("file", new File([new Uint8Array([1])], "notes.md"));
+    form.set("chunkSize", "500");
+    form.set("chunkOverlap", "0");
+    const res = await postKnowledge(agent.id, form);
+    expect(res.status).toBe(202);
+    const call = mockUploadKnowledgeContent.mock.calls[0][0] as {
+      file?: File;
+      chunkSize?: number;
+      chunkOverlap?: number;
+    };
+    expect(call.file?.name).toBe("notes.md");
+    expect(call.chunkSize).toBe(500);
+    expect(call.chunkOverlap).toBe(0);
+  });
+
   it("returns 400 with the connect-a-key copy when the author has no OpenAI credential", async () => {
     // Credentials persist across tests in this file — clear the author's
     // openai row so the missing-key path is actually exercised.

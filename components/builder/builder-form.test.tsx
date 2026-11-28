@@ -704,6 +704,27 @@ describe("BuilderForm — the Knowledge section", () => {
     expect(screen.getByText(/Unsupported format/)).toBeTruthy();
   });
 
+  it("a URL upload with Advanced chunk params is refused client-side — inline error, no request (#269)", async () => {
+    // The pure check lives in builder-config.test.ts; this pins the
+    // URL handler's wiring: the Advanced fields are global state, so a
+    // URL row's Add with them set surfaces the inline error BEFORE any
+    // request (the fetch stub 500s loudly on POSTs — it must never be hit).
+    const { fetchMock } = stubKnowledgeFetch({});
+    render(<BuilderForm {...editProps()} />);
+    await screen.findByText("Web page");
+    fireEvent.click(screen.getByText("Advanced — chunk size and overlap"));
+    fireEvent.change(screen.getByLabelText("Chunk size"), { target: { value: "500" } });
+    fireEvent.change(screen.getByLabelText("Page URL to add as a document"), {
+      target: { value: "https://example.com/doc" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Add URL" }));
+    await screen.findByRole("alert");
+    expect(screen.getByRole("alert").textContent).toContain("URL uploads");
+    expect(screen.getByRole("alert").textContent).toContain("Advanced");
+    const posts = fetchMock.mock.calls.filter((c) => (c[1]?.method ?? "GET") === "POST");
+    expect(posts).toHaveLength(0);
+  });
+
   it("failed rows show the re-upload guidance (no resume)", async () => {
     stubKnowledgeFetch({ list: () => [kbRow({ status: "failed" })] });
     render(<BuilderForm {...editProps()} />);

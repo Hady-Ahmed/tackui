@@ -991,8 +991,11 @@ display name when no explicit `name` is sent — #265; a 400, not a silent
 truncate, because the content hash feeds on the name and truncation would
 rewrite the dedupe identity), a
 non-absolute/non-`http(s)` URL (shape
-only — the SSRF decision is tackui's client-side guard), and invalid chunk
-params (`chunk_overlap < chunk_size`) are all 400s.
+only — the SSRF decision is tackui's client-side guard), invalid chunk
+params (`chunk_overlap < chunk_size`), and chunk params on a URL upload
+(#269 — URL ingest is agno's auto-detected reader, which owns the reader
+and its chunking, so the values could never apply; a 400 beats a silent
+ignore) are all 400s.
 
 ### Deployment note
 
@@ -1093,10 +1096,11 @@ half shipped in #235; the builder UI's Knowledge section and the run-gate
   format allowlist, the 10 MB cap (file byte size; text UTF-8 length —
   chunked bodies and lying headers still meet it post-parse), URL shape,
   then `assertSafeUrl` for URL uploads. Chunk params are integers,
-  `overlap < size`; they ride file/text uploads only — the service
-  validates any shape but applies them only to `file_data` (agno's URL
-  auto-detection owns the reader and its chunking), so the route
-  validates but does not forward them on a URL upload.
+  `overlap < size`; they ride file/text uploads only — the URL + chunk
+  combo is refused at the first gate (#269: URL ingest is agno's
+  auto-detected reader, which owns the reader and its chunking, so
+  forwarded values could never apply), with the service rejecting the
+  same combination as its second gate.
 - **The embedding key is the author's saved OpenAI key, resolved server-side**
   — `getCredentialSecrets(userId)["openai"]?.["api_key"]` (BYOK; the dep key
   the dispatcher resolves is `openai_api_key`). An author without the key
@@ -1187,7 +1191,9 @@ half shipped in #235; the builder UI's Knowledge section and the run-gate
   with a required name, a URL row; an Advanced disclosure for chunk
   size/overlap where BLANK means "the platform's own defaults" (agno's
   defaults differ per chunker, so the UI invents no number — fields ride
-  every upload and the service applies them to files and pasted text;
+  file/text uploads only; a URL upload carrying them is refused
+  client-side with an inline error before any request, and the proxy
+  route and the service 400 the same combination (#269), since
   URL ingest is agno's auto-detected reader, capped to one page — the
   website reader is constructed with `max_links=1` so a page's own
   `#anchor` nav links are NOT re-fetched as separate documents
