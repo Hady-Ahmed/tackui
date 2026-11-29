@@ -1159,6 +1159,242 @@ describe("PostgresAgentRunner — connect() smart replay", () => {
     ).toEqual([undefined, "s1"]);
     expect(await verifierRejection(received)).toBeNull();
   });
+
+  // #221 — the #151 drop policy extended to the TOOL_CALL_* and
+  // REASONING_* lifecycles. Same discipline as the #151 tests above:
+  // each fixture first pins its own poisoning premise against the
+  // verifier (inverted to a clean-raw assertion where the drop rests on
+  // the never-reset ruling rather than verifier necessity), then pins
+  // the replay's dropped-extras output and its verifier-cleanliness.
+  it("replay drops a duplicate TOOL_CALL_START for an already-active tool call", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    // The duplicate START used to overwrite the openToolCalls entry and
+    // pass through to the replay — the verifier rejects it ("A tool call
+    // with ID 'x' is already in progress"), poisoning the reconnect.
+    const events: BaseEvent[] = [
+      { type: EventType.RUN_STARTED, threadId: "t-tool-dup", runId: "run-tool-dup" } as unknown as BaseEvent,
+      { type: EventType.TOOL_CALL_START, toolCallId: "tc1", toolCallName: "ping" } as unknown as BaseEvent,
+      { type: EventType.TOOL_CALL_START, toolCallId: "tc1", toolCallName: "ping" } as unknown as BaseEvent,
+      { type: EventType.TOOL_CALL_ARGS, toolCallId: "tc1", delta: "{}" } as unknown as BaseEvent,
+      { type: EventType.TOOL_CALL_END, toolCallId: "tc1" } as unknown as BaseEvent,
+      { type: EventType.TOOL_CALL_RESULT, toolCallId: "tc1", messageId: "tc1-result", role: "tool", content: "pong" } as unknown as BaseEvent,
+      { type: EventType.RUN_FINISHED, threadId: "t-tool-dup", runId: "run-tool-dup" } as unknown as BaseEvent,
+    ];
+    await insertRun("t-tool-dup", "run-tool-dup", events);
+    expect(await verifierRejection(events)).not.toBeNull();
+
+    const received = await collectReplay("t-tool-dup");
+    expect(received.map((e) => e.type)).toEqual([
+      EventType.RUN_STARTED,
+      EventType.TOOL_CALL_START,
+      EventType.TOOL_CALL_ARGS,
+      EventType.TOOL_CALL_END,
+      EventType.TOOL_CALL_RESULT,
+      EventType.RUN_FINISHED,
+    ]);
+    expect(received.filter((e) => e.type === EventType.TOOL_CALL_START)).toHaveLength(1);
+    expect(await verifierRejection(received)).toBeNull();
+  });
+
+  it("replay drops a duplicate TOOL_CALL_START for an already-closed tool call, without resetting its recorded closure", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    // The after-close duplicate is a different shape than the
+    // duplicate-active one: the verifier 1.0.2 ACCEPTS it (a closed id's
+    // START reopens the call), so the raw record below is verifier-legal
+    // — the premise is inverted, like the per-lane test above. The drop
+    // rests on the never-reset ruling: replaying the reopen START would
+    // clobber the recorded hasEnd/hasResult flags and make the run
+    // terminator re-synthesize END/RESULT closures the replay already
+    // carried. The reopen's own ARGS/END traffic is dropped with it (an
+    // ARGS/END for an id that is not currently active is
+    // verifier-rejected on its own), leaving exactly the first call's
+    // closures — one START, one END, one RESULT.
+    const events: BaseEvent[] = [
+      { type: EventType.RUN_STARTED, threadId: "t-tool-reopen", runId: "run-tool-reopen" } as unknown as BaseEvent,
+      { type: EventType.TOOL_CALL_START, toolCallId: "tc1", toolCallName: "ping" } as unknown as BaseEvent,
+      { type: EventType.TOOL_CALL_ARGS, toolCallId: "tc1", delta: "{}" } as unknown as BaseEvent,
+      { type: EventType.TOOL_CALL_END, toolCallId: "tc1" } as unknown as BaseEvent,
+      { type: EventType.TOOL_CALL_RESULT, toolCallId: "tc1", messageId: "tc1-result", role: "tool", content: "pong" } as unknown as BaseEvent,
+      { type: EventType.TOOL_CALL_START, toolCallId: "tc1", toolCallName: "ping" } as unknown as BaseEvent,
+      { type: EventType.TOOL_CALL_ARGS, toolCallId: "tc1", delta: "{}" } as unknown as BaseEvent,
+      { type: EventType.TOOL_CALL_END, toolCallId: "tc1" } as unknown as BaseEvent,
+      { type: EventType.RUN_FINISHED, threadId: "t-tool-reopen", runId: "run-tool-reopen" } as unknown as BaseEvent,
+    ];
+    await insertRun("t-tool-reopen", "run-tool-reopen", events);
+    expect(await verifierRejection(events)).toBeNull();
+
+    const received = await collectReplay("t-tool-reopen");
+    expect(received.map((e) => e.type)).toEqual([
+      EventType.RUN_STARTED,
+      EventType.TOOL_CALL_START,
+      EventType.TOOL_CALL_ARGS,
+      EventType.TOOL_CALL_END,
+      EventType.TOOL_CALL_RESULT,
+      EventType.RUN_FINISHED,
+    ]);
+    expect(received.filter((e) => e.type === EventType.TOOL_CALL_END)).toHaveLength(1);
+    expect(received.filter((e) => e.type === EventType.TOOL_CALL_RESULT)).toHaveLength(1);
+    expect(await verifierRejection(received)).toBeNull();
+  });
+
+  it("replay drops TOOL_CALL_ARGS/TOOL_CALL_END for a tool call that is not currently active", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    // Both stray shapes per event type: an ARGS/END for an id that was
+    // never started ("ghost") and for one that is already ended (the
+    // duplicate END after the legit close). The verifier rejects each
+    // ("No active tool call found with ID 'x'"); the legit call's own
+    // traffic survives untouched.
+    const events: BaseEvent[] = [
+      { type: EventType.RUN_STARTED, threadId: "t-tool-stray", runId: "run-tool-stray" } as unknown as BaseEvent,
+      { type: EventType.TOOL_CALL_ARGS, toolCallId: "ghost", delta: "{}" } as unknown as BaseEvent,
+      { type: EventType.TOOL_CALL_END, toolCallId: "ghost" } as unknown as BaseEvent,
+      { type: EventType.TOOL_CALL_START, toolCallId: "tc1", toolCallName: "ping" } as unknown as BaseEvent,
+      { type: EventType.TOOL_CALL_ARGS, toolCallId: "tc1", delta: "{\"a\":1}" } as unknown as BaseEvent,
+      { type: EventType.TOOL_CALL_END, toolCallId: "tc1" } as unknown as BaseEvent,
+      { type: EventType.TOOL_CALL_ARGS, toolCallId: "tc1", delta: "{}" } as unknown as BaseEvent,
+      { type: EventType.TOOL_CALL_END, toolCallId: "tc1" } as unknown as BaseEvent,
+      { type: EventType.TOOL_CALL_RESULT, toolCallId: "tc1", messageId: "tc1-result", role: "tool", content: "pong" } as unknown as BaseEvent,
+      { type: EventType.RUN_FINISHED, threadId: "t-tool-stray", runId: "run-tool-stray" } as unknown as BaseEvent,
+    ];
+    await insertRun("t-tool-stray", "run-tool-stray", events);
+    expect(await verifierRejection(events)).not.toBeNull();
+
+    const received = await collectReplay("t-tool-stray");
+    expect(received.map((e) => e.type)).toEqual([
+      EventType.RUN_STARTED,
+      EventType.TOOL_CALL_START,
+      EventType.TOOL_CALL_ARGS,
+      EventType.TOOL_CALL_END,
+      EventType.TOOL_CALL_RESULT,
+      EventType.RUN_FINISHED,
+    ]);
+    // The legit pair survived; the ghost id never appears.
+    expect(
+      received.find((e) => e.type === EventType.TOOL_CALL_ARGS),
+    ).toMatchObject({ delta: "{\"a\":1}" });
+    expect(
+      received.some((e) => (e as { toolCallId?: string }).toolCallId === "ghost"),
+    ).toBe(false);
+    expect(await verifierRejection(received)).toBeNull();
+  });
+
+  it("replay drops a TOOL_CALL_RESULT for a tool call the run never opened", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    // Verifier 1.0.2 does NOT gate TOOL_CALL_RESULT on activeness (it
+    // only registers the result's messageId), so the raw record below is
+    // verifier-legal — premise inverted. The drop is the never-replay-
+    // a-stray ruling: an orphaned result names a call nothing opened.
+    const events: BaseEvent[] = [
+      { type: EventType.RUN_STARTED, threadId: "t-tool-result", runId: "run-tool-result" } as unknown as BaseEvent,
+      { type: EventType.TOOL_CALL_START, toolCallId: "tc1", toolCallName: "ping" } as unknown as BaseEvent,
+      { type: EventType.TOOL_CALL_END, toolCallId: "tc1" } as unknown as BaseEvent,
+      { type: EventType.TOOL_CALL_RESULT, toolCallId: "ghost", messageId: "ghost-result", role: "tool", content: "orphan" } as unknown as BaseEvent,
+      { type: EventType.TOOL_CALL_RESULT, toolCallId: "tc1", messageId: "tc1-result", role: "tool", content: "pong" } as unknown as BaseEvent,
+      { type: EventType.TOOL_CALL_RESULT, toolCallId: "tc1", messageId: "tc1-result-2", role: "tool", content: "pong-again" } as unknown as BaseEvent,
+      { type: EventType.RUN_FINISHED, threadId: "t-tool-result", runId: "run-tool-result" } as unknown as BaseEvent,
+    ];
+    await insertRun("t-tool-result", "run-tool-result", events);
+    expect(await verifierRejection(events)).toBeNull();
+
+    const received = await collectReplay("t-tool-result");
+    expect(received.map((e) => e.type)).toEqual([
+      EventType.RUN_STARTED,
+      EventType.TOOL_CALL_START,
+      EventType.TOOL_CALL_END,
+      EventType.TOOL_CALL_RESULT,
+      EventType.TOOL_CALL_RESULT,
+      EventType.RUN_FINISHED,
+    ]);
+    expect(
+      received.some((e) => (e as { toolCallId?: string }).toolCallId === "ghost"),
+    ).toBe(false);
+    expect(
+      received
+        .filter((e) => e.type === EventType.TOOL_CALL_RESULT)
+        .map((e) => (e as { content?: string }).content),
+    ).toEqual(["pong", "pong-again"]);
+    expect(await verifierRejection(received)).toBeNull();
+  });
+
+  it("replay drops a duplicate REASONING_START / REASONING_MESSAGE_START for an already-active sequence", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    // Both reasoning STARTs used to pass through (Set.add no-ops on a
+    // duplicate) — the verifier rejects each duplicate ("A reasoning
+    // span/message with ID 'x' is already in progress"), poisoning the
+    // reconnect.
+    const events: BaseEvent[] = [
+      { type: EventType.RUN_STARTED, threadId: "t-reason-dup", runId: "run-reason-dup" } as unknown as BaseEvent,
+      { type: EventType.REASONING_START, messageId: "r1" } as unknown as BaseEvent,
+      { type: EventType.REASONING_START, messageId: "r1" } as unknown as BaseEvent,
+      { type: EventType.REASONING_MESSAGE_START, messageId: "m1", role: "reasoning" } as unknown as BaseEvent,
+      { type: EventType.REASONING_MESSAGE_START, messageId: "m1", role: "reasoning" } as unknown as BaseEvent,
+      { type: EventType.REASONING_MESSAGE_CONTENT, messageId: "m1", delta: "thinking" } as unknown as BaseEvent,
+      { type: EventType.REASONING_MESSAGE_END, messageId: "m1" } as unknown as BaseEvent,
+      { type: EventType.REASONING_END, messageId: "r1" } as unknown as BaseEvent,
+      { type: EventType.RUN_FINISHED, threadId: "t-reason-dup", runId: "run-reason-dup" } as unknown as BaseEvent,
+    ];
+    await insertRun("t-reason-dup", "run-reason-dup", events);
+    expect(await verifierRejection(events)).not.toBeNull();
+
+    const received = await collectReplay("t-reason-dup");
+    expect(received.map((e) => e.type)).toEqual([
+      EventType.RUN_STARTED,
+      EventType.REASONING_START,
+      EventType.REASONING_MESSAGE_START,
+      EventType.REASONING_MESSAGE_CONTENT,
+      EventType.REASONING_MESSAGE_END,
+      EventType.REASONING_END,
+      EventType.RUN_FINISHED,
+    ]);
+    expect(received.filter((e) => e.type === EventType.REASONING_START)).toHaveLength(1);
+    expect(received.filter((e) => e.type === EventType.REASONING_MESSAGE_START)).toHaveLength(1);
+    expect(await verifierRejection(received)).toBeNull();
+  });
+
+  it("replay drops a REASONING_END / REASONING_MESSAGE_END for a sequence that is not currently active, and keeps a legal reopen", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    // Stray terminators in both flavors: an END for a sequence that was
+    // never started ("ghost") and a duplicate END after the legit close.
+    // The verifier rejects each ("No active reasoning span/message
+    // found"). The legit close frees the id, so the REASONING_START that
+    // reopens the span afterwards is kept — the verifier accepts a
+    // reopened id, and dropping legal traffic is not the policy.
+    const events: BaseEvent[] = [
+      { type: EventType.RUN_STARTED, threadId: "t-reason-stray", runId: "run-reason-stray" } as unknown as BaseEvent,
+      { type: EventType.REASONING_END, messageId: "ghost-span" } as unknown as BaseEvent,
+      { type: EventType.REASONING_MESSAGE_END, messageId: "ghost-msg" } as unknown as BaseEvent,
+      { type: EventType.REASONING_START, messageId: "r1" } as unknown as BaseEvent,
+      { type: EventType.REASONING_MESSAGE_START, messageId: "m1", role: "reasoning" } as unknown as BaseEvent,
+      { type: EventType.REASONING_MESSAGE_END, messageId: "m1" } as unknown as BaseEvent,
+      { type: EventType.REASONING_MESSAGE_END, messageId: "m1" } as unknown as BaseEvent,
+      { type: EventType.REASONING_END, messageId: "r1" } as unknown as BaseEvent,
+      { type: EventType.REASONING_END, messageId: "r1" } as unknown as BaseEvent,
+      { type: EventType.REASONING_START, messageId: "r1" } as unknown as BaseEvent,
+      { type: EventType.REASONING_END, messageId: "r1" } as unknown as BaseEvent,
+      { type: EventType.RUN_FINISHED, threadId: "t-reason-stray", runId: "run-reason-stray" } as unknown as BaseEvent,
+    ];
+    await insertRun("t-reason-stray", "run-reason-stray", events);
+    expect(await verifierRejection(events)).not.toBeNull();
+
+    const received = await collectReplay("t-reason-stray");
+    expect(received.map((e) => e.type)).toEqual([
+      EventType.RUN_STARTED,
+      EventType.REASONING_START,
+      EventType.REASONING_MESSAGE_START,
+      EventType.REASONING_MESSAGE_END,
+      EventType.REASONING_END,
+      EventType.REASONING_START,
+      EventType.REASONING_END,
+      EventType.RUN_FINISHED,
+    ]);
+    expect(
+      received.some((e) => (e as { messageId?: string }).messageId === "ghost-span"),
+    ).toBe(false);
+    expect(
+      received.some((e) => (e as { messageId?: string }).messageId === "ghost-msg"),
+    ).toBe(false);
+    expect(await verifierRejection(received)).toBeNull();
+  });
 });
 
 describe("PostgresAgentRunner — isRunning / stop", () => {

@@ -128,14 +128,14 @@ message/tool-call traffic after the `RUN_ERROR` (unclosed sequences are
 flushed at stream end), so events following it in the record were emitted
 before it in real time, and dropping them would erase the run's real partial
 history. Within a run, duplicate actives and stray terminators in the
-`STEP_*` and `TEXT_MESSAGE_*` lifecycles are dropped rather than replayed: a
-`STEP_STARTED`/`TEXT_MESSAGE_START` for an id that is already active and a
+`STEP_*`, `TEXT_MESSAGE_*`, `TOOL_CALL_*` and `REASONING_*` lifecycles are
+dropped rather than replayed: a START for an id that is already active and a
 terminator for an id that is not currently active are each rejected outright
 by the AG-UI
 verifier, so replaying either poisons the whole reconnect replay (a
-terminator whose id cannot be tracked is likewise rejected; a START with a
+terminator whose id cannot be tracked is likewise rejected; an event with a
 non-string id is not — the verifier accepts it and tracks it under the raw
-key — but schema enforcement requires the id, so such STARTs never reach a
+key — but schema enforcement requires the id, so such events never reach a
 persisted record). Steps are keyed per lane, `(subagentRunId, stepName)`,
 matching the verifier's step tracking ("A step must be finished by whoever
 started it"): the same stepName may be open concurrently under the parent
@@ -146,7 +146,19 @@ for sequences the replay actually opened, invalid extras are dropped — never
 legalized by inventing a missing `START`. Closing an id frees it, so a later
 `START` for the same id is kept (the verifier accepts a reopened id and
 resets lifecycle state at each `RUN_STARTED`, as the builder does per run
-segment). Our own pipeline cannot emit these shapes (the CopilotKit runtime
+segment). `TOOL_CALL_*` is the one asymmetry: a tool call's entry stays
+tracked after its `TOOL_CALL_END` (the closure synthesis reads its
+`hasEnd`/`hasResult` flags to repair a record's missing closures), so a
+duplicate `TOOL_CALL_START` for an already-tracked id is dropped whether the
+call is active or closed — replaying the closed-id duplicate would reset the
+recorded flags and make the terminator re-synthesize END/RESULT closures the
+replay already carried — and the dropped reopen's own `TOOL_CALL_ARGS` /
+`TOOL_CALL_END` are dropped with it, because an ARGS or END for an id that is
+not currently active is verifier-rejected on its own. A `TOOL_CALL_RESULT`
+for an id the run never tracked is dropped under the same
+never-replay-a-stray rule, even though the verifier does not gate RESULT
+events on activeness. Our own pipeline cannot emit these shapes (the
+CopilotKit runtime
 stream is conforming); the policy protects replays of records written by
 non-conforming third-party backends. The same shaping applies when a run is
 merged into

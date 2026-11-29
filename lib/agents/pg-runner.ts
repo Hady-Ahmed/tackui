@@ -207,26 +207,45 @@ export function redactReservedEvent<E extends object>(
  *   and a producer must close what it opened before a new RUN_STARTED in
  *   the same stream. The bridge supplies the "later RUN_STARTED" the
  *   synthesis exists for — it just isn't in the persisted history list.
- * - Duplicate actives and stray terminators in the STEP_* and
- *   TEXT_MESSAGE_* lifecycles are DROPPED rather than replayed: a START
- *   for a step/message that is already active and a terminator for one
- *   that is not currently active (never started, or already closed) are
- *   each rejected outright by the @ag-ui/client verifier, so replaying
- *   either poisons the whole reconnect replay. A terminator whose id
- *   cannot be tracked is likewise rejected — but a START with a
- *   non-string id is NOT: the verifier accepts it and tracks it under
- *   the raw key, so the drop for those rests on schema enforcement
- *   instead (TextMessageStartEventSchema/StepStartedEventSchema require
- *   the id, and the client's enforceEvents boundary parses every event
- *   before it can be persisted — untrackable-id STARTs never reach a
- *   persisted record). This is the complement of the closure rule
- *   above: missing terminators are synthesized for
+ * - Duplicate actives and stray terminators in the STEP_*,
+ *   TEXT_MESSAGE_*, TOOL_CALL_* and REASONING_* lifecycles are DROPPED
+ *   rather than replayed: a START for an id that is already active and a
+ *   terminator for one that is not currently active (never started, or
+ *   already closed) are each rejected outright by the @ag-ui/client
+ *   verifier, so replaying either poisons the whole reconnect replay. A
+ *   terminator whose id cannot be tracked is likewise rejected — but an
+ *   event with a non-string id is NOT (the verifier tracks it under the
+ *   raw key), so untrackable-id events pass through here and the drop
+ *   for those rests on schema enforcement instead (the per-type event
+ *   schemas require the id, and the client's enforceEvents boundary
+ *   parses every event before it can be persisted — untrackable-id
+ *   events never reach a persisted record). This is the complement of
+ *   the closure rule above: missing terminators are synthesized for
  *   sequences the replay actually opened; invalid extras are dropped,
  *   never legalized by inventing a missing START (that would fabricate
  *   an open step/message). Closing an id frees it — a later START for the
  *   same id is kept, matching the verifier (which accepts a reopened id
  *   and resets all lifecycle state at each RUN_STARTED, as this builder
- *   does per run segment). Message ids are keyed plainly; step state is
+ *   does per run segment). TOOL_CALL_* is the one asymmetry: a tool
+ *   call's entry STAYS tracked after its TOOL_CALL_END
+ *   (closeOpenSequences reads the recorded hasEnd/hasResult flags to
+ *   synthesize the closures a record left missing), so "closed" is a
+ *   recorded-flag state rather than a freed id — a duplicate
+ *   TOOL_CALL_START for an already-tracked id is dropped whether the
+ *   call is active or closed. Replaying the after-close duplicate would
+ *   reset those recorded flags and make the terminator re-synthesize
+ *   END/RESULT closures the replay already carried — never invent, and
+ *   never silently reset recorded state (the verifier would accept the
+ *   reopened id, but the fabricated second closure pair is invention all
+ *   the same); the dropped reopen's own TOOL_CALL_ARGS/TOOL_CALL_END
+ *   traffic is dropped with it by the stray rule, because an ARGS or END
+ *   for an id that is not currently active is verifier-rejected and
+ *   keeping either would re-poison the replay the START's drop just
+ *   cleaned. TOOL_CALL_RESULT is the one event the verifier does NOT
+ *   gate on activeness (it only registers the result's messageId), but a
+ *   result for an id this run never tracked is dropped under the same
+ *   never-replay-a-stray policy. Message ids are keyed plainly; step
+ *   state is
  *   keyed the way the verifier keys steps — per lane, by
  *   (subagentRunId, stepName) — so the same stepName may be open
  *   concurrently under the parent agent and a subagent without
@@ -287,11 +306,11 @@ function buildReplayEvents(
     // Closure order: inner sequences first — reasoning messages, then
     // reasoning blocks, then text messages, then tool calls — and the
     // outer STEP_* sequence last, mirroring the nesting (a step wraps a
-    // phase of message/tool traffic). The @ag-ui/client 0.0.57 verifier
+    // phase of message/tool traffic). The @ag-ui/client 1.0.2 verifier
     // is order-agnostic here: it only rejects RUN_FINISHED when any of
-    // its open-step / open-text-message / open-tool-call sets is
-    // non-empty (each with its own error), and accepts a STEP_FINISHED
-    // for any step that was started. Closing the message/tool sequences
+    // its open sets — steps, text messages, tool calls, reasoning
+    // blocks/messages, subagent spans — is non-empty (each with its own
+    // error), and accepts a STEP_FINISHED for any step that was started. Closing the message/tool sequences
     // first also matters for compactEvents, which runs AFTER
     // buildReplayEvents in startConnect: it nests trailing events into
     // any still-open message/tool-call sequence, so a STEP_FINISHED
@@ -411,17 +430,40 @@ function buildReplayEvents(
     if (runFinished) continue; // stray post-terminal bookkeeping — dropped
 
     if (event.type === EventType.REASONING_START) {
+      // Drop policy, REASONING_* lifecycles (see this function's doc
+      // comment): a START for a reasoning span that is already active is
+      // verifier-rejected — dropped. A legit REASONING_END frees the id,
+      // so a later START for it is kept (the verifier accepts a reopened
+      // id too).
       const id = (event as { messageId?: unknown }).messageId;
-      if (typeof id === "string") openReasoningBlocks.add(id);
+      if (typeof id === "string") {
+        if (openReasoningBlocks.has(id)) continue;
+        openReasoningBlocks.add(id);
+      }
     } else if (event.type === EventType.REASONING_MESSAGE_START) {
+      // Same policy for the message nested inside a reasoning span: a
+      // duplicate active START is verifier-rejected — dropped.
       const id = (event as { messageId?: unknown }).messageId;
-      if (typeof id === "string") openReasoningMessages.add(id);
+      if (typeof id === "string") {
+        if (openReasoningMessages.has(id)) continue;
+        openReasoningMessages.add(id);
+      }
     } else if (event.type === EventType.REASONING_MESSAGE_END) {
+      // A terminator for a reasoning message that is not currently open
+      // (never started, or already closed) is verifier-rejected —
+      // dropped, never legalized by synthesizing a missing START.
       const id = (event as { messageId?: unknown }).messageId;
-      if (typeof id === "string") openReasoningMessages.delete(id);
+      if (typeof id === "string") {
+        if (!openReasoningMessages.has(id)) continue;
+        openReasoningMessages.delete(id);
+      }
     } else if (event.type === EventType.REASONING_END) {
+      // Same stray rule for the span terminator.
       const id = (event as { messageId?: unknown }).messageId;
-      if (typeof id === "string") openReasoningBlocks.delete(id);
+      if (typeof id === "string") {
+        if (!openReasoningBlocks.has(id)) continue;
+        openReasoningBlocks.delete(id);
+      }
     } else if (event.type === EventType.TEXT_MESSAGE_START) {
       // Drop policy (duplicate actives + stray terminators — see this
       // function's doc comment): a message START for an id that is
@@ -442,15 +484,45 @@ function buildReplayEvents(
       if (typeof id !== "string" || !openMessageIds.has(id)) continue;
       openMessageIds.delete(id);
     } else if (event.type === EventType.TOOL_CALL_START) {
+      // Drop policy, TOOL_CALL_* lifecycle (see this function's doc
+      // comment): a START for a toolCallId this run already tracks is
+      // dropped, active or closed. The active duplicate is
+      // verifier-rejected outright; the after-close duplicate is not
+      // (the verifier reopens the id), but replaying it would reset the
+      // recorded hasEnd/hasResult state — the duplicate is dropped
+      // instead and the recorded state is left untouched.
       const id = (event as { toolCallId?: unknown }).toolCallId;
-      if (typeof id === "string") openToolCalls.set(id, { hasEnd: false, hasResult: false });
-    } else if (event.type === EventType.TOOL_CALL_END) {
+      if (typeof id === "string") {
+        if (openToolCalls.has(id)) continue;
+        openToolCalls.set(id, { hasEnd: false, hasResult: false });
+      }
+    } else if (event.type === EventType.TOOL_CALL_ARGS) {
+      // A call is active only until its END: an ARGS for an id that is
+      // not currently active (never started, already ended, or the
+      // traffic of a duplicate START dropped above) is verifier-rejected
+      // — dropped.
       const id = (event as { toolCallId?: unknown }).toolCallId;
       const info = typeof id === "string" ? openToolCalls.get(id) : undefined;
+      if (typeof id === "string" && (!info || info.hasEnd)) continue;
+    } else if (event.type === EventType.TOOL_CALL_END) {
+      // A terminator for a call that is not currently active — never
+      // started (untracked), already ended (a duplicate END; the traffic
+      // of a dropped duplicate START lands here too) — is
+      // verifier-rejected — dropped. The legit close sets hasEnd and
+      // keeps the entry tracked for result synthesis.
+      const id = (event as { toolCallId?: unknown }).toolCallId;
+      const info = typeof id === "string" ? openToolCalls.get(id) : undefined;
+      if (typeof id === "string" && (!info || info.hasEnd)) continue;
       if (info) info.hasEnd = true;
     } else if (event.type === EventType.TOOL_CALL_RESULT) {
+      // A result for an id this run never tracked is a stray — dropped
+      // (the verifier itself accepts a stray TOOL_CALL_RESULT — it only
+      // registers the result's messageId — but the policy is uniform:
+      // never replay a stray). A tracked id's result is kept and marks
+      // hasResult; a duplicate RESULT is verifier-legal and kept.
       const id = (event as { toolCallId?: unknown }).toolCallId;
       const info = typeof id === "string" ? openToolCalls.get(id) : undefined;
+      if (typeof id === "string" && !info) continue;
       if (info) info.hasResult = true;
     } else if (event.type === EventType.STEP_STARTED) {
       // Drop policy, step lifecycle: a START for a (subagentRunId,
