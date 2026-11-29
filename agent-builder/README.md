@@ -316,7 +316,10 @@ processing (reader → chunking → embedding → upsert) runs as a background
 task off the event loop. Validation is fail-closed: no/|>1 sources, a
 missing or blank `embedding_key`, an unsupported format (the allowlist is
 `.pdf .csv .xlsx .xls .docx .pptx .json .md .txt` — the 400 lists the
-accepted formats), an upload over 10 MB, a `name` over 300 characters, a
+accepted formats), an upload over 10 MB, a `name` over 300 characters (the
+cap applies post-derivation too: a multipart filename or the URL derives
+the display name when no explicit `name` is sent — a 400, not a truncate,
+because the content hash feeds on the name), a
 non-absolute or non-`http(s)`
 URL (shape only — the SSRF decision is the frontend's client-side guard),
 and invalid chunk params (`chunk_overlap` must be smaller than

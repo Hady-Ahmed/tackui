@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: derived knowledge display names (multipart filename, URL) are
+  now bounded by the same 300-character cap as the explicit `name`
+  field (#265).** An over-long filename or URL previously reached the
+  contents row and the content-hash input unbounded. The upload is now
+  rejected with a 400 after name derivation — fail-closed rather than
+  truncated, since the content hash feeds on the name and truncation
+  would rewrite the dedupe identity.
 - **Fixed: the knowledge upload picker no longer offers legacy `.doc`
   files.** The service rejects `.doc` (its Word reader mis-parses the
   legacy binary format, so every such upload failed ingest), but the
