@@ -512,10 +512,12 @@ def test_upload_accepts_a_filename_at_the_cap_with_a_short_name(client, offline_
 # fake embedder would make real processing a no-op anyway).
 #
 # Chosen semantics, unchanged by the raw-input caps: the filename still
-# feeds the hash. Same explicit name + same filename → one identity;
-# same explicit name + different (≤300-char) filenames → distinct
-# identities — so a future "drop names from the hash" decision must be
-# explicit, not a drift.
+# feeds the hash AND the bytes feed it too (#307). Same explicit name +
+# same filename + same bytes → one identity; same name + different
+# (≤300-char) filenames → distinct identities; same name + same filename +
+# DIFFERENT bytes → distinct identities (a changed re-upload never
+# silently dedupes) — so a future recipe change must be explicit, not a
+# drift.
 
 
 def test_dedupe_identity_same_name_and_filename_shares_one_id(client, offline_embedder, monkeypatch):
@@ -559,6 +561,32 @@ def test_dedupe_identity_same_name_different_filename_stays_distinct(client, off
         assert res.status_code == 202
         ids.append(res.json()["id"])
     assert ids[0] != ids[1], "the filename must still key the identity at bounded lengths"
+
+
+def test_dedupe_identity_same_name_and_filename_different_bytes_stays_distinct(
+    client, offline_embedder, monkeypatch
+):
+    """The #307 fix pinned at the wire: the same explicit name and the same
+    filename with DIFFERENT bytes land on DISTINCT content ids — the second
+    upload must never silently dedupe against the first (the agent would keep
+    answering from the old text while the author believes the doc was
+    updated). The processing seam is stubbed inert like its sibling tests:
+    this pins the ID COMPUTATION, not storage."""
+    async def inert_process_content(knowledge, content, chunker=None, chunk_size=None, chunk_overlap=None):
+        pass
+
+    monkeypatch.setattr(knowledge_api, "process_content", inert_process_content)
+    ids = []
+    for payload in (b"handbook v1", b"handbook v2 - revised"):
+        res = client.post(
+            "/platform/knowledge/route-agent/content",
+            headers=admin_headers(),
+            data={"embedding_key": "k", "name": "Handbook"},
+            files={"file": ("notes.txt", payload, "text/plain")},
+        )
+        assert res.status_code == 202
+        ids.append(res.json()["id"])
+    assert ids[0] != ids[1], "same name + same filename + different bytes → distinct ids (#307)"
 
 
 def test_upload_rejects_invalid_chunk_params(client):

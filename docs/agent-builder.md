@@ -956,6 +956,19 @@ delete scoping across corpora):
   corpus's vectors. The upload route stamps the corpus name into the
   upload's metadata before hashing, making ids corpus-unique and all three
   paths corpus-scoped by construction.
+- **The payload digest** — the content hash feeds on the upload's
+  filename and explicit name but NOT its bytes (agno's recipe), so a
+  re-upload with the same name and filename but changed content would
+  silently dedupe against the old document. The service builds
+  `CorpusKnowledge`, a subclass whose `_build_content_hash` composes a
+  `sha256(bytes)[:16]` digest after agno's base hash for every `file_data`
+  upload (file or pasted text): same name + same filename + different
+  bytes → distinct ids; identical bytes dedupe as before; the same bytes
+  under different names stay separate. URL ingest keeps its recipe — its
+  bytes are fetched server-side after the id is pinned, and the submitted
+  URL is the identity (#260). Applies to uploads from this release
+  forward; knowledge shipped with no traffic, so no existing ids are
+  affected (#307).
 - **Fresh instances per call** — the Knowledge instance (and its embedder)
   is constructed per request, never shared or cached: the embedder carries a
   per-call API key, and a shared instance would race keys across concurrent

@@ -10,9 +10,12 @@ No network: every embedding goes through ``FakeEmbedder`` (deterministic
 token-bucket vectors — see knowledge_test_helpers), against the real pgvector
 testcontainer.
 """
+import hashlib
+
 import pytest
 
 from agno.knowledge.content import Content, ContentStatus, FileData
+from agno.knowledge.knowledge import Knowledge
 from agno.os.routers.knowledge.knowledge import process_content
 from agno.utils.string import generate_id
 
@@ -108,35 +111,111 @@ def test_corpus_stamp_round_trip():
     assert stamp_a != stamp_b
 
 
-# -- the file-upload identity feeds on the filename (#287) --------------------
+# -- the file-upload identity: the filename keys it (#287), the bytes feed it (#307)
+
+
+def _stamped_file_upload(kb, name: str, filename: str, payload: bytes) -> Content:
+    """Build a file-upload's Content exactly like the upload route does.
+
+    Corpus-stamped metadata (corpus-unique content ids), hash + id pinned
+    before processing, shared-bucket owner — the tripwire home calls this so
+    the recipe under test is the one the route exercises.
+
+    Args:
+        kb: The corpus's Knowledge instance (its name is stamped).
+        name: The upload's explicit display name.
+        filename: The multipart filename.
+        payload: The uploaded bytes.
+
+    Returns:
+        The ready-to-process Content.
+    """
+    content = Content(
+        name=name,
+        metadata=knowledge_store.corpus_stamp(kb.name),
+        file_data=FileData(content=payload, type="text/plain", filename=filename, size=len(payload)),
+        size=len(payload),
+        user_id=None,
+    )
+    content.content_hash = kb._build_content_hash(content)
+    content.id = generate_id(content.content_hash)
+    return content
 
 
 def test_content_hash_keys_on_the_filename_for_file_uploads(agno_db, postgres_dsn):
-    """The identity contract the route's raw-input caps rest on (#287): with
-    the display name and corpus stamp held equal, the same multipart filename
-    hashes to the same content id and a different one to a different id — the
-    raw filename feeds agno's hash, which is why the route bounds it. A future
-    content-only identity (dropping names/filenames from the hash) must be an
-    explicit decision, and this test fails loudly on an agno-upgrade drift."""
+    """The filename still keys the identity on byte-identical payloads (#287):
+    with the explicit name and corpus stamp held equal, the same multipart
+    filename hashes to the same content id and a different one to a different
+    id — agno's base hash (which the service composes its payload digest
+    onto, #307) still appends the filename, which is why the route bounds it."""
     kb = build_fake_knowledge("hash-agent", agno_db, postgres_dsn)
+    payload = BANANA_DOC.encode("utf-8")
 
-    def stamped(filename: str) -> Content:
-        """An upload's Content exactly like the route builds it, named explicitly."""
-        content = Content(
-            name="Handbook",
-            metadata=knowledge_store.corpus_stamp(kb.name),
-            file_data=FileData(content=BANANA_DOC.encode("utf-8"), type="text/plain", filename=filename),
-            size=len(BANANA_DOC.encode("utf-8")),
-            user_id=None,
-        )
-        content.content_hash = kb._build_content_hash(content)
-        content.id = generate_id(content.content_hash)
-        return content
-
-    same_twice = [stamped("notes.txt") for _ in range(2)]
-    renamed = stamped("other-notes.txt")
-    assert same_twice[0].id == same_twice[1].id, "same name + same filename → one identity"
+    same_twice = [_stamped_file_upload(kb, "Handbook", "notes.txt", payload) for _ in range(2)]
+    renamed = _stamped_file_upload(kb, "Handbook", "other-notes.txt", payload)
+    assert same_twice[0].id == same_twice[1].id, "same name + same filename + same bytes → one identity"
     assert same_twice[0].id != renamed.id, "the filename must still key the identity"
+
+
+def test_content_hash_keys_on_the_bytes_for_file_uploads(agno_db, postgres_dsn):
+    """The #307 decision pinned at the store: with the explicit name, the
+    filename, and the corpus stamp held equal, DIFFERENT bytes hash to
+    DIFFERENT content ids — a re-upload with changed content must land as a
+    distinct document, never silently dedupe against the old one (the agent
+    would keep answering from the old text while the author believes the doc
+    was updated). Identical bytes stay one identity (dedupe preserved), and
+    the same bytes under different names stay separate (unchanged)."""
+    kb = build_fake_knowledge("bytes-agent", agno_db, postgres_dsn)
+
+    v1 = _stamped_file_upload(kb, "Handbook", "notes.txt", BANANA_DOC.encode("utf-8"))
+    v2 = _stamped_file_upload(kb, "Handbook", "notes.txt", ROCKET_DOC.encode("utf-8"))
+    v1_again = _stamped_file_upload(kb, "Handbook", "notes.txt", BANANA_DOC.encode("utf-8"))
+    other_name = _stamped_file_upload(kb, "Orchard handbook", "notes.txt", BANANA_DOC.encode("utf-8"))
+    assert v1.id != v2.id, "same name + same filename + different bytes → distinct ids (#307)"
+    assert v1.id == v1_again.id, "same name + same filename + same bytes → one identity (dedupe preserved)"
+    assert v1.id != other_name.id, "same bytes under a different name → separate (unchanged)"
+
+
+def test_content_hash_keys_on_the_bytes_for_pasted_text(agno_db, postgres_dsn):
+    """Pasted text rides the same file_data branch (the route builds
+    ``FileData(content=..., type="manual")`` — no filename), so the bytes feed
+    its identity too: the same name with a REVISED text lands distinct, and
+    the same name with the same text dedupes as before. Before #307 this
+    branch keyed on the service-set type alone — the same silent-stale shape
+    the decision kills for file uploads. The type-only case is coherent under
+    the one recipe: the type still participates (agno's base) but the bytes
+    now dominate, and the type is service-set here, never client-controlled."""
+    kb = build_fake_knowledge("textbytes-agent", agno_db, postgres_dsn)
+
+    first = _stamped_content(kb, "Pasted notes", BANANA_DOC)
+    revised = _stamped_content(kb, "Pasted notes", ROCKET_DOC)
+    again = _stamped_content(kb, "Pasted notes", BANANA_DOC)
+    assert first.id != revised.id, "same name + different text → distinct ids (#307)"
+    assert first.id == again.id, "same name + same text → one identity (dedupe preserved)"
+
+
+def test_content_hash_composition_is_pinned_offline():
+    """The #307 composition pinned OFFLINE — the container pins above skip
+    without Docker, and a recipe this pure should be visible on every run.
+    Driving a construction-free CorpusKnowledge (the override needs no
+    instance state; agno's base reads only the content's fields), the
+    file-upload hash is exactly agno's base with the payload digest composed
+    after it: ``sha256(f"{base}:{sha256(payload)[:16]}")``. The base is
+    re-derived through agno's unbound method so the pin is independent of
+    the override it verifies."""
+    kb = knowledge_store.CorpusKnowledge.__new__(knowledge_store.CorpusKnowledge)
+    kb.name = "offline-agent"
+
+    file_upload = _stamped_file_upload(kb, "Handbook", "notes.txt", BANANA_DOC.encode("utf-8"))
+    payload = BANANA_DOC.encode("utf-8")
+    base = Knowledge._build_content_hash(kb, file_upload)
+    expected = hashlib.sha256(f"{base}:{hashlib.sha256(payload).hexdigest()[:16]}".encode()).hexdigest()
+    assert file_upload.content_hash == expected, "the composition formula drifted"
+
+    revised = _stamped_file_upload(kb, "Handbook", "notes.txt", ROCKET_DOC.encode("utf-8"))
+    assert file_upload.id != revised.id, "different bytes → distinct ids (offline)"
+    same_again = _stamped_file_upload(kb, "Handbook", "notes.txt", BANANA_DOC.encode("utf-8"))
+    assert file_upload.id == same_again.id, "same bytes → one identity (offline)"
 
 
 # -- upload → status → search round-trip -------------------------------------
@@ -451,7 +530,7 @@ def test_cold_start_retry_pins_the_duplicate_table_flavor(monkeypatch):
                 )
             self.kwargs = kwargs
 
-    monkeypatch.setattr(knowledge_store, "Knowledge", RacedKnowledge)
+    monkeypatch.setattr(knowledge_store, "CorpusKnowledge", RacedKnowledge)
     fake_db = object()  # unused — Knowledge is faked; only its construction is simulated
 
     knowledge = knowledge_store.build_knowledge(
@@ -516,7 +595,7 @@ def test_cold_start_retry_pins_the_catalog_name_conflict_flavor(monkeypatch):
                     )
                 self.kwargs = kwargs
 
-        monkeypatch.setattr(knowledge_store, "Knowledge", RacedKnowledge)
+        monkeypatch.setattr(knowledge_store, "CorpusKnowledge", RacedKnowledge)
         knowledge = knowledge_store.build_knowledge(
             "sim-overlap-agent",
             object(),  # unused — Knowledge is faked; only its construction is simulated
@@ -557,7 +636,7 @@ def test_cold_start_retry_never_masks_other_programming_errors(monkeypatch):
                 calls.append(kwargs)
                 raise ProgrammingError("CREATE TABLE public.builder_knowledge ...", {}, orig)
 
-        monkeypatch.setattr(knowledge_store, "Knowledge", FailingKnowledge)
+        monkeypatch.setattr(knowledge_store, "CorpusKnowledge", FailingKnowledge)
         with pytest.raises(ProgrammingError):
             knowledge_store.build_knowledge(
                 "sim-fail-agent",
@@ -581,7 +660,7 @@ def test_cold_start_retry_never_masks_other_programming_errors(monkeypatch):
                     _offline_unique_violation(constraint),
                 )
 
-        monkeypatch.setattr(knowledge_store, "Knowledge", DataViolatingKnowledge)
+        monkeypatch.setattr(knowledge_store, "CorpusKnowledge", DataViolatingKnowledge)
         with pytest.raises(IntegrityError):
             knowledge_store.build_knowledge(
                 "sim-data-violation-agent",
