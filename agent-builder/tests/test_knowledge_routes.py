@@ -586,6 +586,81 @@ def test_upload_rejects_chunk_params_on_a_url_upload(client):
         assert "page reader" in detail, params
 
 
+# -- combo refusal ordering (#289) ---------------------------------------------
+#
+# The #269 refusal hoisted above the fresh-Knowledge construction — the
+# verdict is derivable from the source flags alone (the file/text branches
+# always build a FileData) — while every cap above it keeps answering
+# first. The construction seam is poisoned throughout: an AssertionError
+# there means a check fired after the construction instead of before it.
+
+
+def test_url_chunk_params_answer_after_the_display_name_cap(client, monkeypatch):
+    """Precedence pin: a URL upload carrying chunk params AND an overlong
+    derived display name answers the NAME-cap 400, not the combo one — the
+    cap sits above the hoisted refusal, so the name problem is named first
+    (the issue's precedence caveat)."""
+    def poison(component_id, db, api_key=None, *, db_url=None, name=None):
+        raise AssertionError("the cap must refuse before any corpus construction")
+
+    monkeypatch.setattr(knowledge_store, "build_knowledge_for", poison)
+    res = client.post(
+        "/platform/knowledge/route-agent/content",
+        headers=admin_headers(),
+        data={"embedding_key": "k", "url": "https://example.test/" + "p" * 300, "chunk_size": "500"},
+    )
+    assert res.status_code == 400
+    detail = res.json()["detail"]
+    assert "display name exceeds the 300-character cap." in detail
+    assert "file and text uploads only" not in detail
+
+
+def test_url_chunk_params_answer_after_the_raw_url_cap(client, monkeypatch):
+    """The stacked-caps ordering: with the derived display name masked by a
+    short explicit `name`, the raw-URL cap (#287) still answers before the
+    combo refusal — the caps and the hoisted check keep their relative
+    order, so an overlong URL is named over the chunk-params mistake."""
+    def poison(component_id, db, api_key=None, *, db_url=None, name=None):
+        raise AssertionError("the cap must refuse before any corpus construction")
+
+    monkeypatch.setattr(knowledge_store, "build_knowledge_for", poison)
+    res = client.post(
+        "/platform/knowledge/route-agent/content",
+        headers=admin_headers(),
+        data={
+            "embedding_key": "k",
+            "name": "Handbook",
+            "url": "https://example.test/" + "p" * 300,
+            "chunk_size": "500",
+        },
+    )
+    assert res.status_code == 400
+    detail = res.json()["detail"]
+    assert "url exceeds the 300-character cap." in detail
+    assert "file and text uploads only" not in detail
+
+
+def test_url_chunk_params_refused_before_knowledge_construction(client, monkeypatch):
+    """The hoist itself (#289): with a valid name and URL, the combo refusal
+    answers BEFORE the fresh-Knowledge construction — a doomed URL+chunk
+    request pays no contents-db/vector-store round trips. The construction
+    seam is poisoned: an error here would mean the construction ran before
+    the 400."""
+    def poison(component_id, db, api_key=None, *, db_url=None, name=None):
+        raise AssertionError("the combo refusal must precede any corpus construction")
+
+    monkeypatch.setattr(knowledge_store, "build_knowledge_for", poison)
+    res = client.post(
+        "/platform/knowledge/route-agent/content",
+        headers=admin_headers(),
+        data={"embedding_key": "k", "url": "https://example.test/doc", "chunk_size": "500"},
+    )
+    assert res.status_code == 400
+    detail = res.json()["detail"]
+    assert "file and text uploads only" in detail
+    assert "page reader" in detail
+
+
 def test_chunk_params_still_apply_to_file_and_text_uploads(client, offline_embedder):
     """The URL rejection does not touch the file/text contract: both sources
     carrying chunk params still answer 202 (the params ride the ingest)."""
