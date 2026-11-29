@@ -1201,15 +1201,22 @@ half shipped in #235; the builder UI's Knowledge section and the run-gate
   `app/api/knowledge/config/route.ts` (#282 — the same proxy minus the
   dynamic segment, for the create-mode preview, which has no agent id
   to address).
-- **The embedding key is the author's saved OpenAI key, resolved server-side**
-  — `getCredentialSecrets(userId)["openai"]?.["api_key"]` (BYOK; the dep key
-  the dispatcher resolves is `openai_api_key`). An author without the key
-  cannot upload: 400 with copy pointing at the API-keys page. The key rides
-  in the multipart body ONLY — never in a response, a log line, or an error
-  detail (the ingest's error path skips upstream-detail extraction
-  entirely, so even a service echoing form input in validation errors
-  can't leak it). The credentials catalog grows an entry for the
-  embedding provider
+- **The embedding key is the author's saved key for the provider the
+  capability signal names, resolved server-side** — the route reads
+  `GET /platform/knowledge/config` and resolves the key with the run gate's
+  dep-key math (`<provider>_api_key` → vendor via `providerForDepKey`, field
+  via `fieldForDepKey`; v1: `openai` / `openai_api_key` — #254). A signal
+  that names no provider (knowledge off / an unsupported deployment / a
+  misconfigured `KNOWLEDGE_EMBEDDER`) keeps the pre-capability OpenAI slot —
+  no embedder exists to be provider-correct about, and those uploads fail
+  downstream (the service's own gates, or the attach's contradiction 502)
+  regardless of which slot was read. An author without the named provider's
+  key cannot upload: 400 with copy naming that provider and pointing at the
+  API-keys page. The key rides in the multipart body ONLY — never in a
+  response, a log line, or an error detail (the ingest's error path skips
+  upstream-detail extraction entirely, so even a service echoing form input
+  in validation errors can't leak it). The credentials catalog grows an
+  entry for the embedding provider
   when knowledge is enabled and no model carries it (otherwise the key could
   never be saved — dead knowledge).
 - **Attach/detach lifecycle (`app/api/agents/[id]/knowledge/lifecycle.ts`)** —

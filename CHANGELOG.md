@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: knowledge uploads resolve the embedding key from the provider the
+  capability signal names, instead of hardcoding OpenAI's slot (#254).** The
+  upload route read `secrets["openai"]["api_key"]` no matter what
+  `KNOWLEDGE_EMBEDDER` the deployment runs — a second embedder provider
+  would have demanded the wrong key and answered with OpenAI copy. Today's
+  resolved key is unchanged; the missing-key error now names the actual
+  provider, and a signal read failure surfaces as the standard service
+  error instead of proceeding.
 - **Security: the SSRF guard now blanket-blocks RFC 8215 local-use NAT64
   forms (#303).** Addresses in `64:ff9b:1::/48`-based forms (e.g.
   `64:ff9b:1::10.0.0.1`) were classified as public and passed the guard
