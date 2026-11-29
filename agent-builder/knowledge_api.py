@@ -389,7 +389,7 @@ def attach_knowledge_routes(app: FastAPI) -> None:
         Raises:
             HTTPException: 400 for a missing/misshapen request (no source,
                 multiple sources, missing key, oversized upload, rejected
-                format, over-long name, malformed URL, non-https URL,
+                format, over-long name/filename/url, malformed URL, non-https URL,
                 sitemap URL, document-format URL, invalid chunk
                 params, chunk params on a URL upload); 503 for
                 service-side conditions (misconfigured embedder,
@@ -535,6 +535,24 @@ def attach_knowledge_routes(app: FastAPI) -> None:
             raise HTTPException(
                 status_code=400,
                 detail=f"display name exceeds the {MAX_NAME_CHARS}-character cap.",
+            )
+
+        # The RAW inputs feed the content hash too (#287): agno's hash appends
+        # content.file_data.filename / content.url verbatim even when an
+        # explicit short name masks them out of display_name, so the cap above
+        # alone leaves the dedupe identity keyed on unbounded client input.
+        # The same 400, not truncate — truncation would rewrite the dedupe
+        # identity exactly as above, and for URLs it would also corrupt the
+        # fetch itself (content.url is the page the hardened reader fetches).
+        if file is not None and file.filename and len(file.filename) > MAX_NAME_CHARS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"filename exceeds the {MAX_NAME_CHARS}-character cap.",
+            )
+        if url is not None and len(url) > MAX_NAME_CHARS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"url exceeds the {MAX_NAME_CHARS}-character cap.",
             )
 
         # Fresh instance per request, off-loop (construction round-trips to the

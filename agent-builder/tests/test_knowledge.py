@@ -108,6 +108,37 @@ def test_corpus_stamp_round_trip():
     assert stamp_a != stamp_b
 
 
+# -- the file-upload identity feeds on the filename (#287) --------------------
+
+
+def test_content_hash_keys_on_the_filename_for_file_uploads(agno_db, postgres_dsn):
+    """The identity contract the route's raw-input caps rest on (#287): with
+    the display name and corpus stamp held equal, the same multipart filename
+    hashes to the same content id and a different one to a different id — the
+    raw filename feeds agno's hash, which is why the route bounds it. A future
+    content-only identity (dropping names/filenames from the hash) must be an
+    explicit decision, and this test fails loudly on an agno-upgrade drift."""
+    kb = build_fake_knowledge("hash-agent", agno_db, postgres_dsn)
+
+    def stamped(filename: str) -> Content:
+        """An upload's Content exactly like the route builds it, named explicitly."""
+        content = Content(
+            name="Handbook",
+            metadata=knowledge_store.corpus_stamp(kb.name),
+            file_data=FileData(content=BANANA_DOC.encode("utf-8"), type="text/plain", filename=filename),
+            size=len(BANANA_DOC.encode("utf-8")),
+            user_id=None,
+        )
+        content.content_hash = kb._build_content_hash(content)
+        content.id = generate_id(content.content_hash)
+        return content
+
+    same_twice = [stamped("notes.txt") for _ in range(2)]
+    renamed = stamped("other-notes.txt")
+    assert same_twice[0].id == same_twice[1].id, "same name + same filename → one identity"
+    assert same_twice[0].id != renamed.id, "the filename must still key the identity"
+
+
 # -- upload → status → search round-trip -------------------------------------
 
 

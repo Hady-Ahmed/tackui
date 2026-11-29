@@ -996,9 +996,11 @@ blank `embedding_key`, unsupported format (allowlist
 formats; agno's own fallback would ingest garbage chunks from unknown
 extensions), an upload over 10 MB, a `name` over 300 characters (the cap
 applies post-derivation too: a multipart filename or the URL derives the
-display name when no explicit `name` is sent — #265; a 400, not a silent
-truncate, because the content hash feeds on the name and truncation would
-rewrite the dedupe identity), a
+display name when no explicit `name` is sent — #265 — and the raw
+multipart filename / URL feeding the content hash is bounded by the same
+400-rejection even when an explicit short `name` masks it (#287); a 400, not a
+silent truncate, because the content hash feeds on the name and
+truncation would rewrite the dedupe identity), a
 non-absolute/non-`http(s)` URL (shape
 only — the SSRF decision is tackui's client-side guard plus the fetch
 transport's per-hop check), a non-https URL (#251 — the fetch transport

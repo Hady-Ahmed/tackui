@@ -442,6 +442,123 @@ def test_upload_rejects_an_over_long_derived_url(client, offline_embedder):
     assert res.json()["name"] == boundary
 
 
+def test_upload_rejects_a_raw_filename_over_the_cap_even_with_a_short_name(client, monkeypatch):
+    """The masking case (#287): an explicit short `name` passes BOTH the
+    explicit-name check and the post-derivation display-name cap, but the
+    multipart filename still feeds the content hash verbatim (agno's
+    ``_build_content_hash`` appends ``file_data.filename``) — unbounded, the
+    dedupe identity stays keyed on client input far past any sane length.
+    The raw filename gets the same 400. Ordering pinned by poisoning the
+    construction seam: a 503 here would mean the cap fired after the
+    fresh-Knowledge construction instead of before it."""
+    def poison(component_id, db, api_key=None, *, db_url=None, name=None):
+        raise AssertionError("the cap must refuse before any corpus construction")
+
+    monkeypatch.setattr(knowledge_store, "build_knowledge_for", poison)
+    res = client.post(
+        "/platform/knowledge/route-agent/content",
+        headers=admin_headers(),
+        data={"embedding_key": "k", "name": "Notes"},
+        files={"file": ("long" * 200 + ".txt", b"data", "text/plain")},
+    )
+    assert res.status_code == 400
+    assert "300" in res.json()["detail"]
+
+
+def test_upload_rejects_a_raw_url_over_the_cap_even_with_a_short_name(client, monkeypatch):
+    """The masking case for URLs (#287): the URL itself (not just its derived
+    display name) feeds the content hash, so the same 400 bounds it even when
+    a short explicit `name` masks it. A 400, not a truncate — ``content.url``
+    is the page the hardened reader fetches, so truncation would corrupt the
+    fetch itself. Ordering pinned as above: the refusal precedes the corpus
+    construction."""
+    def poison(component_id, db, api_key=None, *, db_url=None, name=None):
+        raise AssertionError("the cap must refuse before any corpus construction")
+
+    monkeypatch.setattr(knowledge_store, "build_knowledge_for", poison)
+    res = client.post(
+        "/platform/knowledge/route-agent/content",
+        headers=admin_headers(),
+        data={"embedding_key": "k", "name": "Handbook", "url": "https://example.test/" + "p" * 300},
+    )
+    assert res.status_code == 400
+    assert "300" in res.json()["detail"]
+
+
+def test_upload_accepts_a_filename_at_the_cap_with_a_short_name(client, offline_embedder):
+    """The boundary stays a cap, not a ban, on the masked path too: an explicit
+    short name with an exactly-300-char filename uploads fine — the display
+    name is the explicit one, and the at-cap filename still keys the identity."""
+    boundary = "f" * 296 + ".txt"
+    assert len(boundary) == 300
+    res = client.post(
+        "/platform/knowledge/route-agent/content",
+        headers=admin_headers(),
+        data={"embedding_key": "k", "name": "Notes"},
+        files={"file": (boundary, b"data", "text/plain")},
+    )
+    assert res.status_code == 202
+    assert res.json()["name"] == "Notes"
+
+
+# -- dedupe identity semantics (#287) -----------------------------------------
+#
+# The content id IS the content hash's id (pinned before the background
+# task), so the wire ids pin the identity recipe end to end. The
+# processing seam is stubbed inert: these tests pin the ID COMPUTATION,
+# not storage (a second upload's row collision is agno's concern, and the
+# fake embedder would make real processing a no-op anyway).
+#
+# Chosen semantics, unchanged by the raw-input caps: the filename still
+# feeds the hash. Same explicit name + same filename → one identity;
+# same explicit name + different (≤300-char) filenames → distinct
+# identities — so a future "drop names from the hash" decision must be
+# explicit, not a drift.
+
+
+def test_dedupe_identity_same_name_and_filename_shares_one_id(client, offline_embedder, monkeypatch):
+    """Bounded inputs dedupe as before (#287): two uploads with the same
+    explicit name, the same filename, and the same bytes land on the SAME
+    content id — the cap added no identity drift for at-cap inputs."""
+    async def inert_process_content(knowledge, content, chunker=None, chunk_size=None, chunk_overlap=None):
+        pass
+
+    monkeypatch.setattr(knowledge_api, "process_content", inert_process_content)
+    ids = []
+    for _ in range(2):
+        res = client.post(
+            "/platform/knowledge/route-agent/content",
+            headers=admin_headers(),
+            data={"embedding_key": "k", "name": "Handbook"},
+            files={"file": ("notes.txt", b"same bytes", "text/plain")},
+        )
+        assert res.status_code == 202
+        ids.append(res.json()["id"])
+    assert ids[0] == ids[1], "same name + same filename must hash to one identity"
+
+
+def test_dedupe_identity_same_name_different_filename_stays_distinct(client, offline_embedder, monkeypatch):
+    """The filename still feeds the hash (#287, pinned): with the explicit name
+    held equal and the payload byte-identical, two different (≤300-char)
+    filenames produce DISTINCT content ids — a future content-only identity
+    (dropping names/filenames from the hash) must change this test on purpose."""
+    async def inert_process_content(knowledge, content, chunker=None, chunk_size=None, chunk_overlap=None):
+        pass
+
+    monkeypatch.setattr(knowledge_api, "process_content", inert_process_content)
+    ids = []
+    for filename in ("notes-a.txt", "notes-b.txt"):
+        res = client.post(
+            "/platform/knowledge/route-agent/content",
+            headers=admin_headers(),
+            data={"embedding_key": "k", "name": "Handbook"},
+            files={"file": (filename, b"same bytes", "text/plain")},
+        )
+        assert res.status_code == 202
+        ids.append(res.json()["id"])
+    assert ids[0] != ids[1], "the filename must still key the identity at bounded lengths"
+
+
 def test_upload_rejects_invalid_chunk_params(client):
     """Chunk params are validated at the route (agno would only fail the whole ingest
     later — a FAILED row instead of a clean 400)."""
