@@ -724,6 +724,16 @@ All notable changes to this project will be documented in this file. The format 
   to an internal address no longer becomes a pass-through. Builder agents are
   exempt: their endpoint is operator-configured platform infrastructure, not a
   tenant-supplied URL.
+- **The agent-builder service's URL transport is public-only per hop
+  (#251).** The fetch behind knowledge URL uploads had no per-hop checks —
+  the SSRF guard vetted the URL only before submission, so a page public
+  when vetted could still resolve or redirect to an internal address at
+  fetch time. Each fetch now resolves DNS per hop and requires every answer
+  to be a global address (fail-closed), connects to the IP it validated (a
+  DNS flip between check and connect is dead), and keeps redirects on the
+  submitted origin — scheme included, so `https://` never hops to
+  `http://`. Work is bounded: at most 4 requests (3 redirects), a 4 MB
+  body, standard ports, a 30s deadline.
 - **The SSRF guard classifies RFC 6052 NAT64 addresses by their
   embedded IPv4 (#297).** An address in `64:ff9b::/96` — the
   well-known NAT64 prefix — passed the guard even when its embedded
