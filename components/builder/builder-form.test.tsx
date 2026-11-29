@@ -344,6 +344,12 @@ const kbRow = (overrides: Partial<KnowledgeDocRow> = {}): KnowledgeDocRow => ({
 
 type KbFetchOptions = {
   capability?: KnowledgeCapability | { error: string; status?: number };
+  /** A raw 2xx capability response — bypasses the typed `capability`
+   *  dispatch to pin the corrupted-body posture (#295): `jsonThrows`
+   *  makes `.json()` reject (an unparseable body, which the loaders
+   *  swallow into `{}`), `body` delivers an arbitrary
+   *  valid-JSON-but-wrong-shape payload. */
+  capabilityRaw?: { jsonThrows?: true; body?: unknown };
   list?: () => KnowledgeDocRow[];
   deleteResult?: { ok: boolean; status: number; body: unknown };
   /** The DELETE rejects after `onDelete` fired — the lost response after
@@ -373,6 +379,18 @@ function stubKnowledgeFetch(options: KbFetchOptions) {
       json: async () => body,
     });
     if (url.endsWith("/knowledge/config")) {
+      if (options.capabilityRaw) {
+        const raw = options.capabilityRaw;
+        return {
+          ok: true,
+          status: 200,
+          json: raw.jsonThrows
+            ? async () => {
+                throw new SyntaxError("Unexpected end of JSON input");
+              }
+            : async () => raw.body,
+        };
+      }
       const cap = options.capability ?? KB_ENABLED;
       return "error" in cap
         ? jsonRes({ error: cap.error }, cap.status ?? 502)
@@ -568,6 +586,42 @@ describe("BuilderForm — the Knowledge section", () => {
     ).toBeNull();
   });
 
+  it("create mode + a 2xx capability body that won't parse: the preview stays — never the 'knowledge is off' note (#295)", async () => {
+    // The deployment loader parses with `.json().catch(() => ({}))` — an
+    // unparseable 2xx body arrives as a "successful" `{}`. It is not a
+    // capability answer: unreachable posture (the preview), not off.
+    stubKnowledgeFetch({ capabilityRaw: { jsonThrows: true } });
+    render(
+      <BuilderForm
+        {...builderProps({ mode: "create", agentId: undefined })}
+      />,
+    );
+    await screen.findByText(/Save the agent first/);
+    expect(screen.getByText("Choose files…")).toBeTruthy();
+    expect(screen.queryByText(/Knowledge isn't offered on this deployment/)).toBeNull();
+    expect(
+      screen.queryByText(/This deployment's agent builder predates knowledge/),
+    ).toBeNull();
+  });
+
+  it("create mode + a 2xx capability body of the wrong shape: the preview stays — never the 'knowledge is off' note (#295)", async () => {
+    // The wrong-shape flavor: the body parses (so `.json()` resolves,
+    // no catch) but carries no boolean `enabled` — equally not an
+    // answer, equally never an "off" claim.
+    stubKnowledgeFetch({ capabilityRaw: { body: {} } });
+    render(
+      <BuilderForm
+        {...builderProps({ mode: "create", agentId: undefined })}
+      />,
+    );
+    await screen.findByText(/Save the agent first/);
+    expect(screen.getByText("Choose files…")).toBeTruthy();
+    expect(screen.queryByText(/Knowledge isn't offered on this deployment/)).toBeNull();
+    expect(
+      screen.queryByText(/This deployment's agent builder predates knowledge/),
+    ).toBeNull();
+  });
+
   it("create mode + the deployment signal still loading: the preview shows with no flash of the disabled note", async () => {
     // Swap matrix, row 4: the in-flight window renders the preview (the
     // loading state must not briefly promise OR briefly un-promise).
@@ -610,6 +664,27 @@ describe("BuilderForm — the Knowledge section", () => {
     });
     render(<BuilderForm {...editProps()} />);
     await screen.findByText(/The agent builder is unavailable right now/);
+    expect(screen.queryByLabelText("Upload files")).toBeNull();
+  });
+
+  it("capability corrupted — a 2xx body that won't parse: the error banner, never an 'off' claim (#295)", async () => {
+    // The per-agent loader's `.json().catch(() => ({}))` turns an
+    // unparseable 2xx body into a "successful" `{}` — which must classify
+    // unreachable (the banner), not hidden ("knowledge is off").
+    stubKnowledgeFetch({ capabilityRaw: { jsonThrows: true }, list: () => [] });
+    render(<BuilderForm {...editProps()} />);
+    await screen.findByText(/Couldn't read the knowledge settings/);
+    expect(screen.queryByText(/Knowledge isn't offered on this deployment/)).toBeNull();
+    expect(screen.queryByLabelText("Upload files")).toBeNull();
+  });
+
+  it("capability corrupted — a 2xx body of the wrong shape: the error banner, never an 'off' claim (#295)", async () => {
+    // The wrong-shape flavor: the body parses (no catch) but carries no
+    // boolean `enabled` — equally not an answer, equally never "off".
+    stubKnowledgeFetch({ capabilityRaw: { body: {} }, list: () => [] });
+    render(<BuilderForm {...editProps()} />);
+    await screen.findByText(/Couldn't read the knowledge settings/);
+    expect(screen.queryByText(/Knowledge isn't offered on this deployment/)).toBeNull();
     expect(screen.queryByLabelText("Upload files")).toBeNull();
   });
 
