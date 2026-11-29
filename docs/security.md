@@ -216,9 +216,12 @@ rebinding between check and connect is dead; redirects must stay on the
 submitted origin (scheme + host + port), capped at 4 requests; the body
 is capped at 4 MB, identity content-encoding is required, and the whole
 fetch has a 30s deadline. One upstream gap is tracked rather than hidden
-(#297): RFC 6052 NAT64 embeddings (`64:ff9b::/96`) pass Python 3.12's
-`is_global`, so a NAT64-routed host could reach an embedded private
-address — every `::ffff:` IPv4-mapped form is classified correctly. The
+(#297): tackui's own route-time guard (`isPrivateV6` in
+`lib/net/safe-fetch.ts`) decodes RFC 6052 NAT64 embeddings
+(`64:ff9b::/96`) and classifies the embedded IPv4, while agno's Python
+transport still inherits CPython's `is_global` gap on the same form
+(tracked upstream — exploitability depends on the deployment's NAT64
+topology) — every `::ffff:` IPv4-mapped form is classified correctly. The
 upload route refuses outright what the
 transport cannot honor: non-https URLs (the same-origin pin makes an
 http→https redirect unfetchable), sitemap-shaped URLs (detected with

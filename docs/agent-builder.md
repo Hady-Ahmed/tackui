@@ -1030,9 +1030,12 @@ requests (3 followed redirects); the body is capped at 4 MB, identity
 content-encoding is required, userinfo URLs and non-standard ports are
 rejected, and the whole fetch has a 30s deadline. One known upstream gap
 is tracked, not hidden (#297): RFC 6052 NAT64 embeddings (`64:ff9b::/96`)
-classify as global under Python 3.12's `ipaddress`, so on a host with an
-RFC 6052 route an embedded private address could still be reached —
-every `::ffff:` IPv4-mapped form behaves correctly. The background task
+classify as global under Python 3.12's `ipaddress` — tackui's own
+route-time guard (`isPrivateV6` in `lib/net/safe-fetch.ts`) now decodes
+the form and classifies the embedded IPv4, but agno's Python transport
+still inherits the CPython gap (tracked upstream — exploitability
+depends on the deployment's NAT64 topology). Every `::ffff:`
+IPv4-mapped form behaves correctly. The background task
 runs agno's ASYNC load path (`_aload_content` → `async_read` →
 `afetch_public_page`); the sync `read` twin carries the same
 `public_only` gate. `max_links=1` is moot on this path (one page is
