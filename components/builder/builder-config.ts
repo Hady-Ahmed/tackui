@@ -622,10 +622,12 @@ export interface KnowledgeDocRow {
  * service enforces it a second time). Mirrored here so the file picker's
  * `accept` and the pre-check copy match the enforced gate without a
  * server round-trip. Drift = a file the picker offered but the route
- * 400s — keep both lists identical.
+ * 400s — the lockstep test in builder-config.test.ts pins all three
+ * lists (this one, the route's, the service's knowledge_api.py tuple)
+ * identical by reading the sources, so an edit to any one fails it.
  */
 export const KNOWLEDGE_ACCEPT_EXTENSIONS = [
-  ".pdf", ".csv", ".xlsx", ".xls", ".docx", ".doc", ".pptx", ".json", ".md", ".txt",
+  ".pdf", ".csv", ".xlsx", ".xls", ".docx", ".pptx", ".json", ".md", ".txt",
 ];
 
 /** The file input's `accept` attribute value. */

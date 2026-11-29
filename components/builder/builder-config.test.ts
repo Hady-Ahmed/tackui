@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   BUILDER_CONNECTORS_MAX,
@@ -24,6 +26,7 @@ import {
   knowledgeStatusChip,
   knowledgeTextError,
   knowledgeUrlError,
+  KNOWLEDGE_ACCEPT_EXTENSIONS,
   KNOWLEDGE_MAX_UPLOAD_BYTES,
   modelKeyState,
   parseKnowledgeChunkFields,
@@ -1057,6 +1060,12 @@ describe("knowledgeFileError / knowledgeTextError / knowledgeUrlError", () => {
     expect(error).toContain(".pdf");
   });
 
+  it("rejects a legacy .doc — the service dropped it (#238), so the pre-check must stop it before the round-trip", () => {
+    const error = knowledgeFileError(new File(["x"], "legacy.doc"));
+    expect(error).not.toBeNull();
+    expect(error).toContain(".docx"); // names the re-save target — never .doc itself
+  });
+
   it("rejects an oversized file with the MB cap", () => {
     const file = new File([new ArrayBuffer(11)], "big.pdf");
     Object.defineProperty(file, "size", { value: 11 * 1024 * 1024 });
@@ -1215,3 +1224,35 @@ describe("knowledgeKeyBadge — the section header's badge, deduped", () => {
   });
 });
 
+/* ---------------------------------------------------------------------- */
+/* The upload allowlist's three mirrors, pinned in lockstep (#263)          */
+/* ---------------------------------------------------------------------- */
+
+/** The allowlist as written in a source file — a deterministic extraction
+ *  of the declared literal, so editing any of the three mirrored lists
+ *  fails the pin (a hardcoded copy here could go stale itself). */
+function extractAllowlist(source: string, declaration: RegExp): string[] {
+  const match = source.match(declaration);
+  if (!match) throw new Error("Allowlist declaration not found — the lockstep pin cannot read it");
+  return match[1]
+    .split(",")
+    .map((entry) => entry.trim().replace(/^["']|["']$/g, ""))
+    .filter((entry) => entry.length > 0);
+}
+
+const SERVICE_ALLOWLIST = extractAllowlist(
+  readFileSync(join(process.cwd(), "agent-builder", "knowledge_api.py"), "utf8"),
+  /^ALLOWED_EXTENSIONS\s*=\s*\(([^)]*)\)/m,
+);
+const ROUTE_ALLOWLIST = extractAllowlist(
+  readFileSync(join(process.cwd(), "app", "api", "agents", "[id]", "knowledge", "route.ts"), "utf8"),
+  /ALLOWED_EXTENSIONS\s*=\s*\[([\s\S]*?)\]/,
+);
+
+describe("knowledge upload allowlist lockstep", () => {
+  it("picker allowlist === proxy route gate === service tuple (read from the sources, never copied)", () => {
+    expect(SERVICE_ALLOWLIST).not.toHaveLength(0);
+    expect(ROUTE_ALLOWLIST).toEqual(SERVICE_ALLOWLIST);
+    expect(KNOWLEDGE_ACCEPT_EXTENSIONS).toEqual(SERVICE_ALLOWLIST);
+  });
+});
