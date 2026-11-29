@@ -20,6 +20,8 @@ vi.mock("@/lib/credentials/catalog", () => ({
   fetchCredentialsCatalog: (...a: unknown[]) => mockFetchCredentialsCatalog(...a),
   CATALOG_UNREACHABLE_MESSAGE:
     "Can't reach the agent builder — your saved keys are unaffected. New keys can't be added until it's back.",
+  KNOWLEDGE_DEGRADED_SAVE_MESSAGE:
+    "The knowledge capability signal is temporarily unavailable — the agent builder can't confirm this provider's key contract right now. Try again shortly.",
 }));
 
 // Passthrough wrapper around @/lib/db/pg that COUNTS withTransaction
@@ -95,6 +97,16 @@ const CATALOG = {
       { key: "access_token_secret", label: "X access token secret" },
     ],
   },
+};
+
+/** The degraded window: the catalog is LIVE but the knowledge extension
+ *  row is gone — openai here stands for the deployment whose ONLY openai
+ *  entry came from that extension (a pure-OpenRouter shop with knowledge
+ *  enabled), so its absence is exactly what the marker must explain. */
+const DEGRADED_CATALOG = {
+  openrouter: CATALOG.openrouter,
+  tavily: CATALOG.tavily,
+  x: CATALOG.x,
 };
 
 function user(id: string) {
@@ -182,6 +194,8 @@ describe("GET /api/credentials", () => {
     expect(body.catalog.tavily.keyName).toBe("tavily_api_key");
     expect(body.catalog.x.fields).toHaveLength(4);
     expect(body.catalogError).toBeUndefined();
+    // Healthy window: no degrade marker.
+    expect(body.knowledgeDegraded).toBeUndefined();
   });
 
   it("lists stored providers with field NAMES only (no values)", async () => {
@@ -220,6 +234,22 @@ describe("GET /api/credentials", () => {
     ]);
     expect(body.catalog).toBeNull();
     expect(body.catalogError).toMatch(/your saved keys are unaffected/);
+  });
+
+  it("carries the knowledgeDegraded marker when the catalog is live but degraded (distinct from catalogError)", async () => {
+    // Degraded ≠ unreachable: the catalog is live (saving is not
+    // wholesale-blocked), only the knowledge extension row is missing —
+    // the marker must never ride alongside a null catalog.
+    mockFetchCredentialsCatalog.mockResolvedValue({
+      catalog: DEGRADED_CATALOG,
+      knowledgeDegraded: true,
+    });
+    const res = await GET();
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.knowledgeDegraded).toBe(true);
+    expect(body.catalog).not.toBeNull();
+    expect(body.catalogError).toBeUndefined();
   });
 
   it("returns 401 without a user", async () => {
@@ -658,10 +688,44 @@ describe("PUT /api/credentials", () => {
     expect(res.status).toBe(400);
   });
 
-  it("rejects a provider the live catalog doesn't declare (400)", async () => {
+  it("rejects a provider the live catalog doesn't declare (400, byte-identical copy)", async () => {
+    // Healthy window (beforeEach's catalog mock carries no marker): the
+    // permanent unknown-provider 400 must stay EXACTLY as it was — the
+    // degraded-window 503 below must not leak into the healthy path.
     const res = await put({ provider: "not-a-provider", fields: { api_key: "x" } });
     expect(res.status).toBe(400);
-    expect((await res.json()).error).toContain("not-a-provider");
+    expect((await res.json()).error).toBe('Unknown provider "not-a-provider"');
+  });
+
+  it("degraded knowledge signal + missing provider → transient 503, never the permanent-looking Unknown provider 400", async () => {
+    // The degraded window's whole point: the catalog is live but
+    // INCOMPLETE — openai here is the extension-only row that returns
+    // when the signal recovers, so the save must read as "try again",
+    // not "this provider is wrong". Nothing is stored either way.
+    mockFetchCredentialsCatalog.mockResolvedValue({
+      catalog: DEGRADED_CATALOG,
+      knowledgeDegraded: true,
+    });
+    const res = await put({ provider: "openai", fields: { api_key: "sk-x" } });
+    expect(res.status).toBe(503);
+    const body = await res.json();
+    expect(body.error).toMatch(/temporarily unavailable/i);
+    expect(body.error).toMatch(/try again/i);
+    expect(body.error).not.toContain("Unknown provider");
+    const rows = await query(`SELECT provider FROM credentials WHERE user_id = $1`, [USER_ID]);
+    expect(rows.rows).toHaveLength(0);
+  });
+
+  it("degraded knowledge signal + provider present → saves normally (no behavior change)", async () => {
+    // Providers that DID make it into the degraded catalog are untouched
+    // by the marker — only the missing-row path changes.
+    mockFetchCredentialsCatalog.mockResolvedValue({
+      catalog: CATALOG,
+      knowledgeDegraded: true,
+    });
+    const res = await put({ provider: "openai", fields: { api_key: "sk-degraded-but-saved" } });
+    expect(res.status).toBe(200);
+    expect(await storedApiKey(USER_ID)).toBe("sk-degraded-but-saved");
   });
 
   it("is fail-closed when the platform is unreachable (503 — no key is saved)", async () => {
