@@ -76,6 +76,7 @@ import {
   knowledgeSizeLabel,
   knowledgeStatusChip,
   knowledgeTextError,
+  knowledgeUrlChunkError,
   knowledgeUrlError,
   modelKeyState,
   parseKnowledgeChunkFields,
@@ -733,6 +734,14 @@ export function BuilderForm({
     const chunk = parseKnowledgeChunkFields(chunkSizeText, chunkOverlapText);
     if (!chunk.ok) {
       setKnowledgeActionError(chunk.error);
+      return;
+    }
+    // Fail-fast (#269): chunk settings on a URL upload are refused before
+    // any request — the platform's reader chunks pages itself, so the
+    // values could never apply.
+    const chunkProblem = knowledgeUrlChunkError(chunk);
+    if (chunkProblem) {
+      setKnowledgeActionError(chunkProblem);
       return;
     }
     const ok = await uploadKnowledge(
@@ -1557,8 +1566,9 @@ export function BuilderForm({
                   {/* Advanced — chunk fields. Blank = the platform's own
                       defaults (agno's defaults differ per chunker, so the
                       UI shows blanks rather than inventing a number).
-                      Applies to files and pasted text; URL ingest is
-                      agno's auto-detected reader. */}
+                      Applies to files and pasted text; a URL upload
+                      carrying chunk params is rejected (#269) — agno's
+                      URL auto-detection owns the reader. */}
                   <details className="text-xs text-zinc-500 dark:text-zinc-400">
                     <summary className="cursor-pointer select-none">
                       Advanced — chunk size and overlap
@@ -1586,8 +1596,10 @@ export function BuilderForm({
                       </Field>
                     </div>
                     <p className="mt-2">
-                      Applies to files and pasted text — the platform&apos;s own
-                      defaults apply when left blank.
+                      Applies to files and pasted text — the platform&apos;s
+                      own defaults apply when left blank. URL uploads use the
+                      platform&apos;s auto-detected reader, so chunk settings
+                      don&apos;t apply to them.
                     </p>
                   </details>
                 </div>

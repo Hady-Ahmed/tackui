@@ -12,7 +12,9 @@
  * service token, enforcing the cheap gates FIRST — clean 400s before
  * anything is forwarded (the service is the second gate, not the first):
  * content-length pre-parse gate, the 10 MB post-parse cap, URL shape +
- * SSRF guard. Only the content-length gate runs before buffering; the
+ * SSRF guard, and the URL + chunk-params combo (both layers reject it —
+ * URL ingest is the platform's auto-detected reader). Only the
+ * content-length gate runs before buffering; the
  * post-parse gates read the parsed body. The creator's
  * embedding key is resolved server-side from the credential store and
  * rides in the upload body ONLY — never in a response, a log line, or an
@@ -185,6 +187,21 @@ export async function POST(
       { status: 400 },
     );
   }
+  // The URL + chunk-params combo is refused at the first gate (#269): URL
+  // ingest is the platform's auto-detected reader (it owns the reader and
+  // its chunking), so forwarded values could never apply — a silent ignore
+  // with a 202 would read as success. Invalid params above stay
+  // shape-agnostic (400 whatever the source); only the COMBINATION is
+  // source-specific.
+  if (!hasFile && !hasText && (chunkSize !== undefined || chunkOverlap !== undefined)) {
+    return NextResponse.json(
+      {
+        error:
+          "chunkSize/chunkOverlap apply to file and text uploads only — URL ingest uses the platform's auto-detected reader. Clear the Advanced chunk fields, or add this content as a file or pasted text.",
+      },
+      { status: 400 },
+    );
+  }
 
   // Per-source validation — before the credential read, before any fetch.
   if (hasFile) {
@@ -265,13 +282,10 @@ export async function POST(
 
   let uploaded;
   try {
-    // The chunk params ride file/text uploads only — the service validates
-    // them for any source but applies them only to file_data uploads (its
-    // docstring: agno's URL auto-detection owns the reader and its
-    // chunking), so forwarding them on a URL upload would be a
-    // silently-ignored lie in the request. Validation above stays
-    // shape-agnostic: invalid params 400 regardless of the source.
-    const isFileOrText = file !== undefined || hasText;
+    // Chunk params reaching this point are always a file/text upload's —
+    // the URL combination was refused at the gate above — so they are
+    // forwarded unconditionally when present (the service validates the
+    // same shapes and applies them to the file_data reader).
     uploaded = await uploadKnowledgeContent({
       componentId: existing.remoteAgentId!,
       ...(file !== undefined
@@ -280,8 +294,8 @@ export async function POST(
           ? { text: text! }
           : { url: urlRaw!.trim() }),
       ...(name !== undefined && name.trim() ? { name: name.trim() } : {}),
-      ...(isFileOrText && chunkSize !== undefined ? { chunkSize } : {}),
-      ...(isFileOrText && chunkOverlap !== undefined ? { chunkOverlap } : {}),
+      ...(chunkSize !== undefined ? { chunkSize } : {}),
+      ...(chunkOverlap !== undefined ? { chunkOverlap } : {}),
       embeddingKey,
     });
   } catch (err) {

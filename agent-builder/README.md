@@ -326,9 +326,10 @@ and invalid chunk params (`chunk_overlap` must be smaller than
 `chunk_size`) are all clean 400s.
 
 `chunk_size`/`chunk_overlap` apply to **file and text uploads only** —
-a URL upload validates but ignores them, because the reader is chosen by
-agno's URL auto-detection (YouTube, sitemap, website) and those readers
-own their chunking.
+a URL upload carrying them is rejected with a 400. Preset chunk params
+could never apply to a URL: the reader is chosen by agno's URL
+auto-detection (YouTube, sitemap, website), and those readers own their
+chunking.
 
 ### `DELETE /platform/knowledge/{component_id}/content/{content_id}` — remove one
 

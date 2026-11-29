@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: knowledge URL uploads that set the Advanced chunk
+  size/overlap fields are now rejected with a 400 instead of silently
+  ignoring the values (#269).** URL ingest uses the platform's
+  auto-detected reader, which owns its own chunking, so preset chunk
+  params could never apply — the author got a 202 with no signal the
+  values were dropped. The builder form now blocks the combination with
+  an inline error before any request, and both the proxy route and the
+  builder service reject it with a 400 naming the reason.
 - **Fixed: derived knowledge display names (multipart filename, URL) are
   now bounded by the same 300-character cap as the explicit `name`
   field (#265).** An over-long filename or URL previously reached the
@@ -63,9 +71,9 @@ All notable changes to this project will be documented in this file. The format 
   page — the site reader's link-crawl is capped at the submitted URL so
   same-page `#anchor` links don't duplicate the page as extra documents;
   Hady-Ahmed/tackui#260), and an Advanced disclosure for chunk size and
-  overlap (blank = the platform's own defaults; the params ride
-  file/text uploads only — a URL upload's chunking is the platform
-  reader's own, so the route validates but does not forward them). The
+  overlap (blank = the platform's own defaults; the params apply to
+  file/text uploads — a URL upload that sets them is refused with a 400
+  naming the reason, because the platform reader owns URL chunking). The
   doc list shows status
   chips (Processing / Ready / Partial / Failed) with a failed row also
   showing the service's captured failure reason (e.g. an expired key's

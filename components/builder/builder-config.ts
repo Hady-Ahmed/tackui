@@ -834,6 +834,20 @@ export function knowledgeUrlError(url: string): string | null {
   return null;
 }
 
+/**
+ * Chunk settings on a URL upload — always an error (#269). The Advanced
+ * fields ride file/text uploads only: URL ingest is the platform's
+ * auto-detected reader (it owns the reader and its chunking), so preset
+ * values could never apply and both the proxy route and the service
+ * reject the combination. Surfacing it here is the fail-fast pre-check —
+ * the author fixes the row without a round-trip. Null when the fields
+ * are blank.
+ */
+export function knowledgeUrlChunkError(chunk: KnowledgeChunkFields): string | null {
+  if (chunk.chunkSize === undefined && chunk.chunkOverlap === undefined) return null;
+  return "Chunk settings don't apply to URL uploads — the platform's reader chunks pages itself. Clear the Advanced chunk fields, or add this content as a file or pasted text.";
+}
+
 /** The Advanced disclosure's chunk fields (parsed — both optional). */
 export interface KnowledgeChunkFields {
   chunkSize?: number;
@@ -894,8 +908,10 @@ export type KnowledgeUploadSource =
  * `name` + optional `chunkSize`/`chunkOverlap` (camelCase — the route
  * re-shapes them service-side and resolves the embedding key itself, so
  * the browser never carries one). Exactly one source field is ever set;
- * chunk fields ride every upload (the service applies them to files and
- * pasted text; URL ingest ignores them — agno's URL auto-detection).
+ * chunk fields ride file/text uploads ONLY — a URL upload carrying them
+ * is rejected (the client pre-check surfaces it first; the route and the
+ * service both 400 it), because URL ingest is the platform's
+ * auto-detected reader.
  */
 export function buildKnowledgeUploadForm(
   source: KnowledgeUploadSource,

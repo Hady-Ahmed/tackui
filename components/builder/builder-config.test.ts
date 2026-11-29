@@ -25,6 +25,7 @@ import {
   knowledgeSizeLabel,
   knowledgeStatusChip,
   knowledgeTextError,
+  knowledgeUrlChunkError,
   knowledgeUrlError,
   KNOWLEDGE_ACCEPT_EXTENSIONS,
   KNOWLEDGE_MAX_UPLOAD_BYTES,
@@ -1091,6 +1092,21 @@ describe("knowledgeFileError / knowledgeTextError / knowledgeUrlError", () => {
     expect(knowledgeUrlError("ftp://example.com/x")).toContain("http");
     expect(knowledgeUrlError("https://example.com/doc")).toBeNull();
     expect(knowledgeUrlError("http://example.com/doc")).toBeNull();
+  });
+});
+
+describe("knowledgeUrlChunkError — chunk settings never apply to a URL upload (#269)", () => {
+  it("flags any non-blank chunk field, naming the remedy", () => {
+    for (const chunk of [{ chunkSize: 500 }, { chunkOverlap: 5 }, { chunkSize: 500, chunkOverlap: 0 }]) {
+      const error = knowledgeUrlChunkError(chunk);
+      expect(error).not.toBeNull();
+      expect(error).toContain("URL");
+      expect(error).toContain("Advanced");
+    }
+  });
+
+  it("blank fields (the parse's omit-both shape) are clean — file/text sources unaffected", () => {
+    expect(knowledgeUrlChunkError({})).toBeNull();
   });
 });
 

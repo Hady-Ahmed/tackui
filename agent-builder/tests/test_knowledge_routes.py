@@ -301,6 +301,36 @@ def test_upload_rejects_invalid_chunk_params(client):
     assert res.status_code == 400
 
 
+def test_upload_rejects_chunk_params_on_a_url_upload(client):
+    """A URL upload carrying chunk params is a 400 naming the reason (#269) —
+    URL ingest is agno's auto-detected reader, so the values could never apply
+    and a 202 would read as if they did."""
+    for params in ({"chunk_size": 500}, {"chunk_overlap": 5}, {"chunk_size": 500, "chunk_overlap": 0}):
+        res = client.post(
+            "/platform/knowledge/route-agent/content",
+            headers=admin_headers(),
+            data={"embedding_key": "k", "url": "https://example.test/doc", **params},
+        )
+        assert res.status_code == 400, params
+        detail = res.json()["detail"]
+        assert "file and text uploads only" in detail, params
+        assert "auto-detected reader" in detail, params
+
+
+def test_chunk_params_still_apply_to_file_and_text_uploads(client, offline_embedder):
+    """The URL rejection does not touch the file/text contract: both sources
+    carrying chunk params still answer 202 (the params ride the ingest)."""
+    res = _post_text(client, component_id="chunk-text-ok", text="The rye harvest ripens.", chunk_size=20, chunk_overlap=0)
+    assert res.status_code == 202
+    res = client.post(
+        "/platform/knowledge/chunk-file-ok/content",
+        headers=admin_headers(),
+        data={"embedding_key": "k", "chunk_size": "20", "chunk_overlap": "0"},
+        files={"file": ("notes.txt", b"harvest notes", "text/plain")},
+    )
+    assert res.status_code == 202
+
+
 def test_upload_on_malformed_embedder_env_is_a_clean_use_time_error(client, monkeypatch):
     """Malformed KNOWLEDGE_EMBEDDER fails AT USE TIME on the affected route — a clean
     503 with an operator-readable message (never a boot crash, never a 500 stack)."""
