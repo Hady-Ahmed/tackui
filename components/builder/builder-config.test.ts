@@ -1006,6 +1006,12 @@ describe("knowledgeHiddenCopy — the hidden section's one-liner", () => {
   it("names the agent builder, never a bare 'platform'", () => {
     expect(knowledgeHiddenCopy("unsupported")).toContain("agent builder");
   });
+
+  it("describes disabled-knowledge enablement as the admin's ability, not an instruction to the viewer (#294)", () => {
+    const copy = knowledgeHiddenCopy("disabled");
+    expect(copy).toContain("a platform admin can enable it");
+    expect(copy).not.toContain("enables it");
+  });
 });
 
 describe("knowledgeListEmptyCopy", () => {

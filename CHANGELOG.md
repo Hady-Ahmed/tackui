@@ -11,7 +11,9 @@ All notable changes to this project will be documented in this file. The format 
   fetches the deployment-level capability signal
   (`GET /api/knowledge/config`) once per mount and, when knowledge is off
   (or the deployment predates it), swaps the preview for the same
-  one-line explanation the edit page shows. A failed or corrupted fetch
+  one-line explanation the edit page shows — phrased as the platform
+  admin's ability, not an instruction to the viewer (#294). A failed or
+  corrupted fetch
   (an unreadable or wrong-shaped 2xx body) keeps the preview — a
   transport failure or a malformed response never reads as "knowledge is
   off". Edit mode keeps its per-agent capability route.
