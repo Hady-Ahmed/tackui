@@ -622,6 +622,26 @@ describe("BuilderForm — the Knowledge section", () => {
     ).toBeNull();
   });
 
+  it("create mode + a 2xx capability body of literal null: the preview stays (create-mode characterization — preview renders for every non-hidden posture) (#310)", async () => {
+    // `res.json()` resolves `null` successfully — the loader's catch
+    // never fires, and storing the body would write the state's own
+    // in-flight sentinel: the preview's gate would read "loading"
+    // forever. The loader refuses a non-object 2xx body instead, so the
+    // error posture (and with it the preview) is reached.
+    stubKnowledgeFetch({ capabilityRaw: { body: null } });
+    render(
+      <BuilderForm
+        {...builderProps({ mode: "create", agentId: undefined })}
+      />,
+    );
+    await screen.findByText(/Save the agent first/);
+    expect(screen.getByText("Choose files…")).toBeTruthy();
+    expect(screen.queryByText(/Knowledge isn't offered on this deployment/)).toBeNull();
+    expect(
+      screen.queryByText(/This deployment's agent builder predates knowledge/),
+    ).toBeNull();
+  });
+
   it("create mode + the deployment signal still loading: the preview shows with no flash of the disabled note", async () => {
     // Swap matrix, row 4: the in-flight window renders the preview (the
     // loading state must not briefly promise OR briefly un-promise).
@@ -682,6 +702,37 @@ describe("BuilderForm — the Knowledge section", () => {
     // The wrong-shape flavor: the body parses (no catch) but carries no
     // boolean `enabled` — equally not an answer, equally never "off".
     stubKnowledgeFetch({ capabilityRaw: { body: {} }, list: () => [] });
+    render(<BuilderForm {...editProps()} />);
+    await screen.findByText(/Couldn't read the knowledge settings/);
+    expect(screen.queryByText(/Knowledge isn't offered on this deployment/)).toBeNull();
+    expect(screen.queryByLabelText("Upload files")).toBeNull();
+  });
+
+  it("capability corrupted — a 2xx body of literal null: the error banner, never an eternal spin (#310)", async () => {
+    // The per-agent flavor of the null-body stall: `res.json()` resolves
+    // `null` successfully, and the loader storing it would write the
+    // state's own in-flight sentinel — the edit section (which renders
+    // nothing while loading) would silently never appear. The loader
+    // refuses a non-object 2xx body instead, so the banner arrives (the
+    // findByText itself rules out the eternal spin), never an "off"
+    // claim.
+    stubKnowledgeFetch({ capabilityRaw: { body: null }, list: () => [] });
+    render(<BuilderForm {...editProps()} />);
+    await screen.findByText(/Couldn't read the knowledge settings/);
+    expect(screen.queryByText(/Knowledge isn't offered on this deployment/)).toBeNull();
+    expect(screen.queryByLabelText("Upload files")).toBeNull();
+  });
+
+  it("capability corrupted — an enabled body that names no embedder: the error banner, never undefineds downstream (#310)", async () => {
+    // The strict-shape flavor: `enabled: true` without string
+    // provider/model — knowledgeConfigSchema's enabled⇒provider/model
+    // refine means no legitimate 2xx answer can look like this, so the
+    // classifier reads it unreachable (the banner) instead of
+    // `available` flowing undefineds into the key badge.
+    stubKnowledgeFetch({
+      capabilityRaw: { body: { enabled: true } },
+      list: () => [],
+    });
     render(<BuilderForm {...editProps()} />);
     await screen.findByText(/Couldn't read the knowledge settings/);
     expect(screen.queryByText(/Knowledge isn't offered on this deployment/)).toBeNull();

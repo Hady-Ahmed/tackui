@@ -668,7 +668,10 @@ export const KNOWLEDGE_FAILED_HINT =
  * The capability gate's four states:
  * - loading       — the config fetch is in flight (render nothing yet).
  * - unreachable   — the fetch failed, or its 2xx body isn't a capability
- *                   answer at all: the standard error banner, NOT a
+ *                   answer at all (no boolean `enabled`, or `enabled:
+ *                   true` without a non-empty provider/model embedder
+ *                   pair — a shape the service's own config schema never
+ *                   delivers): the standard error banner, NOT a
  *                   "knowledge is off" claim (empty-vs-unreachable
  *                   distinction, same as the palette).
  * - hidden        — the service answered and knowledge is off (or the
@@ -684,8 +687,11 @@ export type KnowledgeCapabilityState =
 
 /** The error copy for a 2xx capability response whose body isn't a
  *  capability answer — the couldn't-read flavor of the transport error
- *  ("Couldn't reach the server — try again shortly."). */
-const KNOWLEDGE_CAPABILITY_MALFORMED_ERROR =
+ *  ("Couldn't reach the server — try again shortly."). Shared with the
+ *  loaders, which refuse a non-object 2xx body outright (a literal
+ *  `null` parses successfully and would otherwise be stored as the
+ *  state's own in-flight sentinel — #310). */
+export const KNOWLEDGE_CAPABILITY_MALFORMED_ERROR =
   "Couldn't read the knowledge settings — try again shortly.";
 
 export function knowledgeCapabilityState(
@@ -709,6 +715,23 @@ export function knowledgeCapabilityState(
       kind: "hidden",
       reason: capability.unsupported ? "unsupported" : "disabled",
     };
+  }
+  // An `enabled: true` answer must name the embedder — the service
+  // boundary's own config schema enforces enabled⇒provider/model (the
+  // disabled answer legitimately carries empty strings, so the check is
+  // conditional on enabled, exactly like that refine). A 2xx body that
+  // claims enabled without both can't be a legitimate answer (#310);
+  // classifying it `available` would flow undefineds into the key badge
+  // — never a crash, never an "off" read, but misleading all the same.
+  // Fail toward unreachable, same malformed copy as the
+  // missing-boolean flavor above.
+  if (
+    typeof capability.provider !== "string" ||
+    capability.provider.length === 0 ||
+    typeof capability.model !== "string" ||
+    capability.model.length === 0
+  ) {
+    return { kind: "unreachable", error: KNOWLEDGE_CAPABILITY_MALFORMED_ERROR };
   }
   return { kind: "available", provider: capability.provider, model: capability.model };
 }

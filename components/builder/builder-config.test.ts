@@ -971,6 +971,38 @@ describe("knowledgeCapabilityState — the section's gate", () => {
     });
   });
 
+  it("unreachable on an enabled answer that names no embedder — the service schema never produces one (#310)", () => {
+    // knowledgeConfigSchema's refine enforces enabled⇒provider/model
+    // (non-empty) at the service boundary, so a 2xx body claiming
+    // `enabled: true` without both strings can't be a legitimate answer.
+    // The boolean-only check let it classify `available` and flow
+    // undefineds into the key badge — unreachable instead, same
+    // malformed copy. (The disabled answer legitimately carries empty
+    // strings — the guard is conditional on enabled, like the refine.)
+    const malformed = {
+      kind: "unreachable",
+      error: "Couldn't read the knowledge settings — try again shortly.",
+    };
+    expect(
+      knowledgeCapabilityState({ enabled: true } as KnowledgeCapability, null),
+    ).toEqual(malformed);
+    expect(
+      knowledgeCapabilityState(
+        { enabled: true, provider: "p" } as KnowledgeCapability,
+        null,
+      ),
+    ).toEqual(malformed);
+    expect(
+      knowledgeCapabilityState(
+        { enabled: true, provider: 123, model: "m" } as unknown as KnowledgeCapability,
+        null,
+      ),
+    ).toEqual(malformed);
+    expect(
+      knowledgeCapabilityState({ enabled: true, provider: "", model: "m" }, null),
+    ).toEqual(malformed);
+  });
+
   it("hidden when the service answers with knowledge off (enabled=false)", () => {
     expect(knowledgeCapabilityState(KNOWLEDGE_DISABLED, null)).toEqual({
       kind: "hidden",

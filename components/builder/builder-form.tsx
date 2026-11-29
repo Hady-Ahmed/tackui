@@ -59,6 +59,7 @@ import {
   groupModelsByProvider,
   groupToolsByToolkit,
   hasProcessingDocs,
+  KNOWLEDGE_CAPABILITY_MALFORMED_ERROR,
   KNOWLEDGE_CREATE_NOTE,
   KNOWLEDGE_DETACH_RETRY_COPY,
   KNOWLEDGE_FAILED_HINT,
@@ -348,6 +349,16 @@ export function BuilderForm({
         );
         return;
       }
+      // A 2xx body of literal `null` parses successfully (the catch above
+      // never fires) — storing it would write the state's own in-flight
+      // sentinel and read "loading" forever, the one corrupted flavor the
+      // classifier's `null` arm cannot see (#310). Refuse any non-object
+      // 2xx body the same way a malformed shape is refused; `null` in
+      // state keeps meaning "in flight".
+      if (data === null || typeof data !== "object") {
+        setKnowledgeCapabilityError(KNOWLEDGE_CAPABILITY_MALFORMED_ERROR);
+        return;
+      }
       setKnowledgeCapability(data as KnowledgeCapability);
       setKnowledgeCapabilityError(null);
     } catch {
@@ -410,6 +421,14 @@ export function BuilderForm({
         setDeploymentCapabilityError(
           extractErrorMessage(data, `Failed to load the knowledge settings (${res.status})`),
         );
+        return;
+      }
+      // Identical guard to loadKnowledgeCapability — a 2xx body of
+      // literal `null` would write the in-flight sentinel and stall the
+      // preview's gate on "loading" forever (#310). The refusal lands in
+      // the error posture, which the preview reads as "keep showing".
+      if (data === null || typeof data !== "object") {
+        setDeploymentCapabilityError(KNOWLEDGE_CAPABILITY_MALFORMED_ERROR);
         return;
       }
       setDeploymentCapability(data as KnowledgeCapability);
