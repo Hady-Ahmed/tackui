@@ -701,7 +701,10 @@ platform added a field → "incomplete — add the missing fields"
 re-connect path); when the platform is unreachable a banner explains
 that saved keys are unaffected and only new keys are blocked; a saved
 provider that left the catalog shows "No longer supported" and stays
-deletable.
+deletable — while the knowledge signal is degraded the badge is
+suppressed — Edit stays hidden — instead (a row the incomplete catalog
+can't see is unreadable, not removed; the transient banner above the list
+carries that state), so the permanent-looking copy never contradicts it.
 
 ## Connectors — `lib/connectors/connector-store.ts`
 

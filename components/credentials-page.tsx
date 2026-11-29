@@ -374,8 +374,14 @@ export function CredentialsPage() {
                               deletion path, and the run gate handles it.
                               Edit is hidden with it (and whenever the catalog
                               is unreachable): editing renders the contract's
-                              fields, which only the live catalog knows. */}
-                          {known === false && (
+                              fields, which only the live catalog knows. While
+                              the knowledge signal is degraded the flag is
+                              suppressed: `known === false` there usually means
+                              the row is unreadable (the knowledge extension
+                              row dropped out), not removed — the transient
+                              banner above already carries that, and a
+                              permanent-looking badge would contradict it. */}
+                          {known === false && !knowledgeDegraded && (
                             <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-950 dark:text-amber-300">
                               No longer supported
                             </span>
