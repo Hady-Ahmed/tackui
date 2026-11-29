@@ -14,14 +14,22 @@ vi.mock("@/lib/ratelimit/middleware", () => ({
 
 // Mock the catalog fetch — the derived catalog is a live AgentOS call,
 // so tests control it explicitly (present / degraded / unreachable)
-// instead of depending on the network.
+// instead of depending on the network. The copy constants are hardcoded
+// literals here (the degraded-PUT assertions regex against them), so
+// they live in hoisted named constants: the drift-pin test at the bottom
+// holds each literal against the real module's export, so production
+// copy changes fail here instead of passing vacuously.
 const mockFetchCredentialsCatalog = vi.fn();
-vi.mock("@/lib/credentials/catalog", () => ({
-  fetchCredentialsCatalog: (...a: unknown[]) => mockFetchCredentialsCatalog(...a),
+const mockCopy = vi.hoisted(() => ({
   CATALOG_UNREACHABLE_MESSAGE:
     "Can't reach the agent builder — your saved keys are unaffected. New keys can't be added until it's back.",
   KNOWLEDGE_DEGRADED_SAVE_MESSAGE:
     "The knowledge capability signal is temporarily unavailable — the agent builder can't confirm this provider's key contract right now. Try again shortly.",
+}));
+vi.mock("@/lib/credentials/catalog", () => ({
+  fetchCredentialsCatalog: (...a: unknown[]) => mockFetchCredentialsCatalog(...a),
+  CATALOG_UNREACHABLE_MESSAGE: mockCopy.CATALOG_UNREACHABLE_MESSAGE,
+  KNOWLEDGE_DEGRADED_SAVE_MESSAGE: mockCopy.KNOWLEDGE_DEGRADED_SAVE_MESSAGE,
 }));
 
 // Passthrough wrapper around @/lib/db/pg that COUNTS withTransaction
@@ -846,5 +854,22 @@ describe("DELETE /api/credentials/[provider]", () => {
     );
     const res = await del("openai");
     expect(res.status).toBe(429);
+  });
+});
+
+describe("catalog copy pins (mock ↔ prod)", () => {
+  // The mock factory hardcodes both copy literals, and the degraded-PUT
+  // assertions regex against the mocked string — production copy drift in
+  // lib/credentials/catalog.ts would otherwise go unpinned. The typed
+  // importActual makes a renamed/removed export a tsc failure, and the
+  // toBe comparisons fail on undefined either way (no any-typed cast).
+  it("the mocked copy constants match the real catalog module's exports", async () => {
+    const actual = await vi.importActual<typeof import("@/lib/credentials/catalog")>(
+      "@/lib/credentials/catalog",
+    );
+    expect(actual.CATALOG_UNREACHABLE_MESSAGE).toBeTruthy();
+    expect(actual.CATALOG_UNREACHABLE_MESSAGE).toBe(mockCopy.CATALOG_UNREACHABLE_MESSAGE);
+    expect(actual.KNOWLEDGE_DEGRADED_SAVE_MESSAGE).toBeTruthy();
+    expect(actual.KNOWLEDGE_DEGRADED_SAVE_MESSAGE).toBe(mockCopy.KNOWLEDGE_DEGRADED_SAVE_MESSAGE);
   });
 });
