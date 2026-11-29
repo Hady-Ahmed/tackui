@@ -35,7 +35,14 @@ All notable changes to this project will be documented in this file. The format 
   to file/text uploads only. Uploads require the author's own embedding key
   (the API-keys page gains the embedding provider when knowledge is on). The
   first upload attaches the corpus; deleting the last document detaches it,
-  and unrelated edits keep the attachment. An unsupported database reports
+  and unrelated edits keep the attachment. When the service itself rejects an
+  upload (its 4xx — a permanent refusal), the author now sees tackui's own
+  copy — what to check in the file and settings, possibly an unsupported
+  format — and never a "refresh and try again" that could never succeed
+  (#285); outages, timeouts, and rate-limits keep the try-again copy, and
+  no service response text is
+  ever quoted back (messages are chosen from the status alone, since the
+  upload carries the embedding key). An unsupported database reports
   knowledge off.
 - **Added: the builder UI's Knowledge section + the run-gate 402 for
   knowledge-attached agents (#236).** The builder form (edit mode) now

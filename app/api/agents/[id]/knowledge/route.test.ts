@@ -317,11 +317,11 @@ describe("POST /api/agents/[id]/knowledge — validation", () => {
     expect(mockUploadKnowledgeContent).not.toHaveBeenCalled();
   });
 
-  it("rejects a legacy .doc at the first gate — never forwarded (a service 400 here would surface as the generic refresh-and-retry)", async () => {
+  it("rejects a legacy .doc at the first gate — never forwarded (a service 400 here would surface as the builder's rejected-upload fallback)", async () => {
     // .doc was dropped from the service allowlist (#238): agno's DocxReader
     // mis-parses the legacy binary format, so a forwarded upload would 400
-    // there and reach the author as the generic "Refresh and try again" —
-    // the proxy's first gate must name the accepted formats instead.
+    // there and reach the author as the builder's rejected-upload fallback
+    // copy — the proxy's first gate must name the accepted formats instead.
     const form = new FormData();
     form.set("file", new File([new Uint8Array([1])], "legacy.doc"));
     const res = await postKnowledge(agent.id, form);
@@ -508,6 +508,37 @@ describe("POST /api/agents/[id]/knowledge — forwarding + attach", () => {
     expect((await postKnowledge(agent.id, textForm({ text: "x" }))).status).toBe(502);
     mockUploadKnowledgeContent.mockRejectedValue(new AgentosError(503, "The agent builder is unavailable right now — please try again shortly."));
     expect((await postKnowledge(agent.id, textForm({ text: "x" }))).status).toBe(503);
+    // No attach ran behind the failed upload.
+    expect(mockUpdateConfig).not.toHaveBeenCalled();
+  });
+
+  it("surfaces a service 4xx upload rejection with tackui's own honest copy — never the service's text (#285)", async () => {
+    await setCredential({ userId: authorId, provider: "openai", kind: "llm", fields: { api_key: "sk-author-1" } });
+    // The client throws the status-only honest copy for a form-body 4xx
+    // (selected and pinned at the source in lib/agents/builder.test.ts);
+    // the passthrough is what's pinned here: the status and message reach
+    // the author verbatim, and even a detail that somehow carried the
+    // service's text is dropped — a member route returns the message
+    // alone, and the upload body's embedding key never rides back.
+    mockUploadKnowledgeContent.mockRejectedValue(
+      new AgentosError(
+        422,
+        "The agent builder couldn't accept this upload. Check the file and settings — if they look right, this format may not be supported yet.",
+        "invalid value for embedding_key: sk-author-1",
+      ),
+    );
+    const res = await postKnowledge(agent.id, textForm({ text: "x" }));
+    expect(res.status).toBe(422);
+    const body = await res.json();
+    expect(body.error).toBe(
+      "The agent builder couldn't accept this upload. Check the file and settings — if they look right, this format may not be supported yet.",
+    );
+    // A permanent rejection never advises a retry — the decision's
+    // negative test, pinned on the observable response.
+    expect(body.error).not.toMatch(/try again|refresh|retry/i);
+    // No service response text in the response body.
+    expect(JSON.stringify(body)).not.toContain("embedding_key");
+    expect(JSON.stringify(body)).not.toContain("sk-author-1");
     // No attach ran behind the failed upload.
     expect(mockUpdateConfig).not.toHaveBeenCalled();
   });

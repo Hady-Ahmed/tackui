@@ -161,6 +161,108 @@ describe("agentosRequest error discipline", () => {
     errSpy2.mockRestore();
   });
 
+  it("a multipart body's 4xx → the honest no-retry copy (a permanent rejection never pretends to be temporary, #285)", async () => {
+    // The ingest is the only form caller: a service 4xx there is a
+    // permanent rejection (wrong file type, invalid settings — retrying
+    // the same upload can never succeed), so the message says what to
+    // check instead of sending the author into a refresh loop. Status-
+    // only: the form-body detail skip (the leak test above) also keeps
+    // the service's own text — which could echo the embedding key — out
+    // of the message; what the author sees is tackui's copy alone.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        jsonResponse(
+          { detail: "invalid value for embedding_key: sk-echo-secret" },
+          422,
+        ),
+      ),
+    );
+    const err = await rejection(
+      uploadKnowledgeContent({
+        componentId: "abc123",
+        text: "hello",
+        embeddingKey: "sk-echo-secret",
+      }),
+    );
+    expect(err.status).toBe(422);
+    expect(err.message).toBe(
+      "The agent builder couldn't accept this upload. Check the file and settings — if they look right, this format may not be supported yet.",
+    );
+    // The decision's negative test, explicit: no retry advice in any form.
+    expect(err.message).not.toMatch(/try again|refresh|retry/i);
+    // The service's response text never rides the user-facing error.
+    expect(err.detail).toBeUndefined();
+    expect(err.message).not.toContain("sk-echo-secret");
+    expect(err.message).not.toContain("embedding_key");
+  });
+
+  it("a multipart body's 408/429 keep the retry copy — transient statuses are not permanent rejections (#285)", async () => {
+    // The decision defines permanent as "retrying the exact same request
+    // will never work" — false for a timeout or a rate limit, where
+    // waiting and retrying is exactly the remedy. Those statuses keep
+    // the retry copy even on the upload path; only the service refusing
+    // the request's content changes voice.
+    for (const status of [408, 429]) {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => jsonResponse({ detail: "slow down" }, status)),
+      );
+      const err = await rejection(
+        uploadKnowledgeContent({
+          componentId: "abc123",
+          text: "hello",
+          embeddingKey: "sk-echo-secret",
+        }),
+      );
+      expect(err.status).toBe(status);
+      expect(err.message).toBe(
+        "The agent builder couldn't process that request. Refresh and try again.",
+      );
+      // The transient flavor never borrows the permanent copy, and the
+      // echo invariant still holds on the carved-out path.
+      expect(err.message).not.toContain("couldn't accept this upload");
+      expect(err.detail).toBeUndefined();
+      expect(err.message).not.toContain("sk-echo-secret");
+    }
+  });
+
+  it("a multipart body's 5xx keeps the retry copy — only permanent rejections change voice (#285)", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse({ detail: "embedder down" }, 503)),
+    );
+    const err = await rejection(
+      uploadKnowledgeContent({
+        componentId: "abc123",
+        text: "hello",
+        embeddingKey: "sk-echo-secret",
+      }),
+    );
+    expect(err.status).toBe(503);
+    expect(err.message).toBe("The agent builder is unavailable right now — please try again shortly.");
+    expect(err.detail).toBeUndefined();
+  });
+
+  it("a multipart body's upstream 401/403 remaps to 502 + the retry copy — an auth failure is never 'your upload is bad' (#285)", async () => {
+    // The remap runs before the message split: a form-body 401/403 (the
+    // service token is tackui's own, never the author's) must read as
+    // "unavailable", not as the upload-rejected copy.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse({ detail: "bad token" }, 401)),
+    );
+    const err = await rejection(
+      uploadKnowledgeContent({
+        componentId: "abc123",
+        text: "hello",
+        embeddingKey: "sk-echo-secret",
+      }),
+    );
+    expect(err.status).toBe(502);
+    expect(err.message).toBe("The agent builder is unavailable right now — please try again shortly.");
+  });
+
   it("5xx → unavailable message; detail still parsed (admin surfaces only)", async () => {
     vi.stubGlobal(
       "fetch",
