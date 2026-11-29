@@ -197,7 +197,38 @@ reachability probe, catalog templates, **`PUT /api/connectors`**, and
 **`POST /api/agents/[id]/knowledge`** — URL uploads hand the service a
 user-supplied URL to fetch from inside the deployment, the exact threat
 model; the guard runs before anything is forwarded, alongside the
-scheme/shape checks).
+scheme/https checks).
+
+**Knowledge URL ingest is guarded at fetch time, not just submit time
+(#251).** `assertSafeUrl` resolves DNS once, at route time — but the
+actual fetch happens later, in the agent-builder service, from the
+service's network position. A submit-time-clean URL could redirect to
+(or rebind its DNS to) a private address inside that window: the
+service's ingest used to follow redirects unguarded. It now fetches
+every URL upload through agno's hardened public-only transport (a
+`WebsiteReader(public_only=True)` attached to the upload's Content, so
+agno's own URL routing — the factory sitemap crawl, the extension
+pre-download — can never route the fetch around it). The transport
+resolves DNS fresh at every hop and requires EVERY answer to be a global
+address (fail-closed — one private answer kills the fetch); the
+connection pins the validated IP while Host/SNI carry the hostname, so
+rebinding between check and connect is dead; redirects must stay on the
+submitted origin (scheme + host + port), capped at 4 requests; the body
+is capped at 4 MB, identity content-encoding is required, and the whole
+fetch has a 30s deadline. One upstream gap is tracked rather than hidden
+(#297): RFC 6052 NAT64 embeddings (`64:ff9b::/96`) pass Python 3.12's
+`is_global`, so a NAT64-routed host could reach an embedded private
+address — every `::ffff:` IPv4-mapped form is classified correctly. The
+upload route refuses outright what the
+transport cannot honor: non-https URLs (the same-origin pin makes an
+http→https redirect unfetchable), sitemap-shaped URLs (detected with
+agno's own `is_sitemap_url` predicate — a sitemap means a site crawl,
+the opposite of the one-page ingest decision, #260), and
+document-format URLs (`.pdf` and the rest of the file allowlist — the
+file upload is the first-class route for those). When the hardened
+reader cannot even be constructed (a stripped install), URL ingest
+answers a clean 503 — never a silent factory-default fetch. File/text
+ingest is untouched by all of this (its readers never fetch).
 
 Two further lines of defense on the run path (both from the same
 review that added the connector guard):

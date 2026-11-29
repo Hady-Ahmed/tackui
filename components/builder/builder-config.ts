@@ -817,35 +817,37 @@ export function knowledgeTextError(text: string): string | null {
   return null;
 }
 
-/** The URL source's problems, or null — shape only (absolute http(s));
+/** The URL source's problems, or null — shape only (absolute https);
  *  the SSRF guard stays server-side (the client can't and must not
- *  reimplement it). */
+ *  reimplement it). https-only because the service's fetch transport
+ *  pins every redirect to the submitted origin (#251) — an http
+ *  submission that redirects to https could never be fetched. */
 export function knowledgeUrlError(url: string): string | null {
   const trimmed = url.trim();
   if (!trimmed) return "Add a URL first.";
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      return "The URL must start with http:// or https://";
+    if (parsed.protocol !== "https:") {
+      return "The URL must start with https:// — pages are fetched over https only.";
     }
   } catch {
-    return "The URL must be an absolute http(s) URL.";
+    return "The URL must be an absolute https:// URL.";
   }
   return null;
 }
 
 /**
  * Chunk settings on a URL upload — always an error (#269). The Advanced
- * fields ride file/text uploads only: URL ingest is the platform's
- * auto-detected reader (it owns the reader and its chunking), so preset
- * values could never apply and both the proxy route and the service
- * reject the combination. Surfacing it here is the fail-fast pre-check —
- * the author fixes the row without a round-trip. Null when the fields
- * are blank.
+ * fields ride file/text uploads only: URL ingest uses the platform's page
+ * reader, attached to the upload (#251) — it owns the reader and its
+ * chunking — so preset values could never apply and both the proxy route
+ * and the service reject the combination. Surfacing it here is the
+ * fail-fast pre-check — the author fixes the row without a round-trip.
+ * Null when the fields are blank.
  */
 export function knowledgeUrlChunkError(chunk: KnowledgeChunkFields): string | null {
   if (chunk.chunkSize === undefined && chunk.chunkOverlap === undefined) return null;
-  return "Chunk settings don't apply to URL uploads — the platform's reader chunks pages itself. Clear the Advanced chunk fields, or add this content as a file or pasted text.";
+  return "Chunk settings don't apply to URL uploads — the platform's page reader owns chunking. Clear the Advanced chunk fields, or add this content as a file or pasted text.";
 }
 
 /** The Advanced disclosure's chunk fields (parsed — both optional). */
@@ -910,8 +912,8 @@ export type KnowledgeUploadSource =
  * the browser never carries one). Exactly one source field is ever set;
  * chunk fields ride file/text uploads ONLY — a URL upload carrying them
  * is rejected (the client pre-check surfaces it first; the route and the
- * service both 400 it), because URL ingest is the platform's
- * auto-detected reader.
+ * service both 400 it), because URL ingest uses the platform's page
+ * reader (#251 attaches it; it owns chunking).
  */
 export function buildKnowledgeUploadForm(
   source: KnowledgeUploadSource,

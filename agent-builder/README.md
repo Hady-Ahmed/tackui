@@ -326,15 +326,29 @@ cap applies post-derivation too: a multipart filename or the URL derives
 the display name when no explicit `name` is sent — a 400, not a truncate,
 because the content hash feeds on the name), a
 non-absolute or non-`http(s)`
-URL (shape only — the SSRF decision is the frontend's client-side guard),
-and invalid chunk params (`chunk_overlap` must be smaller than
-`chunk_size`) are all clean 400s.
+URL (shape only — the SSRF decision is the frontend's client-side guard
+plus the fetch transport's per-hop check), a non-https URL (#251), a
+sitemap-shaped URL (#251 — a sitemap means a site crawl; URL ingest
+fetches one page), a document-format URL (#251 — download the file and
+upload it as a file instead), and invalid chunk params (`chunk_overlap`
+must be smaller than
+`chunk_size`) are all clean 400s. URL ingest answers a clean 503 when the
+hardened reader cannot be constructed (a stripped install) — never a
+silent factory-default fetch; file and text uploads are unaffected.
 
 `chunk_size`/`chunk_overlap` apply to **file and text uploads only** —
 a URL upload carrying them is rejected with a 400. Preset chunk params
-could never apply to a URL: the reader is chosen by agno's URL
-auto-detection (YouTube, sitemap, website), and those readers own their
-chunking.
+could never apply to a URL: the URL reader owns its own chunking.
+
+**URL ingest rides one hardened transport (#251).** Every URL upload is
+fetched through a `WebsiteReader(max_links=1, public_only=True)`
+attached to the Content — agno's public-only fetch: DNS resolved fresh
+per hop with EVERY answer required to be a global address (fail-closed),
+the validated IP pinned to the connection (DNS rebinding dead), redirects
+restricted to the submitted origin (≤4 requests), a 4 MB body cap,
+identity content-encoding, standard ports only, no userinfo, 30s
+deadline. The transport's same-origin rule is why http URLs are refused:
+an `http://` page that redirects to `https://` could never be fetched.
 
 ### `DELETE /platform/knowledge/{component_id}/content/{content_id}` — remove one
 

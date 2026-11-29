@@ -790,7 +790,7 @@ export function BuilderForm({
       return;
     }
     // Fail-fast (#269): chunk settings on a URL upload are refused before
-    // any request — the platform's reader chunks pages itself, so the
+    // any request — the platform's page reader owns chunking, so the
     // values could never apply.
     const chunkProblem = knowledgeUrlChunkError(chunk);
     if (chunkProblem) {
@@ -1672,7 +1672,7 @@ export function BuilderForm({
                     <p className="mt-2">
                       Applies to files and pasted text — the platform&apos;s
                       own defaults apply when left blank. URL uploads use the
-                      platform&apos;s auto-detected reader, so chunk settings
+                      platform&apos;s page reader, so chunk settings
                       don&apos;t apply to them.
                     </p>
                   </details>

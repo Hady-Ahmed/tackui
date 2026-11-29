@@ -987,7 +987,7 @@ catch-alls; the inventory is pinned in `tests/test_auth_lockdown.py`):
 | --- | --- |
 | `GET /platform/knowledge/config` | `{enabled, provider, model}` — never errors; a disabled answer adds `reason`, a generic client-safe classification (`unreachable` / `extension-missing` / `extension-not-installable` / `embedder-unavailable` / `embedder-misconfigured` — that last one with empty provider/model), so tackui distinguishes "knowledge off" (and why) from "service unreachable"; an enabled answer carries no `reason` |
 | `GET /platform/knowledge/{component_id}` | `[{"id","name","description","status","statusMessage","size","createdAt","updatedAt"}]` — epoch seconds; `description`/`statusMessage` null when absent; failed/processing rows included (status chips); unknown corpus = `[]` (component existence is tackui's truth to gate) |
-| `POST /platform/knowledge/{component_id}/content` | Multipart: exactly one of `file`/`text_content`/`url` + required `embedding_key` + optional `name`/`chunk_size`/`chunk_overlap`; `202 {id, name, status: "processing"}`; processing runs as a background task OFF the event loop (agno's PDF/DOCX parsing must not stall concurrently streaming runs) |
+| `POST /platform/knowledge/{component_id}/content` | Multipart: exactly one of `file`/`text_content`/`url` + required `embedding_key` + optional `name`/`chunk_size`/`chunk_overlap`; `202 {id, name, status: "processing"}`; processing runs as a background task OFF the event loop (agno's PDF/DOCX parsing must not stall concurrently streaming runs). URL uploads are https-only, single-page, hardened-transport only (#251 — see the validation list below) |
 | `DELETE /platform/knowledge/{component_id}/content/{content_id}` | Idempotent (`{ok: true}` on unknown ids); a foreign-corpus id is 404 |
 
 Upload validation is fail-closed at the route: no/|>1 sources, missing or
@@ -1000,11 +1000,47 @@ display name when no explicit `name` is sent — #265; a 400, not a silent
 truncate, because the content hash feeds on the name and truncation would
 rewrite the dedupe identity), a
 non-absolute/non-`http(s)` URL (shape
-only — the SSRF decision is tackui's client-side guard), invalid chunk
+only — the SSRF decision is tackui's client-side guard plus the fetch
+transport's per-hop check), a non-https URL (#251 — the fetch transport
+pins every redirect to the submitted origin, scheme included, so an
+`http://` submission that redirects to `https://` could never be
+fetched), a sitemap-shaped URL (#251 — detected with agno's own
+`is_sitemap_url` predicate; a sitemap means a site crawl, the opposite
+of the one-page ingest decision #260), a document-format URL (#251 —
+the hardened page reader fetches pages, not documents; download the
+file and use the file upload), invalid chunk
 params (`chunk_overlap < chunk_size`), and chunk params on a URL upload
-(#269 — URL ingest is agno's auto-detected reader, which owns the reader
-and its chunking, so the values could never apply; a 400 beats a silent
-ignore) are all 400s.
+(#269 — the URL reader owns its chunking, so the values could never
+apply; a 400 beats a silent
+ignore) are all 400s — and URL ingest answers a clean 503 when the
+hardened reader cannot even be constructed (a stripped install), never
+a silent factory-default fetch.
+
+**URL ingest rides one hardened transport (#251).** The upload attaches
+`WebsiteReader(max_links=1, public_only=True)` to the Content, which
+routes agno's read through its `public_fetch` module instead of the raw
+`follow_redirects=True` crawl loop: DNS is resolved fresh at every hop
+and EVERY answer must be a global address (fail-closed — covers
+loopback/RFC1918/link-local/CGNAT/TEST-NET and IPv4-mapped forms
+wholesale); the connection pins
+the validated IP while Host/SNI carry the hostname (DNS rebinding
+between check and connect is dead); redirects must stay on the
+submitted origin (scheme + host + port tuple equality), capped at 4
+requests (3 followed redirects); the body is capped at 4 MB, identity
+content-encoding is required, userinfo URLs and non-standard ports are
+rejected, and the whole fetch has a 30s deadline. One known upstream gap
+is tracked, not hidden (#297): RFC 6052 NAT64 embeddings (`64:ff9b::/96`)
+classify as global under Python 3.12's `ipaddress`, so on a host with an
+RFC 6052 route an embedded private address could still be reached —
+every `::ffff:` IPv4-mapped form behaves correctly. The background task
+runs agno's ASYNC load path (`_aload_content` → `async_read` →
+`afetch_public_page`); the sync `read` twin carries the same
+`public_only` gate. `max_links=1` is moot on this path (one page is
+structural) but stays pinned against a future `public_only` flip — the
+#260 one-page rationale. YouTube URLs ride the same reader (agno's
+`YouTubeReader` is never selected on this path — its transcript library
+targets fixed YouTube endpoints and is not part of this service's
+ingest).
 
 ### Deployment note
 
@@ -1117,10 +1153,12 @@ half shipped in #235; the builder UI's Knowledge section and the run-gate
   `formData()` buffers the body, then exactly-one-of (file/text/url), the
   format allowlist, the 10 MB cap (file byte size; text UTF-8 length —
   chunked bodies and lying headers still meet it post-parse), URL shape,
-  then `assertSafeUrl` for URL uploads. Chunk params are integers,
+  https-only for URL uploads (#251 — the service's fetch transport pins
+  every redirect to the submitted origin, scheme included), then
+  `assertSafeUrl` for URL uploads. Chunk params are integers,
   `overlap < size`; they ride file/text uploads only — the URL + chunk
-  combo is refused at the first gate (#269: URL ingest is agno's
-  auto-detected reader, which owns the reader and its chunking, so
+  combo is refused at the first gate (#269: the URL reader owns its
+  chunking, so
   forwarded values could never apply), with the service rejecting the
   same combination as its second gate. The capability signal has its own
   two read-only proxies, neither author-gated and both in the
@@ -1231,8 +1269,10 @@ half shipped in #235; the builder UI's Knowledge section and the run-gate
   file/text uploads only; a URL upload carrying them is refused
   client-side with an inline error before any request, and the proxy
   route and the service 400 the same combination (#269), since
-  URL ingest is agno's auto-detected reader, capped to one page — the
-  website reader is constructed with `max_links=1` so a page's own
+  URL ingest rides the platform's single hardened page reader
+  (`public_only=True` — per-hop DNS classification, DNS pinning,
+  same-origin redirects, https-only; #251), fetched as exactly one
+  page — a page's own
   `#anchor` nav links are NOT re-fetched as separate documents
   (Hady-Ahmed/tackui#260)). The doc list shows status
   chips over agno's ContentStatus — `processing`, `completed` (rendered

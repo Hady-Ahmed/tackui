@@ -111,16 +111,31 @@ def test_corpus_stamp_round_trip():
 # -- upload → status → search round-trip -------------------------------------
 
 
-def test_url_ingest_is_capped_to_one_page(agno_db, postgres_dsn):
-    """The platform URL ingest fetches exactly the submitted page: the
-    website reader is capped at max_links=1 (decision recorded in
-    Hady-Ahmed/tackui#260 — without it, a single-page site's #anchor nav
-    produced one row per fragment and duplicated content crowding
-    retrieval). Only the ``website`` key is provided — sitemap/YouTube
-    keep agno's factory defaults (auto-detection untouched)."""
+def test_url_ingest_is_one_page_through_the_hardened_reader(agno_db, postgres_dsn):
+    """The platform URL ingest fetches exactly the submitted page through the
+    HARDENED reader (#251): ``public_only=True`` routes read/async_read to
+    agno's public_fetch transport (per-hop resolve + global-address
+    classification, DNS pinning, same-origin redirects) instead of the raw
+    ``follow_redirects=True`` crawl loop. ``max_links=1`` stays pinned (the
+    one-page cap, Hady-Ahmed/tackui#260 — without it, a single-page site's
+    #anchor nav produced one row per fragment) though it is moot on the
+    hardened path. Only the ``website`` key is provided."""
     kb = build_fake_knowledge("urlcap-agent", agno_db, postgres_dsn)
     assert set(kb.readers.keys()) == {"website"}
-    assert kb.readers["website"].max_links == 1
+    reader = kb.readers["website"]
+    assert reader.public_only is True
+    assert reader.max_links == 1
+
+
+def test_url_ingest_reader_helper_builds_the_hardened_reader():
+    """The route's attach seam hands out the same hardened reader the
+    construction pins — and stays None-able when the agno website reader is
+    not importable (the route turns that into a clean 503, never a
+    factory-default fetch)."""
+    reader = knowledge_store.url_ingest_reader()
+    assert reader is not None
+    assert reader.public_only is True
+    assert reader.max_links == 1
 
 
 async def test_upload_process_search_round_trip(agno_db, postgres_dsn):
