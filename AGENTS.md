@@ -75,6 +75,16 @@ no Docker required, no cleanup between runs (see `vitest.config.ts`).
   the daemon is down (local only: on CI a probe failure fails the job —
   a skip must never mask a broken probe), so a Docker-less local
   environment stays green).
+- **Testcontainer reaping** — there is NO explicit `container.stop()`
+  wiring; the per-file Postgres containers and the ryuk reaper are
+  reaped by ryuk itself when the vitest process exits (it waits its
+  10s reconnection timeout after the socket drops, then stops the
+  session's containers serially). Expect `docker ps` to stay dirty
+  ~10–45s after a suite run (reconnection wait plus a few seconds per
+  container) — that's the grace window firing late, not a leak;
+  dirty past the window is a bug. Watch mode holds containers until
+  the process exits, by design. Don't tune `RYUK_*` timeouts or add
+  stop wiring (#312).
 - **Security-critical code** (`lib/auth`, `lib/billing`, `lib/net`,
   `lib/ratelimit`) — test the bypass attempt, not just the happy path.
 - **E2E (Playwright)** — `npm run test:e2e` runs the Tier 1 smoke suite
