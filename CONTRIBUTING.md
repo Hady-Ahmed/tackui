@@ -85,7 +85,9 @@ See the `AGENTS.md` "Testing conventions" section for the full rationale.
 Rule 8 above covers *when* to add an entry; this is *how* to write it. Entries use the Keep a Changelog categories (Added / Changed / Fixed / Security / Environment).
 
 - **Write each bullet for someone deciding whether to upgrade, not for the implementer.** Keep what that reader would act on or observe — the behavior, where it surfaces, migrations, env vars, and user-facing error codes. Cut internals: schema field lists, internal identifiers/column names, refactoring moves, zod rules, and rationale clauses ("since X isn't Y") — if a detail wouldn't change the reader's decision, it doesn't belong in the entry.
-- **Size guide:** ~700 chars is the ceiling; a bullet at double that length is internals leaking.
+- **Size guide:** ~700 chars is the ceiling; a bullet at double that length is internals leaking. The count is the bullet's full text — including the `- ` marker — with all whitespace runs collapsed to single spaces, measured with:
+  `sed -n '<first-line-of-bullet>,<last-line-of-bullet>p' CHANGELOG.md | python3 -c 'import re,sys; print(len(re.sub(r"\s+", " ", sys.stdin.read()).strip()))'`
+  (A multi-line bullet measures a few chars higher raw than joined, because each wrapped continuation line adds two indent spaces — measure joined, not raw.)
 - **Never narrate the cycle's own history** ("previously accepted X") — state the final behavior only. If something is introduced and changed within the same unreleased cycle, fold the final state into the feature entry — never log a fix to unreleased work (release-notes readers never saw it). When a fold pushes an entry past the ~700-char ceiling, compacting it to its final user-facing shape is part of the same change — don't let it accrete.
 - Docs-only and routine chores are skipped (or one-lined under Docs). Released sections (`## [x.y.z]`) are frozen history — never edit them; the next release starts fresh from `[Unreleased]`.
 
