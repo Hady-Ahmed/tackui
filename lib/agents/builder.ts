@@ -295,9 +295,25 @@ export async function agentosRequest<T>(
     // the detail, see above).
     console.error(`[agentos] ${method} ${path} failed (${res.status})${detail ? `: ${detail}` : ""}`);
     if (status < 500) {
+      // A form body's 4xx is the knowledge ingest's PERMANENT rejection —
+      // the service refused this exact request (file type, settings), so
+      // retrying it can never succeed (#285): the message says what to
+      // check and never advises a refresh/retry, unlike the JSON copy
+      // whose "refresh" remedy is real for stale-catalog surfaces. 408
+      // and 429 are carved out — timeout and rate-limit are TRANSIENT by
+      // the decision's own definition (retrying the same request can
+      // succeed), so they keep the retry copy. A 5xx keeps the try-again
+      // copy for both body kinds — an outage's advice is correct. The
+      // service's own text is never quoted back either way: form bodies
+      // carry no extracted detail (the key-echo invariant above), so
+      // everything shown is tackui's pre-written copy, selected from the
+      // status alone.
+      const transient4xx = res.status === 408 || res.status === 429;
       throw new AgentosError(
         status,
-        "The agent builder couldn't process that request. Refresh and try again.",
+        isForm && !transient4xx
+          ? "The agent builder couldn't accept this upload. Check the file and settings — if they look right, this format may not be supported yet."
+          : "The agent builder couldn't process that request. Refresh and try again.",
         detail,
       );
     }

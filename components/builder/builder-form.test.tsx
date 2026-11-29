@@ -928,6 +928,42 @@ describe("BuilderForm — the Knowledge section", () => {
     expect(screen.getByText(/Unsupported format/)).toBeTruthy();
   });
 
+  it("a service-rejected upload renders the builder's honest no-retry copy — never refresh/retry advice (#285)", async () => {
+    // The copy's selection (form-body 4xx) and the route passthrough are
+    // pinned in lib/agents/builder.test.ts and the knowledge route test;
+    // this pins the last hop: the route's error body reaches the author
+    // verbatim through the inline alert, so the fallback copy actually
+    // surfaces instead of a refresh loop.
+    stubKnowledgeFetch({
+      postResults: [
+        {
+          ok: false,
+          status: 422,
+          body: {
+            error:
+              "The agent builder couldn't accept this upload. Check the file and settings — if they look right, this format may not be supported yet.",
+          },
+        },
+      ],
+    });
+    render(<BuilderForm {...editProps()} />);
+    await screen.findByText("Paste text");
+    fireEvent.change(screen.getByLabelText("Pasted text document name"), {
+      target: { value: "Notes" },
+    });
+    fireEvent.change(screen.getByLabelText("Paste text to add as a document"), {
+      target: { value: "hello" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Add text" }));
+    const alert = await screen.findByText(/couldn't accept this upload/);
+    expect(alert.textContent).toBe(
+      "The agent builder couldn't accept this upload. Check the file and settings — if they look right, this format may not be supported yet.",
+    );
+    // The decision's negative test at the UI layer: the permanent-
+    // rejection message carries no retry advice in any form.
+    expect(alert.textContent).not.toMatch(/try again|refresh|retry/i);
+  });
+
   it("a URL upload with Advanced chunk params is refused client-side — inline error, no request (#269)", async () => {
     // The pure check lives in builder-config.test.ts; this pins the
     // URL handler's wiring: the Advanced fields are global state, so a

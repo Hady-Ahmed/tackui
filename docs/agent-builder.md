@@ -209,6 +209,20 @@ secrets (the knowledge ingest's `embedding_key`) and a service echoing
 form input in validation errors must not copy it into logs or
 `detail`; that log line keeps the method/path/status framing.
 
+The 4xx message also splits on the body kind (#285): a multipart call's
+4xx is the upload path's permanent rejection — the copy ("The agent
+builder couldn't accept this upload. Check the file and settings — if
+they look right, this format may not be supported yet.") points at what
+to check and never advises a refresh/retry, because retrying the same
+upload can never succeed. JSON calls keep the generic rejected-request
+copy, whose refresh advice is real for stale-catalog surfaces, and the
+transient statuses (a 5xx, or a 408/429 timeout/rate-limit) keep the
+try-again copy for both body kinds — there the advice is correct. In
+neither branch is the service's own text quoted back: the
+message is tackui's pre-written copy, selected from the status alone
+(uploads carry the embedding key, so a service response must never be
+echoed — not in the UI, not in logs).
+
 ## Models & tools — the admin page (`/admin/platform`)
 
 What the agent builder offers is a **deployment decision**, made in one
@@ -1145,7 +1159,11 @@ half shipped in #235; the builder UI's Knowledge section and the run-gate
   UNTOUCHED with no Content-Type header (fetch derives the multipart
   boundary) — never base64 a file into JSON — and a form body's 4xx/5xx
   responses skip detail extraction entirely (the ingest's body carries
-  the embedding key; an echoing error body must not reach the logs).
+  the embedding key; an echoing error body must not reach the logs). A
+  form body's 4xx additionally throws the upload-specific copy — what to
+  check in the file and settings, never a refresh/retry (#285, a
+  permanent rejection must not pretend to be temporary); a 5xx keeps the
+  try-again copy.
   `knowledgeCorpusName` derives
   `kb-<component_id>` on both sides, so the config ref and the corpus agree
   by construction.
