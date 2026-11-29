@@ -1057,7 +1057,11 @@ route-time guard (`isPrivateV6` in `lib/net/safe-fetch.ts`) now decodes
 the form and classifies the embedded IPv4, but agno's Python transport
 still inherits the CPython gap (tracked upstream — exploitability
 depends on the deployment's NAT64 topology). Every `::ffff:`
-IPv4-mapped form behaves correctly. The background task
+IPv4-mapped form behaves correctly. The RFC 8215 local-use prefix is
+handled differently (#303): `64:ff9b:1::/48`-based forms are
+blanket-blocked rather than decoded — the prefix is local-use by
+definition, so no legitimate public-bound traffic can use it — while
+decode-and-classify applies only to the well-known `64:ff9b::/96`. The background task
 runs agno's ASYNC load path (`_aload_content` → `async_read` →
 `afetch_public_page`); the sync `read` twin carries the same
 `public_only` gate. `max_links=1` is moot on this path (one page is

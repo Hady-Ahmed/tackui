@@ -248,6 +248,18 @@ function isPrivateV6(ip: string): boolean {
     return isPrivateV4(`${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`);
   }
 
+  // RFC 8215 local-use NAT64 (64:ff9b:1::/48-based forms) — blanket
+  // blocked, never decoded: the prefix is local-use by definition, so no
+  // legitimate public-bound traffic can use it, while blocking fails
+  // closed on the resolver-rebinding topology the decode above protects
+  // against. Blanket means the embedded tail is irrelevant (it may be a
+  // public IPv4 — still blocked). groups[2] == 1 is the whole check, so
+  // it covers every embedding length in the /48 (/48, /56, /64, /96) and
+  // the well-known branch (groups[2] == 0) is untouched.
+  if (groups[0] === 0x0064 && groups[1] === 0xff9b && groups[2] === 0x0001) {
+    return true;
+  }
+
   const firstSegment = groups[0];
   const firstByte = firstSegment >> 8;
 

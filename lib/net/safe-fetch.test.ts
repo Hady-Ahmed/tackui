@@ -102,6 +102,28 @@ describe("isPrivateIp", () => {
       expect(isPrivateIp("64:ff9b:0:0:0:0:a00:1", 6)).toBe(true);
     });
 
+    it("blanket-blocks RFC 8215 local-use NAT64 forms (64:ff9b:1::/48)", () => {
+      // Blanket, NOT decode: the local-use prefix is local by definition
+      // (RFC 8215) — no legitimate public-bound traffic — so the embedded
+      // IPv4 tail is irrelevant. groups[2] == 1 is the whole check,
+      // covering every embedding length in the /48 (/48, /56, /64, /96).
+      expect(isPrivateIp("64:ff9b:1::10.0.0.1", 6)).toBe(true);
+      // The bypass attempt: a PUBLIC embedded tail is still blocked.
+      expect(isPrivateIp("64:ff9b:1::8.8.8.8", 6)).toBe(true);
+      // Hex-tail form.
+      expect(isPrivateIp("64:ff9b:1::a00:1", 6)).toBe(true); // 10.0.0.1 tail
+      // Full 8-group forms (no :: compression): public and private tails.
+      expect(isPrivateIp("64:ff9b:1:0:0:0:808:808", 6)).toBe(true);
+      expect(isPrivateIp("64:ff9b:1:0:0:0:a00:1", 6)).toBe(true);
+      // Uppercase hex normalizes before the group check.
+      expect(isPrivateIp("64:FF9B:1::8.8.8.8", 6)).toBe(true);
+      // The well-known prefix (groups[2] == 0) stays on the decode path.
+      expect(isPrivateIp("64:ff9b::8.8.8.8", 6)).toBe(false);
+      // Adjacent prefix shape that is NOT local-use: 64:ff9b with a
+      // different third group is neither branch.
+      expect(isPrivateIp("64:ff9b:2::8.8.8.8", 6)).toBe(false);
+    });
+
     it("fails closed on unparseable IPv6 literals", () => {
       // An address isIP() accepted but we can't decode is treated as
       // private — an unknown encoding must never pass.
@@ -169,6 +191,18 @@ describe("assertSafeUrl", () => {
 
     it("allows a NAT64-embedded public IPv4 literal", async () => {
       await expect(assertSafeUrl("http://[64:ff9b::8.8.8.8]/")).resolves.toBeUndefined();
+    });
+
+    it("rejects a local-use NAT64 literal with a private embedded tail", async () => {
+      await expect(assertSafeUrl("http://[64:ff9b:1::10.0.0.1]/")).rejects.toThrow(
+        UnsafeUrlError,
+      );
+    });
+
+    it("rejects a local-use NAT64 literal with a PUBLIC embedded tail (blanket)", async () => {
+      await expect(assertSafeUrl("http://[64:ff9b:1::8.8.8.8]/")).rejects.toThrow(
+        UnsafeUrlError,
+      );
     });
 
     it("allows public IP literals", async () => {
