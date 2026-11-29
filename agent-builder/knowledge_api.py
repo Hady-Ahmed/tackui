@@ -394,7 +394,10 @@ def attach_knowledge_routes(app: FastAPI) -> None:
                 params, chunk params on a URL upload); 503 for
                 service-side conditions (misconfigured embedder,
                 unreachable storage, URL ingest unavailable on a
-                stripped install) via :func:`_knowledge_for`.
+                stripped install) via :func:`_knowledge_for`. Precedence
+                (#306): every request-shape 400 above precedes the
+                reader-construction 503 on healthy and stripped installs
+                alike; the 503 fires only for an otherwise-valid request.
         """
         sources = [bool(file), bool(text_content), bool(url and url.strip())]
         if sum(sources) == 0:
@@ -514,15 +517,6 @@ def attach_knowledge_routes(app: FastAPI) -> None:
                         f"{', '.join(ALLOWED_EXTENSIONS)})."
                     ),
                 )
-            # The hardened reader is constructed HERE so a stripped install is
-            # a clean 503 for URL ingest — never agno's unguarded factory
-            # defaults (#251). File/text ingest never constructs it.
-            url_reader = knowledge_store.url_ingest_reader()
-            if url_reader is None:
-                raise HTTPException(
-                    status_code=503,
-                    detail="URL ingest is unavailable on this deployment — file and text uploads are unaffected.",
-                )
             display_name = display_name or url
 
         # ONE post-derivation bound for every display-name source (#265): the
@@ -544,6 +538,9 @@ def attach_knowledge_routes(app: FastAPI) -> None:
         # The same 400, not truncate — truncation would rewrite the dedupe
         # identity exactly as above, and for URLs it would also corrupt the
         # fetch itself (content.url is the page the hardened reader fetches).
+        # The filename cap sits after the file branch's suffix/extension
+        # checks on purpose: those are request-shape validation too, and an
+        # unknown extension must not lose to the length cap.
         if file is not None and file.filename and len(file.filename) > MAX_NAME_CHARS:
             raise HTTPException(
                 status_code=400,
@@ -562,8 +559,9 @@ def attach_knowledge_routes(app: FastAPI) -> None:
         # validation above is source-agnostic on purpose: invalid params 400
         # whatever the source.) Derivable from the source flags alone — the
         # file/text branches below always build a FileData — so the refusal
-        # answers here, BEFORE the construction: a doomed URL+chunk request
-        # pays no vector-store round trips.
+        # answers here, BEFORE both constructions (#306 places it ahead of
+        # the URL reader's 503 as well as the corpus construction): a doomed
+        # URL+chunk request pays no vector-store round trips.
         if file is None and text_content is None and (chunk_size is not None or chunk_overlap is not None):
             raise HTTPException(
                 status_code=400,
@@ -573,6 +571,21 @@ def attach_knowledge_routes(app: FastAPI) -> None:
                     "its own chunking."
                 ),
             )
+
+        # The hardened reader is constructed only once the request itself is
+        # valid (#306): the display-name/raw-input caps and the combo refusal
+        # above are request-shape errors and win over the install-shape 503
+        # on healthy AND stripped installs alike — the same invalid request
+        # answers the same 400 either way, and a valid URL request still gets
+        # the clean stripped-install 503, never agno's unguarded factory
+        # defaults (#251). File/text ingest never constructs it.
+        if file is None and text_content is None:
+            url_reader = knowledge_store.url_ingest_reader()
+            if url_reader is None:
+                raise HTTPException(
+                    status_code=503,
+                    detail="URL ingest is unavailable on this deployment — file and text uploads are unaffected.",
+                )
 
         # Fresh instance per request, off-loop (construction round-trips to the
         # vector store; the upload route is async — same discipline as the

@@ -1036,7 +1036,12 @@ params (`chunk_overlap < chunk_size`), and chunk params on a URL upload
 apply; a 400 beats a silent
 ignore) are all 400s — and URL ingest answers a clean 503 when the
 hardened reader cannot even be constructed (a stripped install), never
-a silent factory-default fetch.
+a silent factory-default fetch. Error precedence (#306) is request-shape
+first for the whole family, on healthy and stripped installs alike: the
+name/raw-input caps (#265/#287) and the chunk-params-on-URL refusal (#269)
+run before the hardened reader is constructed, so an invalid request
+answers the same 400 whether the install is healthy or stripped; the
+reader's 503 fires only once the request itself is valid.
 
 **URL ingest rides one hardened transport (#251).** The upload attaches
 `WebsiteReader(max_links=1, public_only=True)` to the Content, which

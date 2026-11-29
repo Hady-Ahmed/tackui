@@ -362,7 +362,9 @@ def test_url_ingest_without_the_website_reader_is_a_clean_503(client, offline_em
     """The stripped-install fallback is FAIL-CLOSED (#251): without the agno
     website reader, URL ingest answers 503 with client-safe copy — never a
     silent factory-default fetch. File/text ingest is unaffected (its readers
-    never touch the website key)."""
+    never touch the website key). Under the #306 precedence this is also the
+    family's valid-request side: the 503 fires only for a request whose shape
+    checks all passed."""
     monkeypatch.setattr(knowledge_store, "WebsiteReader", None)
     res = client.post(
         "/platform/knowledge/route-agent/content",
@@ -659,6 +661,79 @@ def test_url_chunk_params_refused_before_knowledge_construction(client, monkeypa
     detail = res.json()["detail"]
     assert "file and text uploads only" in detail
     assert "page reader" in detail
+
+
+# -- request-shape beats the stripped-install 503 (#306) -----------------------
+#
+# Decision recorded for the whole family: the raw-input caps (#287) and the
+# #289-hoisted combo refusal run before the `url_ingest_reader()`
+# construction, on healthy AND stripped installs alike — an invalid request
+# gets its request-shape 400 first, whatever the install shape; the reader's
+# 503 fires only once the request itself is valid (that direction is pinned
+# by test_url_ingest_without_the_website_reader_is_a_clean_503 above). The
+# corpus-construction seam is poisoned throughout: an AssertionError there
+# means a 400 fired after construction instead of before it.
+
+
+def test_over_long_url_answers_its_cap_400_on_a_stripped_install(client, monkeypatch):
+    """The family pin for the raw-url cap: on a stripped install (no agno
+    website reader), an over-long URL answers the #287 cap 400 — NOT the
+    reader's 503 the same request got before the precedence flip. The
+    request-shape error wins over the install-shape one."""
+    def poison(component_id, db, api_key=None, *, db_url=None, name=None):
+        raise AssertionError("the cap must refuse before any corpus construction")
+
+    monkeypatch.setattr(knowledge_store, "WebsiteReader", None)
+    monkeypatch.setattr(knowledge_store, "build_knowledge_for", poison)
+    res = client.post(
+        "/platform/knowledge/route-agent/content",
+        headers=admin_headers(),
+        data={"embedding_key": "k", "name": "Handbook", "url": "https://example.test/" + "p" * 300},
+    )
+    assert res.status_code == 400
+    assert "url exceeds the 300-character cap." in res.json()["detail"]
+
+
+def test_url_chunk_params_answer_their_combo_400_on_a_stripped_install(client, monkeypatch):
+    """The family pin for the #289-hoisted combo refusal (the #289-comment
+    case): on a stripped install, a URL + chunk-params request answers the
+    combo 400 — NOT the reader's 503. Same precedence, second family
+    member."""
+    def poison(component_id, db, api_key=None, *, db_url=None, name=None):
+        raise AssertionError("the combo refusal must precede any corpus construction")
+
+    monkeypatch.setattr(knowledge_store, "WebsiteReader", None)
+    monkeypatch.setattr(knowledge_store, "build_knowledge_for", poison)
+    res = client.post(
+        "/platform/knowledge/route-agent/content",
+        headers=admin_headers(),
+        data={"embedding_key": "k", "url": "https://example.test/doc", "chunk_size": "500"},
+    )
+    assert res.status_code == 400
+    detail = res.json()["detail"]
+    assert "file and text uploads only" in detail
+    assert "page reader" in detail
+
+
+def test_over_long_derived_display_name_answers_the_cap_400_on_a_stripped_install(client, monkeypatch):
+    """The family pin for the #265 display-name cap: on a stripped install,
+    a URL whose derived display name (the URL itself, no explicit name)
+    exceeds the cap answers the #265 400 — NOT the reader's 503. Before the
+    precedence flip this request answered 503 on a stripped install and 400
+    on a healthy one; the cap is a family member and runs before the
+    reader, decided once."""
+    def poison(component_id, db, api_key=None, *, db_url=None, name=None):
+        raise AssertionError("the cap must refuse before any corpus construction")
+
+    monkeypatch.setattr(knowledge_store, "WebsiteReader", None)
+    monkeypatch.setattr(knowledge_store, "build_knowledge_for", poison)
+    res = client.post(
+        "/platform/knowledge/route-agent/content",
+        headers=admin_headers(),
+        data={"embedding_key": "k", "url": "https://example.test/" + "p" * 300},
+    )
+    assert res.status_code == 400
+    assert "display name exceeds the 300-character cap." in res.json()["detail"]
 
 
 def test_chunk_params_still_apply_to_file_and_text_uploads(client, offline_embedder):
