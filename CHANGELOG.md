@@ -20,12 +20,13 @@ All notable changes to this project will be documented in this file. The format 
 - **Fixed: a degraded knowledge signal no longer makes the API-keys page
   look like it permanently dropped a provider.** While the platform's
   knowledge capability signal is down, the key catalog stays live minus
-  the embedding provider's row; saving a key for a provider that
-  incomplete catalog can't confirm now answers a transient 503 with a
+  the embedding provider's row; saving a key for a provider the
+  incomplete catalog can't confirm answers a transient 503 with a
   try-again hint instead of a permanent-looking `Unknown provider` 400,
-  and the page shows a one-line transient notice until the signal
-  recovers. Unknown providers in a healthy catalog still get the
-  permanent 400.
+  the page shows a one-line transient notice until the signal recovers,
+  and a saved row the incomplete catalog can't see no longer shows the
+  "No longer supported" badge. A provider removed from a healthy catalog
+  still shows it.
 - **Added: knowledge for builder agents — the tackui half (#235).** Authors
   manage an agent's documents — file, pasted text, or one web page — from the
   builder UI (author-only; 10 MB cap; .doc refused up front; names, derived
