@@ -1256,8 +1256,10 @@ half shipped in #235; the builder UI's Knowledge section and the run-gate
   a knowledge-disabled deployment says so before the first save instead
   of the preview over-promising and the edit page reversing the message;
   a fetch failure (or the in-flight window, or a 2xx body that isn't a
-  capability answer — #295: the classifier reads a body without a
-  boolean `enabled` as unreachable, not off) keeps the preview — a
+  capability answer — #295/#310: the classifier reads a body without a
+  valid capability shape — no boolean `enabled`, or `enabled: true`
+  without the provider/model embedder pair, or a literal `null` body the
+  loaders refuse — as unreachable, not off) keeps the preview — a
   transport failure must never read as "knowledge is off". The live
   section gates on the per-agent capability proxy `GET
   /api/agents/[id]/knowledge/config` (member-accessible, `agentRead`
