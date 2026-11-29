@@ -272,6 +272,10 @@ describe("fetchCredentialsCatalog", () => {
     const result = await fetchCredentialsCatalog();
     expect(result.catalog).toBeNull();
     expect(result.catalogError).toBeTruthy();
+    // Unreachable posture: no degrade marker (catalog null already says
+    // "try again") — pinned on this plain path too, not only in the
+    // knowledge-also-down variant below.
+    expect(result.knowledgeDegraded).toBeUndefined();
   });
 
   it("includes the knowledge embedding provider when the capability is enabled", async () => {
@@ -289,8 +293,11 @@ describe("fetchCredentialsCatalog", () => {
     mockFetchModels.mockResolvedValue(MODELS);
     mockFetchTools.mockResolvedValue(TOOLS);
     mockFetchKnowledgeConfig.mockResolvedValue({ enabled: false, provider: "", model: "", unsupported: true });
-    const { catalog } = await fetchCredentialsCatalog();
+    const { catalog, knowledgeDegraded } = await fetchCredentialsCatalog();
     expect(catalog?.openai).toMatchObject({ kind: "llm" });
+    // The config ANSWERED (unsupported), so the marker stays absent —
+    // PUT keeps the permanent unknown-provider 400 on this path.
+    expect(knowledgeDegraded).toBeUndefined();
   });
 
   it("answers enabled:false with no degrade marker (legitimately disabled ≠ degraded)", async () => {
