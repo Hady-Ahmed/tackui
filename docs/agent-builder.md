@@ -976,7 +976,7 @@ catch-alls; the inventory is pinned in `tests/test_auth_lockdown.py`):
 
 | Route | Behavior |
 | --- | --- |
-| `GET /platform/knowledge/config` | `{enabled, provider, model}` — never errors; `enabled=false` (pgvector unreachable/extension unavailable, embedder not importable, malformed env with empty provider/model) is how tackui distinguishes "knowledge off" from "service unreachable" |
+| `GET /platform/knowledge/config` | `{enabled, provider, model}` — never errors; a disabled answer adds `reason`, a generic client-safe classification (`unreachable` / `extension-missing` / `extension-not-installable` / `embedder-unavailable` / `embedder-misconfigured` — that last one with empty provider/model), so tackui distinguishes "knowledge off" (and why) from "service unreachable"; an enabled answer carries no `reason` |
 | `GET /platform/knowledge/{component_id}` | `[{"id","name","description","status","statusMessage","size","createdAt","updatedAt"}]` — epoch seconds; `description`/`statusMessage` null when absent; failed/processing rows included (status chips); unknown corpus = `[]` (component existence is tackui's truth to gate) |
 | `POST /platform/knowledge/{component_id}/content` | Multipart: exactly one of `file`/`text_content`/`url` + required `embedding_key` + optional `name`/`chunk_size`/`chunk_overlap`; `202 {id, name, status: "processing"}`; processing runs as a background task OFF the event loop (agno's PDF/DOCX parsing must not stall concurrently streaming runs) |
 | `DELETE /platform/knowledge/{component_id}/content/{content_id}` | Idempotent (`{ok: true}` on unknown ids); a foreign-corpus id is 404 |
@@ -1004,6 +1004,19 @@ both compose stacks, and in the test suite's testcontainer): plain Postgres
 has no vector extension to load, and the capability probe reads
 `pg_available_extensions` — a plain-Postgres deployment answers
 `enabled: false` rather than failing uploads.
+
+The connecting role needs more than a pgvector image (#257): the extension
+must already be installed, or the role must hold the privilege to install
+it. The probe proves installability per capability request — it attempts
+`CREATE EXTENSION IF NOT EXISTS vector` and rolls the transaction back
+(already installed it is a no-op needing no privilege; a GET never persists
+DDL — the lazy first-use install keeps that job) — so a self-hosted
+non-superuser role answers `enabled: false` with the
+`extension-not-installable` reason instead of enabled-then-every-route-503s.
+A construction that still hits the privilege wall (a probe/privilege race,
+or a run sliding past a stale capability answer) surfaces an actionable 503
+on the management routes and a run-without-retrieval degrade on the run
+path.
 
 ### Run-time attach — the dispatcher (#234)
 

@@ -291,10 +291,15 @@ service down. Unset falls back to the default.
 ### `GET /platform/knowledge/config` — the capability signal
 
 `{"enabled": true, "provider": "openai", "model": "text-embedding-3-small"}`.
-`enabled` is false when pgvector is unreachable or its extension is
-unavailable, the embedder module is not importable, or `KNOWLEDGE_EMBEDDER`
-is malformed (provider/model come back empty then — the configured value is
-never echoed). The endpoint never errors: the frontend gates the builder's
+`enabled` is false when pgvector is unreachable, its extension is unavailable
+or not installable by the connecting role (#257 — the probe proves
+installability with a rolled-back `CREATE EXTENSION IF NOT EXISTS vector`),
+the embedder module is not importable, or `KNOWLEDGE_EMBEDDER` is malformed
+(provider/model come back empty then — the configured value is never echoed).
+A disabled answer adds `reason`: a generic, client-safe classification
+(`unreachable`, `extension-missing`, `extension-not-installable`,
+`embedder-unavailable`, `embedder-misconfigured`); an enabled answer carries
+no `reason`. The endpoint never errors: the frontend gates the builder's
 Knowledge section on `enabled` and must be able to tell "the service
 answered, knowledge is off" apart from "the service is unreachable".
 
@@ -396,6 +401,14 @@ corpus retrievable by the component's future runs.
 in both compose stacks): plain Postgres has no vector extension to load, and
 the capability probe reads `pg_available_extensions` — a plain-Postgres
 deployment answers `enabled: false` rather than failing uploads.
+
+**The connecting role needs the extension installed, or the privilege to
+install it** (#257): on a self-hosted Postgres where the connecting role is
+not a superuser and pgvector is not pre-installed, the probe answers
+`enabled: false` with the `extension-not-installable` reason (and a
+construction that still hits the privilege wall 503s with an actionable
+message) — grant the role the privilege or pre-install the extension. Neon
+and the compose images need nothing extra.
 
 ## Known limitations
 

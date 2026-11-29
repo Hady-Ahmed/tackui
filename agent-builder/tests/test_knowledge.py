@@ -549,25 +549,81 @@ def test_cold_start_retry_never_masks_other_programming_errors(monkeypatch):
 # -- capability probe ---------------------------------------------------------
 
 
-def test_pgvector_available_against_the_container(postgres_dsn):
-    """The capability probe is TRUE against the pgvector container (the extension is
-    available even before first use — the probe reads pg_available_extensions, because
-    ``CREATE EXTENSION`` runs lazily at first table creation)."""
-    assert knowledge_store.pgvector_available(postgres_dsn) is True
+class ProbeConn:
+    """A standalone fake connection for the probe's installability behaviors.
+
+    Answers the availability query with ``available`` rows, raises
+    ``create_error`` on the CREATE EXTENSION when one is set, records every
+    statement, and flags the transaction-control calls — the probe's
+    rollback discipline is contractual (#257: a capability GET persists no
+    DDL), so the fake asserts it directly.
+
+    The ``__exit__`` deliberately does nothing: psycopg's REAL connection
+    context manager commits on a clean exit, which is exactly why the probe
+    must call ``rollback()`` explicitly — on the fake, only explicit calls
+    show up, so ``rolled_back``/``committed`` pin the discipline itself.
+    """
+
+    def __init__(self, available=1, create_error=None):
+        self.available = available
+        self.create_error = create_error
+        self.queries = []
+        self.rolled_back = False
+        self.committed = False
+
+    def execute(self, query, *args, **kwargs):
+        self.queries.append(query)
+        if "CREATE EXTENSION" in query:
+            if self.create_error is not None:
+                raise self.create_error
+        self._row = (self.available,)
+        return self
+
+    def fetchone(self):
+        return self._row
+
+    def rollback(self):
+        self.rolled_back = True
+
+    def commit(self):
+        self.committed = True
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
 
 
-def test_pgvector_available_false_when_unreachable():
-    """An unreachable Postgres probes FALSE — never raises: the probe feeds a boolean
-    capability signal (the config endpoint answers enabled=false, not a 500)."""
-    assert (
-        knowledge_store.pgvector_available(
-            "postgresql://nobody:nope@127.0.0.1:1/void", connect_timeout=1
-        )
-        is False
+def _install_probe_conn(monkeypatch, conn):
+    """Point ``psycopg.connect`` at a fake connection (restored after)."""
+    import psycopg
+
+    monkeypatch.setattr(psycopg, "connect", lambda *args, **kwargs: conn)
+
+
+def test_pgvector_probe_true_against_the_container(postgres_dsn):
+    """The capability probe is TRUE against the pgvector container — available even
+    before first use (the probe reads pg_available_extensions, because
+    ``CREATE EXTENSION`` runs lazily at first table creation) AND installable
+    (the rolled-back CREATE attempt succeeds or no-ops on the real server)."""
+    probe = knowledge_store.pgvector_probe(postgres_dsn)
+    assert probe.ok is True
+    assert probe.reason is None
+
+
+def test_pgvector_probe_false_when_unreachable():
+    """An unreachable Postgres probes FALSE — never raises: the probe feeds a
+    capability signal (the config endpoint answers enabled=false, not a 500),
+    with the generic unreachable reason."""
+    probe = knowledge_store.pgvector_probe(
+        "postgresql://nobody:nope@127.0.0.1:1/void", connect_timeout=1
     )
+    assert probe.ok is False
+    assert probe.reason == knowledge_store.PGVECTOR_UNREACHABLE
 
 
-def test_pgvector_available_false_when_the_extension_is_missing(postgres_dsn, monkeypatch):
+def test_pgvector_probe_false_when_the_extension_is_missing(postgres_dsn, monkeypatch):
     """A REACHABLE Postgres without the pgvector extension also probes false — the
     reachable-but-unsupported deployment (a plain postgres image) must not advertise
     the capability. Proved against the real container by pretending the extension is
@@ -618,4 +674,47 @@ def test_pgvector_available_false_when_the_extension_is_missing(postgres_dsn, mo
         return NoVectorConn(real_connect(*args, **kwargs))
 
     monkeypatch.setattr(psycopg, "connect", fake_connect)
-    assert knowledge_store.pgvector_available(postgres_dsn) is False
+    probe = knowledge_store.pgvector_probe(postgres_dsn)
+    assert probe.ok is False
+    assert probe.reason == knowledge_store.PGVECTOR_EXTENSION_MISSING
+
+
+def test_pgvector_probe_false_when_the_role_cannot_install(monkeypatch):
+    """The #257 blind spot: an AVAILABLE extension the connecting role cannot
+    install must not read as enabled. The probe's rolled-back CREATE attempt
+    raises psycopg's InsufficientPrivilege (the self-hosted non-superuser
+    shape that availability alone reported enabled, then 500'd every route)
+    — answered as disabled with the not-installable reason, and the aborted
+    transaction is rolled back."""
+    import psycopg
+
+    conn = ProbeConn(
+        available=1,
+        create_error=psycopg.errors.InsufficientPrivilege(
+            "permission denied to create extension vector"
+        ),
+    )
+    _install_probe_conn(monkeypatch, conn)
+    probe = knowledge_store.pgvector_probe("postgresql://probe:fake@localhost/probe")
+    assert probe.ok is False
+    assert probe.reason == knowledge_store.PGVECTOR_EXTENSION_NOT_INSTALLABLE
+    assert conn.rolled_back, "the aborted transaction must be rolled back"
+    assert conn.committed is False
+
+
+def test_pgvector_probe_success_rolls_back_and_persists_nothing(monkeypatch):
+    """A can-install role probes TRUE — and the probe's CREATE attempt is rolled
+    back, never committed: a capability GET persists no DDL (the lazy first-use
+    install keeps that job). The rollback is observable on the connection the
+    probe was handed, so the fake pins it directly."""
+    conn = ProbeConn(available=1)
+    _install_probe_conn(monkeypatch, conn)
+    probe = knowledge_store.pgvector_probe("postgresql://probe:fake@localhost/probe")
+    assert probe.ok is True
+    assert probe.reason is None
+    assert conn.rolled_back, "the install attempt must not persist"
+    assert conn.committed is False, "a clean exit would commit — the probe must not"
+    create_calls = [q for q in conn.queries if "CREATE EXTENSION" in q]
+    assert create_calls == ["CREATE EXTENSION IF NOT EXISTS vector"], (
+        "the probe proves installability with one rolled-back attempt"
+    )

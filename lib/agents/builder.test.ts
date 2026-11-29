@@ -351,6 +351,31 @@ describe("knowledge clients", () => {
     expect(cfg.unsupported).toBeUndefined();
   });
 
+  it("fetchKnowledgeConfig tolerates an additive reason field on a disabled answer", async () => {
+    // #257: the service adds a generic `reason` when knowledge is disabled
+    // (e.g. the database role cannot install pgvector). The non-strict
+    // schema strips it — the read must keep passing and carry the disabled
+    // state; a new payload field must never 502 the capability signal.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        jsonResponse({
+          enabled: false,
+          provider: "openai",
+          model: "text-embedding-3-small",
+          reason: "extension-not-installable",
+        }),
+      ),
+    );
+    const cfg = await fetchKnowledgeConfig();
+    expect(cfg).toEqual({
+      enabled: false,
+      provider: "openai",
+      model: "text-embedding-3-small",
+    });
+    expect(cfg.unsupported).toBeUndefined();
+  });
+
   it("fetchKnowledgeConfig propagates transport failures (unreachable ≠ unsupported)", async () => {
     vi.stubGlobal(
       "fetch",

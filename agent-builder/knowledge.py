@@ -532,14 +532,44 @@ def build_knowledge_for(
     return build_knowledge(component_id, db, embedder, db_url=db_url, name=name)
 
 
-def pgvector_available(db_url: Optional[str] = None, connect_timeout: int = 5) -> bool:
+# The probe's reason classification (client-safe: generic keys, no DSN, no
+# role names, no exception text — the capability payload ships them to
+# browsers through tackui's proxy).
+PGVECTOR_UNREACHABLE = "unreachable"
+PGVECTOR_EXTENSION_MISSING = "extension-missing"
+PGVECTOR_EXTENSION_NOT_INSTALLABLE = "extension-not-installable"
+
+
+@dataclass(frozen=True)
+class PgVectorProbe:
+    """The capability probe's answer about the vector store.
+
+    ``ok`` is true only when the Postgres is reachable AND the pgvector
+    extension is available AND the connecting role could install it.
+    ``reason`` is ``None`` when ok, else one of the ``PGVECTOR_*`` keys
+    (never raw error text — the reason reaches browsers).
+    """
+
+    ok: bool
+    reason: Optional[str] = None
+
+
+def pgvector_probe(db_url: Optional[str] = None, connect_timeout: int = 5) -> PgVectorProbe:
     """The capability probe behind ``GET /platform/knowledge/config``'s ``enabled``.
 
-    True when the Postgres is reachable AND the pgvector extension is
-    AVAILABLE (``pg_available_extensions`` — the extension is loaded lazily by
-    ``PgVector.create()`` at first use, so before any upload it is available-
-    but-not-installed; probing ``pg_extension`` instead would report a healthy
-    fresh deployment as disabled and permanently hide the capability).
+    Beyond reachability and AVAILABILITY (``pg_available_extensions`` — the
+    extension loads lazily by ``PgVector.create()`` at first use, so before
+    any upload it is available-but-not-installed; probing ``pg_extension``
+    instead would report a healthy fresh deployment as disabled and
+    permanently hide the capability), the probe answers INSTALLABILITY
+    (#257): it executes ``CREATE EXTENSION IF NOT EXISTS vector`` and rolls
+    the transaction back. Already-installed, the CREATE is a no-op needing
+    no privilege; not-installed-and-privileged it would succeed (rolled
+    back — a capability GET must never persist DDL as a side effect; the
+    lazy first-use install keeps that job); not-installed-and-unprivileged
+    it raises ``InsufficientPrivilege`` — the self-hosted non-superuser
+    deployment shape that availability alone reported as enabled and then
+    500'd every route.
 
     Args:
         db_url: The DSN to probe (defaults to ``DATABASE_URL``).
@@ -547,31 +577,75 @@ def pgvector_available(db_url: Optional[str] = None, connect_timeout: int = 5) -
             per capability request and must fail fast on an unreachable host.
 
     Returns:
-        True when knowledge storage is usable, False otherwise (unreachable
-        Postgres, missing extension, missing DSN). Never raises: the probe
-        feeds a boolean capability signal, and a probe exception IS the
-        answer "not available".
+        The probe result, ``ok`` when knowledge storage is usable. Never
+        raises: the probe feeds a capability signal, and a probe exception IS
+        the answer "not usable" (with the ``unreachable`` reason — the only
+        realistic failure outside the classified cases is the connect).
     """
     import psycopg
 
     url = db_url or os.environ.get("DATABASE_URL")
     if not url:
-        return False
+        return PgVectorProbe(ok=False, reason=PGVECTOR_UNREACHABLE)
     try:
         with psycopg.connect(url, connect_timeout=connect_timeout) as conn:
             row = conn.execute(
                 "SELECT count(*) FROM pg_available_extensions WHERE name = 'vector'"
             ).fetchone()
-            return bool(row and row[0])
+            if not (row and row[0]):
+                return PgVectorProbe(ok=False, reason=PGVECTOR_EXTENSION_MISSING)
+            try:
+                # The privilege check fires at execution, so the rolled-back
+                # attempt still answers installability.
+                conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
+            except psycopg.errors.InsufficientPrivilege:
+                # Clear the aborted transaction so the context manager's
+                # clean-exit commit commits nothing.
+                conn.rollback()
+                return PgVectorProbe(
+                    ok=False, reason=PGVECTOR_EXTENSION_NOT_INSTALLABLE
+                )
+            # psycopg's connection context manager COMMITS on a clean exit —
+            # the explicit rollback is what keeps the success path read-only.
+            conn.rollback()
+            return PgVectorProbe(ok=True)
     except Exception as e:
         log_warning(f"knowledge: pgvector capability probe failed: {type(e).__name__}")
-        return False
+        return PgVectorProbe(ok=False, reason=PGVECTOR_UNREACHABLE)
+
+
+def is_insufficient_privilege(e: BaseException) -> bool:
+    """Whether the exception is, or wraps, a DBAPI ``InsufficientPrivilege``.
+
+    Construction failures arrive SQLAlchemy-wrapped (agno's
+    ``PgVector.create()`` runs ``CREATE EXTENSION`` through a session): the
+    DBAPI error is reachable via ``.orig`` (and ``__cause__`` — the wrap
+    carries both). The walk is bounded so a pathological chain cannot loop.
+
+    Args:
+        e: The raised exception.
+
+    Returns:
+        True when the chain contains psycopg's ``InsufficientPrivilege``
+        (SQLSTATE 42501) — the role-lacks-privilege construction failure.
+    """
+    import psycopg
+
+    current: Optional[BaseException] = e
+    for _ in range(5):
+        if isinstance(current, psycopg.errors.InsufficientPrivilege):
+            return True
+        nxt = getattr(current, "orig", None) or current.__cause__
+        if not isinstance(nxt, BaseException):
+            return False
+        current = nxt
+    return False
 
 
 def embedder_importable() -> bool:
     """Whether the configured embedder's module is importable on this deployment.
 
-    Part of the capability signal (``enabled = pgvector_available() AND this``).
+    Part of the capability signal (``enabled = pgvector_probe().ok AND this``).
     agno and the OpenAI SDK are hard dependencies today, so this is belt-and-
     braces — but it is the spec'd contract: the capability endpoint must be
     the single source of the distinction between "knowledge disabled" and
