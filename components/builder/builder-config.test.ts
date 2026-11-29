@@ -949,6 +949,28 @@ describe("knowledgeCapabilityState — the section's gate", () => {
     });
   });
 
+  it("unreachable on a 2xx body that isn't a capability answer — never 'knowledge is off' (#295)", () => {
+    // The capability loaders parse with `.json().catch(() => ({}))`, so a
+    // 2xx response with an unparseable/empty body surfaces here as `{}`
+    // — a "successful" fetch carrying no answer. Branching on it would
+    // read "knowledge is off"; it must fail toward unreachable instead.
+    expect(knowledgeCapabilityState({} as KnowledgeCapability, null)).toEqual({
+      kind: "unreachable",
+      error: "Couldn't read the knowledge settings — try again shortly.",
+    });
+    // The wrong-type flavor: a body that parses but whose `enabled` is
+    // not a boolean is equally not an answer.
+    expect(
+      knowledgeCapabilityState(
+        { enabled: "yes" } as unknown as KnowledgeCapability,
+        null,
+      ),
+    ).toEqual({
+      kind: "unreachable",
+      error: "Couldn't read the knowledge settings — try again shortly.",
+    });
+  });
+
   it("hidden when the service answers with knowledge off (enabled=false)", () => {
     expect(knowledgeCapabilityState(KNOWLEDGE_DISABLED, null)).toEqual({
       kind: "hidden",

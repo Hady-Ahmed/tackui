@@ -1255,7 +1255,9 @@ half shipped in #235; the builder UI's Knowledge section and the run-gate
   same one-line explanation the edit section's hidden state carries, so
   a knowledge-disabled deployment says so before the first save instead
   of the preview over-promising and the edit page reversing the message;
-  a fetch failure (or the in-flight window) keeps the preview — a
+  a fetch failure (or the in-flight window, or a 2xx body that isn't a
+  capability answer — #295: the classifier reads a body without a
+  boolean `enabled` as unreachable, not off) keeps the preview — a
   transport failure must never read as "knowledge is off". The live
   section gates on the per-agent capability proxy `GET
   /api/agents/[id]/knowledge/config` (member-accessible, `agentRead`
@@ -1263,9 +1265,10 @@ half shipped in #235; the builder UI's Knowledge section and the run-gate
   as `/api/tools`' palette): `enabled` renders the section, `enabled:
   false` hides it with a one-line explanation (`unsupported` = the
   deployment predates knowledge vs `disabled` = a platform admin can turn
-  it on), and a fetch failure renders the error banner with Retry — a
-  transport failure must never read as "knowledge is off" (the
-  empty-vs-unreachable distinction the palette follows). The section
+  it on), and a fetch failure or a 2xx body that isn't a capability
+  answer renders the error banner with Retry — a transport failure
+  must never read as "knowledge is off" (the empty-vs-unreachable
+  distinction the palette follows). The section
   itself: multi-file upload (the picker's `accept` mirrors the route's
   allowlist — the two lists are kept identical deliberately), paste-text
   with a required name, a URL row; an Advanced disclosure for chunk

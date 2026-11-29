@@ -11,9 +11,10 @@ All notable changes to this project will be documented in this file. The format 
   fetches the deployment-level capability signal
   (`GET /api/knowledge/config`) once per mount and, when knowledge is off
   (or the deployment predates it), swaps the preview for the same
-  one-line explanation the edit page shows. A failed fetch keeps the
-  preview — a transport failure never reads as "knowledge is off". Edit
-  mode is unchanged.
+  one-line explanation the edit page shows. A failed or corrupted fetch
+  (an unreadable or wrong-shaped 2xx body) keeps the preview — a
+  transport failure or a malformed response never reads as "knowledge is
+  off". Edit mode keeps its per-agent capability route.
 - **Fixed: a degraded knowledge signal no longer makes the API-keys page
   look like it permanently dropped a provider.** While the platform's
   knowledge capability signal is down, the key catalog stays live minus
@@ -58,9 +59,10 @@ All notable changes to this project will be documented in this file. The format 
   section gates on the capability proxy `GET
   /api/agents/[id]/knowledge/config` (member-accessible, `agentRead`
   bucket) — knowledge-off deployments hide it with a one-line
-  explanation, and a failed capability fetch renders an error banner,
-  never a false "knowledge is off". In create mode the section renders
-  as an inert preview (#259) — the same header and upload rows the edit
+  explanation, and a failed or malformed capability fetch renders an
+  error banner, never a false "knowledge is off". In create mode the
+  section renders as an inert preview (#259) — the same header and
+  upload rows the edit
   section carries, every control disabled and nothing wired, and the
   note upgraded from a bare save-first reminder to a feature statement
   ("Save the agent first, then add documents it can search — PDFs,

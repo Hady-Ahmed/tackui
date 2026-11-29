@@ -667,7 +667,8 @@ export const KNOWLEDGE_FAILED_HINT =
 /**
  * The capability gate's four states:
  * - loading       — the config fetch is in flight (render nothing yet).
- * - unreachable   — the fetch failed: the standard error banner, NOT a
+ * - unreachable   — the fetch failed, or its 2xx body isn't a capability
+ *                   answer at all: the standard error banner, NOT a
  *                   "knowledge is off" claim (empty-vs-unreachable
  *                   distinction, same as the palette).
  * - hidden        — the service answered and knowledge is off (or the
@@ -681,12 +682,28 @@ export type KnowledgeCapabilityState =
   | { kind: "hidden"; reason: "unsupported" | "disabled" }
   | { kind: "available"; provider: string; model: string };
 
+/** The error copy for a 2xx capability response whose body isn't a
+ *  capability answer — the couldn't-read flavor of the transport error
+ *  ("Couldn't reach the server — try again shortly."). */
+const KNOWLEDGE_CAPABILITY_MALFORMED_ERROR =
+  "Couldn't read the knowledge settings — try again shortly.";
+
 export function knowledgeCapabilityState(
   capability: KnowledgeCapability | null,
   error: string | null,
 ): KnowledgeCapabilityState {
   if (error !== null) return { kind: "unreachable", error };
   if (capability === null) return { kind: "loading" };
+  // Shape guard, not validation: the capability loaders parse with
+  // `res.json().catch(() => ({}))`, so a 2xx response with an
+  // unparseable/empty body lands here as `{}` — a "successful" fetch
+  // that is not a capability answer. Branching on it would read
+  // "knowledge is off"; fail toward unreachable instead (#295). The
+  // `null` arm above stays "loading" — that's the in-flight contract,
+  // not a body verdict.
+  if (typeof capability.enabled !== "boolean") {
+    return { kind: "unreachable", error: KNOWLEDGE_CAPABILITY_MALFORMED_ERROR };
+  }
   if (!capability.enabled) {
     return {
       kind: "hidden",
