@@ -852,6 +852,14 @@ describe("catalogEmptyCopy — empty-by-default platform catalogs (turn 7)", () 
       expect(copy.toLowerCase()).not.toContain("your agent platform");
     }
   });
+
+  it("frames catalog enablement as the admin's ability, not an instruction to the viewer (mirrors #294)", () => {
+    for (const kind of ["models", "tools"] as const) {
+      const copy = catalogEmptyCopy(kind, [], null) ?? "";
+      expect(copy).toContain("a platform admin can enable them");
+      expect(copy).not.toContain("enables them");
+    }
+  });
 });
 
 describe("catalogErrorCopy — the disabled-builder banner", () => {

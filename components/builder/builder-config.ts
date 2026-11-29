@@ -171,7 +171,10 @@ export function pickDefaultModel(
  *
  * Copy says "the agent builder", never "the agent platform" or "AgentOS"
  * — and never possessives ("your agent platform"): SaaS end users don't
- * own the platform, and possessives imply they do.
+ * own the platform, and possessives imply they do. Enablement is framed
+ * as the admin's ability ("can enable"), never an instruction — the
+ * viewer may be a non-admin member (the rule knowledgeHiddenCopy's
+ * comment records).
  */
 export function catalogEmptyCopy(
   kind: "models" | "tools",
@@ -180,8 +183,8 @@ export function catalogEmptyCopy(
 ): string | null {
   if (error !== null || catalog === null || catalog.length > 0) return null;
   return kind === "models"
-    ? "The agent builder has no models yet — a platform admin enables them in Models & tools."
-    : "The agent builder has no tools yet — a platform admin enables them in Models & tools.";
+    ? "The agent builder has no models yet — a platform admin can enable them in Models & tools."
+    : "The agent builder has no tools yet — a platform admin can enable them in Models & tools.";
 }
 
 /**

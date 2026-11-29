@@ -888,8 +888,8 @@ The admin UI is the Connectors section on `/agents`
   — the AgentOS exposes nothing until the platform admin enables
   providers/toolkits on `/admin/platform`, so a reachable-but-empty
   catalog is a *configuration* state with its own copy ("The agent
-  builder has no tools yet — a platform admin enables them in Models &
-  tools."), never the error banner. Create stays disabled
+  builder has no tools yet — a platform admin can enable them in Models
+  & tools."), never the error banner. Create stays disabled
   while the model catalog is empty (the model field is required); edit
   is unaffected — the model is only sent when it changes. Copy always
   says "the agent builder", never "your" — SaaS end users don't own the
