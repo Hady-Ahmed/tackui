@@ -355,10 +355,11 @@ type KbFetchOptions = {
 };
 
 /**
- * A URL-dispatching fetch stub for the edit-mode knowledge loads: the
- * agent GET, the capability proxy, the doc list, the content DELETE, and
- * (via `postResults`) POST uploads. Unguarded POSTs 500 loudly — only
- * tests that pass `postResults` upload.
+ * A URL-dispatching fetch stub for the knowledge loads: the agent GET,
+ * the capability proxies (the per-agent route in edit mode, the
+ * deployment-level route in create mode — both end in /knowledge/config),
+ * the doc list, the content DELETE, and (via `postResults`) POST uploads.
+ * Unguarded POSTs 500 loudly — only tests that pass `postResults` upload.
  */
 function stubKnowledgeFetch(options: KbFetchOptions) {
   const deleteCalls: string[] = [];
@@ -430,7 +431,7 @@ describe("BuilderForm — the Knowledge section", () => {
     // the same header and upload rows the edit section carries, so the
     // capability is visible where it will live after the save.
     const { fetchMock } = stubKnowledgeFetch({});
-    render(
+    const view = render(
       <BuilderForm
         {...builderProps({ mode: "create", agentId: undefined })}
       />,
@@ -445,18 +446,33 @@ describe("BuilderForm — the Knowledge section", () => {
     // disclosure (chunk tuning is an edit-mode concern), no doc rows.
     expect(screen.queryByText("Advanced — chunk size and overlap")).toBeNull();
     expect(screen.queryByText("Handbook.pdf")).toBeNull();
-    // The preview is static — no capability or corpus fetch in create
-    // mode (docs attach to a SAVED component's corpus).
+    // The preview gates on the DEPLOYMENT capability signal (#282):
+    // exactly one fetch, to the deployment-level route — never a
+    // per-agent route (there is no agent yet), never the corpus. An
+    // enabled answer keeps the preview (the swap matrix's inert row).
     const knowledgeFetches = fetchMock.mock.calls.filter((c) =>
       String(c[0]).includes("/knowledge"),
     );
-    expect(knowledgeFetches).toHaveLength(0);
+    expect(knowledgeFetches).toHaveLength(1);
+    expect(String(knowledgeFetches[0][0])).toBe("/api/knowledge/config");
+    // Once per create-mode mount: a re-render fetches nothing more.
+    view.rerender(
+      <BuilderForm
+        {...builderProps({ mode: "create", agentId: undefined })}
+      />,
+    );
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.filter((c) => String(c[0]).includes("/knowledge")),
+      ).toHaveLength(1),
+    );
   });
 
   it("create mode: every preview control is disabled and nothing is wired (clicks make no calls)", async () => {
     // Inert-but-real, not clickable-and-broken: the same controls the
     // edit section carries, all genuinely disabled, and no handlers —
-    // interacting with the preview fires nothing.
+    // interacting with the preview fires nothing beyond the one
+    // mount-time deployment capability fetch (#282).
     const { fetchMock } = stubKnowledgeFetch({});
     render(
       <BuilderForm
@@ -464,6 +480,12 @@ describe("BuilderForm — the Knowledge section", () => {
       />,
     );
     await screen.findByText(/Save the agent first/);
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some((c) => String(c[0]).endsWith("/knowledge/config")),
+      ).toBe(true),
+    );
+    const callsBefore = fetchMock.mock.calls.length;
     expect((screen.getByLabelText("Upload files") as HTMLInputElement).disabled).toBe(true);
     expect(
       (screen.getByLabelText("Pasted text document name") as HTMLInputElement).disabled,
@@ -484,7 +506,83 @@ describe("BuilderForm — the Knowledge section", () => {
     fireEvent.click(screen.getByText("Choose files…"));
     fireEvent.click(screen.getByRole("button", { name: "Add text" }));
     fireEvent.click(screen.getByRole("button", { name: "Add URL" }));
-    expect(fetchMock.mock.calls).toHaveLength(0);
+    expect(fetchMock.mock.calls).toHaveLength(callsBefore);
+  });
+
+  it("create mode + knowledge disabled on the deployment: the quiet note replaces the preview — no over-promise (#282)", async () => {
+    // Swap matrix, row 2 (plain-off flavor): a deployment with knowledge
+    // off must not show a first-session builder a capability it can't
+    // have. The same explanation the edit section's hidden state carries
+    // renders in place of the preview's upload rows.
+    stubKnowledgeFetch({
+      capability: { enabled: false, provider: "", model: "" },
+    });
+    render(
+      <BuilderForm
+        {...builderProps({ mode: "create", agentId: undefined })}
+      />,
+    );
+    await screen.findByText(/Knowledge isn't offered on this deployment/);
+    // The preview's affordances are gone — the note replaces, not appends.
+    expect(screen.queryByLabelText("Upload files")).toBeNull();
+    expect(screen.queryByText("Choose files…")).toBeNull();
+    expect(screen.queryByText(/Save the agent first/)).toBeNull();
+    // The header stays so the section keeps its place in the form.
+    expect(screen.getByText("Knowledge")).toBeTruthy();
+  });
+
+  it("create mode + the deployment predates knowledge: the unsupported explanation replaces the preview", async () => {
+    // Swap matrix, row 2 (unsupported flavor): an old service IS "knowledge
+    // is off on this deployment" — the same hidden copy the edit section
+    // uses names the reason.
+    stubKnowledgeFetch({
+      capability: { enabled: false, provider: "", model: "", unsupported: true },
+    });
+    render(
+      <BuilderForm
+        {...builderProps({ mode: "create", agentId: undefined })}
+      />,
+    );
+    await screen.findByText(/This deployment's agent builder predates knowledge/);
+    expect(screen.queryByLabelText("Upload files")).toBeNull();
+    expect(screen.queryByText("Choose files…")).toBeNull();
+  });
+
+  it("create mode + the deployment signal unreachable: the preview stays — a fetch failure never reads as 'knowledge is off' (#282)", async () => {
+    // Swap matrix, row 3: the per-agent config route's contract, mirrored
+    // here — a transport/5xx failure is an error posture, not an
+    // "off" claim, so the preview (the fail-open default) stays.
+    stubKnowledgeFetch({
+      capability: { error: "The agent builder is unavailable right now." },
+    });
+    render(
+      <BuilderForm
+        {...builderProps({ mode: "create", agentId: undefined })}
+      />,
+    );
+    await screen.findByText(/Save the agent first/);
+    expect(screen.getByText("Choose files…")).toBeTruthy();
+    expect(screen.queryByText(/Knowledge isn't offered on this deployment/)).toBeNull();
+    expect(
+      screen.queryByText(/This deployment's agent builder predates knowledge/),
+    ).toBeNull();
+  });
+
+  it("create mode + the deployment signal still loading: the preview shows with no flash of the disabled note", async () => {
+    // Swap matrix, row 4: the in-flight window renders the preview (the
+    // loading state must not briefly promise OR briefly un-promise).
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Promise<never>(() => {})),
+    );
+    render(
+      <BuilderForm
+        {...builderProps({ mode: "create", agentId: undefined })}
+      />,
+    );
+    await screen.findByText(/Save the agent first/);
+    expect(screen.getByText("Choose files…")).toBeTruthy();
+    expect(screen.queryByText(/Knowledge isn't offered on this deployment/)).toBeNull();
   });
 
   it("capability available: the section renders with the doc list rows", async () => {

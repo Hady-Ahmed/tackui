@@ -1122,7 +1122,14 @@ half shipped in #235; the builder UI's Knowledge section and the run-gate
   combo is refused at the first gate (#269: URL ingest is agno's
   auto-detected reader, which owns the reader and its chunking, so
   forwarded values could never apply), with the service rejecting the
-  same combination as its second gate.
+  same combination as its second gate. The capability signal has its own
+  two read-only proxies, neither author-gated and both in the
+  `agentRead` bucket: `app/api/agents/[id]/knowledge/config/route.ts`
+  (the edit-mode section's URL — the `[id]` is deliberately unread, the
+  capability is deployment-wide) and the deployment-level
+  `app/api/knowledge/config/route.ts` (#282 — the same proxy minus the
+  dynamic segment, for the create-mode preview, which has no agent id
+  to address).
 - **The embedding key is the author's saved OpenAI key, resolved server-side**
   — `getCredentialSecrets(userId)["openai"]?.["api_key"]` (BYOK; the dep key
   the dispatcher resolves is `openai_api_key`). An author without the key
@@ -1195,11 +1202,19 @@ half shipped in #235; the builder UI's Knowledge section and the run-gate
   upload rows the edit section carries, every control disabled and
   nothing wired, with the note carrying the save-first explanation
   ("Save the agent first, then add documents it can search — PDFs,
-  pasted text, or web pages."). No capability fetch fires in create
-  mode (there is no agent yet) — the preview assumes the deployment's
-  knowledge state is worth showing, and the live section's capability
-  gate takes over after the save. The live section gates on the
-  capability proxy `GET
+  pasted text, or web pages."). The preview gates on the deployment-level
+  capability proxy `GET /api/knowledge/config` (#282 — the per-agent
+  proxy minus the dynamic segment, fetched ONCE per create-mode mount:
+  there is no agent id to address the per-agent route with, and the
+  capability is deployment-wide anyway). `enabled: true` keeps the
+  preview (create mode has no agent to attach a corpus to); `enabled:
+  false` — either flavor, plain-off or `unsupported` — swaps it for the
+  same one-line explanation the edit section's hidden state carries, so
+  a knowledge-disabled deployment says so before the first save instead
+  of the preview over-promising and the edit page reversing the message;
+  a fetch failure (or the in-flight window) keeps the preview — a
+  transport failure must never read as "knowledge is off". The live
+  section gates on the per-agent capability proxy `GET
   /api/agents/[id]/knowledge/config` (member-accessible, `agentRead`
   bucket, NOT author-gated — read-only capability metadata, same posture
   as `/api/tools`' palette): `enabled` renders the section, `enabled:
