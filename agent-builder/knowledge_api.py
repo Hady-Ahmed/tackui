@@ -555,6 +555,25 @@ def attach_knowledge_routes(app: FastAPI) -> None:
                 detail=f"url exceeds the {MAX_NAME_CHARS}-character cap.",
             )
 
+        # Chunk params + URL ingest is a REJECTED combo (#269), not a silent
+        # ignore: the URL reader owns its chunking (agno's URL readers never
+        # take the caller's numbers), so the author's values could never
+        # apply — a 202 here would leave them believing they did. (The shape
+        # validation above is source-agnostic on purpose: invalid params 400
+        # whatever the source.) Derivable from the source flags alone — the
+        # file/text branches below always build a FileData — so the refusal
+        # answers here, BEFORE the construction: a doomed URL+chunk request
+        # pays no vector-store round trips.
+        if file is None and text_content is None and (chunk_size is not None or chunk_overlap is not None):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "chunk_size/chunk_overlap apply to file and text uploads only — "
+                    "URL ingest uses the platform's page reader, which owns "
+                    "its own chunking."
+                ),
+            )
+
         # Fresh instance per request, off-loop (construction round-trips to the
         # vector store; the upload route is async — same discipline as the
         # dispatcher's to_thread-wrapped construction). The key is stripped
@@ -576,22 +595,6 @@ def attach_knowledge_routes(app: FastAPI) -> None:
             file_data = FileData(content=read_bytes, type="manual")
         else:
             file_data = None
-
-        # Chunk params + URL ingest is a REJECTED combo (#269), not a silent
-        # ignore: the URL reader owns its chunking (agno's URL readers never
-        # take the caller's numbers), so the author's values could never
-        # apply — a 202 here would leave them believing they did. (The shape
-        # validation above is source-agnostic on purpose: invalid params 400
-        # whatever the source.)
-        if file_data is None and (chunk_size is not None or chunk_overlap is not None):
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    "chunk_size/chunk_overlap apply to file and text uploads only — "
-                    "URL ingest uses the platform's page reader, which owns "
-                    "its own chunking."
-                ),
-            )
 
         # The corpus stamp makes this content's hash (and therefore its id)
         # corpus-unique — see knowledge.corpus_stamp for the shared-table
