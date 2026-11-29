@@ -715,13 +715,15 @@ export function knowledgeCapabilityState(
 
 /** The one-line explanation for a hidden section — a configuration
  *  state, not an error (same honest copy discipline as the empty
- *  catalogs: "the agent builder", never possessives). */
+ *  catalogs: "the agent builder", never possessives). The disabled
+ *  reason frames enablement as the admin's ability ("can enable"),
+ *  never an instruction — the viewer may be a non-admin member (#294). */
 export function knowledgeHiddenCopy(
   reason: "unsupported" | "disabled",
 ): string {
   return reason === "unsupported"
     ? "This deployment's agent builder predates knowledge — the knowledge section is unavailable here."
-    : "Knowledge isn't offered on this deployment — a platform admin enables it in Models & tools.";
+    : "Knowledge isn't offered on this deployment — a platform admin can enable it in Models & tools.";
 }
 
 /**
