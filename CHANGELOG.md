@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: the Python test suite now skips cleanly when Docker is unavailable
+  locally instead of erroring.** When `agent-builder`'s real-Postgres tests
+  can't reach a usable Docker daemon (down, not installed, or no socket
+  permission), they skip with a reason visible under `pytest -rs`; every
+  other container-start failure still raises, and on CI (`CI` set) nothing
+  may skip — a skip never masks a broken probe (#229).
 - **Fixed: duplicate or stray tool-call / reasoning events in a persisted run
   record no longer poison the reconnect replay.** The duplicate-active /
   stray-terminator drop policy already covered step and text-message

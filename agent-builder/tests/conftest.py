@@ -8,10 +8,14 @@ access.
 
 Storage: a session-scoped testcontainers Postgres serves BOTH the agno db
 (components/sessions, `ai` schema) and the catalog (`public` schema). The
-suite requires a running Docker daemon — the container fixture fails fast
-with a clear message when it is not.
+suite needs a running Docker daemon: locally, an unavailable daemon skips
+the real-Postgres tests cleanly with a note (mirroring the Node side's
+`lib/db/test-postgres.ts` convention); on CI (the `CI` env the Python
+workflow runs under) nothing may skip — any container-start failure fails
+the job, so a skip never masks a broken probe.
 """
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -63,6 +67,49 @@ def seed_catalog(app, providers=DEFAULT_PROVIDERS, models=DEFAULT_MODELS, tools=
     return state
 
 
+def is_docker_unavailable(err: BaseException) -> bool:
+    """Does this error mean "this environment can't run containers" — the
+    only condition allowed to skip the real-Postgres fixture locally
+    (#229)? Deliberately narrow, mirroring the Node side's *contract* (its
+    ``lib/db/test-postgres.ts`` ``isDockerUnavailable``): docker
+    unavailability only — connection/permission errors on the Docker socket
+    and daemon-level errors — rendered in Python's formats for the same
+    conditions (Python ``str(OSError)`` shows ``[Errno 111]``, not the
+    errno token, so the set carries 6 patterns Node's lacks).
+    Anything else — a failed container start on a HEALTHY daemon (port
+    clash, bad image), a library crash, a bug — is NOT docker
+    unavailability and must surface, so a skip can never mask a broken
+    probe (the #90 cautionary tale on the Node side applies here too).
+    """
+    messages = []
+    seen = set()
+    e = err
+    while e is not None and id(e) not in seen:  # walk BOTH the __cause__ and
+        seen.add(id(e))  # __context__ chains: requests and docker-py raise
+        messages.append(str(e))  # their wrappers without `from`, so the raw
+        e = e.__cause__ or e.__context__  # socket error sits in __context__,
+        # not __cause__ — keep the cycle guard for both.
+    text = "\n".join(messages)
+    return bool(
+        re.search(
+            r"\bECONNREFUSED\b"  # daemon not listening
+            r"|\bEACCES\b|\bEPERM\b"  # no permission on the socket
+            r"|permission denied"  # ... in Python's rendering: str(OSError)
+            # shows "[Errno 13] Permission denied", never the errno token
+            r"|\bENOENT\b"  # docker socket missing
+            r"|no such file or directory"
+            r"|connection refused|connection aborted"
+            r"|docker\.sock"
+            r"|cannot connect to the docker daemon"
+            r"|is the docker daemon running"
+            r"|error response from daemon"
+            r"|error during connect",
+            text,
+            re.IGNORECASE,
+        )
+    )
+
+
 @pytest.fixture(scope="session")
 def postgres_dsn():
     """A throwaway Postgres for the whole session (agno db + catalog)."""
@@ -79,9 +126,22 @@ def postgres_dsn():
         container = PostgresContainer("pgvector/pgvector:pg16")
         container.start()
     except Exception as e:
-        raise RuntimeError(
-            "The test suite requires Docker (testcontainers) — start Docker and rerun."
-        ) from e
+        # CI provisions Docker — a failure there is always a bug or an
+        # environment break, never a legitimate skip (keyed off the `CI`
+        # env the Python workflow runs under, mirroring the Node side's
+        # `process.env.CI` keying in lib/db/test-postgres.ts). Locally,
+        # only genuine docker-unavailability (daemon down, socket
+        # missing/unreachable) skips with a note; anything else — a
+        # container start failure on a HEALTHY daemon, a library crash —
+        # still raises, so a skip never masks a broken probe.
+        if os.environ.get("CI") or not is_docker_unavailable(e):
+            raise
+        pytest.skip(
+            "Docker unavailable or unreachable (down, not installed, or no "
+            "socket permission) — start Docker and rerun to run the "
+            "real-Postgres tests "
+            f"(testcontainers: {type(e).__name__}: {(str(e).splitlines() or ['(no message)'])[0]})"
+        )
     try:
         # Plain libpq URL (no sqlalchemy dialect suffix): works for psycopg
         # directly and for agno's create_engine (agno rewrites postgresql://
