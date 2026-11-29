@@ -1318,20 +1318,41 @@ function extractAllowlist(source: string, declaration: RegExp): string[] {
     .filter((entry) => entry.length > 0);
 }
 
+/** The route regex is line-anchored (`^` + `m`, the service regex's
+ *  posture) so a docblock example shaped like the declaration can't be
+ *  extracted instead of the real one (#284). */
+const ROUTE_DECLARATION = /^const ALLOWED_EXTENSIONS\s*=\s*\[([\s\S]*?)\]/m;
+
 const SERVICE_ALLOWLIST = extractAllowlist(
   readFileSync(join(process.cwd(), "agent-builder", "knowledge_api.py"), "utf8"),
   /^ALLOWED_EXTENSIONS\s*=\s*\(([^)]*)\)/m,
 );
 const ROUTE_ALLOWLIST = extractAllowlist(
   readFileSync(join(process.cwd(), "app", "api", "agents", "[id]", "knowledge", "route.ts"), "utf8"),
-  /ALLOWED_EXTENSIONS\s*=\s*\[([\s\S]*?)\]/,
+  ROUTE_DECLARATION,
 );
 
 describe("knowledge upload allowlist lockstep", () => {
+  // The toEqual pins are order-sensitive BY DESIGN (#284): the invariant is
+  // identity, not membership — a pure reorder of one mirror fails the pin
+  // and forces re-ordering all three mirrors in lockstep. Such a failure is
+  // expected maintenance, not a product bug.
   it("picker allowlist === proxy route gate === service tuple (read from the sources, never copied)", () => {
     expect(SERVICE_ALLOWLIST).not.toHaveLength(0);
     expect(ROUTE_ALLOWLIST).toEqual(SERVICE_ALLOWLIST);
     expect(KNOWLEDGE_ACCEPT_EXTENSIONS).toEqual(SERVICE_ALLOWLIST);
+  });
+
+  it("the route extraction is line-anchored — a docblock example above the real declaration is ignored", () => {
+    const synthetic = [
+      "/**",
+      " * Example:",
+      " *",
+      " * ALLOWED_EXTENSIONS = [ \".docblock\" ]",
+      " */",
+      "const ALLOWED_EXTENSIONS = [\".real\"];",
+    ].join("\n");
+    expect(extractAllowlist(synthetic, ROUTE_DECLARATION)).toEqual([".real"]);
   });
 });
 
