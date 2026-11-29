@@ -25,14 +25,14 @@ All notable changes to this project will be documented in this file. The format 
   permanent 400.
 - **Added: knowledge for builder agents — the tackui half (#235).** Authors
   manage an agent's documents — file, pasted text, or one web page — from the
-  builder UI (author-only; 10 MB cap; .doc refused up front; names, including
-  derived ones, cap at 300 chars). URL ingest is https-only and single-page;
-  chunk size/overlap apply to file/text uploads only. Uploads require the
-  author's own embedding key — the API-keys page gains the embedding provider
-  when knowledge is on, and keyless uploads are refused. The first upload
-  attaches the corpus (a new config version carries the knowledge requirement);
-  deleting the last document detaches it, and unrelated edits keep the
-  attachment. A database that can't support it reports knowledge off.
+  builder UI (author-only; 10 MB cap; .doc refused up front; names, derived
+  included, and the raw filename/URL feeding the dedupe hash cap at 300
+  chars). URL ingest is https-only and single-page; chunk size/overlap apply
+  to file/text uploads only. Uploads require the author's own embedding key
+  (the API-keys page gains the embedding provider when knowledge is on). The
+  first upload attaches the corpus; deleting the last document detaches it,
+  and unrelated edits keep the attachment. An unsupported database reports
+  knowledge off.
 - **Added: the builder UI's Knowledge section + the run-gate 402 for
   knowledge-attached agents (#236).** The builder form (edit mode) now
   curates the agent's knowledge corpus directly: multi-file upload (a
