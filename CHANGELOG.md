@@ -1011,6 +1011,15 @@ All notable changes to this project will be documented in this file. The format 
   every builder run under `SAAS_MODE=true` (`UnsafeUrlError: hostname
   resolves to a private address`), including against the agent builder's
   private-network backend service planned for production.
+- **The SSRF guard classifies RFC 6052 NAT64 addresses by their
+  embedded IPv4 (#297).** An address in `64:ff9b::/96` — the
+  well-known NAT64 prefix — passed the guard even when its embedded
+  IPv4 was private (the 128-bit form reads as public). The guard now
+  decodes the prefix and applies the normal private-range rules to the
+  embedded address: `64:ff9b::10.0.0.1` is refused, `64:ff9b::8.8.8.8`
+  still passes. The agent-builder service's URL transport still
+  inherits the upstream classification gap for this form
+  (deployment-dependent, tracked upstream).
 - **The CopilotKit runtime's global thread-wipe endpoint is unreachable** — `POST /api/copilotkit/threads/clear` is classified as a run by the copilotkit route (POST, not connect/stop), fell through to the runner's `clearThreads()`, which deletes EVERY tenant's runs, run states, messages and metadata with no caller identity to scope by (the runner is server-side). Nothing in the app calls it; the route now refuses it unconditionally, before auth and before any rate-limit accounting could burn a slot on it.
 - **The live run stream is redacted with the same rule as persistence** — the `RUN_STARTED` fill (emitted when the backend doesn't echo the input) copies `request.input`, whose context carries the gate-injected secrets (model keys + MCP connector tokens): those streamed to every subscriber while `storeRun` redacted only the persisted copy. Every live event now passes the same `redactReservedEvent` rule before any subscriber sees it, with the reserved set captured inside the runner ALS scope so the redaction never depends on callback timing.
 - **Closed the default-plan fallback that handed out the self-host sentinel** — `defaultPlan()` keyed on `BILLING_ENABLED`, so a SaaS deploy without Stripe wired (the exact state a launch passes through) fell back to the unlimited self-host plan for every org. It keys on `SAAS_MODE`: the hosted product's no-subscription default is free, always; `BILLING_ENABLED` only gates checkout.

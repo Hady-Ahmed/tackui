@@ -85,6 +85,23 @@ describe("isPrivateIp", () => {
       expect(isPrivateIp("::808:808", 6)).toBe(false); // 8.8.8.8 public
     });
 
+    it("decodes RFC 6052 NAT64 embeddings (64:ff9b::/96)", () => {
+      // The 128-bit form alone classifies as public — the embedded IPv4
+      // tail decides (decode, not blanket-block: the prefix also carries
+      // legitimate IPv4-bound traffic).
+      expect(isPrivateIp("64:ff9b::10.0.0.1", 6)).toBe(true);
+      expect(isPrivateIp("64:ff9b::192.168.1.1", 6)).toBe(true);
+      expect(isPrivateIp("64:ff9b::127.0.0.1", 6)).toBe(true);
+      // Hex-tail form — expandV6's dotted-quad rewrite and the raw hex
+      // parse converge on the same groups.
+      expect(isPrivateIp("64:ff9b::a00:1", 6)).toBe(true); // 10.0.0.1
+      // Embedded public addresses still pass.
+      expect(isPrivateIp("64:ff9b::8.8.8.8", 6)).toBe(false);
+      expect(isPrivateIp("64:ff9b::808:808", 6)).toBe(false); // hex of 8.8.8.8
+      // Full 8-group form (no :: compression).
+      expect(isPrivateIp("64:ff9b:0:0:0:0:a00:1", 6)).toBe(true);
+    });
+
     it("fails closed on unparseable IPv6 literals", () => {
       // An address isIP() accepted but we can't decode is treated as
       // private — an unknown encoding must never pass.
@@ -142,6 +159,16 @@ describe("assertSafeUrl", () => {
       await expect(assertSafeUrl("http://[fe80::1]/")).rejects.toThrow(
         UnsafeUrlError,
       );
+    });
+
+    it("rejects a NAT64-embedded private IPv4 literal", async () => {
+      await expect(assertSafeUrl("http://[64:ff9b::10.0.0.1]/")).rejects.toThrow(
+        UnsafeUrlError,
+      );
+    });
+
+    it("allows a NAT64-embedded public IPv4 literal", async () => {
+      await expect(assertSafeUrl("http://[64:ff9b::8.8.8.8]/")).resolves.toBeUndefined();
     });
 
     it("allows public IP literals", async () => {

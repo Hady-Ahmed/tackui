@@ -238,6 +238,16 @@ function isPrivateV6(ip: string): boolean {
     return isPrivateV4(`${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`);
   }
 
+  // RFC 6052 NAT64 (64:ff9b::/96) — the embedded IPv4 tail decides, like
+  // the mapped branch above (the 128-bit form alone classifies as public).
+  // Decode, not blanket-block: the prefix also carries legitimate
+  // IPv4-bound traffic on NAT64 deployments.
+  if (groups[0] === 0x0064 && groups[1] === 0xff9b && groups.slice(2, 6).every((g) => g === 0)) {
+    const hi = groups[6];
+    const lo = groups[7];
+    return isPrivateV4(`${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`);
+  }
+
   const firstSegment = groups[0];
   const firstByte = firstSegment >> 8;
 
