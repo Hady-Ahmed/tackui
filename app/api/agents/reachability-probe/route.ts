@@ -4,6 +4,7 @@ import { getCurrentUser } from "@/lib/auth/context";
 import { SSRF_REJECTION_MESSAGE } from "@/lib/config/saas";
 import { assertSafeUrl, UnsafeUrlError } from "@/lib/net/safe-fetch";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
+import { logError } from "@/lib/log/error";
 import { validationFailedResponse } from "@/lib/api/validation";
 
 // Note: no `kind` field — the probe never used it (it was validated and
@@ -73,9 +74,8 @@ export async function POST(request: Request) {
       err instanceof Error &&
       (err.name === "TimeoutError" || err.name === "AbortError");
     const reason = isTimeout ? "request timed out (5s)" : "unreachable";
-    console.error("[reachability-probe] fetch failed", {
+    logError("[reachability-probe] fetch failed", err, {
       endpoint,
-      error: err instanceof Error ? err.message : String(err),
     });
     return NextResponse.json({
       ok: false,

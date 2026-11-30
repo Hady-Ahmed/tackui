@@ -44,6 +44,7 @@ import { z } from "zod";
 import { NextResponse } from "next/server";
 import { AGENTOS_BASE_URL, AGENTOS_ENABLED, AGENTOS_JWT_SECRET } from "@/lib/config/agentos";
 import { providerForDepKey } from "@/lib/credentials/catalog";
+import { TEXT_LIMIT, logError } from "@/lib/log/error";
 import type { AgentRequirements } from "./agents.config";
 import { requirementsSchema } from "./agent-store";
 
@@ -154,11 +155,9 @@ export class AgentosError extends Error {
   }
 }
 
-/** The truncation idiom inside this module for any text that reaches a log
-    line or an admin `detail` from outside tackui's own copy — one shared
-    bound (300 chars). Enforcement is module-local: route-level log seams
-    are separate and not covered here (#319's follow-up tracks those). */
-const TEXT_LIMIT = 300;
+/** TEXT_LIMIT (300) now lives in lib/log/error.ts — the shared bound for
+    any text that reaches a log line or an admin `detail` from outside
+    tackui's own copy, shared with the route-level log seams (#339). */
 
 /**
  * Map a service-layer error to the route response — the single place the
@@ -179,10 +178,7 @@ export function agentosErrorResponse(err: unknown): NextResponse {
   // message stays unredacted but bounded, below, out of copy-discipline
   // (#319): one future rich Error thrown through a proxying route must not
   // log an unbounded payload past the discipline.)
-  const fallback = err instanceof Error ? err.message : String(err);
-  console.error("[builder] unexpected error (not an AgentosError)", {
-    error: fallback.slice(0, TEXT_LIMIT),
-  });
+  logError("[builder] unexpected error (not an AgentosError)", err);
   return NextResponse.json(
     { error: "The agent builder is unavailable right now — please try again shortly." },
     { status: 502 },

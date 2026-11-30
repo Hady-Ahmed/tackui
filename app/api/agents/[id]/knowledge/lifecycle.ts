@@ -41,6 +41,7 @@ import {
 import { updateAgent, getAgent } from "@/lib/agents/agent-store";
 import { listConnectors } from "@/lib/connectors/connector-store";
 import type { AgentEntry, AgentRequirements } from "@/lib/agents/agents.config";
+import { logError } from "@/lib/log/error";
 
 /** The existing concurrent-edit copy (shared with the builder PATCH route). */
 const CONCURRENT_EDIT_MESSAGE =
@@ -214,10 +215,9 @@ async function publishKnowledgeRefDiff(
   try {
     updated = await updateAgent(agent.id, { requirements: nextRequirements }, orgId);
   } catch (err) {
-    console.error("[knowledge] local snapshot update failed", {
+    logError("[knowledge] local snapshot update failed", err, {
       agentId: agent.id,
       orgId,
-      error: err instanceof Error ? err.message : String(err),
     });
     return NextResponse.json(
       { error: "Couldn't update this agent's knowledge — please try again." },
@@ -245,10 +245,9 @@ async function publishKnowledgeRefDiff(
       { requirements: agent.requirements ?? null },
       orgId,
     ).catch((revertErr) => {
-      console.error("[knowledge] compensating local revert failed", {
+      logError("[knowledge] compensating local revert failed", revertErr, {
         agentId: agent.id,
         orgId,
-        error: revertErr instanceof Error ? revertErr.message : String(revertErr),
       });
     });
     if (err instanceof AgentosError && err.status === 409) {
@@ -304,10 +303,9 @@ export async function maybeDetachKnowledge(
   try {
     rows = await fetchKnowledgeList(agent.remoteAgentId);
   } catch (err) {
-    console.error("[knowledge] corpus list fetch failed after delete — detach deferred to the retry", {
+    logError("[knowledge] corpus list fetch failed after delete — detach deferred to the retry", err, {
       agentId: agent.id,
       remoteAgentId: agent.remoteAgentId,
-      error: err instanceof Error ? err.message : String(err),
     });
     throw err;
   }

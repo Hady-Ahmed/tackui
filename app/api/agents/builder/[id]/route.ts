@@ -47,6 +47,7 @@ import {
 import { ensurePlatformConnectors } from "@/lib/connectors/platform-sync";
 import type { UpdateBuilderAgentInput } from "@/lib/agents/agent-store";
 import { agentosErrorResponse } from "@/lib/agents/builder";
+import { logError } from "@/lib/log/error";
 import { validationFailedResponse } from "@/lib/api/validation";
 
 export async function PATCH(
@@ -323,10 +324,9 @@ export async function PATCH(
   } catch (err) {
     // Same guard as the create route — a zod failure on a merged legacy
     // row or a transient DB error must not escape as a raw stack-trace 500.
-    console.error("[builder] local update failed", {
+    logError("[builder] local update failed", err, {
       agentId: id,
       orgId: user.orgId,
-      error: err instanceof Error ? err.message : String(err),
     });
     return NextResponse.json(
       { error: "Couldn't update the agent — please try again." },
@@ -421,9 +421,9 @@ export async function PATCH(
             existing.requirements?.knowledge,
           );
         } catch (err) {
-          console.warn(
+          logError(
             "[builder] snapshot re-derivation skipped (platform unreachable)",
-            err instanceof Error ? err.message : err,
+            err,
           );
         }
       }
@@ -431,10 +431,9 @@ export async function PATCH(
     }
     if (Object.keys(revert).length > 0) {
       await updateAgent(id, revert, user.orgId).catch((revertErr) => {
-        console.error("[builder] compensating local revert failed", {
+        logError("[builder] compensating local revert failed", revertErr, {
           agentId: id,
           orgId: user.orgId,
-          error: revertErr instanceof Error ? revertErr.message : String(revertErr),
         });
       });
     }
@@ -459,10 +458,9 @@ export async function PATCH(
           fresh.current_version ?? 0,
         );
       } catch (metaRevertErr) {
-        console.error("[builder] compensating component-meta revert failed", {
+        logError("[builder] compensating component-meta revert failed", metaRevertErr, {
           agentId: id,
           remoteAgentId: existing.remoteAgentId,
-          error: metaRevertErr instanceof Error ? metaRevertErr.message : String(metaRevertErr),
         });
       }
     }
@@ -510,10 +508,9 @@ export async function DELETE(
     await deleteAgentosComponent(existing.remoteAgentId);
   } catch (err) {
     if (!(err instanceof AgentosError) || err.status !== 404) {
-      console.error("[builder] AgentOS delete failed (local row still removed)", {
+      logError("[builder] AgentOS delete failed (local row still removed)", err, {
         agentId: id,
         remoteAgentId: existing.remoteAgentId,
-        error: err instanceof Error ? err.message : String(err),
       });
     }
   }
@@ -527,10 +524,9 @@ export async function DELETE(
   try {
     deleted = await deleteAgent(id, user.orgId);
   } catch (err) {
-    console.error("[builder] local delete failed", {
+    logError("[builder] local delete failed", err, {
       agentId: id,
       orgId: user.orgId,
-      error: err instanceof Error ? err.message : String(err),
     });
     return NextResponse.json(
       { error: "Couldn't delete the agent — please try again." },
