@@ -158,6 +158,44 @@ gate a dropped reopen's delta survives, and `compactEvents` re-emits the
 orphaned CONTENT after the run's `RUN_FINISHED`, re-poisoning the replay
 the START's drop just cleaned. A reopen carrying no tag is
 verifier-accepted regardless of the recorded owner and stays kept.
+
+The owner check is not START-only, and the owner records are not
+START-minted-only (#343). The same defined-tag mismatch check gates every
+continuation and terminator the verifier checks — `TEXT_MESSAGE_CONTENT`
+/`TEXT_MESSAGE_END`, `REASONING_MESSAGE_CONTENT`/`REASONING_MESSAGE_END`,
+`REASONING_END`, `ACTIVITY_DELTA`, and `REASONING_ENCRYPTED_VALUE` (its
+"message" and reasoning subtypes; the "tool-call" subtype is part of the
+`TOOL_CALL_*` remainder below) — an id being active is exactly what let a
+mismatched delta past the activeness gates ("TEXT_MESSAGE_START(m1,
+sub-a); TEXT_MESSAGE_CONTENT(m1, sub-b)" is verifier-rejected), and a
+mismatched END drops WITHOUT freeing the id (a rejected close has no
+effect; the following untagged close, or a synthesized closure, still
+legalizes the open id). `ACTIVITY_DELTA` is gated on ownership alone
+(activities have no close event and no activeness set), against an owner
+minted by `ACTIVITY_SNAPSHOT` — a replacing snapshot re-mints,
+`replace: false` does not. The owner records themselves are seeded from
+every message the verifier's state carries: a `MESSAGES_SNAPSHOT`
+authoritatively (the reducer replaces each message, so the seed replaces
+recorded owners), the `RUN_STARTED` `input.messages` echo
+non-authoritatively (history, seeding only ids nothing has claimed), and
+every `TOOL_CALL_RESULT`'s result message unconditionally (a result is a
+creation event gated on nothing — newest mint wins — and the mint
+precedes the replay's own stray drop, so a dropped stray result still
+gates later tag checks). A seeding event whose messages carry
+`subagentRunId: null` is verifier-rejected on the whole event: the
+`MESSAGES_SNAPSHOT` is dropped outright (no message in it seeds
+anything), while the `RUN_STARTED`'s echo is repaired instead — dropping
+a `RUN_STARTED` would dissolve the run segment's structure — by stripping
+the null tags, a deliberate replay-side legalization rather than a
+mirror (the verifier's nested-message null rule rejects the whole event;
+its event-level null tolerance — a null `subagentRunId` reads as absent —
+does not apply to nested tags), so the messages seed as parent-owned.
+Deliberately unmirrored, per the #323 exemption: the `TOOL_CALL_*` owner
+checks (a `START`'s parent-message and existing-owner checks, the
+`ARGS`/`END` tag checks) stay out — `TOOL_CALL_START` mints no owner, the
+`msg.toolCalls` half of the seeding has no bucket to land in, and a
+`REASONING_ENCRYPTED_VALUE` with subtype "tool-call" has no recorded
+owner to check against — those shapes pass un-gated.
 `TOOL_CALL_*` is the one asymmetry: a tool call's entry stays
 tracked after its `TOOL_CALL_END` (the closure synthesis reads its
 `hasEnd`/`hasResult` flags to repair a record's missing closures), so a

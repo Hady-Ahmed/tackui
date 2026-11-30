@@ -239,7 +239,37 @@ export function redactReservedEvent<E extends object>(
  *   verifier-rejected and dropped — without the gate a dropped reopen's
  *   delta survives and compactEvents re-emits the orphaned CONTENT after
  *   the run's RUN_FINISHED (a stray content cycle flushes as a leftover),
- *   re-poisoning the replay the START's drop just cleaned. TOOL_CALL_* is
+ *   re-poisoning the replay the START's drop just cleaned. Activeness is
+ *   not the whole mid-sequence story (#343): every continuation and
+ *   terminator the verifier checks — TEXT_MESSAGE_CONTENT/END,
+ *   REASONING_MESSAGE_CONTENT/END, REASONING_END, ACTIVITY_DELTA,
+ *   REASONING_ENCRYPTED_VALUE — carries the same owner check the STARTs
+ *   run (the message being active is exactly what let a mismatched delta
+ *   past an activeness-only gate), dropped on a defined-tag mismatch with
+ *   the recorded owner; a mismatched-tag END drops WITHOUT freeing the
+ *   id, because a rejected close has no effect. And the owner records are
+ *   seeded, not only minted (#343): the verifier puts owners on record
+ *   from a MESSAGES_SNAPSHOT (authoritatively — the reducer REPLACES each
+ *   message, so the seed replaces recorded owners), from a RUN_STARTED's
+ *   input.messages echo (non-authoritatively — history, seeding only ids
+ *   nothing has claimed), and from every TOOL_CALL_RESULT's result
+ *   message (unconditionally — a result is a creation event gated on
+ *   nothing, and the newest mint wins); ACTIVITY_SNAPSHOT mints the
+ *   activity owners (a replacing snapshot re-mints, replace:false does
+ *   not), which is the owner source ACTIVITY_DELTA's check reads. A
+ *   seeding event whose messages carry `subagentRunId: null` is
+ *   verifier-rejected on the whole event: the MESSAGES_SNAPSHOT is
+ *   dropped outright, while the RUN_STARTED's echo is repaired instead —
+ *   dropping a RUN_STARTED would dissolve the run segment's structure —
+ *   by stripping the null tags (the verifier's own event-level null
+ *   tolerance reads a null as absent) so the messages seed as
+ *   parent-owned. Deliberately unmirrored, per the #323 exemption: the
+ *   TOOL_CALL_* owner checks (a START's parent-message and
+ *   existing-owner checks, ARGS/END tag checks) stay out, so
+ *   TOOL_CALL_START mints no owner, the msg.toolCalls half of the
+ *   seeding has no bucket to land in, and a REASONING_ENCRYPTED_VALUE
+ *   with subtype "tool-call" has no recorded owner to check against —
+ *   those shapes pass un-gated. TOOL_CALL_* is
  *   the one asymmetry: a tool
  *   call's entry STAYS tracked after its TOOL_CALL_END
  *   (closeOpenSequences reads the recorded hasEnd/hasResult flags to
@@ -256,9 +286,13 @@ export function redactReservedEvent<E extends object>(
  *   for an id that is not currently active is verifier-rejected and
  *   keeping either would re-poison the replay the START's drop just
  *   cleaned. TOOL_CALL_RESULT is the one event the verifier does NOT
- *   gate on activeness (it only registers the result's messageId), but a
- *   result for an id this run never tracked is dropped under the same
- *   never-replay-a-stray policy. Message ids are keyed plainly; step
+ *   gate on activeness (it only registers the result's messageId — and
+ *   mints that message's owner unconditionally, newest mint wins, #343),
+ *   but a result for an id this run never tracked is dropped under the
+ *   same never-replay-a-stray policy; the mint happens BEFORE the stray
+ *   drop, because the dropped event's owner record is exactly what gates
+ *   the stream's later TEXT/REASONING tag checks. Message ids are keyed
+ *   plainly; step
  *   state is
  *   keyed the way the verifier keys steps — per lane, by
  *   (subagentRunId, stepName) — so the same stepName may be open
@@ -334,8 +368,79 @@ function buildReplayEvents(
   // and REASONING_MESSAGE_START messages in ONE reasoning owner map, so
   // one map here too.
   const reasoningOwners = new Map<string, string | undefined>();
+  // ACTIVITY_* ids — the verifier keeps a third per-kind bucket for
+  // activities (#343): ACTIVITY_SNAPSHOT mints the owner (a REPLACING
+  // snapshot re-mints, replace:false does not) and ACTIVITY_DELTA's tag
+  // check reads it. Activities have no close event and no activeness
+  // set — the bucket is pure owner bookkeeping.
+  const activityOwners = new Map<string, string | undefined>();
   const ownerTag = (subagentRunId: unknown): string | undefined =>
     typeof subagentRunId === "string" ? subagentRunId : undefined;
+  // subagentTagError's verdict for one entity, mirrored (#324/#343): the
+  // check fires only when a recorded owner exists (an undefined record
+  // is the parent lane — as much an owner as a subagent) AND the event
+  // actually carries a tag (an absent tag never disagrees) AND the tag
+  // differs from the record. A mismatch means the event is
+  // verifier-rejected ("subagentRunId 'X' does not match the ...'s
+  // subagent") — the caller drops it.
+  const tagMismatch = (
+    owners: Map<string, string | undefined>,
+    id: string,
+    tag: string | undefined,
+  ): boolean => owners.has(id) && tag !== undefined && tag !== owners.get(id);
+  // The verifier seeds its owner maps from every message its state
+  // carries — a MESSAGES_SNAPSHOT authoritatively (the reducer REPLACES
+  // each message, so the seed replaces recorded owners), a RUN_STARTED's
+  // input echo non-authoritatively (it is history, not a rewrite; it
+  // seeds only ids nothing has claimed) — and from a TOOL_CALL_RESULT's
+  // minted message unconditionally (newest mint wins). The bucket is
+  // per role, exactly as in seedOwnersFromMessages: a reasoning-role
+  // message's continuations are checked against the reasoning owners,
+  // an activity-role one against the activity owners, everything else
+  // (assistant/tool/user) against the message owners. Messages the
+  // replay never saw a START for get an owner here too — a later START
+  // for such an id is then a mismatch if its tag disagrees (#343). The
+  // tool-call half of the seeding (msg.toolCalls → the verifier's
+  // toolCall owners) has no replay counterpart: TOOL_CALL_* owner
+  // tracking stays unmirrored per the #323 exemption, so the seed has no
+  // bucket to land in — see the TOOL_CALL_* branch comments.
+  const seedOwners = (rawMessages: unknown, authoritative: boolean): void => {
+    if (!Array.isArray(rawMessages)) return;
+    for (const msg of rawMessages) {
+      if (!msg || typeof msg !== "object") continue;
+      const m = msg as { id?: unknown; role?: unknown; subagentRunId?: unknown };
+      if (typeof m.id !== "string") continue;
+      // A null tag on a seeded message is verifier-rejected on the whole
+      // event ("Cannot send a message ... with 'subagentRunId: null'");
+      // the MESSAGES_SNAPSHOT / RUN_STARTED branches handle that before
+      // seeding — dropped snapshot, stripped echo — so seeding itself
+      // never sees one (an id-less message is skipped before the
+      // verifier's null check too).
+      const bucket =
+        m.role === "reasoning"
+          ? reasoningOwners
+          : m.role === "activity"
+            ? activityOwners
+            : messageOwners;
+      if (authoritative || !bucket.has(m.id)) {
+        bucket.set(m.id, ownerTag(m.subagentRunId));
+      }
+    }
+  };
+  // A seeded message carrying `subagentRunId: null` — the one shape the
+  // verifier rejects a seeding event on. Only messages WITH an id are
+  // checked: the verifier skips id-less messages before its null check,
+  // so an id-less null-tagged message is verifier-legal and passes
+  // through unseeded.
+  const seededNullTag = (rawMessages: unknown): boolean =>
+    Array.isArray(rawMessages) &&
+    rawMessages.some(
+      (msg) =>
+        !!msg &&
+        typeof msg === "object" &&
+        typeof (msg as { id?: unknown }).id === "string" &&
+        (msg as { subagentRunId?: unknown }).subagentRunId === null,
+    );
 
   const closeOpenSequences = (): void => {
     // Closure order: inner sequences first — reasoning messages, then
@@ -423,12 +528,55 @@ function buildReplayEvents(
       // segment's reopens against the wrong record.
       messageOwners.clear();
       reasoningOwners.clear();
+      activityOwners.clear();
+      // #343: the verifier seeds its owner maps from the RUN_STARTED
+      // input echo (non-authoritatively — the echo is history the
+      // reducer applies, not a rewrite, so it seeds only ids nothing has
+      // claimed; the maps were just cleared for the run anyway). Without
+      // the seed, a hand-seeded echo reopens later under a different tag
+      // and that mismatched START is replayed into a verified stream.
+      // A message in the echo carrying `subagentRunId: null` is
+      // verifier-rejected on the whole RUN_STARTED (the verifier's
+      // nested-message null rule, unlike its event-level tolerance
+      // which reads a null `subagentRunId` as absent) — but dropping
+      // the RUN_STARTED would dissolve the run segment's structure
+      // (every event after it would read as pre-run bookkeeping), so
+      // this is a deliberate replay-side legalization, not a mirror:
+      // the null is stripped, the message seeds as parent-owned, and
+      // the emitted echo carries the stripped messages so the verifier
+      // sees a legal event. An id-less null-tagged message needs no
+      // strip: the verifier skips id-less messages before its null
+      // check, so the event stays legal as recorded.
+      const runStarted = event as { input?: { messages?: unknown } };
+      const echo = runStarted.input?.messages;
+      if (Array.isArray(echo) && seededNullTag(echo)) {
+        const stripped = echo.map((msg) => {
+          if (
+            !msg ||
+            typeof msg !== "object" ||
+            typeof (msg as { id?: unknown }).id !== "string" ||
+            (msg as { subagentRunId?: unknown }).subagentRunId !== null
+          ) {
+            return msg;
+          }
+          const clean = { ...(msg as Record<string, unknown>) };
+          delete clean.subagentRunId;
+          return clean;
+        });
+        out.push({
+          ...event,
+          input: { ...(runStarted.input ?? {}), messages: stripped },
+        } as unknown as BaseEvent);
+        seedOwners(stripped, false);
+      } else {
+        out.push(event);
+        seedOwners(echo, false);
+      }
       const started = event as { threadId?: string; runId?: string };
       openRun =
         started.threadId && started.runId
           ? { threadId: started.threadId, runId: started.runId }
           : null;
-      out.push(event);
       continue;
     }
     if (event.type === EventType.RUN_FINISHED) {
@@ -487,11 +635,8 @@ function buildReplayEvents(
       if (typeof id === "string") {
         if (openReasoningBlocks.has(id)) continue;
         const tag = ownerTag((event as { subagentRunId?: unknown }).subagentRunId);
-        if (reasoningOwners.has(id)) {
-          if (tag !== undefined && tag !== reasoningOwners.get(id)) continue;
-        } else {
-          reasoningOwners.set(id, tag);
-        }
+        if (tagMismatch(reasoningOwners, id, tag)) continue;
+        if (!reasoningOwners.has(id)) reasoningOwners.set(id, tag);
         openReasoningBlocks.add(id);
       }
     } else if (event.type === EventType.REASONING_MESSAGE_START) {
@@ -504,11 +649,8 @@ function buildReplayEvents(
       if (typeof id === "string") {
         if (openReasoningMessages.has(id)) continue;
         const tag = ownerTag((event as { subagentRunId?: unknown }).subagentRunId);
-        if (reasoningOwners.has(id)) {
-          if (tag !== undefined && tag !== reasoningOwners.get(id)) continue;
-        } else {
-          reasoningOwners.set(id, tag);
-        }
+        if (tagMismatch(reasoningOwners, id, tag)) continue;
+        if (!reasoningOwners.has(id)) reasoningOwners.set(id, tag);
         openReasoningMessages.add(id);
       }
     } else if (event.type === EventType.REASONING_MESSAGE_CONTENT) {
@@ -516,22 +658,36 @@ function buildReplayEvents(
       // the traffic of a duplicate/mismatched reopen START dropped above
       // must go with it, or compactEvents re-emits the orphaned CONTENT
       // after the run's RUN_FINISHED (#324).
+      //
+      // The same owner check as the TEXT delta (#343): a delta for an
+      // ACTIVE reasoning message whose tag disagrees with the recorded
+      // owner is verifier-rejected — dropped.
       const id = (event as { messageId?: unknown }).messageId;
       if (typeof id !== "string" || !openReasoningMessages.has(id)) continue;
+      const tag = ownerTag((event as { subagentRunId?: unknown }).subagentRunId);
+      if (tagMismatch(reasoningOwners, id, tag)) continue;
     } else if (event.type === EventType.REASONING_MESSAGE_END) {
       // A terminator for a reasoning message that is not currently open
       // (never started, or already closed) is verifier-rejected —
       // dropped, never legalized by synthesizing a missing START.
+      // The same owner check gates the close (#343): a mismatched-tag
+      // END is verifier-rejected and dropped WITHOUT freeing the id.
       const id = (event as { messageId?: unknown }).messageId;
       if (typeof id === "string") {
         if (!openReasoningMessages.has(id)) continue;
+        const tag = ownerTag((event as { subagentRunId?: unknown }).subagentRunId);
+        if (tagMismatch(reasoningOwners, id, tag)) continue;
         openReasoningMessages.delete(id);
       }
     } else if (event.type === EventType.REASONING_END) {
-      // Same stray rule for the span terminator.
+      // Same stray rule for the span terminator, and the same owner
+      // check (#343): a mismatched-tag span close is verifier-rejected
+      // and dropped WITHOUT freeing the id.
       const id = (event as { messageId?: unknown }).messageId;
       if (typeof id === "string") {
         if (!openReasoningBlocks.has(id)) continue;
+        const tag = ownerTag((event as { subagentRunId?: unknown }).subagentRunId);
+        if (tagMismatch(reasoningOwners, id, tag)) continue;
         openReasoningBlocks.delete(id);
       }
     } else if (event.type === EventType.TEXT_MESSAGE_START) {
@@ -550,11 +706,8 @@ function buildReplayEvents(
       const id = (event as { messageId?: unknown }).messageId;
       if (typeof id !== "string" || openMessageIds.has(id)) continue;
       const tag = ownerTag((event as { subagentRunId?: unknown }).subagentRunId);
-      if (messageOwners.has(id)) {
-        if (tag !== undefined && tag !== messageOwners.get(id)) continue;
-      } else {
-        messageOwners.set(id, tag);
-      }
+      if (tagMismatch(messageOwners, id, tag)) continue;
+      if (!messageOwners.has(id)) messageOwners.set(id, tag);
       openMessageIds.add(id);
     } else if (event.type === EventType.TEXT_MESSAGE_CONTENT) {
       // A delta for an id that is not currently active — never started,
@@ -564,16 +717,35 @@ function buildReplayEvents(
       // reopen's delta survives, and compactEvents re-emits the orphaned
       // CONTENT after the run's RUN_FINISHED, re-poisoning the replay
       // the START's drop just cleaned.
+      //
+      // The activeness gate is not the whole CONTENT story (#343): a
+      // delta for an ACTIVE message whose tag disagrees with the recorded
+      // owner is verifier-rejected too — the message being active is
+      // exactly what let it past the gate ("TEXT_MESSAGE_START(m1,
+      // sub-a); TEXT_MESSAGE_CONTENT(m1, sub-b)" is rejected while both
+      // pass an activeness-only check). Same defined-tag-only rule as the
+      // STARTs: an untagged delta is verifier-accepted regardless of the
+      // owner.
       const id = (event as { messageId?: unknown }).messageId;
       if (typeof id !== "string" || !openMessageIds.has(id)) continue;
+      const tag = ownerTag((event as { subagentRunId?: unknown }).subagentRunId);
+      if (tagMismatch(messageOwners, id, tag)) continue;
     } else if (event.type === EventType.TEXT_MESSAGE_END) {
       // A terminator for a message that is not currently open (never
       // started, already closed, or untrackable) is verifier-rejected —
       // dropped. A legit close frees the id, so a later START for the
       // same id is kept (the verifier accepts a reopened id that does
       // not contradict the id's recorded owner — see the START comment).
+      // The same owner check gates the close (#343): an END whose tag
+      // disagrees with the recorded owner is verifier-rejected, so it is
+      // dropped WITHOUT freeing the id — the rejected close has no
+      // effect, and the message stays active for the traffic that
+      // follows (a later untagged END closes it; a synthesized closure
+      // at the run boundary still legalizes an open one).
       const id = (event as { messageId?: unknown }).messageId;
       if (typeof id !== "string" || !openMessageIds.has(id)) continue;
+      const tag = ownerTag((event as { subagentRunId?: unknown }).subagentRunId);
+      if (tagMismatch(messageOwners, id, tag)) continue;
       openMessageIds.delete(id);
     } else if (event.type === EventType.TOOL_CALL_START) {
       // Drop policy, TOOL_CALL_* lifecycle (see this function's doc
@@ -612,10 +784,117 @@ function buildReplayEvents(
       // registers the result's messageId — but the policy is uniform:
       // never replay a stray). A tracked id's result is kept and marks
       // hasResult; a duplicate RESULT is verifier-legal and kept.
+      //
+      // The mint (#343) comes FIRST, stray or not: the verifier mints
+      // the result message's owner UNCONDITIONALLY — a RESULT is a
+      // creation event, gated on nothing (not activeness, not the
+      // tool-call owner), and the newest mint wins ("the executor can
+      // differ from the caller; an untagged result mints a
+      // parent-owned message"). The replay's own stray rule drops the
+      // event but must not erase the owner record the verifier would
+      // hold: a later TEXT/REASONING START for the minted id is a
+      // mismatch when its tag disagrees, exactly as the verifier
+      // rejects it. Only a string messageId mints — an untrackable one
+      // mints nothing in the verifier either.
+      const resultMessageId = (event as { messageId?: unknown }).messageId;
+      if (typeof resultMessageId === "string") {
+        messageOwners.set(
+          resultMessageId,
+          ownerTag((event as { subagentRunId?: unknown }).subagentRunId),
+        );
+      }
       const id = (event as { toolCallId?: unknown }).toolCallId;
       const info = typeof id === "string" ? openToolCalls.get(id) : undefined;
       if (typeof id === "string" && !info) continue;
       if (info) info.hasResult = true;
+    } else if (event.type === EventType.MESSAGES_SNAPSHOT) {
+      // Authoritative owner seed (#343): the snapshot restates the whole
+      // conversation and the reducer REPLACES each message, so its owners
+      // REPLACE recorded ones (see seedOwners) — a message id a later
+      // START reopens under a different tag is then verifier-rejected,
+      // and the replay drops that START. The seeding itself has one
+      // rejection: a message carrying `subagentRunId: null` is
+      // verifier-rejected on the WHOLE snapshot ("Cannot send a message
+      // ... with 'subagentRunId: null'") — the snapshot is dropped
+      // entirely and seeds nothing, per the uniform rejected-event rule
+      // (a snapshot is state bookkeeping; dropping it removes a resync
+      // but breaks no run structure, unlike a RUN_STARTED). An id-less
+      // null-tagged message is NOT a rejection — the verifier skips
+      // id-less messages before its null check — so the snapshot passes
+      // and that message is simply not seeded.
+      const messages = (event as { messages?: unknown }).messages;
+      if (Array.isArray(messages) && seededNullTag(messages)) continue;
+      seedOwners(messages, true);
+    } else if (event.type === EventType.ACTIVITY_SNAPSHOT) {
+      // Mint, never drop (#343): the verifier has no rejection case for
+      // a snapshot — it only records the activity's owner, which
+      // ACTIVITY_DELTA's tag check reads. Only a REPLACING snapshot
+      // re-mints; with replace:false the reducer leaves the existing
+      // message alone, so overwriting the tracked owner would let a
+      // following delta under the new tag patch a message still owned
+      // by someone else. (The mint is the owner source the
+      // ACTIVITY_DELTA mirror needs — without it the delta's check
+      // could only fire on MESSAGES_SNAPSHOT-seeded activity ids,
+      // which our pipeline never emits.)
+      const id = (event as { messageId?: unknown }).messageId;
+      if (typeof id === "string") {
+        const replace = (event as { replace?: unknown }).replace;
+        if (!activityOwners.has(id) || replace !== false) {
+          activityOwners.set(
+            id,
+            ownerTag((event as { subagentRunId?: unknown }).subagentRunId),
+          );
+        }
+      }
+    } else if (event.type === EventType.ACTIVITY_DELTA) {
+      // Ownership-only check (#343): the verifier gates a delta on
+      // nothing but the recorded owner — activities have no close event
+      // and no activeness set — so a delta whose tag disagrees with the
+      // activity's owner (minted by ACTIVITY_SNAPSHOT or seeded by a
+      // MESSAGES_SNAPSHOT activity-role message) is verifier-rejected —
+      // dropped. Defined tag only, as everywhere: an untagged delta is
+      // verifier-accepted.
+      const id = (event as { messageId?: unknown }).messageId;
+      if (typeof id === "string") {
+        const tag = ownerTag((event as { subagentRunId?: unknown }).subagentRunId);
+        if (tagMismatch(activityOwners, id, tag)) continue;
+      }
+    } else if (event.type === EventType.REASONING_ENCRYPTED_VALUE) {
+      // Ownership-only check (#343): an encrypted value continues an
+      // entity by entityId without opening or closing anything — the
+      // verifier checks its tag for ownership only, never activeness.
+      // The bucket is keyed by subtype: "tool-call" values name a tool
+      // call, "message" values span BOTH message kinds (a text message
+      // and a reasoning message may share the id space only across
+      // kinds, so consulting both cannot pick a wrong owner), and the
+      // schema-defined fallback treats anything else as a plain
+      // reasoning continuation.
+      //
+      // Remainder, deliberately unmirrored: the "tool-call" subtype has
+      // no recorded owner to check against — the replay tracks no
+      // TOOL_CALL_* owner map (the #323 exemption leaves TOOL_CALL_*
+      // handling untouched, so TOOL_CALL_START mints no owner), and the
+      // msg.toolCalls half of the seeding has no bucket to land in. A
+      // "tool-call" encrypted value is kept un-gated; mirroring it
+      // would require minting tool-call owners the #323 policy
+      // deliberately does not track.
+      const entityId = (event as { entityId?: unknown }).entityId;
+      if (typeof entityId === "string") {
+        const subtype = (event as { subtype?: unknown }).subtype;
+        if (subtype !== "tool-call") {
+          const tag = ownerTag((event as { subagentRunId?: unknown }).subagentRunId);
+          // "message" spans both message kinds: the message owners are
+          // consulted FIRST and a hit there wins even when it records
+          // the parent (an undefined record is still an owner — a `??`
+          // on the value would fall through to the reasoning owners
+          // and read the parent-owned id as unowned).
+          const owners =
+            subtype === "message" && messageOwners.has(entityId)
+              ? messageOwners
+              : reasoningOwners;
+          if (tagMismatch(owners, entityId, tag)) continue;
+        }
+      }
     } else if (event.type === EventType.STEP_STARTED) {
       // Drop policy, step lifecycle: a START for a (subagentRunId,
       // stepName) pair that is already active is verifier-rejected —
