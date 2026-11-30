@@ -971,7 +971,12 @@ delete scoping across corpora):
   bytes → distinct ids; identical bytes dedupe as before; the same bytes
   under different names stay separate. URL ingest keeps its recipe — its
   bytes are fetched server-side after the id is pinned, and the submitted
-  URL is the identity (#260). Applies to uploads from this release
+  URL is the identity (#260). The author-facing consequence: re-uploading
+  a document or pasted text under the same name with edited content lands
+  as a NEW entry with the same display name — the superseded row stays
+  until deleted, so delete the old row to remove it from the corpus
+  (dedupe still applies to byte-identical re-uploads). Applies to uploads
+  from this release
   forward; knowledge shipped with no traffic, so no existing ids are
   affected (#307).
 - **Fresh instances per call** — the Knowledge instance (and its embedder)
@@ -1025,7 +1030,7 @@ catch-alls; the inventory is pinned in `tests/test_auth_lockdown.py`):
 | --- | --- |
 | `GET /platform/knowledge/config` | `{enabled, provider, model}` — never errors; a disabled answer adds `reason`, a generic client-safe classification (`unreachable` / `extension-missing` / `extension-not-installable` / `embedder-unavailable` / `embedder-misconfigured` — that last one with empty provider/model), so tackui distinguishes "knowledge off" (and why) from "service unreachable"; an enabled answer carries no `reason` |
 | `GET /platform/knowledge/{component_id}` | `[{"id","name","description","status","statusMessage","size","createdAt","updatedAt"}]` — epoch seconds; `description`/`statusMessage` null when absent; failed/processing rows included (status chips); unknown corpus = `[]` (component existence is tackui's truth to gate) |
-| `POST /platform/knowledge/{component_id}/content` | Multipart: exactly one of `file`/`text_content`/`url` + required `embedding_key` + optional `name`/`chunk_size`/`chunk_overlap`; `202 {id, name, status: "processing"}`; processing runs as a background task OFF the event loop (agno's PDF/DOCX parsing must not stall concurrently streaming runs). URL uploads are https-only, single-page, hardened-transport only (#251 — see the validation list below) |
+| `POST /platform/knowledge/{component_id}/content` | Multipart: exactly one of `file`/`text_content`/`url` + required `embedding_key` + optional `name`/`chunk_size`/`chunk_overlap`; `202 {id, name, status: "processing"}`; a changed-bytes file/text re-upload under the same display name lands as a second row (#307 — delete the superseded one; URL ingest keeps its URL identity — see #337); processing runs as a background task OFF the event loop (agno's PDF/DOCX parsing must not stall concurrently streaming runs). URL uploads are https-only, single-page, hardened-transport only (#251 — see the validation list below) |
 | `DELETE /platform/knowledge/{component_id}/content/{content_id}` | Idempotent (`{ok: true}` on unknown ids); a foreign-corpus id is 404 |
 
 Upload validation is fail-closed at the route: no/|>1 sources, missing or
