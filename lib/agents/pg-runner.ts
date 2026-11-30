@@ -1277,8 +1277,11 @@ export class PostgresAgentRunner extends AgentRunner {
         }
         logError("[runner] run failed", err, {
           agentId: request.agent.agentId ?? "default",
-          threadId: request.threadId,
-          runId: request.input?.runId,
+          // Client-controlled ids (unbounded upstream z.string()) — bound
+          // the logged rendering (#359). Same treatment on every runner
+          // seam that logs them.
+          threadId: request.threadId.slice(0, TEXT_LIMIT),
+          runId: request.input?.runId?.slice(0, TEXT_LIMIT),
         });
 
         // Finalize, persist, and snapshot — ALL inside one guarded block.
@@ -1313,8 +1316,8 @@ export class PostgresAgentRunner extends AgentRunner {
           await this.captureThreadData(request);
         } catch (persistErr) {
           logError("[runner] run-failure persistence failed", persistErr, {
-            threadId: request.threadId,
-            runId: request.input?.runId,
+            threadId: request.threadId.slice(0, TEXT_LIMIT),
+            runId: request.input?.runId?.slice(0, TEXT_LIMIT),
           });
         }
 
@@ -1347,7 +1350,7 @@ export class PostgresAgentRunner extends AgentRunner {
     // left the SSE stream open forever with the lock held.
     runAgent().catch((err) => {
       logError("[runner] runAgent unexpected error", err, {
-        threadId: request.threadId,
+        threadId: request.threadId.slice(0, TEXT_LIMIT),
       });
       runSubject.error(err);
       // Mirror to nextSubject so a bridged connect() stream terminates too
@@ -2196,10 +2199,15 @@ export class PostgresAgentRunner extends AgentRunner {
       [threadId, runId, heldRunId],
     );
     if (steal.rows.length > 0) {
+      // The ids here are client-controlled — RunAgentInput.threadId/runId
+      // are plain unbounded z.string() upstream — so bound the logged
+      // rendering to the shared cap (#359). The lock identity itself stays
+      // the full string: the conditional UPDATE above matched on it, which
+      // is the only reason this branch is reachable.
       console.warn("[runner] stole a stale run lock (previous release failed)", {
-        threadId,
-        staleRunId: heldRunId,
-        newRunId: runId,
+        threadId: threadId.slice(0, TEXT_LIMIT),
+        staleRunId: heldRunId?.slice(0, TEXT_LIMIT) ?? null,
+        newRunId: runId.slice(0, TEXT_LIMIT),
       });
       return true;
     }
@@ -2246,8 +2254,8 @@ export class PostgresAgentRunner extends AgentRunner {
       }
     } catch (err) {
       logError("[runner] run-state release failed", err, {
-        threadId,
-        runId,
+        threadId: threadId.slice(0, TEXT_LIMIT),
+        runId: runId.slice(0, TEXT_LIMIT),
       });
     }
     if (ACTIVE_CONNECTIONS.get(threadId) === connection) {

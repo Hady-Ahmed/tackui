@@ -1,5 +1,5 @@
 import { Resend } from "resend";
-import { logError } from "@/lib/log/error";
+import { TEXT_LIMIT, logError } from "@/lib/log/error";
 
 /**
  * Resend email client singleton.
@@ -46,9 +46,12 @@ export async function sendEmail(
       text: content.text,
     });
   } catch (err) {
+    // `to` is request-derived (the signup/invite recipient) and the
+    // invitation subject embeds client-controlled names — bound the
+    // logged rendering to the shared cap (#359).
     logError("[email] failed to send", err, {
-      to,
-      subject: content.subject,
+      to: to.slice(0, TEXT_LIMIT),
+      subject: content.subject.slice(0, TEXT_LIMIT),
     });
   }
 }

@@ -13,6 +13,7 @@ import {
 } from "@/lib/db/pg";
 import { runMigrations } from "@/lib/db/migrate";
 import { useRealPostgres } from "@/lib/db/test-postgres";
+import { TEXT_LIMIT } from "@/lib/log/error";
 
 const user1: RequestUser = {
   id: "user-1",
@@ -2664,6 +2665,79 @@ describe("PostgresAgentRunner — run lock + teardown lifecycle", () => {
     );
     // The stealing run ran AND released normally afterwards.
     expect(state.rows[0]?.is_running).toBe(false);
+  });
+
+  it("the stale-lock steal warn bounds the client-controlled ids in its payload", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    // RunAgentInput.threadId/runId are plain z.string() upstream (no max),
+    // so a client can land an arbitrarily long string in a server log
+    // payload. The steal warn logs all three ids — the incoming
+    // threadId/runId and the ghost row's stored run id (itself a
+    // client-supplied runId from the dead run). Each LOGGED rendering is
+    // bounded to TEXT_LIMIT, head kept; the lock identity is not — the
+    // conditional steal UPDATE matched on the full strings. A sliced
+    // ghost id would 0-row and fail the run (completed false); a sliced
+    // thread key would insert a fresh lock row instead of stealing — no
+    // steal, no warn, which the warn assertion catches. Either sliced
+    // shape fails this test.
+    const suffix = `${"a".repeat(600)}-TAIL-SENTINEL`;
+    const longThread = `t-stale-warn-${suffix}`;
+    const longGhost = `run-ghost-${suffix}`;
+    const longLive = `run-live-${suffix}`;
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await query(
+      `INSERT INTO run_state (thread_id, is_running, current_run_id, updated_at)
+       VALUES ($1, true, $2, now() - interval '60 seconds')`,
+      [longThread, longGhost],
+    );
+    const outcome = await runAs(runner, user1, longThread, longLive);
+    expect(outcome.completed).toBe(true);
+    const warnCall = warnSpy.mock.calls.find(
+      (call) =>
+        call[0] ===
+        "[runner] stole a stale run lock (previous release failed)",
+    );
+    expect(warnCall).toBeDefined();
+    const logged = warnCall?.[1] as {
+      threadId: string;
+      staleRunId: string | null;
+      newRunId: string;
+    };
+    expect(logged.threadId).toBe(longThread.slice(0, TEXT_LIMIT));
+    expect(logged.threadId.length).toBe(TEXT_LIMIT);
+    expect(logged.staleRunId).toBe(longGhost.slice(0, TEXT_LIMIT));
+    expect(logged.newRunId).toBe(longLive.slice(0, TEXT_LIMIT));
+    expect(logged.threadId).not.toContain("TAIL-SENTINEL");
+    expect(logged.staleRunId).not.toContain("TAIL-SENTINEL");
+    expect(logged.newRunId).not.toContain("TAIL-SENTINEL");
+    warnSpy.mockRestore();
+  });
+
+  it("the run-failed error log bounds the client-controlled threadId/runId in its payload", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    // Same client-controlled class as the steal warn: the mid-run failure
+    // seam logs request.threadId / request.input.runId — the logged
+    // rendering is bounded, head kept.
+    const suffix = `${"b".repeat(600)}-TAIL-SENTINEL`;
+    const longThread = `t-fail-warn-${suffix}`;
+    const longRun = `run-fail-${suffix}`;
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const failed = startControlled(longThread, longRun, {
+      throwOnRelease: true,
+    });
+    await failed.started;
+    failed.release();
+    await failed.settled;
+    const logCall = errorSpy.mock.calls.find(
+      (call) => call[0] === "[runner] run failed",
+    );
+    expect(logCall).toBeDefined();
+    const logged = logCall?.[1] as { threadId: string; runId: string };
+    expect(logged.threadId).toBe(longThread.slice(0, TEXT_LIMIT));
+    expect(logged.runId).toBe(longRun.slice(0, TEXT_LIMIT));
+    expect(logged.threadId).not.toContain("TAIL-SENTINEL");
+    expect(logged.runId).not.toContain("TAIL-SENTINEL");
+    errorSpy.mockRestore();
   });
 
   it("a LIVE lock holder is never stolen", async (ctx) => {

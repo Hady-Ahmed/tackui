@@ -30,14 +30,14 @@ All notable changes to this project will be documented in this file. The format 
   A's key. The attach now consumes the route's read: one signal read per
   upload, one answer end to end.
 - **Fixed: thrown-error log lines are bounded to the 300-char slice
-  (#319, #339, #349, #351).** A rich Error thrown through a proxying
-  route used to dump its whole message past the error-copy discipline —
-  `agentosErrorResponse`'s catch-all logged it untruncated. Every log
+  (#319, #339, #349, #351, #359).** A rich Error thrown through a
+  proxying route used to log its whole message untruncated. Every log
   seam across `app/api/` and `lib/` — route catch-alls, the runner, the
   stores, and the warn-level guards via a new shared `logWarn` helper —
-  now bounds thrown values (and the billing webhook's Stripe-side
-  org-id fields) to the shared 300-char slice. Member-facing copy
-  unchanged.
+  now bounds thrown values, client-influenced id fields (the billing
+  webhook's Stripe-side org ids, the runner's client-controlled
+  threadId/runId), and the email failure seam's recipient/subject to
+  the shared 300-char slice. Member-facing copy unchanged.
 - **Fixed: a knowledge re-upload with changed content no longer silently
   dedupes against the old document (#307).** agno's content hash fed on the
   upload's filename but not its bytes, so the same explicit name + same

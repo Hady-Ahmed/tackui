@@ -305,7 +305,7 @@ export async function agentosRequest<T>(
     // Log the error server-side (it keeps method/path framing — that's
     // for operators reading logs, not for the browser; form bodies skip
     // the detail, see above).
-    console.error(`[agentos] ${method} ${path} failed (${res.status})${detail ? `: ${detail}` : ""}`);
+    console.error(`[agentos] ${method} ${path.slice(0, TEXT_LIMIT)} failed (${res.status})${detail ? `: ${detail}` : ""}`);
     if (status < 500) {
       // A form body's 4xx is the knowledge ingest's PERMANENT rejection —
       // the service refused this exact request (file type, settings), so
