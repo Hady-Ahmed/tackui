@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Security: the SSRF guard now blanket-blocks RFC 8215 local-use NAT64
+  forms (#303).** Addresses in `64:ff9b:1::/48`-based forms (e.g.
+  `64:ff9b:1::10.0.0.1`) were classified as public and passed the guard
+  even when their embedded IPv4 was private — the same gap the #297
+  well-known-prefix fix closed for `64:ff9b::/96`. The local-use prefix
+  is local by RFC 8215 definition (no legitimate public-bound traffic),
+  so the guard blocks the whole prefix without decoding the embedded
+  tail — a public tail is blocked too. Only the well-known
+  `64:ff9b::/96` keeps decode-and-classify.
 - **Fixed: the Python test suite now skips cleanly when Docker is unavailable
   locally instead of erroring.** When `agent-builder`'s real-Postgres tests
   can't reach a usable Docker daemon (down, not installed, or no socket

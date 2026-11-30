@@ -221,7 +221,12 @@ fetch has a 30s deadline. One upstream gap is tracked rather than hidden
 (`64:ff9b::/96`) and classifies the embedded IPv4, while agno's Python
 transport still inherits CPython's `is_global` gap on the same form
 (tracked upstream — exploitability depends on the deployment's NAT64
-topology) — every `::ffff:` IPv4-mapped form is classified correctly. The
+topology) — every `::ffff:` IPv4-mapped form is classified correctly.
+The RFC 8215 local-use prefix is handled differently (#303): `64:ff9b:1::/48`-based
+forms are blanket-blocked rather than decoded — the prefix is local-use
+by definition, so no legitimate public-bound traffic can use it and a
+block cannot break a real fetch — while decode-and-classify remains the
+policy only for the well-known `64:ff9b::/96`. The
 upload route refuses outright what the
 transport cannot honor: non-https URLs (the same-origin pin makes an
 http→https redirect unfetchable), sitemap-shaped URLs (detected with
