@@ -7,7 +7,7 @@ import {
   getOrgIdByCustomerId,
 } from "@/lib/billing/subscription-store";
 import { planIdFromPriceId, type PlanId } from "@/lib/billing/plans";
-import { logError } from "@/lib/log/error";
+import { TEXT_LIMIT, logError } from "@/lib/log/error";
 
 /**
  * POST /api/billing/webhook — Stripe webhook receiver.
@@ -134,8 +134,10 @@ async function handleSubscriptionChange(sub: Stripe.Subscription): Promise<void>
   if (metadataOrgId && customerOrgId && metadataOrgId !== customerOrgId) {
     console.error("[billing-webhook] orgId mismatch — dropping event", {
       subscriptionId: sub.id,
-      metadataOrgId,
-      customerOrgId,
+      // Stripe-side metadata (attacker-controlled under an account
+      // compromise — see the check above) — bounded like every log field.
+      metadataOrgId: metadataOrgId.slice(0, TEXT_LIMIT),
+      customerOrgId: customerOrgId.slice(0, TEXT_LIMIT),
     });
     return;
   }
@@ -152,8 +154,9 @@ async function handleSubscriptionDeleted(sub: Stripe.Subscription): Promise<void
   if (metadataOrgId && customerOrgId && metadataOrgId !== customerOrgId) {
     console.error("[billing-webhook] orgId mismatch on delete — dropping", {
       subscriptionId: sub.id,
-      metadataOrgId,
-      customerOrgId,
+      // Same bounded Stripe-side metadata as the update guard above.
+      metadataOrgId: metadataOrgId.slice(0, TEXT_LIMIT),
+      customerOrgId: customerOrgId.slice(0, TEXT_LIMIT),
     });
     return;
   }
