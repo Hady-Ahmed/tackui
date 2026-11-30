@@ -1,3 +1,4 @@
+import { logError } from "@/lib/log/error";
 import {
   Pool,
   type QueryResult,
@@ -48,7 +49,7 @@ export function getPoolOrTestClient(): Pool {
       connectionTimeoutMillis: Number(process.env.PG_CONNECT_TIMEOUT ?? 5_000),
     });
     pool.on("error", (err) => {
-      console.error("[pg] idle client error", err);
+      logError("[pg] idle client error", err);
     });
   }
   return pool;

@@ -8,6 +8,7 @@ import { AgentosError, agentosErrorResponse } from "@/lib/agents/builder";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import { deleteConnector, getConnectorsByNames } from "@/lib/connectors/connector-store";
 import { deletePlatformConnector } from "@/lib/connectors/platform-sync";
+import { logError } from "@/lib/log/error";
 
 export async function DELETE(
   _request: NextRequest,
@@ -37,10 +38,9 @@ export async function DELETE(
     // A platform failure must surface as 502 (upstream), not 500 — the
     // local row was NOT deleted (push-first), so a retry is safe.
     if (err instanceof AgentosError) {
-      console.error("[connectors] platform delete failed — local row unchanged", {
+      logError("[connectors] platform delete failed — local row unchanged", err, {
         orgId: user.orgId,
         name,
-        error: err.message,
       });
       return agentosErrorResponse(err);
     }

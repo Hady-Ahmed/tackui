@@ -1,6 +1,7 @@
 import { query, withTransaction } from "@/lib/db/pg";
 import { withKeyedLock } from "@/lib/db/keyed-lock";
 import { decryptSecret, encryptSecret } from "@/lib/crypto/encrypt";
+import { logError } from "@/lib/log/error";
 import { generateAgentId, getAgent, toPublicAgent } from "@/lib/agents/agent-store";
 import { z } from "zod";
 import type {
@@ -243,9 +244,8 @@ function rowToTemplate(row: TemplateRow): AgentTemplate {
     try {
       jwtSecret = decryptSecret(row.jwt_secret);
     } catch (err) {
-      console.error("[template-store] failed to decrypt jwt_secret — treating template as secret-less", {
+      logError("[template-store] failed to decrypt jwt_secret — treating template as secret-less", err, {
         templateId: row.id,
-        error: err instanceof Error ? err.message : String(err),
       });
     }
   }

@@ -1,4 +1,5 @@
 import { Resend } from "resend";
+import { logError } from "@/lib/log/error";
 
 /**
  * Resend email client singleton.
@@ -45,10 +46,9 @@ export async function sendEmail(
       text: content.text,
     });
   } catch (err) {
-    console.error("[email] failed to send", {
+    logError("[email] failed to send", err, {
       to,
       subject: content.subject,
-      error: err instanceof Error ? err.message : String(err),
     });
   }
 }

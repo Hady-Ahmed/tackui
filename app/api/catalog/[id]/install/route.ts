@@ -8,6 +8,7 @@ import {
   TemplateInstallVanishedError,
 } from "@/lib/catalog/template-store";
 import { toPublicAgent } from "@/lib/agents/agent-store";
+import { logError } from "@/lib/log/error";
 import { getCurrentUser, canManageAgents } from "@/lib/auth/context";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import {
@@ -96,10 +97,9 @@ export async function POST(
     ) {
       return NextResponse.json({ error: err.message }, { status: 409 });
     }
-    console.error("[catalog] install failed", {
+    logError("[catalog] install failed", err, {
       templateId: id,
       orgId: user.orgId,
-      error: err instanceof Error ? err.message : String(err),
     });
     return NextResponse.json(
       { error: "Couldn't install the template — please try again." },

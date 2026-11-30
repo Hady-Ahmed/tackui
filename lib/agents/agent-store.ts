@@ -11,6 +11,7 @@ import type {
   PublicAgent,
 } from "./agents.config";
 import { AGENT_ORIGINS } from "./agents.config";
+import { TEXT_LIMIT, logError } from "@/lib/log/error";
 
 const agentAuthModeSchema = z.enum(["none", "jwt"]);
 const agentOriginSchema = z.enum(AGENT_ORIGINS);
@@ -196,7 +197,7 @@ function parseRequirements(raw: unknown): AgentRequirements | undefined {
     // builder row always carries a snapshot; undefined ⇔ stale), so this
     // never runs ungated — the warn is for the operator's logs.
     console.warn("[agent-store] unparseable requirements blob — agent runs gated as stale", {
-      error: parsed.error.message,
+      error: parsed.error.message.slice(0, TEXT_LIMIT),
     });
     return undefined;
   }
@@ -317,12 +318,12 @@ export function resolveAgentSecret(entry: AgentEntry): ResolvedAgentSecret {
     const key = `${entry.orgId}/${entry.id}`;
     if (!undecryptableLogged.has(key)) {
       undecryptableLogged.add(key);
-      console.error(
+      logError(
         "[agent-store] agent jwt_secret cannot be decrypted — the stored credential is unusable until it is re-saved (runs of self-managed JWT agents fail fast; catalog installs are unaffected while their template resolves)",
+        err,
         {
           agentId: entry.id,
           orgId: entry.orgId,
-          error: err instanceof Error ? err.message : String(err),
         },
       );
     }

@@ -11,6 +11,7 @@ import { getCurrentUser } from "@/lib/auth/context";
 import { assertSafeUrl, UnsafeUrlError } from "@/lib/net/safe-fetch";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import { SSRF_REJECTION_MESSAGE } from "@/lib/config/saas";
+import { logError } from "@/lib/log/error";
 import { validationFailedResponse } from "@/lib/api/validation";
 import { KeyedLockUnavailableError } from "@/lib/db/keyed-lock";
 
@@ -109,9 +110,8 @@ export async function PATCH(
         { status: 503 },
       );
     }
-    console.error("[catalog] update failed", {
+    logError("[catalog] update failed", err, {
       templateId: id,
-      error: err instanceof Error ? err.message : String(err),
     });
     return NextResponse.json(
       { error: "Couldn't update the template — please try again." },
