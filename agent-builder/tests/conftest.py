@@ -72,10 +72,32 @@ def is_docker_unavailable(err: BaseException) -> bool:
     only condition allowed to skip the real-Postgres fixture locally
     (#229)? Deliberately narrow, mirroring the Node side's *contract* (its
     ``lib/db/test-postgres.ts`` ``isDockerUnavailable``): docker
-    unavailability only — connection/permission errors on the Docker socket
-    and daemon-level errors — rendered in Python's formats for the same
-    conditions (Python ``str(OSError)`` shows ``[Errno 111]``, not the
+    unavailability only — connection errors, Docker-socket permission
+    errors, and daemon-level errors — rendered in Python's formats for the
+    same conditions (Python ``str(OSError)`` shows ``[Errno 111]``, not the
     errno token, so the set carries 6 patterns Node's lacks).
+
+    The "permission denied" text is scoped to Docker-socket contexts
+    (#326): it only counts with the socket path co-occurring. A bare
+    "permission denied" match (as #325 shipped it) also caught local,
+    non-Docker failures — a tmp/cache-dir ``[Errno 13] Permission denied``
+    — and skipped with a false "no socket permission" note. Real socket
+    texts carry the path either side of the phrase: ``str(OSError)`` with
+    a filename renders it after ("Permission denied: '/var/run/docker.sock'"),
+    the daemon's message renders it before ("permission denied while
+    trying to connect to the Docker daemon socket at
+    unix:///var/run/docker.sock"). Daemon-side denials whose text carries
+    no socket path still fire on the pre-existing "error response from
+    daemon" pattern. Residual: a bare "Permission denied" with neither
+    the socket path nor refused/aborted wording (e.g. a wrapper surfacing
+    only "Error while fetching server API version: [Errno 13] Permission
+    denied") no longer classifies — locally that environment fails loudly
+    instead of skipping, the safe direction (a skip can never mask a
+    healthy-daemon failure); CI re-raises unconditionally either way. A
+    Windows named-pipe permission failure (`\\.\pipe\docker_engine`)
+    names no .sock path either and str(OSError) renders no errno token,
+    so it fails loudly too — accepted for this Linux-targeted suite.
+
     Anything else — a failed container start on a HEALTHY daemon (port
     clash, bad image), a library crash, a bug — is NOT docker
     unavailability and must surface, so a skip can never mask a broken
@@ -94,8 +116,12 @@ def is_docker_unavailable(err: BaseException) -> bool:
         re.search(
             r"\bECONNREFUSED\b"  # daemon not listening
             r"|\bEACCES\b|\bEPERM\b"  # no permission on the socket
-            r"|permission denied"  # ... in Python's rendering: str(OSError)
-            # shows "[Errno 13] Permission denied", never the errno token
+            # Path-bearing socket-permission texts are covered by
+            # `docker\.sock` below. The bare `permission denied`
+            # alternative #325 shipped was dropped in #326: it also
+            # caught local, non-Docker [Errno 13] failures (e.g. a
+            # tmp/cache dir) and skipped with a false "no socket
+            # permission" note.
             r"|\bENOENT\b"  # docker socket missing
             r"|no such file or directory"
             r"|connection refused|connection aborted"
