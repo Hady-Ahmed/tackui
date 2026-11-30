@@ -43,6 +43,37 @@ def test_docker_exception_with_context_only_root_is_unavailable():
     assert conftest.is_docker_unavailable(err)
 
 
+def test_mixed_chain_dead_end_cause_root_in_context_is_unavailable():
+    # Fabricated mixed chaining (#327): `raise Wrapper(...) from Inner(...)`
+    # executed INSIDE an `except RootError` block — __cause__ is a non-None
+    # Inner whose own spine dead-ends with no docker text anywhere, while
+    # __context__ holds the root (ConnectionRefusedError). The OLD
+    # single-spine walk (`e = e.__cause__ or e.__context__`) follows the
+    # cause first and never returns to the abandoned context branch, so it
+    # would classify False here — this test fails on that walk. The BFS
+    # over both links visits the context root and classifies True.
+    inner = ValueError("unrelated inner failure with no docker signal")
+    wrapper = DockerPyStyleError("wrapper text, also pattern-free")
+    wrapper.__cause__ = inner
+    wrapper.__context__ = ConnectionRefusedError(111, "Connection refused")
+    # Premise check: the cause spine is really a dead end — Inner has no
+    # further links, so the only path to the root is __context__.
+    assert inner.__cause__ is None and inner.__context__ is None
+    assert conftest.is_docker_unavailable(wrapper)
+
+
+def test_mixed_chain_neither_branch_has_docker_text_is_not_unavailable():
+    # Premise inversion (#327): the same mixed shape, but NEITHER branch
+    # carries docker text — the exhaustive walk must not invent matches.
+    # The context node is the #326 bare-permission residual (no socket
+    # path, no refused/aborted wording), which fails loudly today; the
+    # walk widening must not resurrect it.
+    wrapper = DockerPyStyleError("nothing to see here")
+    wrapper.__cause__ = ValueError("inner, also pattern-free")
+    wrapper.__context__ = OSError(13, "Permission denied", "/tmp/cache/x")
+    assert not conftest.is_docker_unavailable(wrapper)
+
+
 def test_socket_permission_denied_is_unavailable():
     # Docker running but unreachable to THIS caller is still unavailable
     # to you. Real orderings of socket path vs the phrase (#326): str
