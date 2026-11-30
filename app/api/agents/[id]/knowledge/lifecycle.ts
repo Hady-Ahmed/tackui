@@ -30,12 +30,12 @@ import {
   deriveRequirementsFromConfig,
   fetchAgentosModels,
   fetchBuilderTools,
-  fetchKnowledgeConfig,
   fetchKnowledgeList,
   getAgentosComponent,
   getAgentosCurrentConfig,
   knowledgeCorpusName,
   updateAgentosConfig,
+  type KnowledgeConfig,
   type KnowledgeContentRow,
 } from "@/lib/agents/builder";
 import { updateAgent, getAgent } from "@/lib/agents/agent-store";
@@ -95,14 +95,42 @@ function withoutKnowledge(requirements: AgentRequirements): AgentRequirements {
  * Publish the config with (attach) or without (detach) the knowledge ref.
  * Returns null on success/no-op, or the error response the caller route
  * should return; throws only what agentosErrorResponse understands
- * (AgentosError).
+ * (AgentosError). The attach REQUIRES the caller's capability-signal read
+ * (one read per upload request, #333): the upload route reads the signal
+ * once to resolve the embedding key and feeds that same answer here, so
+ * the key the upload rode and the contract the snapshot freezes can't
+ * disagree (a fresh re-read would let a mid-request embedder flip demand
+ * provider B's dep key while the embedding ran with A's) and the request
+ * costs no second platform roundtrip.
  */
 async function publishKnowledgeRefDiff(
   agent: AgentEntry,
   remoteAgentId: string,
   orgId: string,
+  attach: true,
+  knowledgeCfg: KnowledgeConfig,
+): Promise<NextResponse | null>;
+async function publishKnowledgeRefDiff(
+  agent: AgentEntry,
+  remoteAgentId: string,
+  orgId: string,
+  attach: false,
+): Promise<NextResponse | null>;
+async function publishKnowledgeRefDiff(
+  agent: AgentEntry,
+  remoteAgentId: string,
+  orgId: string,
   attach: boolean,
+  knowledgeCfg?: KnowledgeConfig,
 ): Promise<NextResponse | null> {
+  // The overloads make `attach: true` demand a config at compile time; this
+  // runtime guard backstops a type-violating casted caller (#333 review) —
+  // without it an undefined config would silently skip the contradiction
+  // check AND freeze a snapshot without the knowledge contract while the
+  // config gains the ref.
+  if (attach && !knowledgeCfg) {
+    throw new Error("publishKnowledgeRefDiff(attach=true) requires the caller's capability read");
+  }
   // Reads first — the current config is the diff base and the component
   // carries the CAS guard version. The catalogs are fetched only when the
   // diff will actually run (a no-op must not fail on an unrelated catalog
@@ -123,10 +151,13 @@ async function publishKnowledgeRefDiff(
   if (!attach && !("knowledge" in currentConfig)) return null;
 
   // The attach needs the embedding contract ({provider, model} — the
-  // snapshot's knowledge field) from the capability signal, fetched once
-  // at attach time. A 202 upload with a disabled capability is a raced
-  // probe: fail loud, the doc stays, the retry re-runs the attach.
-  const knowledgeCfg = attach ? await fetchKnowledgeConfig() : undefined;
+  // snapshot's knowledge field) from the capability signal — the CALLER's
+  // read, passed in (one read per upload request, #333). A 202 upload with
+  // a disabled capability is a raced probe — the disable predating the
+  // route's read: fail loud, the doc stays, the retry re-runs the attach.
+  // (A disable DURING the upload is not caught — the attach consumes the
+  // pre-upload read by design, so the snapshot names the provider the
+  // embedding actually ran with.)
   if (attach && knowledgeCfg && !knowledgeCfg.enabled) {
     return NextResponse.json(
       { error: "The knowledge upload was accepted but couldn't be attached to this agent — please try again." },
@@ -232,14 +263,19 @@ async function publishKnowledgeRefDiff(
  * Ensure the agent's stored config references its corpus — called after a
  * successful upload. A no-op when the ref is already present (subsequent
  * docs); the attach publish runs only on the agent's FIRST document.
+ * `knowledgeCfg` is the caller's capability-signal read (the upload route's
+ * key-resolution read — one signal read per upload request, #333; the
+ * attach must not re-read, or a mid-request embedder flip could freeze a
+ * different provider into the snapshot than the key the upload rode).
  * Returns null on success/no-op, or the error response to return.
  */
 export async function ensureKnowledgeAttached(
   agent: AgentEntry,
   orgId: string,
+  knowledgeCfg: KnowledgeConfig,
 ): Promise<NextResponse | null> {
   if (!agent.remoteAgentId) return null;
-  return publishKnowledgeRefDiff(agent, agent.remoteAgentId, orgId, true);
+  return publishKnowledgeRefDiff(agent, agent.remoteAgentId, orgId, true, knowledgeCfg);
 }
 
 /**

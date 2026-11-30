@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: a knowledge upload's embedding key and its attach snapshot can no
+  longer disagree about the embedder (#333).** The upload route read the
+  capability signal to resolve the author's key, then the attach re-read it
+  to freeze `{provider, model}` into the snapshot — a second platform
+  roundtrip on every first-doc upload, and a mid-request embedder flip
+  could freeze provider B into the snapshot while the embedding ran with
+  A's key. The attach now consumes the route's read: one signal read per
+  upload, one answer end to end.
 - **Fixed: the agent builder's unexpected-error log line is bounded (#319).**
   `agentosErrorResponse`'s catch-all for non-`AgentosError` throwables logged
   the thrown message unredacted and untruncated. Today that message can only

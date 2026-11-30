@@ -640,6 +640,24 @@ describe("POST /api/agents/[id]/knowledge — forwarding + attach", () => {
     expect(stored?.requirements?.model.id).toBe("gpt-4o-mini");
   });
 
+  it("reads the capability signal exactly once per upload — the attach consumes the route's read (#333)", async () => {
+    // The route reads the signal once (embedding-key resolution) and feeds
+    // that SAME answer to the attach: no second platform roundtrip, and
+    // the snapshot's contract is frozen from the read the upload's key rode
+    // on — a fresh re-read at attach time would let a mid-request embedder
+    // flip land a different provider in the snapshot than the key actually
+    // used. A non-openai signal makes both halves observable: the key
+    // resolution rode voyage's slot AND the snapshot froze voyage.
+    await setCredential({ userId: authorId, provider: "voyage", kind: "tool", fields: { api_key: "vk-voyage-1" } });
+    mockFetchKnowledgeConfig.mockResolvedValue({ enabled: true, provider: "voyage", model: "voyage-3" });
+    const res = await postKnowledge(agent.id, textForm({ text: "hello world" }));
+    expect(res.status).toBe(202);
+    expect(mockFetchKnowledgeConfig).toHaveBeenCalledTimes(1);
+    const stored = await getAgent(agent.id, testOrg);
+    expect(stored?.requirements?.knowledge).toEqual({ provider: "voyage", model: "voyage-3" });
+    await deleteCredential(authorId, "voyage");
+  });
+
   it("falls back to the single-key diff on the snapshot when re-derivation declines", async () => {
     // The catalogs don't contain the fixture's model → the full derivation
     // returns null → the existing snapshot ± knowledge must still land.

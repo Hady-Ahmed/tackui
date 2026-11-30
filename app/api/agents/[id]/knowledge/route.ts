@@ -359,10 +359,13 @@ export async function POST(
   }
 
   // Attach phase — the knowledge routes are agent-mutation routes: the
-  // stored config references the corpus only while ≥1 doc exists.
+  // stored config references the corpus only while ≥1 doc exists. The
+  // attach consumes THIS request's capability read (key resolution's
+  // `knowledgeCfg`) — one signal read per upload, and the snapshot's
+  // contract can't disagree with the key the upload rode (#333).
   let attachError: NextResponse | null;
   try {
-    attachError = await ensureKnowledgeAttached(existing, user.orgId);
+    attachError = await ensureKnowledgeAttached(existing, user.orgId, knowledgeCfg);
   } catch (err) {
     return agentosErrorResponse(err);
   }
