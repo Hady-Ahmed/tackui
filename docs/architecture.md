@@ -146,7 +146,19 @@ for sequences the replay actually opened, invalid extras are dropped — never
 legalized by inventing a missing `START`. Closing an id frees it, so a later
 `START` for the same id is kept (the verifier accepts a reopened id and
 resets lifecycle state at each `RUN_STARTED`, as the builder does per run
-segment). `TOOL_CALL_*` is the one asymmetry: a tool call's entry stays
+segment) — unless the reopen contradicts the id's recorded owner: the
+verifier remembers the `subagentRunId` tag the id's first `START` carried
+across the id's close and rejects a tagged reopen whose tag disagrees with
+it ("subagentRunId 'X' does not match the ... opener's subagent"), so the
+kept `TEXT_MESSAGE_*`/`REASONING_*` reopen paths drop such a `START` too.
+Mid-sequence traffic is gated on activeness the same way: a
+`TEXT_MESSAGE_CONTENT` or `REASONING_MESSAGE_CONTENT` delta for an id that
+is not currently active is verifier-rejected and dropped — without that
+gate a dropped reopen's delta survives, and `compactEvents` re-emits the
+orphaned CONTENT after the run's `RUN_FINISHED`, re-poisoning the replay
+the START's drop just cleaned. A reopen carrying no tag is
+verifier-accepted regardless of the recorded owner and stays kept.
+`TOOL_CALL_*` is the one asymmetry: a tool call's entry stays
 tracked after its `TOOL_CALL_END` (the closure synthesis reads its
 `hasEnd`/`hasResult` flags to repair a record's missing closures), so a
 duplicate `TOOL_CALL_START` for an already-tracked id is dropped whether the
