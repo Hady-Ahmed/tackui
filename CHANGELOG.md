@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: the agent builder's unexpected-error log line is bounded (#319).**
+  `agentosErrorResponse`'s catch-all for non-`AgentosError` throwables logged
+  the thrown message unredacted and untruncated. Today that message can only
+  be a local bug's own text (upstream response text rides `AgentosError.detail`
+  exclusively), but the unbounded log was a standing hole in the error-copy
+  discipline — one future rich Error thrown through a proxying route would
+  have dumped its whole message past it. The line now truncates to the same
+  300-char slice upstream detail gets; the member-facing 502 copy is
+  unchanged.
 - **Fixed: a knowledge re-upload with changed content no longer silently
   dedupes against the old document (#307).** agno's content hash fed on the
   upload's filename but not its bytes, so the same explicit name + same

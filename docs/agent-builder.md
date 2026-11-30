@@ -210,7 +210,12 @@ server-side for operators — with one exception: multipart (FormData)
 calls skip detail extraction entirely, because their bodies carry
 secrets (the knowledge ingest's `embedding_key`) and a service echoing
 form input in validation errors must not copy it into logs or
-`detail`; that log line keeps the method/path/status framing.
+`detail`; that log line keeps the method/path/status framing. The
+non-`AgentosError` catch-all in `agentosErrorResponse` (local bugs
+only — upstream text can never ride their `message`, only
+`AgentosError.detail`) logs the thrown message bounded to the same
+300-char slice, so a future rich Error thrown through a proxying
+route can't dump an unbounded payload past the discipline (#319).
 
 The 4xx message also splits on the body kind (#285): a multipart call's
 4xx is the upload path's permanent rejection — the copy ("The agent
