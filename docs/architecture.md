@@ -47,7 +47,11 @@ bounded to the shared 300-char slice via the `lib/log/error.ts` helpers:
 shape and bounding at `console.warn` — the zod/rejection-reason/skip
 guards). Seams that log selected fields instead of a thrown value apply
 the same inline `TEXT_LIMIT` bound (the fail-fast FATAL detail, the
-billing webhook's Stripe-side org-id guards) (#339, #349, #351).
+billing webhook's Stripe-side org-id guards, the runner's
+client-controlled threadId/runId fields, the email failure seam's
+recipient/subject, the agentos transport's failure-log path —
+client-supplied knowledge-content ids ride in it) (#339, #349, #351,
+#359).
 
 ## Agent registry (runtime side)
 

@@ -39,6 +39,7 @@ import {
   type AgentosTool,
 } from "@/lib/agents/builder";
 import { requirementsSchema } from "@/lib/agents/agent-store";
+import { TEXT_LIMIT } from "@/lib/log/error";
 
 function jsonResponse(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -160,6 +161,30 @@ describe("agentosRequest error discipline", () => {
     expect(jsonErr.detail).toBe("invalid value for embedding_key: sk-echo-secret");
     expect(String(errSpy2.mock.calls[0]?.[0])).toContain("sk-echo-secret");
     errSpy2.mockRestore();
+  });
+
+  it("a failed DELETE's logged path bounds the client-controlled contentId (#359 audit)", async () => {
+    // contentId comes raw from the request URL param with no zod bound,
+    // so the logged path is the one place its full length could reach
+    // the server log. The logged rendering is bounded head-kept; the
+    // DELETE request itself still carries the full id (request identity
+    // is untouched — only the log line is bounded).
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse({ detail: "boom" }, 500)),
+    );
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const longId = "a".repeat(600) + "-TAIL-SENTINEL";
+    await rejection(
+      deleteKnowledgeContent({ componentId: "abc123", contentId: longId }),
+    );
+    const logLine = String(errSpy.mock.calls[0]?.[0]);
+    const fullPath = `/platform/knowledge/abc123/content/${longId}`;
+    expect(logLine).toBe(
+      `[agentos] DELETE ${fullPath.slice(0, TEXT_LIMIT)} failed (500): boom`,
+    );
+    expect(logLine).not.toContain("TAIL-SENTINEL");
+    errSpy.mockRestore();
   });
 
   it("a multipart body's 4xx → the honest no-retry copy (a permanent rejection never pretends to be temporary, #285)", async () => {
