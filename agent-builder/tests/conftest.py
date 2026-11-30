@@ -68,7 +68,7 @@ def seed_catalog(app, providers=DEFAULT_PROVIDERS, models=DEFAULT_MODELS, tools=
 
 
 def is_docker_unavailable(err: BaseException) -> bool:
-    """Does this error mean "this environment can't run containers" — the
+    r"""Does this error mean "this environment can't run containers" — the
     only condition allowed to skip the real-Postgres fixture locally
     (#229)? Deliberately narrow, mirroring the Node side's *contract* (its
     ``lib/db/test-postgres.ts`` ``isDockerUnavailable``): docker
@@ -105,12 +105,28 @@ def is_docker_unavailable(err: BaseException) -> bool:
     """
     messages = []
     seen = set()
-    e = err
-    while e is not None and id(e) not in seen:  # walk BOTH the __cause__ and
-        seen.add(id(e))  # __context__ chains: requests and docker-py raise
-        messages.append(str(e))  # their wrappers without `from`, so the raw
-        e = e.__cause__ or e.__context__  # socket error sits in __context__,
-        # not __cause__ — keep the cycle guard for both.
+    # BFS over BOTH the __cause__ and __context__ links of every node
+    # (#327): requests and docker-py raise their wrappers without `from`,
+    # so the raw socket error sits in __context__, not __cause__ — but a
+    # single spine (`e = e.__cause__ or e.__context__`) never returns to
+    # an abandoned branch. Mixed chaining (`raise Wrapper(...) from
+    # Inner(...)` inside `except RootError`) leaves the root in
+    # __context__ while a dead-end __cause__ is followed first — the
+    # spine misses it. Branching to both links from each node covers
+    # every route; ONE shared `seen` set (checked before visiting)
+    # dedupes nodes reachable by both routes and keeps the walk
+    # cycle-guarded on all of them. `str(e)` is collected per visited
+    # node and joined into the same regex text, so ordering doesn't
+    # matter for correctness (any match classifies True).
+    queue = [err]
+    while queue:
+        e = queue.pop(0)
+        if e is None or id(e) in seen:
+            continue
+        seen.add(id(e))
+        messages.append(str(e))
+        queue.append(e.__cause__)
+        queue.append(e.__context__)
     text = "\n".join(messages)
     return bool(
         re.search(
