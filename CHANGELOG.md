@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: duplicate or stray tool-call / reasoning events in a persisted run
+  record no longer poison the reconnect replay.** The duplicate-active /
+  stray-terminator drop policy already covered step and text-message
+  lifecycles; it now also drops a duplicate `TOOL_CALL_START` (active or
+  after its close), stray `TOOL_CALL_END`/`RESULT`/`ARGS`, duplicate
+  `REASONING_START`/`REASONING_MESSAGE_START`, and stray
+  `REASONING_END`/`REASONING_MESSAGE_END` — any of which would poison the
+  reconnect replay and leave the thread unreadable. Missing closures
+  are still synthesized; recorded closures are never reset (#221).
 - **Fixed: the builder form's create mode no longer promises knowledge on
   deployments where it's disabled.** When knowledge is off (or the deployment
   predates the capability), the create-mode preview now shows the same
