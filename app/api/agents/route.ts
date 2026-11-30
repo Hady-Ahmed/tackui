@@ -11,6 +11,7 @@ import { assertSafeUrl, UnsafeUrlError } from "@/lib/net/safe-fetch";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import { SSRF_REJECTION_MESSAGE } from "@/lib/config/saas";
 import { checkAgentCountLimit } from "@/lib/plans/enforcement";
+import { logError } from "@/lib/log/error";
 import { validationFailedResponse } from "@/lib/api/validation";
 
 export async function GET() {
@@ -88,14 +89,12 @@ export async function POST(request: Request) {
         { status: 500 },
       );
     }
-    const message = err instanceof Error ? err.message : String(err);
     // Mask internal errors — the raw message can leak DB topology
     // (e.g. ECONNREFUSED :5432), schema details (constraint/column
     // names), or other internal state. Log server-side only, return a
     // fixed generic message. Consistent with PATCH/DELETE + the probe.
-    console.error("[agents] create failed", {
+    logError("[agents] create failed", err, {
       orgId: user.orgId,
-      error: message,
     });
     return NextResponse.json(
       { error: "Couldn't create the agent — please try again." },

@@ -39,7 +39,11 @@ Browser → proxy.ts (cookie gate) → Next.js App
 Server-side logging convention: `console.error` with a bracketed prefix and
 JSON context — `[copilotkit] handler error` in the runtime route's try/catch
 around `innerHandler`, `[runner] run failed` in `PostgresAgentRunner.run()`'s
-error callback. No logging library.
+error callback. No logging library. Route-level error log seams under
+`app/api/agents/` that log a thrown value use `logError` (`lib/log/error.ts`),
+which bounds the message to the shared 300-char slice (#339) — other
+subtrees (`copilotkit`, `pg-runner`, `lib/` stores) still log unbounded
+pending a follow-up sweep.
 
 ## Agent registry (runtime side)
 

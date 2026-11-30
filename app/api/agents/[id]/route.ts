@@ -12,6 +12,7 @@ import { assertSafeUrl, UnsafeUrlError } from "@/lib/net/safe-fetch";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import { SSRF_REJECTION_MESSAGE } from "@/lib/config/saas";
 import { deleteAgentosComponent, getAgentosCurrentConfig, AgentosError } from "@/lib/agents/builder";
+import { logError } from "@/lib/log/error";
 import { validationFailedResponse } from "@/lib/api/validation";
 
 export async function GET(
@@ -164,10 +165,9 @@ export async function DELETE(
       await deleteAgentosComponent(agent.remoteAgentId);
     } catch (err) {
       if (!(err instanceof AgentosError) || err.status !== 404) {
-        console.error("[agents] builder component delete failed (local row still removed)", {
+        logError("[agents] builder component delete failed (local row still removed)", err, {
           agentId: id,
           remoteAgentId: agent.remoteAgentId,
-          error: err instanceof Error ? err.message : String(err),
         });
       }
     }
@@ -181,10 +181,9 @@ export async function DELETE(
   try {
     ok = await deleteAgent(id, user.orgId);
   } catch (err) {
-    console.error("[agents] local delete failed", {
+    logError("[agents] local delete failed", err, {
       agentId: id,
       orgId: user.orgId,
-      error: err instanceof Error ? err.message : String(err),
     });
     return NextResponse.json(
       { error: "Couldn't delete the agent — please try again." },

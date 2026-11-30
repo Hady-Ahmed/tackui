@@ -216,6 +216,11 @@ only — upstream text can never ride their `message`, only
 `AgentosError.detail`) logs the thrown message bounded to the same
 300-char slice, so a future rich Error thrown through a proxying
 route can't dump an unbounded payload past the discipline (#319).
+The same bound covers the route-level error log seams under
+`app/api/agents/` (#339): those sites log through `logError`
+(`lib/log/error.ts`), which bounds the thrown message to the same
+300-char slice and standardizes the `error` field into the context
+object.
 
 The 4xx message also splits on the body kind (#285): a multipart call's
 4xx is the upload path's permanent rejection — the copy ("The agent

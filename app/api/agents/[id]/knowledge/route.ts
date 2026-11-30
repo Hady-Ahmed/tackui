@@ -40,6 +40,7 @@ import {
   providerForDepKey,
 } from "@/lib/credentials/catalog";
 import { ensureKnowledgeAttached, resolveCuratedAgent } from "./lifecycle";
+import { logError } from "@/lib/log/error";
 
 /** Cheap request hygiene before anything is forwarded (the service
  *  enforces the same caps — this is the clean-400-first gate). */
@@ -317,10 +318,9 @@ export async function POST(
     const secrets = await getCredentialSecrets(user.id);
     embeddingKey = secrets[keyProvider]?.[field];
   } catch (err) {
-    console.error("[knowledge] credential read failed", {
+    logError("[knowledge] credential read failed", err, {
       agentId: id,
       orgId: user.orgId,
-      error: err instanceof Error ? err.message : String(err),
     });
     return NextResponse.json(
       { error: "Couldn't read your saved keys — please try again." },

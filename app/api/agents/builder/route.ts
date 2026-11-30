@@ -41,6 +41,7 @@ import { getConnectorsByNames } from "@/lib/connectors/connector-store";
 import { ensurePlatformConnectors } from "@/lib/connectors/platform-sync";
 import { getCurrentUser } from "@/lib/auth/context";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
+import { logError } from "@/lib/log/error";
 import { checkAgentCountLimit } from "@/lib/plans/enforcement";
 import { validationFailedResponse } from "@/lib/api/validation";
 
@@ -173,10 +174,9 @@ export async function POST(request: Request) {
       user.orgId,
     );
   } catch (err) {
-    console.error("[builder] local create failed", {
+    logError("[builder] local create failed", err, {
       orgId: user.orgId,
       remoteAgentId,
-      error: err instanceof Error ? err.message : String(err),
     });
     return NextResponse.json(
       { error: "Couldn't create the agent — please try again." },
@@ -207,11 +207,10 @@ export async function POST(request: Request) {
     // out (agentosRequest's fetch-catch logs nothing contextual), the
     // component now exists platform-side with zero tackui-side trace —
     // this log line is the only record an operator can clean it up from.
-    console.error("[builder] AgentOS component create failed — compensating local delete", {
+    logError("[builder] AgentOS component create failed — compensating local delete", err, {
       agentId: created.id,
       remoteAgentId,
       orgId: user.orgId,
-      error: err instanceof Error ? err.message : String(err),
     });
     // Best-effort platform-side delete too: if the AgentOS POST actually
     // succeeded server-side but the RESPONSE timed out, the component
@@ -221,16 +220,14 @@ export async function POST(request: Request) {
     // catch below; failure is logged, never surfaced to the user (the
     // original create error takes precedence).
     await deleteAgentosComponent(remoteAgentId).catch((delErr) => {
-      console.error("[builder] compensating platform delete failed", {
+      logError("[builder] compensating platform delete failed", delErr, {
         remoteAgentId,
-        error: delErr instanceof Error ? delErr.message : String(delErr),
       });
     });
     await deleteAgent(created.id, user.orgId).catch((delErr) => {
-      console.error("[builder] compensating local delete failed", {
+      logError("[builder] compensating local delete failed", delErr, {
         agentId: created.id,
         orgId: user.orgId,
-        error: delErr instanceof Error ? delErr.message : String(delErr),
       });
     });
     return agentosErrorResponse(err);
