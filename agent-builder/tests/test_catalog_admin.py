@@ -385,6 +385,31 @@ def test_unavailable_modules_are_skipped_not_served():
     assert any("'apify' did not import" in s for s in disc.skipped)
 
 
+def test_discovery_webex_toolkit_constructs_and_delivers():
+    """webexpythonsdk ships with the service (#357): the scan imports
+    agno.tools.webex cleanly (the missing-package boot ERROR is
+    unreachable) and CONSTRUCTS WebexTools under its dummy-credential flow
+    — the toolkit's own ``access_token or getenv("WEBEX_ACCESS_TOKEN")``
+    shape is satisfied by the scan's placeholder, so the empty-token
+    ValueError never fires. WEBEX_ACCESS_TOKEN derives a real delivery
+    contract (the ``access_token`` constructor argument), NOT an
+    undeliverable env — the palette entry is enable-able."""
+    disc = discover()
+    webex = disc.tool("webex")
+    assert webex is not None and webex.class_name == "WebexTools"
+    assert webex.toolkit_name == "webex"
+    assert webex.keyed and webex.deliverable
+    assert webex.undeliverable_envs == []
+    assert [(c.env, c.arg, c.dep_key, c.label) for c in webex.credentials] == [
+        ("WEBEX_ACCESS_TOKEN", "access_token", "webex_access_token", "Access token")
+    ]
+    assert {"send_message", "list_rooms"} <= {f["name"] for f in webex.functions}
+    # No skip line names webex anymore — the scan's "does not construct"
+    # skip line and agno's missing-package ERROR line (AGENT-BUILDER-1)
+    # are both gone now that the package imports cleanly.
+    assert not any("webex" in s.lower() for s in disc.skipped)
+
+
 def test_discovery_is_cached_per_process():
     assert discover() is discover()
 
@@ -551,6 +576,43 @@ def test_put_tools_accepts_keyless_and_keyed_deliverable(bare_client):
     body = res.json()
     assert body["ok"] is True
     assert body["revision"] >= 1
+
+
+def test_webex_enabled_serves_the_palette_credential_contract(bare_client, monkeypatch):
+    """The Webex offering end to end (#357): the enable-able universe lists
+    it with its derived contract, and once enabled the palette serves both
+    functions under the ONE credential — the ``webex_access_token`` dep key
+    the client's key UI, run gate, and per-run delivery all derive the same
+    way, with the toolkit slug the credentials catalog keys the saved field
+    on. The scan's dummy-token construction is proven by the toolkit's mere
+    presence: the scan only keeps entries it constructed."""
+    monkeypatch.delenv("WEBEX_ACCESS_TOKEN", raising=False)
+    admin = admin_headers(sub="frontend-service")
+    available = bare_client.get("/platform/available", headers=admin).json()
+    webex_menu = next(t for t in available["tools"] if t["slug"] == "webex")
+    assert webex_menu["class_name"] == "WebexTools"
+    assert webex_menu["deliverable"] is True
+    assert webex_menu["credentials"] == [
+        {"dep_key": "webex_access_token", "env": "WEBEX_ACCESS_TOKEN", "label": "Access token"}
+    ]
+
+    res = bare_client.put(
+        "/platform/catalog/tools",
+        headers=admin,
+        json={"tools": [{"slug": "webex", "enabled": True}]},
+    )
+    assert res.status_code == 200, res.text
+    res = bare_client.get("/platform/tools", headers=admin)
+    tools = {t["name"]: t for t in res.json()["tools"]}
+    assert set(tools) == {"send_message", "list_rooms"}
+    for row in tools.values():
+        assert row["requires_key"] == "webex_access_token"
+        assert row["fallback_env"] == "WEBEX_ACCESS_TOKEN"
+        assert row["platform_fallback"] is False
+        assert row["toolkit"] == "webex"
+        assert row["credentials"] == [
+            {"dep_key": "webex_access_token", "label": "Access token"}
+        ]
 
 
 # ---------------------------------------------------------------------------
