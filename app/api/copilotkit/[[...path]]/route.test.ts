@@ -78,6 +78,7 @@ import {
   runWithUserAsync,
 } from "@/lib/auth/request-context";
 import type { BuilderRunResolution } from "@/lib/agents/run-gate";
+import { TEXT_LIMIT } from "@/lib/log/error";
 
 const USER = {
   id: "user-1",
@@ -530,5 +531,41 @@ describe("copilotkit route — runtime identifyUser wiring", () => {
   it("fails closed when no request user is stamped in the context", async () => {
     vi.mocked(getRunnerUser).mockReturnValue(null);
     await expect(identifyUser()()).rejects.toThrow(/no request user in context/);
+  });
+});
+
+describe("copilotkit route — handler-error log bounding", () => {
+  beforeEach(() => {
+    // Leak discipline: earlier describes pin isAuthDisabled→true and
+    // clearAllMocks keeps implementations — this path must exercise the
+    // member (SaaS-mode) branch.
+    vi.mocked(isAuthDisabled).mockReturnValue(false);
+  });
+
+  it("the handler-error log bounds the client-controlled url (#364)", async () => {
+    // request.url is fully client-controlled (path + query): any request
+    // with an arbitrarily long URL/query that fails inside the handler
+    // lands it verbatim in the log payload. The logged rendering is
+    // bounded head-kept; method stays the constant-safe literal, and the
+    // thrown error still propagates (the rethrow is unchanged).
+    vi
+      .mocked(getRequestUser)
+      .mockRejectedValue(new Error("session lookup failed"));
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const longUrl =
+      "http://localhost:3000/api/copilotkit/agent/test-agent/run?pad=" +
+      "a".repeat(600) +
+      "TAIL-SENTINEL";
+    await expect(
+      POST(new Request(longUrl, { method: "POST" })),
+    ).rejects.toThrow("session lookup failed");
+    const payload = errSpy.mock.calls[0]?.[1] as {
+      method: string;
+      url: string;
+    };
+    expect(payload.method).toBe("POST");
+    expect(payload.url).toBe(longUrl.slice(0, TEXT_LIMIT));
+    expect(payload.url).not.toContain("TAIL-SENTINEL");
+    errSpy.mockRestore();
   });
 });
