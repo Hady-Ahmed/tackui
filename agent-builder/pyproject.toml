@@ -91,6 +91,10 @@ dependencies = [
     "resend==2.52.0",
     "elevenlabs==2.77.0",
     "twilio==9.13.0",
+    # Webex messaging toolkit — the package agno's webex module try-imports;
+    # without it every boot logged the missing-package ERROR and the toolkit
+    # was fail-closed out of the menu (#357).
+    "webexpythonsdk==2.0.6",
 ]
 
 # Virtual project: uv installs only the third-party dependencies into the

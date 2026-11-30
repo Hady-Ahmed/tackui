@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Added: the Webex toolkit is available in the agent builder's tool
+  palette (#357).** The agent-builder service now ships with
+  `webexpythonsdk`, so its boot-time discovery scan constructs the Webex
+  toolkit instead of skipping it — the recurring "Webex tools require the
+  'webexpythonsdk' package" boot ERROR (AGENT-BUILDER-1) is gone, and a
+  platform admin can enable Webex (send message, list rooms) on Models &
+  tools. Runners bring their own Webex access token: connect it as the
+  `webex` provider's Access token field on the API-keys page.
 - **Fixed: verifier-rejected owner mismatches can no longer poison a
   reconnect replay (#324, #343).** The AG-UI verifier records the
   `subagentRunId` tag an opener carried — seeded from snapshots, the
