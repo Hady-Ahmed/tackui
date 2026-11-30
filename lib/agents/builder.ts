@@ -766,9 +766,10 @@ export function buildRequirements(
     /**
      * The knowledge contract attached in this same save — present ⇔ the
      * config being published carries the knowledge ref. `{provider, model}`
-     * comes from fetchKnowledgeConfig() at attach time (the knowledge
-     * routes), or from the snapshot's own copy when a builder PATCH
-     * preserves the ref through an unrelated edit.
+     * comes from the knowledge routes' capability-signal read (the upload
+     * route reads it once for key resolution and its attach consumes that
+     * same answer, #333), or from the snapshot's own copy when a builder
+     * PATCH preserves the ref through an unrelated edit.
      */
     knowledge?: { provider: string; model: string };
   },

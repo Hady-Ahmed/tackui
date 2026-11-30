@@ -1251,7 +1251,11 @@ half shipped in #235; the builder UI's Knowledge section and the run-gate
   `updateAgentosConfig(current_version)` publish, then the compensating
   local revert on failure (a 409 is the "just updated by someone else —
   reload" copy). The snapshot's `knowledge: {provider, model}` is captured
-  from `fetchKnowledgeConfig()` at attach time and re-derived through
+  from the upload route's capability-signal read — the route reads the
+  signal once (embedding-key resolution) and feeds that same answer to the
+  attach, so one upload request costs one signal read and the contract the
+  snapshot freezes can't disagree with the key the upload rode (#333) —
+  and re-derived through
   `deriveRequirementsFromConfig`; when full re-derivation declines (a config
   shape the catalogs can't map), the fallback applies the single-key diff to
   the existing snapshot — the config diff IS only the knowledge key. The
