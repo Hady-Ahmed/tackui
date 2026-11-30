@@ -19,7 +19,7 @@ import {
 import type { Message } from "@ag-ui/core";
 import { query, withTransaction } from "@/lib/db/pg";
 import { withKeyedLock } from "@/lib/db/keyed-lock";
-import { logError } from "@/lib/log/error";
+import { TEXT_LIMIT, logError } from "@/lib/log/error";
 import { getReservedDepKeys, getRunnerUser } from "@/lib/auth/request-context";
 
 interface AgentRunRecord {
@@ -1613,7 +1613,12 @@ export class PostgresAgentRunner extends AgentRunner {
       agent.abortRun();
       return true;
     } catch (error) {
-      logError("Failed to abort agent run", error);
+      logError("Failed to abort agent run", error, {
+        // Bounded like the copilotkit handler seam: the caught error is
+        // whatever abortRun threw — usually third-party frames, not our own.
+        stack:
+          error instanceof Error ? error.stack?.slice(0, TEXT_LIMIT) : undefined,
+      });
       // The abort failed and the run CONTINUES — it still owns the lock
       // (never released above), so there is nothing to restore: the run's
       // own teardown releases it when it settles.

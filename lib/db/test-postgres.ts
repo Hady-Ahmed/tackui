@@ -30,6 +30,7 @@
  */
 import { setTestDb, getPoolOrTestClient, type PgClient } from "./pg";
 import { runMigrations } from "./migrate";
+import { logWarn } from "@/lib/log/error";
 
 // Structural types only — the real classes come from the lazy import so
 // this module's import graph stays cheap and the container is only
@@ -92,10 +93,10 @@ async function ensureStarted(): Promise<boolean> {
         if (process.env.CI || !isDockerUnavailable(err)) {
           throw err instanceof Error ? err : new Error(String(err));
         }
-        console.warn(
+        logWarn(
           "[test-postgres] Real Postgres unavailable (Docker down or image pull failed) — " +
             "skipping the real-Postgres tests:",
-          err instanceof Error ? err.message : String(err),
+          err,
         );
         return false;
       } finally {

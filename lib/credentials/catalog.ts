@@ -74,7 +74,7 @@ export function providerForDepKey(keyName: string): string {
  */
 export { prettifyProviderLabel, prettifyFieldLabel } from "./label";
 import { prettifyProviderLabel, prettifyFieldLabel } from "./label";
-import { TEXT_LIMIT } from "@/lib/log/error";
+import { logWarn } from "@/lib/log/error";
 
 /**
  * The field name a provider's dep key carries: the dep key is
@@ -237,15 +237,9 @@ export async function fetchCredentialsCatalog(): Promise<CredentialsCatalogFetch
     // The degradation is observable — without this the page would silently
     // miss the embedding provider's row with zero explanation.
     knowledgeDegraded = true;
-    console.warn(
+    logWarn(
       "[credentials] the knowledge capability signal failed — the catalog renders without the knowledge extension row",
-      {
-        error: (
-          knowledgeResult.reason instanceof Error
-            ? knowledgeResult.reason.message
-            : String(knowledgeResult.reason)
-        ).slice(0, TEXT_LIMIT),
-      },
+      knowledgeResult.reason,
     );
   } else {
     knowledge = knowledgeResult.value;

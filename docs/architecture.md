@@ -36,15 +36,18 @@ Browser → proxy.ts (cookie gate) → Next.js App
 `proxy.ts` also applies per-IP flood protection (see
 [security.md](./security.md#rate-limiting)) and open-redirect-safe redirects.
 
-Server-side logging convention: `console.error` with a bracketed prefix and
+Server-side logging convention: `console.error` (or `console.warn` at warn
+severity) with a bracketed prefix and
 JSON context — `[copilotkit] handler error` in the runtime route's try/catch
 around `innerHandler`, `[runner] run failed` in `PostgresAgentRunner.run()`'s
-error callback. No logging library. Every error log seam that logs a thrown
+error callback. No logging library. Every log seam that logs a thrown
 value — route handlers across `app/api/` and the `lib/` stores/runner — is
-bounded to the shared 300-char slice: via `logError` (`lib/log/error.ts`),
-or the same inline `TEXT_LIMIT` bound where a seam can't change severity
-(the warn-level zod/rejection-reason logs, the fail-fast FATAL detail)
-(#339, #349).
+bounded to the shared 300-char slice via the `lib/log/error.ts` helpers:
+`logError` (`console.error`) or its warn-level companion `logWarn` (same
+shape and bounding at `console.warn` — the zod/rejection-reason/skip
+guards). Seams that log selected fields instead of a thrown value apply
+the same inline `TEXT_LIMIT` bound (the fail-fast FATAL detail, the
+billing webhook's Stripe-side org-id guards) (#339, #349, #351).
 
 ## Agent registry (runtime side)
 

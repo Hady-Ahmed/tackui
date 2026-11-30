@@ -11,7 +11,7 @@ import type {
   PublicAgent,
 } from "./agents.config";
 import { AGENT_ORIGINS } from "./agents.config";
-import { TEXT_LIMIT, logError } from "@/lib/log/error";
+import { logError, logWarn } from "@/lib/log/error";
 
 const agentAuthModeSchema = z.enum(["none", "jwt"]);
 const agentOriginSchema = z.enum(AGENT_ORIGINS);
@@ -196,9 +196,10 @@ function parseRequirements(raw: unknown): AgentRequirements | undefined {
     // blocks builder agents whose requirements came back undefined (a
     // builder row always carries a snapshot; undefined ⇔ stale), so this
     // never runs ungated — the warn is for the operator's logs.
-    console.warn("[agent-store] unparseable requirements blob — agent runs gated as stale", {
-      error: parsed.error.message.slice(0, TEXT_LIMIT),
-    });
+    logWarn(
+      "[agent-store] unparseable requirements blob — agent runs gated as stale",
+      parsed.error,
+    );
     return undefined;
   }
   return parsed.data;
