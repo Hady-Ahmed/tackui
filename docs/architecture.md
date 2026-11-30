@@ -51,7 +51,13 @@ billing webhook's Stripe-side org-id guards, the runner's
 client-controlled threadId/runId fields, the email failure seam's
 recipient/subject, the agentos transport's failure-log path —
 client-supplied knowledge-content ids ride in it) (#339, #349, #351,
-#359).
+#359). The client error boundaries (`app/error.tsx`,
+`app/global-error.tsx`) route their thrown value through `logError` the
+same way — the stack field they log alongside the digest is a field of
+the same thrown value, so it takes the inline `TEXT_LIMIT` slice rather
+than the helper's message field. The helper module imports nothing
+(console and constants only), so the shared bound is client-bundle-safe
+(#360).
 
 ## Agent registry (runtime side)
 

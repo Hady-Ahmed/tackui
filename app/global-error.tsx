@@ -2,6 +2,7 @@
 
 import { useEffect } from "react";
 import * as Sentry from "@sentry/nextjs";
+import { logError, TEXT_LIMIT } from "@/lib/log/error";
 
 export default function GlobalError({
   error,
@@ -12,10 +13,11 @@ export default function GlobalError({
 }) {
   useEffect(() => {
     Sentry.captureException(error);
-    console.error("[app] global error", {
-      message: error.message,
+    logError("[app] global error", error, {
       digest: error.digest,
-      stack: error.stack,
+      // The stack is a field of the same thrown value, not the helper's
+      // message field — bound it inline to the shared cap (#360).
+      stack: error.stack?.slice(0, TEXT_LIMIT),
     });
   }, [error]);
 
