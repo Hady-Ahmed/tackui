@@ -324,6 +324,18 @@ enabled subset to the browser via `GET /api/tools`. Adding a tool = an
 agno import on the AgentOS + one checkbox — zero tackui code, not even
 env.
 
+The toolkit count the discovery scan logs at boot (`discovery: N model
+providers, N toolkits available on this deployment`) differs by
+environment: dev advertises one more toolkit than production. The dev
+dependency group's `testcontainers[postgres]` pulls in the `docker`
+SDK (docker is a core dependency of testcontainers — the
+`[postgres]` extra is empty — so any dev-group install gets it), so
+`agno.tools.docker` imports and constructs in a dev venv; the
+production image ships no dev group (`uv sync --frozen --no-dev`),
+that import fails there, and the scan skips the toolkit. The mismatch
+is log-cosmetic — nothing is broken, and no test pins either count,
+so don't chase the number or harden a pin against the dev group.
+
 Per tool the catalog carries `name`, `label`, `description`,
 `requiresKey` (the AG-UI context dep key of the FIRST credential — null
 for keyless toolkits), **`toolkit`** (the provider slug the credentials
