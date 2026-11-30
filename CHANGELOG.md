@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: a tagged reopen with a mismatched owner can no longer poison a
+  reconnect replay (#324).** The AG-UI verifier remembers the
+  `subagentRunId` tag a message or reasoning sequence's first START
+  carried and rejects a reopen START whose tag disagrees with it, so
+  replaying one — reachable only in a hand-seeded or third-party record;
+  conforming backends never reopen an id under a different owner —
+  poisoned the whole reconnect. The replay now records that owner tag and
+  drops the mismatched reopen; matching-tag and tagless reopens are kept.
+  The reopen's traffic goes with it: mid-sequence deltas for an id that
+  is not currently active are verifier-rejected strays and are now
+  dropped too. `TOOL_CALL_*` needed no change: after-close reopens there
+  were already dropped outright by the #323 policy.
 - **Fixed: a knowledge upload's embedding key and its attach snapshot can no
   longer disagree about the embedder (#333).** The upload route read the
   capability signal to resolve the author's key, then the attach re-read it

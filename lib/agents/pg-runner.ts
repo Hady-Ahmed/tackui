@@ -226,7 +226,21 @@ export function redactReservedEvent<E extends object>(
  *   an open step/message). Closing an id frees it — a later START for the
  *   same id is kept, matching the verifier (which accepts a reopened id
  *   and resets all lifecycle state at each RUN_STARTED, as this builder
- *   does per run segment). TOOL_CALL_* is the one asymmetry: a tool
+ *   does per run segment) — but only if the reopen does not contradict
+ *   the id's recorded owner: the verifier remembers the subagentRunId
+ *   tag the id's first START carried (its owner maps survive the id's
+ *   close within a run and are reset only at a RUN_STARTED) and rejects
+ *   a tagged reopen whose tag disagrees with it ("subagentRunId 'X' does
+ *   not match the ... opener's subagent"), so the kept reopen paths drop
+ *   such a START too; a reopen carrying no tag is verifier-accepted
+ *   regardless of the recorded owner and stays kept. Mid-sequence traffic
+ *   is gated on activeness the same way: a TEXT_MESSAGE_CONTENT or
+ *   REASONING_MESSAGE_CONTENT for an id that is not currently active is
+ *   verifier-rejected and dropped — without the gate a dropped reopen's
+ *   delta survives and compactEvents re-emits the orphaned CONTENT after
+ *   the run's RUN_FINISHED (a stray content cycle flushes as a leftover),
+ *   re-poisoning the replay the START's drop just cleaned. TOOL_CALL_* is
+ *   the one asymmetry: a tool
  *   call's entry STAYS tracked after its TOOL_CALL_END
  *   (closeOpenSequences reads the recorded hasEnd/hasResult flags to
  *   synthesize the closures a record left missing), so "closed" is a
@@ -301,6 +315,27 @@ function buildReplayEvents(
   const openSteps = new Map<string, Set<string>>();
   const stepLane = (subagentRunId: unknown): string =>
     typeof subagentRunId === "string" ? subagentRunId : "";
+  // Owner tags for the reopen-able lifecycles, mirroring the verifier's
+  // owner maps (#324): the subagentRunId tag the FIRST START for an id
+  // carried, recorded at that START and kept across the id's close —
+  // the verifier never overwrites it on a reopen and resets it only at
+  // a RUN_STARTED (see the RUN_STARTED handling below). A kept reopen
+  // START (the id is no longer active) whose event tag disagrees with
+  // the recorded owner is verifier-rejected ("subagentRunId 'X' does
+  // not match the ... opener's subagent") — dropped here instead of
+  // poisoning the whole reconnect replay. Tag normalization: the
+  // verifier strips a null subagentRunId before any check and an absent
+  // tag is the parent lane, so anything but a string records as the
+  // parent lane (undefined); the mismatch check only fires on a tag the
+  // event actually carries — an untagged reopen is verifier-accepted
+  // regardless of the recorded owner.
+  const messageOwners = new Map<string, string | undefined>();
+  // REASONING_* ids — the verifier registers both REASONING_START spans
+  // and REASONING_MESSAGE_START messages in ONE reasoning owner map, so
+  // one map here too.
+  const reasoningOwners = new Map<string, string | undefined>();
+  const ownerTag = (subagentRunId: unknown): string | undefined =>
+    typeof subagentRunId === "string" ? subagentRunId : undefined;
 
   const closeOpenSequences = (): void => {
     // Closure order: inner sequences first — reasoning messages, then
@@ -381,6 +416,13 @@ function buildReplayEvents(
       }
       runOpened = true;
       runFinished = false;
+      // The verifier resets ALL of its replay state — its owner maps
+      // included — when a new RUN_STARTED follows a finished or errored
+      // run, so owner tags are per run segment here too: without the
+      // reset, a tag recorded in an earlier segment would arbitrate this
+      // segment's reopens against the wrong record.
+      messageOwners.clear();
+      reasoningOwners.clear();
       const started = event as { threadId?: string; runId?: string };
       openRun =
         started.threadId && started.runId
@@ -433,21 +475,49 @@ function buildReplayEvents(
       // Drop policy, REASONING_* lifecycles (see this function's doc
       // comment): a START for a reasoning span that is already active is
       // verifier-rejected — dropped. A legit REASONING_END frees the id,
-      // so a later START for it is kept (the verifier accepts a reopened
-      // id too).
+      // so a later START for it is kept — but the verifier accepts a
+      // reopened id only when the reopen does not contradict the
+      // recorded owner: it keeps the span's first START's subagentRunId
+      // across the close and rejects a tagged reopen whose tag differs
+      // ("subagentRunId 'X' does not match the ... opener's subagent"),
+      // so that reopen is dropped here too (#324) and its traffic is
+      // stray-dropped with it. A tagless reopen carries no tag to
+      // contradict and is verifier-accepted — kept.
       const id = (event as { messageId?: unknown }).messageId;
       if (typeof id === "string") {
         if (openReasoningBlocks.has(id)) continue;
+        const tag = ownerTag((event as { subagentRunId?: unknown }).subagentRunId);
+        if (reasoningOwners.has(id)) {
+          if (tag !== undefined && tag !== reasoningOwners.get(id)) continue;
+        } else {
+          reasoningOwners.set(id, tag);
+        }
         openReasoningBlocks.add(id);
       }
     } else if (event.type === EventType.REASONING_MESSAGE_START) {
       // Same policy for the message nested inside a reasoning span: a
-      // duplicate active START is verifier-rejected — dropped.
+      // duplicate active START is verifier-rejected — dropped, and so is
+      // a reopen whose tag contradicts the recorded owner (the verifier
+      // registers spans and nested messages in the SAME reasoning owner
+      // map; see the REASONING_START comment).
       const id = (event as { messageId?: unknown }).messageId;
       if (typeof id === "string") {
         if (openReasoningMessages.has(id)) continue;
+        const tag = ownerTag((event as { subagentRunId?: unknown }).subagentRunId);
+        if (reasoningOwners.has(id)) {
+          if (tag !== undefined && tag !== reasoningOwners.get(id)) continue;
+        } else {
+          reasoningOwners.set(id, tag);
+        }
         openReasoningMessages.add(id);
       }
+    } else if (event.type === EventType.REASONING_MESSAGE_CONTENT) {
+      // Same activeness gate for the delta inside a reasoning message —
+      // the traffic of a duplicate/mismatched reopen START dropped above
+      // must go with it, or compactEvents re-emits the orphaned CONTENT
+      // after the run's RUN_FINISHED (#324).
+      const id = (event as { messageId?: unknown }).messageId;
+      if (typeof id !== "string" || !openReasoningMessages.has(id)) continue;
     } else if (event.type === EventType.REASONING_MESSAGE_END) {
       // A terminator for a reasoning message that is not currently open
       // (never started, or already closed) is verifier-rejected —
@@ -471,15 +541,37 @@ function buildReplayEvents(
       // replayed. (A START with a non-string id is NOT verifier-rejected
       // — the verifier accepts it and tracks it under the raw key — but
       // schema enforcement requires the id, so conforming records never
-      // carry one; see the doc comment.)
+      // carry one; see the doc comment.) A reopen after a legit close is
+      // kept only when it does not contradict the recorded owner (#324):
+      // the verifier keeps the first START's subagentRunId across the
+      // close and rejects a tagged reopen whose tag differs — dropped
+      // here, its traffic stray-dropped with it; a tagless reopen is
+      // verifier-accepted regardless of the recorded owner — kept.
       const id = (event as { messageId?: unknown }).messageId;
       if (typeof id !== "string" || openMessageIds.has(id)) continue;
+      const tag = ownerTag((event as { subagentRunId?: unknown }).subagentRunId);
+      if (messageOwners.has(id)) {
+        if (tag !== undefined && tag !== messageOwners.get(id)) continue;
+      } else {
+        messageOwners.set(id, tag);
+      }
       openMessageIds.add(id);
+    } else if (event.type === EventType.TEXT_MESSAGE_CONTENT) {
+      // A delta for an id that is not currently active — never started,
+      // already closed, or the traffic of a duplicate/mismatched reopen
+      // START dropped above — is verifier-rejected ("No active text
+      // message found") — dropped (#324): without this gate the dropped
+      // reopen's delta survives, and compactEvents re-emits the orphaned
+      // CONTENT after the run's RUN_FINISHED, re-poisoning the replay
+      // the START's drop just cleaned.
+      const id = (event as { messageId?: unknown }).messageId;
+      if (typeof id !== "string" || !openMessageIds.has(id)) continue;
     } else if (event.type === EventType.TEXT_MESSAGE_END) {
       // A terminator for a message that is not currently open (never
       // started, already closed, or untrackable) is verifier-rejected —
       // dropped. A legit close frees the id, so a later START for the
-      // same id is kept (the verifier accepts a reopened id too).
+      // same id is kept (the verifier accepts a reopened id that does
+      // not contradict the id's recorded owner — see the START comment).
       const id = (event as { messageId?: unknown }).messageId;
       if (typeof id !== "string" || !openMessageIds.has(id)) continue;
       openMessageIds.delete(id);

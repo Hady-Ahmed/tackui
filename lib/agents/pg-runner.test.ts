@@ -1119,6 +1119,40 @@ describe("PostgresAgentRunner — connect() smart replay", () => {
     expect(await verifierRejection(received)).toBeNull();
   });
 
+  it("replay drops a stray TEXT_MESSAGE_CONTENT for an id that was never started", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    // The CONTENT activeness gate's independent premise (#324): a
+    // hand-seeded CONTENT for an id with no START anywhere in the record
+    // — no reopen involved — is verifier-rejected ("No active text
+    // message found") and used to survive buildReplayEvents, re-emitted
+    // after the run's terminator by compaction's leftover flush. The
+    // gate drops it at the source; a legal message in the same record
+    // must survive untouched.
+    const events: BaseEvent[] = [
+      { type: EventType.RUN_STARTED, threadId: "t-stray-content", runId: "run-stray-content" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_CONTENT, messageId: "ghost", delta: "orphan" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_START, messageId: "m1", role: "assistant" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_CONTENT, messageId: "m1", delta: "hi" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_END, messageId: "m1" } as unknown as BaseEvent,
+      { type: EventType.RUN_FINISHED, threadId: "t-stray-content", runId: "run-stray-content" } as unknown as BaseEvent,
+    ];
+    await insertRun("t-stray-content", "run-stray-content", events);
+    expect(await verifierRejection(events)).not.toBeNull();
+
+    const received = await collectReplay("t-stray-content");
+    expect(received.map((e) => e.type)).toEqual([
+      EventType.RUN_STARTED,
+      EventType.TEXT_MESSAGE_START,
+      EventType.TEXT_MESSAGE_CONTENT,
+      EventType.TEXT_MESSAGE_END,
+      EventType.RUN_FINISHED,
+    ]);
+    expect(
+      received.some((e) => (e as { messageId?: string }).messageId === "ghost"),
+    ).toBe(false);
+    expect(await verifierRejection(received)).toBeNull();
+  });
+
   it("replay keys steps per lane — the same stepName under the parent agent and a subagent survives intact", async (ctx) => {
     ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
     // The verifier tracks steps per lane, keyed by (subagentRunId,
@@ -1393,6 +1427,172 @@ describe("PostgresAgentRunner — connect() smart replay", () => {
     expect(
       received.some((e) => (e as { messageId?: string }).messageId === "ghost-msg"),
     ).toBe(false);
+    expect(await verifierRejection(received)).toBeNull();
+  });
+
+  // #324 — the kept reopen paths are subject to the verifier's owner-tag
+  // check: the verifier records the subagentRunId tag a lifecycle id's
+  // first START carried, keeps it across the id's close, and rejects a
+  // tagged reopen whose tag disagrees ("subagentRunId 'X' does not match
+  // the ... opener's subagent"). Replaying such a reopen poisons the
+  // whole reconnect, so the replay must drop it (its traffic is
+  // stray-dropped with it). A tagless reopen carries no tag to
+  // contradict and stays verifier-legal — kept, like the matching-tag
+  // one.
+  it("replay drops a TEXT_MESSAGE reopen START whose subagentRunId disagrees with the recorded owner", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    // Hand-seeded shape: m1 opens under subagent "sub-a", closes, and a
+    // tagged reopen under "sub-b" follows. The verifier rejects the
+    // reopen outright (the raw record below trips it) — the drop must
+    // extend to the reopen's own CONTENT/END traffic, which the stray
+    // rule already covers once the START is gone.
+    const events: BaseEvent[] = [
+      { type: EventType.RUN_STARTED, threadId: "t-owner-txt", runId: "run-owner-txt" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_START, messageId: "m1", role: "assistant", subagentRunId: "sub-a" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_CONTENT, messageId: "m1", delta: "a" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_END, messageId: "m1" } as unknown as BaseEvent,
+      // The mismatched reopen, plus the traffic that would have belonged
+      // to it:
+      { type: EventType.TEXT_MESSAGE_START, messageId: "m1", role: "assistant", subagentRunId: "sub-b" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_CONTENT, messageId: "m1", delta: "b" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_END, messageId: "m1" } as unknown as BaseEvent,
+      { type: EventType.RUN_FINISHED, threadId: "t-owner-txt", runId: "run-owner-txt" } as unknown as BaseEvent,
+    ];
+    await insertRun("t-owner-txt", "run-owner-txt", events);
+    expect(await verifierRejection(events)).not.toBeNull();
+
+    const received = await collectReplay("t-owner-txt");
+    expect(received.map((e) => e.type)).toEqual([
+      EventType.RUN_STARTED,
+      EventType.TEXT_MESSAGE_START,
+      EventType.TEXT_MESSAGE_CONTENT,
+      EventType.TEXT_MESSAGE_END,
+      EventType.RUN_FINISHED,
+    ]);
+    // The original message survived intact — and untouched by the
+    // dropped reopen's content.
+    expect(
+      received.find((e) => e.type === EventType.TEXT_MESSAGE_CONTENT),
+    ).toMatchObject({ delta: "a" });
+    expect(await verifierRejection(received)).toBeNull();
+  });
+
+  it("replay keeps a TEXT_MESSAGE reopen whose tag matches the recorded owner, and a tagless one", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    // Premise inverted — the raw record is verifier-legal: the reopen
+    // carries the SAME tag the first START recorded, and the second
+    // reopen carries no tag at all (the verifier's owner check only
+    // fires on a tag the event actually carries). Dropping either would
+    // erase legal traffic — not the policy.
+    const events: BaseEvent[] = [
+      { type: EventType.RUN_STARTED, threadId: "t-owner-txt-ok", runId: "run-owner-txt-ok" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_START, messageId: "m1", role: "assistant", subagentRunId: "sub-a" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_CONTENT, messageId: "m1", delta: "a" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_END, messageId: "m1" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_START, messageId: "m1", role: "assistant", subagentRunId: "sub-a" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_CONTENT, messageId: "m1", delta: "b" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_END, messageId: "m1" } as unknown as BaseEvent,
+      // A tagless reopen of a tagged id is verifier-accepted too.
+      { type: EventType.TEXT_MESSAGE_START, messageId: "m2", role: "assistant", subagentRunId: "sub-b" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_END, messageId: "m2" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_START, messageId: "m2", role: "assistant" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_END, messageId: "m2" } as unknown as BaseEvent,
+      { type: EventType.RUN_FINISHED, threadId: "t-owner-txt-ok", runId: "run-owner-txt-ok" } as unknown as BaseEvent,
+    ];
+    await insertRun("t-owner-txt-ok", "run-owner-txt-ok", events);
+    expect(await verifierRejection(events)).toBeNull();
+
+    const received = await collectReplay("t-owner-txt-ok");
+    expect(received.map((e) => e.type)).toEqual([
+      EventType.RUN_STARTED,
+      EventType.TEXT_MESSAGE_START,
+      EventType.TEXT_MESSAGE_CONTENT,
+      EventType.TEXT_MESSAGE_END,
+      EventType.TEXT_MESSAGE_START,
+      EventType.TEXT_MESSAGE_CONTENT,
+      EventType.TEXT_MESSAGE_END,
+      EventType.TEXT_MESSAGE_START,
+      EventType.TEXT_MESSAGE_END,
+      EventType.TEXT_MESSAGE_START,
+      EventType.TEXT_MESSAGE_END,
+      EventType.RUN_FINISHED,
+    ]);
+    // Both deltas survived, in stream order.
+    expect(
+      received
+        .filter((e) => e.type === EventType.TEXT_MESSAGE_CONTENT)
+        .map((e) => (e as { delta?: string }).delta),
+    ).toEqual(["a", "b"]);
+    expect(await verifierRejection(received)).toBeNull();
+  });
+
+  it("replay drops a REASONING reopen START whose subagentRunId disagrees with the recorded owner", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    // Both reasoning flavors in one record: the nested message m1 and
+    // the span r1 each open under "sub-a", close, and each gets a tagged
+    // reopen under "sub-b". The verifier rejects each reopen (the raw
+    // record trips it at the first one); the replay drops both, and the
+    // reopens' own END traffic is stray-dropped with them.
+    const events: BaseEvent[] = [
+      { type: EventType.RUN_STARTED, threadId: "t-owner-reason", runId: "run-owner-reason" } as unknown as BaseEvent,
+      { type: EventType.REASONING_START, messageId: "r1", subagentRunId: "sub-a" } as unknown as BaseEvent,
+      { type: EventType.REASONING_MESSAGE_START, messageId: "m1", role: "reasoning", subagentRunId: "sub-a" } as unknown as BaseEvent,
+      { type: EventType.REASONING_MESSAGE_END, messageId: "m1" } as unknown as BaseEvent,
+      { type: EventType.REASONING_END, messageId: "r1" } as unknown as BaseEvent,
+      // Mismatched message reopen, plus its stray-bound traffic:
+      { type: EventType.REASONING_MESSAGE_START, messageId: "m1", role: "reasoning", subagentRunId: "sub-b" } as unknown as BaseEvent,
+      { type: EventType.REASONING_MESSAGE_END, messageId: "m1" } as unknown as BaseEvent,
+      // Mismatched span reopen, plus its stray-bound traffic:
+      { type: EventType.REASONING_START, messageId: "r1", subagentRunId: "sub-b" } as unknown as BaseEvent,
+      { type: EventType.REASONING_END, messageId: "r1" } as unknown as BaseEvent,
+      { type: EventType.RUN_FINISHED, threadId: "t-owner-reason", runId: "run-owner-reason" } as unknown as BaseEvent,
+    ];
+    await insertRun("t-owner-reason", "run-owner-reason", events);
+    expect(await verifierRejection(events)).not.toBeNull();
+
+    const received = await collectReplay("t-owner-reason");
+    expect(received.map((e) => e.type)).toEqual([
+      EventType.RUN_STARTED,
+      EventType.REASONING_START,
+      EventType.REASONING_MESSAGE_START,
+      EventType.REASONING_MESSAGE_END,
+      EventType.REASONING_END,
+      EventType.RUN_FINISHED,
+    ]);
+    expect(await verifierRejection(received)).toBeNull();
+  });
+
+  it("replay keeps a REASONING reopen whose tag matches the recorded owner", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    // Premise inverted — the raw record is verifier-legal: the span
+    // reopens under the SAME tag its first START recorded. This is the
+    // legal-reopen regression guard for the new owner check.
+    const events: BaseEvent[] = [
+      { type: EventType.RUN_STARTED, threadId: "t-owner-reason-ok", runId: "run-owner-reason-ok" } as unknown as BaseEvent,
+      { type: EventType.REASONING_START, messageId: "r1", subagentRunId: "sub-a" } as unknown as BaseEvent,
+      { type: EventType.REASONING_MESSAGE_START, messageId: "m1", role: "reasoning", subagentRunId: "sub-a" } as unknown as BaseEvent,
+      { type: EventType.REASONING_MESSAGE_CONTENT, messageId: "m1", delta: "thinking" } as unknown as BaseEvent,
+      { type: EventType.REASONING_MESSAGE_END, messageId: "m1" } as unknown as BaseEvent,
+      { type: EventType.REASONING_END, messageId: "r1" } as unknown as BaseEvent,
+      { type: EventType.REASONING_START, messageId: "r1", subagentRunId: "sub-a" } as unknown as BaseEvent,
+      { type: EventType.REASONING_END, messageId: "r1" } as unknown as BaseEvent,
+      { type: EventType.RUN_FINISHED, threadId: "t-owner-reason-ok", runId: "run-owner-reason-ok" } as unknown as BaseEvent,
+    ];
+    await insertRun("t-owner-reason-ok", "run-owner-reason-ok", events);
+    expect(await verifierRejection(events)).toBeNull();
+
+    const received = await collectReplay("t-owner-reason-ok");
+    expect(received.map((e) => e.type)).toEqual([
+      EventType.RUN_STARTED,
+      EventType.REASONING_START,
+      EventType.REASONING_MESSAGE_START,
+      EventType.REASONING_MESSAGE_CONTENT,
+      EventType.REASONING_MESSAGE_END,
+      EventType.REASONING_END,
+      EventType.REASONING_START,
+      EventType.REASONING_END,
+      EventType.RUN_FINISHED,
+    ]);
     expect(await verifierRejection(received)).toBeNull();
   });
 });
