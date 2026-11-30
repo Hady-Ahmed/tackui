@@ -323,7 +323,9 @@ async function handler(request: Request): Promise<Response> {
   } catch (err) {
     logError("[copilotkit] handler error", err, {
       method: request.method,
-      url: request.url,
+      // request.url is fully client-controlled (path + query) — bound the
+      // logged rendering like the stack below (#364).
+      url: request.url.slice(0, TEXT_LIMIT),
       // Bounded to the shared cap: the caught error is whatever
       // innerHandler threw — usually third-party frames (CopilotKit
       // runtime internals, the pg driver), not our own (#349 review).

@@ -38,6 +38,7 @@ import { POST } from "./route";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import { getCurrentUser } from "@/lib/auth/context";
 import { assertSafeUrl, UnsafeUrlError } from "@/lib/net/safe-fetch";
+import { TEXT_LIMIT } from "@/lib/log/error";
 
 const originalFetch = globalThis.fetch;
 
@@ -149,6 +150,27 @@ describe("POST /api/agents/reachability-probe", () => {
     expect(data.message).not.toContain("internal-db.local");
     expect(data.message).not.toContain("getaddrinfo");
     expect(data.message).toContain("Cannot reach server");
+  });
+
+  it("the fetch-failure log bounds the client-controlled endpoint (#364)", async () => {
+    // endpoint comes from the request body through z.url() with no max
+    // length — a resolvable-but-dead host (any fetch failure: refused
+    // connection, timeout, TLS failure) lands it verbatim in the failure
+    // log. A DNS-failing host never gets here: assertSafeUrl fails
+    // closed on unresolvable hostnames and the probe 400s instead. The
+    // logged rendering is bounded head-kept; the probe response
+    // (masking, status shape) is untouched.
+    mockFetchError(new TypeError("fetch failed"));
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const longEndpoint =
+      "https://" + "a".repeat(600) + "-TAIL-SENTINEL.example.com";
+    const res = await POST(makeRequest({ endpoint: longEndpoint }));
+    const data = await res.json();
+    expect(data.ok).toBe(false);
+    expect(data.message).toContain("Cannot reach server");
+    const payload = errSpy.mock.calls[0]?.[1] as { endpoint: string };
+    expect(payload.endpoint).toBe(longEndpoint.slice(0, TEXT_LIMIT));
+    expect(payload.endpoint).not.toContain("TAIL-SENTINEL");
   });
 
   it("returns 429 when rate limited", async () => {
