@@ -60,7 +60,7 @@ dependencies = [
     # Observability: env-driven Sentry init (SENTRY_DSN) — a no-op when the
     # DSN is unset (self-host deployments don't need it). The FastAPI
     # integration captures route-level exceptions with the request context.
-    "sentry-sdk[fastapi]==2.74.0",
+    "sentry-sdk[fastapi]==3.0.1",
     # Keyless DuckDuckGo search. agno's DDG toolkit imports this
     # unconditionally, so it must be present.
     "ddgs==9.16.1",
