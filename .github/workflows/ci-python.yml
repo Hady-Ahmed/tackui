@@ -36,4 +36,11 @@ jobs:
         run: uv sync --all-groups
       - name: Run tests
         working-directory: agent-builder
+        env:
+          # Explicit for the conftest.py local-skip vs CI-fail keying
+          # (#229): on CI nothing may skip the real-Postgres tests — a
+          # container-start failure fails the job so a skip never masks a
+          # broken probe. (GitHub Actions sets CI=true anyway; this makes
+          # the contract visible at the workflow.)
+          CI: "true"
         run: uv run pytest -q

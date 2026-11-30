@@ -4,8 +4,11 @@
 > THIS repo, under `agent-builder/` at the root (a Python/uv project,
 > moved out of the old agent-warehouse monorepo — a location-only move,
 > no functional change). Set up its venv with `cd agent-builder && uv
-> sync --all-groups`, run its tests with `uv run pytest` (a Docker daemon
-> is required — testcontainers Postgres), and deploy it as its own
+> sync --all-groups`, run its tests with `uv run pytest` (testcontainers
+> Postgres: a Docker daemon is needed for the real-Postgres tests — locally
+> a down daemon skips them cleanly with a note, while on CI any
+> container-start failure fails the job so a skip never masks a broken
+> probe), and deploy it as its own
 > service (see the Dockerfile in that folder). The compose stacks run it
 > as the `agent-builder` service with its own `db-builder` Postgres —
 > both network-internal; the app is the only host-facing interface.
