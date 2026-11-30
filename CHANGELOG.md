@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: an invalid knowledge upload answers the same 400 on healthy and
+  stripped installs (#306).** The URL branch constructed the hardened page
+  reader before the raw-input caps (#287) and the chunk-params-on-URL
+  refusal (#289) ran, so on a stripped install an over-long URL (or a
+  URL + chunk-params request) got the install-shape 503 instead of the
+  request-shape 400 the identical request gets on a healthy install. The
+  reader is now constructed only after every request-shape check passes:
+  an invalid request gets its 400 first on either install shape; a valid
+  one still gets the clean fail-closed 503 (#251).
 - **Fixed: knowledge uploads resolve the embedding key from the provider the
   capability signal names, instead of hardcoding OpenAI's slot (#254).** The
   upload route read `secrets["openai"]["api_key"]` no matter what
