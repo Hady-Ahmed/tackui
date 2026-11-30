@@ -10,6 +10,7 @@ import { getCurrentUser } from "@/lib/auth/context";
 import { assertSafeUrl, UnsafeUrlError } from "@/lib/net/safe-fetch";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import { SSRF_REJECTION_MESSAGE } from "@/lib/config/saas";
+import { logError } from "@/lib/log/error";
 import { validationFailedResponse } from "@/lib/api/validation";
 
 /**
@@ -84,9 +85,7 @@ export async function POST(request: Request) {
       );
     }
     // Mask internal errors (DB topology/schema leak) — log server-side.
-    console.error("[catalog] create failed", {
-      error: err instanceof Error ? err.message : String(err),
-    });
+    logError("[catalog] create failed", err);
     return NextResponse.json(
       { error: "Couldn't create the template — please try again." },
       { status: 500 },

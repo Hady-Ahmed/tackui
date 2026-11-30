@@ -66,7 +66,10 @@ cloud-metadata endpoints.
   without the flag. The request-time guarding above applies the same rule
   to runs regardless of how the row was written.
 - **Error masking:** probe error messages are masked in the response (raw DNS
-  errors can leak internal hostnames); the full error is logged server-side.
+  errors can leak internal hostnames); the full error is logged server-side
+  through the bounded `logError` seam (see
+  [architecture.md](./architecture.md) — every thrown-value log under
+  `app/api/` and `lib/` is capped to the shared 300-char slice).
 - **AgentOS error sanitization:** `AgentosError` (lib/agents/builder.ts) never
   carries internal platform names, request framing, or raw response bodies in
   its `message` — SaaS users see "The agent builder is unavailable right now —

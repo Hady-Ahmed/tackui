@@ -19,6 +19,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { query } from "@/lib/db/pg";
 import { decryptSecret, encryptSecret } from "@/lib/crypto/encrypt";
+import { logError } from "@/lib/log/error";
 
 interface ConnectorRow {
   id: string;
@@ -98,12 +99,12 @@ function rowToConnector(row: ConnectorRow): Connector {
       // gate turns this into a 402 (re-enter the token) instead of
       // silently attaching an empty bearer token and failing mid-run.
       tokenUndecryptable = true;
-      console.error(
+      logError(
         "[connector-store] failed to decrypt token — flagging as undecryptable",
+        err,
         {
           connectorId: row.id,
           orgId: row.org_id,
-          error: err instanceof Error ? err.message : String(err),
         },
       );
     }

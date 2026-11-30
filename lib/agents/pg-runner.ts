@@ -19,6 +19,7 @@ import {
 import type { Message } from "@ag-ui/core";
 import { query, withTransaction } from "@/lib/db/pg";
 import { withKeyedLock } from "@/lib/db/keyed-lock";
+import { logError } from "@/lib/log/error";
 import { getReservedDepKeys, getRunnerUser } from "@/lib/auth/request-context";
 
 interface AgentRunRecord {
@@ -1025,9 +1026,7 @@ export class PostgresAgentRunner extends AgentRunner {
     // but useThreads refetches on window focus and on run completion.
     // The sidebar already shows "Loading..." while waiting.
     this.refreshPromise = this.refreshCacheFromDB().catch((err) => {
-      console.error("[runner] initial cache load failed", {
-        error: err instanceof Error ? err.message : String(err),
-      });
+      logError("[runner] initial cache load failed", err);
     });
   }
 
@@ -1276,11 +1275,10 @@ export class PostgresAgentRunner extends AgentRunner {
           nextSubject.error(err);
           throw err;
         }
-        console.error("[runner] run failed", {
+        logError("[runner] run failed", err, {
           agentId: request.agent.agentId ?? "default",
           threadId: request.threadId,
           runId: request.input?.runId,
-          error: err instanceof Error ? err.message : String(err),
         });
 
         // Finalize, persist, and snapshot — ALL inside one guarded block.
@@ -1314,10 +1312,9 @@ export class PostgresAgentRunner extends AgentRunner {
           // success path.
           await this.captureThreadData(request);
         } catch (persistErr) {
-          console.error("[runner] run-failure persistence failed", {
+          logError("[runner] run-failure persistence failed", persistErr, {
             threadId: request.threadId,
             runId: request.input?.runId,
-            error: persistErr instanceof Error ? persistErr.message : String(persistErr),
           });
         }
 
@@ -1349,9 +1346,8 @@ export class PostgresAgentRunner extends AgentRunner {
     // cover) must reach the client as a failed run — a log-only catch
     // left the SSE stream open forever with the lock held.
     runAgent().catch((err) => {
-      console.error("[runner] runAgent unexpected error", {
+      logError("[runner] runAgent unexpected error", err, {
         threadId: request.threadId,
-        error: err instanceof Error ? err.message : String(err),
       });
       runSubject.error(err);
       // Mirror to nextSubject so a bridged connect() stream terminates too
@@ -1617,7 +1613,7 @@ export class PostgresAgentRunner extends AgentRunner {
       agent.abortRun();
       return true;
     } catch (error) {
-      console.error("Failed to abort agent run", error);
+      logError("Failed to abort agent run", error);
       // The abort failed and the run CONTINUES — it still owns the lock
       // (never released above), so there is nothing to restore: the run's
       // own teardown releases it when it settles.
@@ -2244,10 +2240,9 @@ export class PostgresAgentRunner extends AgentRunner {
         await this.setRunState(threadId, false);
       }
     } catch (err) {
-      console.error("[runner] run-state release failed", {
+      logError("[runner] run-state release failed", err, {
         threadId,
         runId,
-        error: err instanceof Error ? err.message : String(err),
       });
     }
     if (ACTIVE_CONNECTIONS.get(threadId) === connection) {

@@ -31,6 +31,7 @@ import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth/context";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import { fetchKnowledgeConfig, AgentosError } from "@/lib/agents/builder";
+import { logError } from "@/lib/log/error";
 
 export async function GET() {
   const user = await getCurrentUser();
@@ -45,9 +46,7 @@ export async function GET() {
     if (err instanceof AgentosError) {
       return NextResponse.json({ error: err.message }, { status: err.status });
     }
-    console.error("[knowledge-config] unexpected error", {
-      error: err instanceof Error ? err.message : String(err),
-    });
+    logError("[knowledge-config] unexpected error", err);
     return NextResponse.json(
       { error: "The agent builder is unavailable right now — please try again shortly." },
       { status: 502 },

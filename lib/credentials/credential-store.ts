@@ -26,6 +26,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { query, type PgQueryable } from "@/lib/db/pg";
 import { decryptSecret, encryptSecret } from "@/lib/crypto/encrypt";
+import { logError } from "@/lib/log/error";
 
 export type CredentialKind = "llm" | "tool";
 
@@ -199,12 +200,12 @@ function decryptFields(
     try {
       out[field] = decryptSecret(stored);
     } catch (err) {
-      console.error(
+      logError(
         "[credential-store] failed to decrypt credential field — treating as absent",
+        err,
         {
           provider,
           field,
-          error: err instanceof Error ? err.message : String(err),
         },
       );
     }

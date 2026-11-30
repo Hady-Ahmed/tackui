@@ -1,5 +1,6 @@
 import { getMigrations } from "better-auth/db/migration";
 import { auth } from "./auth";
+import { logError } from "@/lib/log/error";
 
 let migrationRan = false;
 
@@ -29,9 +30,7 @@ export async function ensureAuthTables(): Promise<boolean> {
     // Tables may already exist, PG may not be ready yet, or migration may
     // not be needed. Don't crash — the lazy call in context.ts retries on
     // the next auth request, and instrumentation.ts retries on next boot.
-    console.error("[auth] ensureAuthTables failed (will retry)", {
-      error: err instanceof Error ? err.message : String(err),
-    });
+    logError("[auth] ensureAuthTables failed (will retry)", err);
     return false;
   }
 }

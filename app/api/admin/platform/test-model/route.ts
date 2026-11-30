@@ -16,6 +16,7 @@ import { z } from "zod";
 import { getCurrentUser } from "@/lib/auth/context";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import { testPlatformModel, AgentosError } from "@/lib/agents/builder";
+import { logError } from "@/lib/log/error";
 import { validationFailedResponse } from "@/lib/api/validation";
 
 const testBodySchema = z.object({
@@ -49,9 +50,7 @@ export async function POST(request: NextRequest) {
         { status: err.status },
       );
     }
-    console.error("[admin/platform] model test failed", {
-      error: err instanceof Error ? err.message : String(err),
-    });
+    logError("[admin/platform] model test failed", err);
     return NextResponse.json(
       { error: "The agent builder is unavailable right now — please try again shortly." },
       { status: 502 },

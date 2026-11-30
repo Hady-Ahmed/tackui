@@ -45,6 +45,7 @@ import { getCurrentUser } from "@/lib/auth/context";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import { withTransaction } from "@/lib/db/pg";
 import { withKeyedLock, KeyedLockUnavailableError } from "@/lib/db/keyed-lock";
+import { logError } from "@/lib/log/error";
 import {
   fetchCredentialsCatalog,
   KNOWLEDGE_DEGRADED_SAVE_MESSAGE,
@@ -261,9 +262,8 @@ export async function PUT(request: NextRequest) {
         { status: 503 },
       );
     }
-    console.error("[credentials] failed to store credential", {
+    logError("[credentials] failed to store credential", err, {
       userId: user.id,
-      error: err instanceof Error ? err.message : String(err),
     });
     return NextResponse.json(
       { error: "Couldn't save the credential — please try again." },

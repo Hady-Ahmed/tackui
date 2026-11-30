@@ -22,16 +22,17 @@ All notable changes to this project will be documented in this file. The format 
   A's key. The attach now consumes the route's read: one signal read per
   upload, one answer end to end.
 - **Fixed: thrown-error log lines are bounded to the 300-char slice
-  (#319, #339).** `agentosErrorResponse`'s catch-all for
-  non-`AgentosError` throwables logged the thrown message untruncated.
-  Today that message can only be a local bug's own text (upstream
-  response text rides `AgentosError.detail` exclusively), but the
-  unbounded log was a standing hole in the error-copy discipline — one
-  future rich Error thrown through a proxying route would have dumped
-  its whole message past it. The catch-all now truncates to the same
-  300-char slice upstream detail gets, and the same bound covers every
-  thrown-error log seam under `app/api/agents/` via a shared
-  `logError` helper (#339). The member-facing 502 copy is unchanged.
+  (#319, #339, #349).** `agentosErrorResponse`'s catch-all for
+  non-`AgentosError` throwables logged the thrown message untruncated —
+  a standing hole in the error-copy discipline: one future rich Error
+  thrown through a proxying route would have dumped its whole message
+  past it. The catch-all now truncates to the same 300-char slice
+  upstream detail gets, and the same bound now covers every thrown-error
+  log seam across `app/api/` and `lib/` via the shared `logError` helper
+  (or the identical inline `TEXT_LIMIT` bound where the seam logs at
+  warn severity) — route catch-alls, the pg-runner run seams, the
+  stores' decrypt-failure guards, email, and auth migrations (#349).
+  Member-facing copy is unchanged.
 - **Fixed: a knowledge re-upload with changed content no longer silently
   dedupes against the old document (#307).** agno's content hash fed on the
   upload's filename but not its bytes, so the same explicit name + same

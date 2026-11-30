@@ -7,6 +7,7 @@ import {
   getOrgIdByCustomerId,
 } from "@/lib/billing/subscription-store";
 import { planIdFromPriceId, type PlanId } from "@/lib/billing/plans";
+import { logError } from "@/lib/log/error";
 
 /**
  * POST /api/billing/webhook — Stripe webhook receiver.
@@ -48,8 +49,7 @@ export async function POST(request: Request) {
       secret,
     );
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    console.error("[billing-webhook] signature verification failed", { error: msg });
+    logError("[billing-webhook] signature verification failed", err);
     return NextResponse.json({ error: "Invalid signature" }, { status: 400 });
   }
 
@@ -78,9 +78,8 @@ export async function POST(request: Request) {
     // A 500 makes Stripe retry with exponential backoff. We only want
     // retries for transient failures (DB down), not for bad data — but
     // surfacing the error message in logs is enough to diagnose.
-    console.error("[billing-webhook] handler error", {
+    logError("[billing-webhook] handler error", err, {
       type: event.type,
-      error: err instanceof Error ? err.message : String(err),
     });
     return NextResponse.json({ error: "Webhook handler failed" }, { status: 500 });
   }

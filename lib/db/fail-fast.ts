@@ -15,8 +15,15 @@
  * there. The Edge bundler skips this module entirely (it is only reached
  * via dynamic import from the Node.js branch of register()).
  */
+import { TEXT_LIMIT } from "@/lib/log/error";
+
 export function failFast(step: string, err?: unknown): never {
-  const detail = err instanceof Error ? err.message : err ? String(err) : "retries exhausted";
+  // Single interpolated line (the process exits right after — the
+  // standard {error} object shape would split the operator framing),
+  // bounded to the same shared cap the logError helper applies.
+  const detail = (
+    err instanceof Error ? err.message : err ? String(err) : "retries exhausted"
+  ).slice(0, TEXT_LIMIT);
   console.error(
     `[boot] FATAL: ${step} failed (${detail}) — the app cannot serve requests without it. Exiting non-zero so the orchestrator restarts/reports unhealthy.`,
   );

@@ -3,6 +3,7 @@ import { query } from "@/lib/db/pg";
 import { checkLimit } from "@/lib/ratelimit/store";
 import { LIMITS } from "@/lib/ratelimit/limits";
 import { getClientIp } from "@/lib/ratelimit/client-ip";
+import { logError } from "@/lib/log/error";
 
 /**
  * Liveness health check. Returns 200 if the Node process is alive and
@@ -57,10 +58,9 @@ export async function GET(request: Request) {
       migrations: result.rows[0]?.applied ?? 0,
     });
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
     // Log the detail server-side; the body stays generic — this route is
     // unauthenticated and errors can carry connection-string fragments.
-    console.error("[health] deep probe failed:", message);
+    logError("[health] deep probe failed:", err);
     return NextResponse.json(
       { ok: false, db: false, error: "database unreachable" },
       { status: 503 },

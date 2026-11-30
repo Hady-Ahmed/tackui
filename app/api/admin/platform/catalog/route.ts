@@ -25,6 +25,7 @@ import {
   AgentosError,
 } from "@/lib/agents/builder";
 import { validationFailedResponse } from "@/lib/api/validation";
+import { logError } from "@/lib/log/error";
 
 const putBodySchema = z
   .object({
@@ -71,9 +72,7 @@ export async function GET() {
         { status: err.status },
       );
     }
-    console.error("[admin/platform] catalog fetch failed", {
-      error: err instanceof Error ? err.message : String(err),
-    });
+    logError("[admin/platform] catalog fetch failed", err);
     return NextResponse.json(
       { error: "The agent builder is unavailable right now — please try again shortly." },
       { status: 502 },
@@ -144,9 +143,7 @@ export async function PUT(request: NextRequest) {
         { status: err.status },
       );
     }
-    console.error("[admin/platform] catalog update failed", {
-      error: err instanceof Error ? err.message : String(err),
-    });
+    logError("[admin/platform] catalog update failed", err);
     return NextResponse.json(
       { error: "The agent builder is unavailable right now — please try again shortly." },
       { status: 502 },

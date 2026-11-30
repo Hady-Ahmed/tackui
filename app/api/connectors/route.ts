@@ -22,6 +22,7 @@ import { z } from "zod";
 import { getCurrentUser, canManageAgents } from "@/lib/auth/context";
 import { AgentosError, agentosErrorResponse } from "@/lib/agents/builder";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
+import { logError } from "@/lib/log/error";
 import { assertSafeUrl, UnsafeUrlError } from "@/lib/net/safe-fetch";
 import {
   getConnectorsByNames,
@@ -117,10 +118,9 @@ export async function PUT(request: NextRequest) {
     // A platform failure must surface as 502 (upstream), not 500 — the
     // local row was NOT written (push-first), so a retry is safe.
     if (err instanceof AgentosError) {
-      console.error("[connectors] platform registry push failed — local row unchanged", {
+      logError("[connectors] platform registry push failed — local row unchanged", err, {
         orgId: user.orgId,
         name: parsed.data.name,
-        error: err.message,
       });
       return agentosErrorResponse(err);
     }
@@ -142,10 +142,9 @@ export async function PUT(request: NextRequest) {
     if (err instanceof z.ZodError) {
       return validationFailedResponse(err);
     }
-    console.error("[connectors] failed to store connector", {
+    logError("[connectors] failed to store connector", err, {
       orgId: user.orgId,
       name: parsed.data.name,
-      error: err instanceof Error ? err.message : String(err),
     });
     return NextResponse.json(
       { error: "Couldn't save the connector — please try again." },

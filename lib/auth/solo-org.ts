@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { query } from "@/lib/db/pg";
+import { logError } from "@/lib/log/error";
 
 let soloOrgId: string | null = null;
 
@@ -47,9 +48,7 @@ export async function ensureSoloOrg(): Promise<string> {
     // Suppress the expected error in test mode (pg-mem has no organization
     // table) — the fallback UUID is the intended behavior there.
     if (process.env.NODE_ENV !== "test") {
-      console.error("[solo-org] failed to create solo org, using fallback", {
-        error: err instanceof Error ? err.message : String(err),
-      });
+      logError("[solo-org] failed to create solo org, using fallback", err);
     }
     return soloOrgId;
   }

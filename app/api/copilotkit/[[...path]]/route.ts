@@ -7,6 +7,7 @@ import { runner } from "@/lib/agents/runner-instance";
 import { getRequestUser, getSyntheticAdmin } from "@/lib/auth/context";
 import { isAuthDisabled } from "@/lib/auth/auth";
 import { SAAS_MODE } from "@/lib/config/saas";
+import { logError, TEXT_LIMIT } from "@/lib/log/error";
 import type { PlanId } from "@/lib/billing/plans";
 import {
   getRunnerUser,
@@ -320,11 +321,14 @@ async function handler(request: Request): Promise<Response> {
       : runWithUserAsync(syntheticUser, () => innerHandler(request)));
     return runResponse;
   } catch (err) {
-    console.error("[copilotkit] handler error", {
+    logError("[copilotkit] handler error", err, {
       method: request.method,
       url: request.url,
-      error: err instanceof Error ? err.message : String(err),
-      stack: err instanceof Error ? err.stack : undefined,
+      // Bounded to the shared cap: the caught error is whatever
+      // innerHandler threw — usually third-party frames (CopilotKit
+      // runtime internals, the pg driver), not our own (#349 review).
+      stack:
+        err instanceof Error ? err.stack?.slice(0, TEXT_LIMIT) : undefined,
     });
     throw err;
   }
