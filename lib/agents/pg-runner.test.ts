@@ -1595,6 +1595,562 @@ describe("PostgresAgentRunner — connect() smart replay", () => {
     ]);
     expect(await verifierRejection(received)).toBeNull();
   });
+
+  // ─── #343: the owner check on the non-START events ──────────────────
+  // The verifier runs subagentTagError on continuations and terminators
+  // too, not just STARTs — an active id is exactly what let a mismatched
+  // delta past the #324 activeness gates.
+
+  it("replay drops a TEXT_MESSAGE_CONTENT whose tag disagrees with the owner of an active message", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    // The issue's named example: m1 opens under "sub-a" and stays
+    // ACTIVE — the delta under "sub-b" passes the activeness gate (the
+    // message is open) and is rejected on ownership alone ("subagentRunId
+    // 'sub-b' does not match the message 'm1' opener's subagent"). The
+    // raw record below trips the verifier at the second delta.
+    const events: BaseEvent[] = [
+      { type: EventType.RUN_STARTED, threadId: "t-owner-content", runId: "run-owner-content" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_START, messageId: "m1", role: "assistant", subagentRunId: "sub-a" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_CONTENT, messageId: "m1", delta: "a" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_CONTENT, messageId: "m1", delta: "b", subagentRunId: "sub-b" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_END, messageId: "m1" } as unknown as BaseEvent,
+      { type: EventType.RUN_FINISHED, threadId: "t-owner-content", runId: "run-owner-content" } as unknown as BaseEvent,
+    ];
+    await insertRun("t-owner-content", "run-owner-content", events);
+    expect(await verifierRejection(events)).not.toBeNull();
+
+    const received = await collectReplay("t-owner-content");
+    expect(received.map((e) => e.type)).toEqual([
+      EventType.RUN_STARTED,
+      EventType.TEXT_MESSAGE_START,
+      EventType.TEXT_MESSAGE_CONTENT,
+      EventType.TEXT_MESSAGE_END,
+      EventType.RUN_FINISHED,
+    ]);
+    // The owner's delta survived; the subagent's did not.
+    expect(
+      received
+        .filter((e) => e.type === EventType.TEXT_MESSAGE_CONTENT)
+        .map((e) => (e as { delta?: string }).delta),
+    ).toEqual(["a"]);
+    expect(await verifierRejection(received)).toBeNull();
+  });
+
+  it("replay keeps CONTENT/END traffic whose tag matches the recorded owner, and tagless traffic", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    // Premise inverted — the raw record is verifier-legal: the deltas and
+    // the close all carry the owner's own tag, and the tagless delta
+    // carries no tag to disagree with. Mirroring the check must not
+    // over-gate legal traffic.
+    const events: BaseEvent[] = [
+      { type: EventType.RUN_STARTED, threadId: "t-owner-content-ok", runId: "run-owner-content-ok" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_START, messageId: "m1", role: "assistant", subagentRunId: "sub-a" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_CONTENT, messageId: "m1", delta: "a", subagentRunId: "sub-a" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_CONTENT, messageId: "m1", delta: "b" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_END, messageId: "m1", subagentRunId: "sub-a" } as unknown as BaseEvent,
+      { type: EventType.RUN_FINISHED, threadId: "t-owner-content-ok", runId: "run-owner-content-ok" } as unknown as BaseEvent,
+    ];
+    await insertRun("t-owner-content-ok", "run-owner-content-ok", events);
+    expect(await verifierRejection(events)).toBeNull();
+
+    const received = await collectReplay("t-owner-content-ok");
+    expect(received.map((e) => e.type)).toEqual([
+      EventType.RUN_STARTED,
+      EventType.TEXT_MESSAGE_START,
+      EventType.TEXT_MESSAGE_CONTENT,
+      EventType.TEXT_MESSAGE_END,
+      EventType.RUN_FINISHED,
+    ]);
+    // compactEvents collapses the two deltas into one — both survived.
+    expect(
+      received.find((e) => e.type === EventType.TEXT_MESSAGE_CONTENT),
+    ).toMatchObject({ delta: "ab" });
+    expect(await verifierRejection(received)).toBeNull();
+  });
+
+  it("replay drops a TEXT_MESSAGE_END whose tag disagrees with the owner — and the id stays active through it", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    // A rejected close has no effect: the mismatched END is dropped
+    // WITHOUT freeing m1, which the following untagged END proves — had
+    // the tagged close freed the id, the untagged END would be a stray
+    // close of an inactive message and dropped with it. The raw record
+    // trips the verifier at the mismatched END.
+    const events: BaseEvent[] = [
+      { type: EventType.RUN_STARTED, threadId: "t-owner-end", runId: "run-owner-end" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_START, messageId: "m1", role: "assistant", subagentRunId: "sub-a" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_CONTENT, messageId: "m1", delta: "a" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_END, messageId: "m1", subagentRunId: "sub-b" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_END, messageId: "m1" } as unknown as BaseEvent,
+      { type: EventType.RUN_FINISHED, threadId: "t-owner-end", runId: "run-owner-end" } as unknown as BaseEvent,
+    ];
+    await insertRun("t-owner-end", "run-owner-end", events);
+    expect(await verifierRejection(events)).not.toBeNull();
+
+    const received = await collectReplay("t-owner-end");
+    expect(received.map((e) => e.type)).toEqual([
+      EventType.RUN_STARTED,
+      EventType.TEXT_MESSAGE_START,
+      EventType.TEXT_MESSAGE_CONTENT,
+      EventType.TEXT_MESSAGE_END,
+      EventType.RUN_FINISHED,
+    ]);
+    // Exactly one END survived — the untagged close of the still-active
+    // message.
+    expect(received.filter((e) => e.type === EventType.TEXT_MESSAGE_END)).toHaveLength(1);
+    expect(await verifierRejection(received)).toBeNull();
+  });
+
+  it("replay drops REASONING_MESSAGE_CONTENT/END and REASONING_END events whose tags disagree with the recorded owner", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    // Both reasoning halves in one record: the delta and the message
+    // close under "sub-b" while the reasoning owner record (shared
+    // across spans and nested messages, per the verifier's ONE reasoning
+    // map) says "sub-a", then the span close repeats the mismatch. The
+    // raw record trips the verifier at the first sub-b event; the replay
+    // drops each mismatched event WITHOUT freeing its id — the following
+    // untagged closes prove the ids stayed active.
+    const events: BaseEvent[] = [
+      { type: EventType.RUN_STARTED, threadId: "t-owner-rev", runId: "run-owner-rev" } as unknown as BaseEvent,
+      { type: EventType.REASONING_START, messageId: "r1", subagentRunId: "sub-a" } as unknown as BaseEvent,
+      { type: EventType.REASONING_MESSAGE_START, messageId: "m1", role: "reasoning", subagentRunId: "sub-a" } as unknown as BaseEvent,
+      { type: EventType.REASONING_MESSAGE_CONTENT, messageId: "m1", delta: "t", subagentRunId: "sub-b" } as unknown as BaseEvent,
+      { type: EventType.REASONING_MESSAGE_END, messageId: "m1", subagentRunId: "sub-b" } as unknown as BaseEvent,
+      { type: EventType.REASONING_MESSAGE_END, messageId: "m1" } as unknown as BaseEvent,
+      { type: EventType.REASONING_END, messageId: "r1", subagentRunId: "sub-b" } as unknown as BaseEvent,
+      { type: EventType.REASONING_END, messageId: "r1" } as unknown as BaseEvent,
+      { type: EventType.RUN_FINISHED, threadId: "t-owner-rev", runId: "run-owner-rev" } as unknown as BaseEvent,
+    ];
+    await insertRun("t-owner-rev", "run-owner-rev", events);
+    expect(await verifierRejection(events)).not.toBeNull();
+
+    const received = await collectReplay("t-owner-rev");
+    expect(received.map((e) => e.type)).toEqual([
+      EventType.RUN_STARTED,
+      EventType.REASONING_START,
+      EventType.REASONING_MESSAGE_START,
+      EventType.REASONING_MESSAGE_END,
+      EventType.REASONING_END,
+      EventType.RUN_FINISHED,
+    ]);
+    expect(await verifierRejection(received)).toBeNull();
+  });
+
+  // ─── #343: the owner-seeding paths ──────────────────────────────────
+  // The verifier puts owners on record from three places the replay
+  // ignored — a MESSAGES_SNAPSHOT (authoritatively), the RUN_STARTED
+  // input echo (non-authoritatively), and every TOOL_CALL_RESULT's minted
+  // message — so a hand-seeded record carrying those shapes could reopen
+  // an id under a different tag and the mismatched START survived.
+
+  it("replay seeds owner records from a MESSAGES_SNAPSHOT — a later START under a different tag is dropped", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    // The snapshot restates the conversation (the reducer REPLACES each
+    // message), so its owners replace recorded ones: m1 is seeded
+    // subagent-owned ("sub-a"), m2 parent-owned (no tag) — and a later
+    // tagged START for either id disagrees with its seed. The raw record
+    // trips the verifier at the m1 START; the replay drops both
+    // mismatched STARTs and their stray traffic, and keeps the snapshot.
+    const events: BaseEvent[] = [
+      { type: EventType.RUN_STARTED, threadId: "t-owner-snap", runId: "run-owner-snap" } as unknown as BaseEvent,
+      {
+        type: EventType.MESSAGES_SNAPSHOT,
+        messages: [
+          { id: "m1", role: "assistant", subagentRunId: "sub-a" },
+          { id: "m2", role: "assistant" },
+        ],
+      } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_START, messageId: "m1", role: "assistant", subagentRunId: "sub-b" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_CONTENT, messageId: "m1", delta: "x" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_END, messageId: "m1" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_START, messageId: "m2", role: "assistant", subagentRunId: "sub-a" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_END, messageId: "m2" } as unknown as BaseEvent,
+      { type: EventType.RUN_FINISHED, threadId: "t-owner-snap", runId: "run-owner-snap" } as unknown as BaseEvent,
+    ];
+    await insertRun("t-owner-snap", "run-owner-snap", events);
+    expect(await verifierRejection(events)).not.toBeNull();
+
+    const received = await collectReplay("t-owner-snap");
+    expect(received.map((e) => e.type)).toEqual([
+      EventType.RUN_STARTED,
+      EventType.MESSAGES_SNAPSHOT,
+      EventType.RUN_FINISHED,
+    ]);
+    expect(await verifierRejection(received)).toBeNull();
+  });
+
+  it("replay keeps START traffic whose tags match the owners a MESSAGES_SNAPSHOT seeded", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    // Premise inverted — the raw record is verifier-legal: each START
+    // carries the tag its snapshot-seeded message recorded. Seeding must
+    // not over-gate traffic the verifier accepts.
+    const events: BaseEvent[] = [
+      { type: EventType.RUN_STARTED, threadId: "t-owner-snap-ok", runId: "run-owner-snap-ok" } as unknown as BaseEvent,
+      {
+        type: EventType.MESSAGES_SNAPSHOT,
+        messages: [
+          { id: "m1", role: "assistant", subagentRunId: "sub-a" },
+          { id: "m2", role: "assistant", subagentRunId: "sub-b" },
+        ],
+      } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_START, messageId: "m1", role: "assistant", subagentRunId: "sub-a" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_END, messageId: "m1" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_START, messageId: "m2", role: "assistant", subagentRunId: "sub-b" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_END, messageId: "m2" } as unknown as BaseEvent,
+      { type: EventType.RUN_FINISHED, threadId: "t-owner-snap-ok", runId: "run-owner-snap-ok" } as unknown as BaseEvent,
+    ];
+    await insertRun("t-owner-snap-ok", "run-owner-snap-ok", events);
+    expect(await verifierRejection(events)).toBeNull();
+
+    const received = await collectReplay("t-owner-snap-ok");
+    expect(received.map((e) => e.type)).toEqual([
+      EventType.RUN_STARTED,
+      EventType.MESSAGES_SNAPSHOT,
+      EventType.TEXT_MESSAGE_START,
+      EventType.TEXT_MESSAGE_END,
+      EventType.TEXT_MESSAGE_START,
+      EventType.TEXT_MESSAGE_END,
+      EventType.RUN_FINISHED,
+    ]);
+    expect(await verifierRejection(received)).toBeNull();
+  });
+
+  it("replay seeds owner records from the RUN_STARTED input echo — a later START under a different tag is dropped", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    // The echo is history the reducer applies, so it seeds owners too —
+    // non-authoritatively (it seeds only ids nothing has claimed; the
+    // maps were just reset for the run anyway). m1 is seeded "sub-a" and
+    // its mismatched reopen START is dropped; m2 is seeded "sub-b" and
+    // its matching-tag START is kept. The raw record trips the verifier
+    // at the m1 START.
+    const events: BaseEvent[] = [
+      {
+        type: EventType.RUN_STARTED,
+        threadId: "t-owner-echo",
+        runId: "run-owner-echo",
+        input: {
+          messages: [
+            { id: "m1", role: "assistant", subagentRunId: "sub-a" },
+            { id: "m2", role: "assistant", subagentRunId: "sub-b" },
+          ],
+        },
+      } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_START, messageId: "m1", role: "assistant", subagentRunId: "sub-b" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_CONTENT, messageId: "m1", delta: "x" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_END, messageId: "m1" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_START, messageId: "m2", role: "assistant", subagentRunId: "sub-b" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_END, messageId: "m2" } as unknown as BaseEvent,
+      { type: EventType.RUN_FINISHED, threadId: "t-owner-echo", runId: "run-owner-echo" } as unknown as BaseEvent,
+    ];
+    await insertRun("t-owner-echo", "run-owner-echo", events);
+    expect(await verifierRejection(events)).not.toBeNull();
+
+    const received = await collectReplay("t-owner-echo");
+    expect(received.map((e) => e.type)).toEqual([
+      EventType.RUN_STARTED,
+      EventType.TEXT_MESSAGE_START,
+      EventType.TEXT_MESSAGE_END,
+      EventType.RUN_FINISHED,
+    ]);
+    // The kept START is m2's, carrying the seed's own tag.
+    expect(
+      received.find((e) => e.type === EventType.TEXT_MESSAGE_START),
+    ).toMatchObject({ messageId: "m2", subagentRunId: "sub-b" });
+    // The replayed RUN_STARTED still carries the echo.
+    expect(
+      (received[0] as { input?: { messages?: unknown[] } }).input?.messages,
+    ).toHaveLength(2);
+    expect(await verifierRejection(received)).toBeNull();
+  });
+
+  it("replay mints the result message's owner from TOOL_CALL_RESULT — a stray result's mint gates too", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    // A RESULT is a creation event gated on nothing: it mints the tool
+    // message the reducer inserts, unconditionally, newest mint wins.
+    // c1's tracked result mints m1 under "sub-a"; c2's STRAY result (the
+    // run never opened c2 — the replay drops it) still mints m2 under
+    // "sub-b", because the replay's stray rule must not erase the owner
+    // record the verifier holds. A later START for either id under a
+    // different tag is then a mismatch. The raw record trips the
+    // verifier at the m1 START.
+    const events: BaseEvent[] = [
+      { type: EventType.RUN_STARTED, threadId: "t-owner-result", runId: "run-owner-result" } as unknown as BaseEvent,
+      { type: EventType.TOOL_CALL_START, toolCallId: "c1", parentMessageId: "m0" } as unknown as BaseEvent,
+      { type: EventType.TOOL_CALL_RESULT, toolCallId: "c1", messageId: "m1", role: "tool", content: "{}", subagentRunId: "sub-a" } as unknown as BaseEvent,
+      { type: EventType.TOOL_CALL_END, toolCallId: "c1" } as unknown as BaseEvent,
+      { type: EventType.TOOL_CALL_RESULT, toolCallId: "c2", messageId: "m2", role: "tool", content: "{}", subagentRunId: "sub-b" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_START, messageId: "m1", role: "assistant", subagentRunId: "sub-b" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_END, messageId: "m1" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_START, messageId: "m2", role: "assistant", subagentRunId: "sub-a" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_END, messageId: "m2" } as unknown as BaseEvent,
+      { type: EventType.RUN_FINISHED, threadId: "t-owner-result", runId: "run-owner-result" } as unknown as BaseEvent,
+    ];
+    await insertRun("t-owner-result", "run-owner-result", events);
+    expect(await verifierRejection(events)).not.toBeNull();
+
+    const received = await collectReplay("t-owner-result");
+    // compactEvents emits the buffered RESULT after the tool call's END.
+    expect(received.map((e) => e.type)).toEqual([
+      EventType.RUN_STARTED,
+      EventType.TOOL_CALL_START,
+      EventType.TOOL_CALL_END,
+      EventType.TOOL_CALL_RESULT,
+      EventType.RUN_FINISHED,
+    ]);
+    // The stray result was not replayed.
+    expect(
+      received.some((e) => (e as { toolCallId?: string }).toolCallId === "c2"),
+    ).toBe(false);
+    expect(await verifierRejection(received)).toBeNull();
+  });
+
+  it("replay keeps TEXT traffic matching the owner a TOOL_CALL_RESULT minted", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    // Premise inverted — the raw record is verifier-legal: the mint must
+    // not over-gate the matching-tag traffic the verifier accepts.
+    const events: BaseEvent[] = [
+      { type: EventType.RUN_STARTED, threadId: "t-owner-result-ok", runId: "run-owner-result-ok" } as unknown as BaseEvent,
+      { type: EventType.TOOL_CALL_START, toolCallId: "c1", parentMessageId: "m0" } as unknown as BaseEvent,
+      { type: EventType.TOOL_CALL_RESULT, toolCallId: "c1", messageId: "m1", role: "tool", content: "{}", subagentRunId: "sub-a" } as unknown as BaseEvent,
+      { type: EventType.TOOL_CALL_END, toolCallId: "c1" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_START, messageId: "m1", role: "assistant", subagentRunId: "sub-a" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_CONTENT, messageId: "m1", delta: "x", subagentRunId: "sub-a" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_END, messageId: "m1" } as unknown as BaseEvent,
+      { type: EventType.RUN_FINISHED, threadId: "t-owner-result-ok", runId: "run-owner-result-ok" } as unknown as BaseEvent,
+    ];
+    await insertRun("t-owner-result-ok", "run-owner-result-ok", events);
+    expect(await verifierRejection(events)).toBeNull();
+
+    const received = await collectReplay("t-owner-result-ok");
+    // compactEvents emits the buffered RESULT after the tool call's END.
+    expect(received.map((e) => e.type)).toEqual([
+      EventType.RUN_STARTED,
+      EventType.TOOL_CALL_START,
+      EventType.TOOL_CALL_END,
+      EventType.TOOL_CALL_RESULT,
+      EventType.TEXT_MESSAGE_START,
+      EventType.TEXT_MESSAGE_CONTENT,
+      EventType.TEXT_MESSAGE_END,
+      EventType.RUN_FINISHED,
+    ]);
+    expect(await verifierRejection(received)).toBeNull();
+  });
+
+  // ─── #343: ACTIVITY_* and REASONING_ENCRYPTED_VALUE ─────────────────
+
+  it("replay drops an ACTIVITY_DELTA whose tag disagrees with the activity's owner", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    // The owner source is the mint: ACTIVITY_SNAPSHOT records the
+    // activity's owner, and a delta is gated on ownership alone —
+    // activities have no close event and no activeness set. The
+    // raw record trips the verifier at the sub-b delta; the replay drops
+    // it and keeps the matching-tag and tagless deltas.
+    const events: BaseEvent[] = [
+      { type: EventType.RUN_STARTED, threadId: "t-owner-act", runId: "run-owner-act" } as unknown as BaseEvent,
+      { type: EventType.ACTIVITY_SNAPSHOT, messageId: "a1", subagentRunId: "sub-a" } as unknown as BaseEvent,
+      { type: EventType.ACTIVITY_DELTA, messageId: "a1", subagentRunId: "sub-b" } as unknown as BaseEvent,
+      { type: EventType.ACTIVITY_DELTA, messageId: "a1", subagentRunId: "sub-a" } as unknown as BaseEvent,
+      { type: EventType.ACTIVITY_DELTA, messageId: "a1" } as unknown as BaseEvent,
+      { type: EventType.RUN_FINISHED, threadId: "t-owner-act", runId: "run-owner-act" } as unknown as BaseEvent,
+    ];
+    await insertRun("t-owner-act", "run-owner-act", events);
+    expect(await verifierRejection(events)).not.toBeNull();
+
+    const received = await collectReplay("t-owner-act");
+    expect(received.map((e) => e.type)).toEqual([
+      EventType.RUN_STARTED,
+      EventType.ACTIVITY_SNAPSHOT,
+      EventType.ACTIVITY_DELTA,
+      EventType.ACTIVITY_DELTA,
+      EventType.RUN_FINISHED,
+    ]);
+    expect(await verifierRejection(received)).toBeNull();
+  });
+
+  it("replay keeps the owner an ACTIVITY_SNAPSHOT minted across a replace:false snapshot — only a replacing snapshot re-mints", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    // A replace:false snapshot leaves the existing message alone, so it
+    // does NOT re-mint the owner: the sub-b snapshot below is replayed
+    // but the owner record still says "sub-a", and the sub-b delta is
+    // verifier-rejected (the raw record trips there). A REPLACING
+    // snapshot (replace !== false) DOES re-mint: a2's second snapshot
+    // moves the owner to "sub-b", so the sub-a delta is rejected and the
+    // sub-b one kept.
+    const events: BaseEvent[] = [
+      { type: EventType.RUN_STARTED, threadId: "t-owner-act2", runId: "run-owner-act2" } as unknown as BaseEvent,
+      { type: EventType.ACTIVITY_SNAPSHOT, messageId: "a1", subagentRunId: "sub-a" } as unknown as BaseEvent,
+      { type: EventType.ACTIVITY_SNAPSHOT, messageId: "a1", replace: false, subagentRunId: "sub-b" } as unknown as BaseEvent,
+      { type: EventType.ACTIVITY_DELTA, messageId: "a1", subagentRunId: "sub-b" } as unknown as BaseEvent,
+      { type: EventType.ACTIVITY_DELTA, messageId: "a1", subagentRunId: "sub-a" } as unknown as BaseEvent,
+      { type: EventType.ACTIVITY_SNAPSHOT, messageId: "a2", subagentRunId: "sub-a" } as unknown as BaseEvent,
+      { type: EventType.ACTIVITY_SNAPSHOT, messageId: "a2", subagentRunId: "sub-b" } as unknown as BaseEvent,
+      { type: EventType.ACTIVITY_DELTA, messageId: "a2", subagentRunId: "sub-a" } as unknown as BaseEvent,
+      { type: EventType.ACTIVITY_DELTA, messageId: "a2", subagentRunId: "sub-b" } as unknown as BaseEvent,
+      { type: EventType.RUN_FINISHED, threadId: "t-owner-act2", runId: "run-owner-act2" } as unknown as BaseEvent,
+    ];
+    await insertRun("t-owner-act2", "run-owner-act2", events);
+    expect(await verifierRejection(events)).not.toBeNull();
+
+    const received = await collectReplay("t-owner-act2");
+    // One delta per activity survived: a1's sub-b delta (the
+    // replace:false snapshot never re-minted the owner) and a2's sub-a
+    // delta (the replacing snapshot moved the owner to sub-b) were
+    // dropped; each activity's owner-tagged delta is kept.
+    expect(received.map((e) => e.type)).toEqual([
+      EventType.RUN_STARTED,
+      EventType.ACTIVITY_SNAPSHOT,
+      EventType.ACTIVITY_SNAPSHOT,
+      EventType.ACTIVITY_DELTA,
+      EventType.ACTIVITY_SNAPSHOT,
+      EventType.ACTIVITY_SNAPSHOT,
+      EventType.ACTIVITY_DELTA,
+      EventType.RUN_FINISHED,
+    ]);
+    // a1 kept the sub-a delta; a2 kept the sub-b one.
+    const deltas = received.filter((e) => e.type === EventType.ACTIVITY_DELTA);
+    expect(deltas.map((e) => (e as { messageId?: string; subagentRunId?: string }).messageId)).toEqual(["a1", "a2"]);
+    expect(deltas[0]).toMatchObject({ subagentRunId: "sub-a" });
+    expect(deltas[1]).toMatchObject({ subagentRunId: "sub-b" });
+    expect(await verifierRejection(received)).toBeNull();
+  });
+
+  it("replay drops a REASONING_ENCRYPTED_VALUE whose tag disagrees with the id's owner — ownership only, no activeness gate", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    // An encrypted value opens and closes nothing — the verifier checks
+    // its tag for OWNERSHIP only, so the check fires even after the
+    // entity closed (the owner map outlives the close), and the
+    // "message" subtype spans BOTH message kinds: m2 is a TEXT message
+    // whose owner is the PARENT (its START carried no tag), and a
+    // tagged value still disagrees with a parent owner. The raw record
+    // trips the verifier at the first encrypted value. The replay drops
+    // the mismatched values (including the after-close one), keeps the
+    // unowned id's value (no recorded owner — nothing to disagree
+    // with), and keeps the matching-tag value.
+    const events: BaseEvent[] = [
+      { type: EventType.RUN_STARTED, threadId: "t-owner-enc", runId: "run-owner-enc" } as unknown as BaseEvent,
+      { type: EventType.REASONING_MESSAGE_START, messageId: "m1", role: "reasoning", subagentRunId: "sub-a" } as unknown as BaseEvent,
+      { type: EventType.REASONING_ENCRYPTED_VALUE, entityId: "m1", subtype: "message", subagentRunId: "sub-b" } as unknown as BaseEvent,
+      { type: EventType.REASONING_MESSAGE_END, messageId: "m1" } as unknown as BaseEvent,
+      { type: EventType.REASONING_ENCRYPTED_VALUE, entityId: "m1", subtype: "message", subagentRunId: "sub-b" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_START, messageId: "m2", role: "assistant" } as unknown as BaseEvent,
+      { type: EventType.REASONING_ENCRYPTED_VALUE, entityId: "m2", subtype: "message", subagentRunId: "sub-a" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_END, messageId: "m2" } as unknown as BaseEvent,
+      { type: EventType.REASONING_ENCRYPTED_VALUE, entityId: "m9", subtype: "message", subagentRunId: "sub-a" } as unknown as BaseEvent,
+      { type: EventType.REASONING_MESSAGE_START, messageId: "m3", role: "reasoning", subagentRunId: "sub-a" } as unknown as BaseEvent,
+      { type: EventType.REASONING_ENCRYPTED_VALUE, entityId: "m3", subtype: "message", subagentRunId: "sub-a" } as unknown as BaseEvent,
+      { type: EventType.REASONING_MESSAGE_END, messageId: "m3" } as unknown as BaseEvent,
+      { type: EventType.RUN_FINISHED, threadId: "t-owner-enc", runId: "run-owner-enc" } as unknown as BaseEvent,
+    ];
+    await insertRun("t-owner-enc", "run-owner-enc", events);
+    expect(await verifierRejection(events)).not.toBeNull();
+
+    const received = await collectReplay("t-owner-enc");
+    expect(received.map((e) => e.type)).toEqual([
+      EventType.RUN_STARTED,
+      EventType.REASONING_MESSAGE_START,
+      EventType.REASONING_MESSAGE_END,
+      EventType.TEXT_MESSAGE_START,
+      EventType.TEXT_MESSAGE_END,
+      EventType.REASONING_ENCRYPTED_VALUE,
+      EventType.REASONING_MESSAGE_START,
+      EventType.REASONING_ENCRYPTED_VALUE,
+      EventType.REASONING_MESSAGE_END,
+      EventType.RUN_FINISHED,
+    ]);
+    // The kept encrypted values are the unowned id's and the
+    // matching-tag one, in stream order.
+    const kept = received
+      .filter((e) => e.type === EventType.REASONING_ENCRYPTED_VALUE)
+      .map((e) => (e as { entityId?: string }).entityId);
+    expect(kept).toEqual(["m9", "m3"]);
+    expect(await verifierRejection(received)).toBeNull();
+  });
+
+  // ─── #343: the seeded-message null-tag edge ─────────────────────────
+  // The one shape the verifier rejects a seeding event on.
+
+  it("replay strips a null subagentRunId from the RUN_STARTED echo and seeds the message as parent-owned", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    // A message in the echo carrying `subagentRunId: null` is
+    // verifier-rejected on the whole RUN_STARTED (the raw record trips
+    // there) — but dropping the RUN_STARTED would dissolve the run
+    // segment's structure, so the replay legalizes it deliberately,
+    // the way the other RUN_STARTED repairs do: the null is stripped
+    // (the verifier's nested-message null rule rejects the whole event;
+    // its event-level tolerance — a null `subagentRunId` reads as
+    // absent — does not apply to nested tags), the message seeds as
+    // parent-owned, and the emitted echo is legal. The seeded parent
+    // owner is what drops the tagged START below.
+    const events: BaseEvent[] = [
+      {
+        type: EventType.RUN_STARTED,
+        threadId: "t-owner-null-echo",
+        runId: "run-owner-null-echo",
+        input: {
+          messages: [{ id: "m1", role: "assistant", subagentRunId: null }],
+        },
+      } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_START, messageId: "m1", role: "assistant", subagentRunId: "sub-a" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_END, messageId: "m1" } as unknown as BaseEvent,
+      { type: EventType.RUN_FINISHED, threadId: "t-owner-null-echo", runId: "run-owner-null-echo" } as unknown as BaseEvent,
+    ];
+    await insertRun("t-owner-null-echo", "run-owner-null-echo", events);
+    expect(await verifierRejection(events)).not.toBeNull();
+
+    const received = await collectReplay("t-owner-null-echo");
+    expect(received.map((e) => e.type)).toEqual([
+      EventType.RUN_STARTED,
+      EventType.RUN_FINISHED,
+    ]);
+    // The replayed echo no longer carries the null tag.
+    const echoed = (received[0] as { input?: { messages?: Record<string, unknown>[] } })
+      .input?.messages;
+    expect(echoed).toHaveLength(1);
+    expect(echoed?.[0]).toMatchObject({ id: "m1", role: "assistant" });
+    expect("subagentRunId" in (echoed?.[0] ?? {})).toBe(false);
+    expect(await verifierRejection(received)).toBeNull();
+  });
+
+  it("replay drops a whole MESSAGES_SNAPSHOT carrying a null-tagged message, seeding nothing from it", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    // The snapshot's null-tagged message is verifier-rejected on the
+    // WHOLE event (the raw record trips there) — and unlike a
+    // RUN_STARTED, a snapshot breaks no run structure, so it is dropped
+    // outright, per the uniform rejected-event rule: NO message in it is
+    // seeded, m2's "sub-a" included. That is what keeps the m2 START
+    // below alive (a seeded "sub-a" would have rejected it) while m1
+    // stays unowned too.
+    const events: BaseEvent[] = [
+      { type: EventType.RUN_STARTED, threadId: "t-owner-null-snap", runId: "run-owner-null-snap" } as unknown as BaseEvent,
+      {
+        type: EventType.MESSAGES_SNAPSHOT,
+        messages: [
+          { id: "m1", role: "assistant", subagentRunId: null },
+          { id: "m2", role: "assistant", subagentRunId: "sub-a" },
+        ],
+      } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_START, messageId: "m1", role: "assistant", subagentRunId: "sub-b" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_END, messageId: "m1" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_START, messageId: "m2", role: "assistant", subagentRunId: "sub-c" } as unknown as BaseEvent,
+      { type: EventType.TEXT_MESSAGE_END, messageId: "m2" } as unknown as BaseEvent,
+      { type: EventType.RUN_FINISHED, threadId: "t-owner-null-snap", runId: "run-owner-null-snap" } as unknown as BaseEvent,
+    ];
+    await insertRun("t-owner-null-snap", "run-owner-null-snap", events);
+    expect(await verifierRejection(events)).not.toBeNull();
+
+    const received = await collectReplay("t-owner-null-snap");
+    expect(received.map((e) => e.type)).toEqual([
+      EventType.RUN_STARTED,
+      EventType.TEXT_MESSAGE_START,
+      EventType.TEXT_MESSAGE_END,
+      EventType.TEXT_MESSAGE_START,
+      EventType.TEXT_MESSAGE_END,
+      EventType.RUN_FINISHED,
+    ]);
+    expect(
+      received.some((e) => e.type === EventType.MESSAGES_SNAPSHOT),
+    ).toBe(false);
+    expect(await verifierRejection(received)).toBeNull();
+  });
 });
 
 describe("PostgresAgentRunner — isRunning / stop", () => {
