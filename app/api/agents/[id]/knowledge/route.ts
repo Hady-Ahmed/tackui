@@ -29,9 +29,16 @@ import { SSRF_REJECTION_MESSAGE } from "@/lib/config/saas";
 import { getCredentialSecrets } from "@/lib/credentials/credential-store";
 import {
   agentosErrorResponse,
+  fetchKnowledgeConfig,
   fetchKnowledgeList,
   uploadKnowledgeContent,
+  type KnowledgeConfig,
 } from "@/lib/agents/builder";
+import {
+  fieldForDepKey,
+  prettifyProviderLabel,
+  providerForDepKey,
+} from "@/lib/credentials/catalog";
 import { ensureKnowledgeAttached, resolveCuratedAgent } from "./lifecycle";
 
 /** Cheap request hygiene before anything is forwarded (the service
@@ -53,6 +60,18 @@ const ALLOWED_EXTENSIONS = [
   ".pdf", ".csv", ".xlsx", ".xls", ".docx", ".pptx", ".json", ".md", ".txt",
 ];
 const ACCEPTED_FORMATS_COPY = `Unsupported file format — accepted formats: ${ALLOWED_EXTENSIONS.join(", ")}`;
+
+/**
+ * The pre-capability embedder slot — the single-provider assumption the
+ * capability signal predates. A capability answer that names NO provider
+ * (knowledge off / an unsupported old deployment / a misconfigured
+ * `KNOWLEDGE_EMBEDDER`, whose answer blanks provider and model) keeps this
+ * slot: there is no embedder to be provider-correct about, the upload fails
+ * downstream either way (the service's own storage/ingest gates, or the
+ * attach's contradiction 502), and preserving the exact error the author
+ * sees there is not worth inventing a provider that doesn't exist.
+ */
+const LEGACY_EMBEDDER_PROVIDER = "openai";
 
 function formFile(form: FormData): File | undefined {
   const v = form.get("file");
@@ -266,14 +285,37 @@ export async function POST(
     }
   }
 
-  // The embedding key — the author's own OpenAI key, resolved server-side
-  // (BYOK). An author without the key cannot upload: a curation
-  // prerequisite, not a run-gate matter. The key is passed to the upload
-  // client only — never returned, never logged, never in an error detail.
+  // The embedding key — the author's own key for the embedding provider the
+  // deployment's capability signal names (BYOK), resolved with the same
+  // dep-key math the run gate applies to the snapshot's knowledge contract:
+  // `<provider>_api_key`, vendor via providerForDepKey, field via
+  // fieldForDepKey ("api_key" for every single-key shape — the slot the
+  // credentials catalog's knowledge extension saves under). Today the
+  // signal names "openai", so the resolved key is exactly the pre-#235
+  // `secrets["openai"]["api_key"]`; when a second embedder ships, its slot
+  // is read instead — no re-hardcode. An author without the key cannot
+  // upload: a curation prerequisite, not a run-gate matter. The key is
+  // passed to the upload client only — never returned, never logged, never
+  // in an error detail.
+  let knowledgeCfg: KnowledgeConfig;
+  try {
+    knowledgeCfg = await fetchKnowledgeConfig();
+  } catch (err) {
+    // A service read like the upload itself — the same error shaping
+    // (the upload would meet the same unreachable service a moment later).
+    return agentosErrorResponse(err);
+  }
+  const depKey = `${knowledgeCfg.provider}_api_key`;
+  const vendor = providerForDepKey(depKey);
+  const field = fieldForDepKey(vendor, depKey);
+  // The unnamed-signal fallback keeps the pre-capability slot (see the
+  // LEGACY_EMBEDDER_PROVIDER comment).
+  const keyProvider = vendor || LEGACY_EMBEDDER_PROVIDER;
+  const providerLabel = prettifyProviderLabel(keyProvider);
   let embeddingKey: string | undefined;
   try {
     const secrets = await getCredentialSecrets(user.id);
-    embeddingKey = secrets["openai"]?.["api_key"];
+    embeddingKey = secrets[keyProvider]?.[field];
   } catch (err) {
     console.error("[knowledge] credential read failed", {
       agentId: id,
@@ -288,8 +330,7 @@ export async function POST(
   if (!embeddingKey) {
     return NextResponse.json(
       {
-        error:
-          "This agent's knowledge is embedded with your own OpenAI key — connect one in API keys and try again.",
+        error: `This agent's knowledge is embedded with your own ${providerLabel} key — connect one in API keys and try again.`,
       },
       { status: 400 },
     );

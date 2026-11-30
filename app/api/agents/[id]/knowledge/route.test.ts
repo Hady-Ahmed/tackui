@@ -483,6 +483,84 @@ describe("POST /api/agents/[id]/knowledge — validation", () => {
   });
 });
 
+describe("POST /api/agents/[id]/knowledge — the embedder key resolves from the capability signal's provider (#254)", () => {
+  it("reads the slot of the provider the signal names — a second embedder's key, not OpenAI's", async () => {
+    // A hypothetical second embedder provider: the signal names it and the
+    // author saved ITS key — the upload rides that key, never the openai
+    // slot. (Today the signal names openai, so the resolved key is exactly
+    // the pre-#235 lookup — pinned by every forwarding test above.)
+    await setCredential({ userId: authorId, provider: "voyage", kind: "tool", fields: { api_key: "vk-voyage-1" } });
+    // The openai row is set explicitly so "present-but-ignored" is
+    // load-bearing: this test creates both slots and asserts the signal's
+    // provider wins.
+    await setCredential({ userId: authorId, provider: "openai", kind: "llm", fields: { api_key: "sk-author-1" } });
+    mockFetchKnowledgeConfig.mockResolvedValue({ enabled: true, provider: "voyage", model: "voyage-3" });
+    const res = await postKnowledge(agent.id, textForm({ text: "hello" }));
+    expect(res.status).toBe(202);
+    const call = mockUploadKnowledgeContent.mock.calls[0][0] as { embeddingKey: string };
+    expect(call.embeddingKey).toBe("vk-voyage-1");
+    await deleteCredential(authorId, "voyage");
+  });
+
+  it("fails closed with the provider-aware connect-a-key copy when the named provider has no saved key", async () => {
+    // Only an openai key is saved; the signal names voyage — the openai
+    // slot must NOT satisfy a voyage demand (same 400 shape as the
+    // missing-openai-key error above, naming the actual provider). The
+    // voyage row from the previous test is cleared first — credentials
+    // persist across tests in this file.
+    await deleteCredential(authorId, "voyage");
+    await setCredential({ userId: authorId, provider: "openai", kind: "llm", fields: { api_key: "sk-author-1" } });
+    mockFetchKnowledgeConfig.mockResolvedValue({ enabled: true, provider: "voyage", model: "voyage-3" });
+    const res = await postKnowledge(agent.id, textForm({ text: "hello" }));
+    expect(res.status).toBe(400);
+    const body = await res.json();
+    expect(body.error).toContain("Voyage key");
+    expect(body.error).toContain("API keys");
+    expect(mockUploadKnowledgeContent).not.toHaveBeenCalled();
+  });
+
+  it("keeps the pre-capability openai slot when the signal names no provider (knowledge off)", async () => {
+    // A disabled/blanked signal names no provider — the key resolution
+    // keeps the pre-capability slot so this state's flow is unchanged
+    // end-to-end (the upload still forwards and the attach's contradiction
+    // 502 is the pinned outcome).
+    await setCredential({ userId: authorId, provider: "openai", kind: "llm", fields: { api_key: "sk-author-1" } });
+    mockFetchKnowledgeConfig.mockResolvedValue({ enabled: false, provider: "", model: "" });
+    const res = await postKnowledge(agent.id, textForm({ text: "hello" }));
+    expect(res.status).toBe(502);
+    const call = mockUploadKnowledgeContent.mock.calls[0][0] as { embeddingKey: string };
+    expect(call.embeddingKey).toBe("sk-author-1");
+  });
+
+  it("reads the named provider's slot even when the signal is disabled but non-blank", async () => {
+    // A schema-permitted shape the service never sends today (it blanks
+    // provider when disabled): enabled:false with a non-empty provider.
+    // The resolution is provider-driven, not enable-driven — the named
+    // provider's slot is demanded exactly as when enabled. The 502 is the
+    // pinned attach-contradiction outcome (the signal says disabled), the
+    // same end-state as the blank-provider test above — the point here is
+    // WHICH key the upload rode. Unreachable today, pinned so the
+    // behavior delta is deliberate.
+    await setCredential({ userId: authorId, provider: "voyage", kind: "tool", fields: { api_key: "vk-voyage-1" } });
+    mockFetchKnowledgeConfig.mockResolvedValue({ enabled: false, provider: "voyage", model: "voyage-3" });
+    const res = await postKnowledge(agent.id, textForm({ text: "hello" }));
+    expect(res.status).toBe(502);
+    const call = mockUploadKnowledgeContent.mock.calls[0][0] as { embeddingKey: string };
+    expect(call.embeddingKey).toBe("vk-voyage-1");
+    await deleteCredential(authorId, "voyage");
+  });
+
+  it("maps a capability-signal read failure through agentosErrorResponse — the upload never runs", async () => {
+    // The signal read is a service read like the upload itself: the same
+    // error shaping, and no upload (and no key demand copy) on an
+    // unreachable service.
+    mockFetchKnowledgeConfig.mockRejectedValue(new AgentosError(503, "The agent builder is unavailable right now — please try again shortly."));
+    const res = await postKnowledge(agent.id, textForm({ text: "hello" }));
+    expect(res.status).toBe(503);
+    expect(mockUploadKnowledgeContent).not.toHaveBeenCalled();
+  });
+});
+
 describe("POST /api/agents/[id]/knowledge — forwarding + attach", () => {
   it("forwards the upload with the author's resolved embedding key and answers 202", async () => {
     await setCredential({ userId: authorId, provider: "openai", kind: "llm", fields: { api_key: "sk-author-1" } });
