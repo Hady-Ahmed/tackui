@@ -21,6 +21,7 @@ vi.mock("@/lib/config/agentos", () => ({
 
 import {
   AgentosError,
+  agentosErrorResponse,
   agentosRequest,
   buildComponentConfig,
   buildRequirements,
@@ -662,5 +663,48 @@ describe("knowledge in the snapshot + config", () => {
 
   it("knowledgeCorpusName derives kb-<component_id> — both sides agree by construction", () => {
     expect(knowledgeCorpusName("abc123")).toBe("kb-abc123");
+  });
+});
+
+describe("agentosErrorResponse non-AgentosError catch-all", () => {
+  // Upstream response text only enters builder.ts via extractDetail and
+  // rides AgentosError.detail, so a non-AgentosError through this catch
+  // is always a local bug whose message is safe to log unredacted — the
+  // pins below keep that fallback BOUNDED anyway (#319): a future rich
+  // Error thrown through a proxying route must not log an unbounded
+  // payload past the error-copy discipline.
+  it("logs the message bounded to the 300-char slice and returns the generic 502 copy untouched", async () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const boom = new Error(`${"a".repeat(600)} TAIL-SENTINEL`);
+      const res = agentosErrorResponse(boom);
+      expect(res.status).toBe(502);
+      // The returned copy stays tackui's own pre-written 502 text — the
+      // thrown message never reaches the response body.
+      await expect(res.json()).resolves.toEqual({
+        error: "The agent builder is unavailable right now — please try again shortly.",
+      });
+      expect(errSpy).toHaveBeenCalledTimes(1);
+      const logged = (errSpy.mock.calls[0]?.[1] as { error: string }).error;
+      expect(logged.length).toBeLessThanOrEqual(300);
+      // Head kept, tail dropped — bounded, not dropped whole.
+      expect(logged.startsWith("a".repeat(300))).toBe(true);
+      expect(logged).not.toContain("TAIL-SENTINEL");
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+
+  it("a non-Error throw value is stringified and bounded the same way", () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const res = agentosErrorResponse({ blowup: "x".repeat(500) });
+      expect(res.status).toBe(502);
+      const logged = (errSpy.mock.calls[0]?.[1] as { error: string }).error;
+      expect(logged.length).toBeLessThanOrEqual(300);
+      expect(logged).toContain("[object Object]");
+    } finally {
+      errSpy.mockRestore();
+    }
   });
 });

@@ -154,6 +154,12 @@ export class AgentosError extends Error {
   }
 }
 
+/** The truncation idiom inside this module for any text that reaches a log
+    line or an admin `detail` from outside tackui's own copy — one shared
+    bound (300 chars). Enforcement is module-local: route-level log seams
+    are separate and not covered here (#319's follow-up tracks those). */
+const TEXT_LIMIT = 300;
+
 /**
  * Map a service-layer error to the route response — the single place the
  * `message`-only (member surfaces) vs `detail` (admin-only surfaces)
@@ -164,8 +170,18 @@ export function agentosErrorResponse(err: unknown): NextResponse {
   if (err instanceof AgentosError) {
     return NextResponse.json({ error: err.message }, { status: err.status });
   }
+  // The catch-all for local bugs (a `jwt.sign` failure, a coding slip in a
+  // wrapper) — upstream SERVICE text never rides a non-AgentosError's
+  // `message`: it only enters this module via extractDetail and lands on
+  // `AgentosError.detail`, so an Error reaching this catch cannot be a
+  // service echo. (User input can still appear in a local error's message,
+  // e.g. a pg "invalid input syntax" echo — that's not service text; the
+  // message stays unredacted but bounded, below, out of copy-discipline
+  // (#319): one future rich Error thrown through a proxying route must not
+  // log an unbounded payload past the discipline.)
+  const fallback = err instanceof Error ? err.message : String(err);
   console.error("[builder] unexpected error (not an AgentosError)", {
-    error: err instanceof Error ? err.message : String(err),
+    error: fallback.slice(0, TEXT_LIMIT),
   });
   return NextResponse.json(
     { error: "The agent builder is unavailable right now — please try again shortly." },
@@ -197,17 +213,17 @@ function extractDetail(raw: string): string | undefined {
   if (!raw) return undefined;
   try {
     const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed === "string") return parsed.slice(0, 300) || undefined;
+    if (typeof parsed === "string") return parsed.slice(0, TEXT_LIMIT) || undefined;
     if (parsed && typeof parsed === "object") {
       const detail = (parsed as { detail?: unknown }).detail ??
         (parsed as { message?: unknown }).message;
-      if (typeof detail === "string" && detail.trim()) return detail.slice(0, 300);
-      if (detail != null) return JSON.stringify(detail).slice(0, 300);
+      if (typeof detail === "string" && detail.trim()) return detail.slice(0, TEXT_LIMIT);
+      if (detail != null) return JSON.stringify(detail).slice(0, TEXT_LIMIT);
     }
   } catch {
     // Not JSON — FastAPI validation errors can arrive as pre-rendered text.
   }
-  return raw.slice(0, 300) || undefined;
+  return raw.slice(0, TEXT_LIMIT) || undefined;
 }
 
 /**
