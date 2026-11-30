@@ -78,12 +78,12 @@ See the `AGENTS.md` "Testing conventions" section for the full rationale.
 5. **Don't add `eslint-disable` / `@ts-ignore` / `@ts-expect-error` / `any`** without a strong justification in the PR description. The codebase has zero today; the goal is to keep it that way, especially in security-critical code (`lib/auth`, `lib/billing`, `lib/net`, `lib/ratelimit`).
 6. **Don't add `TODO` / `FIXME` / `HACK` comments** without an accompanying issue link. Open the issue first, then reference it: `// TODO(#123): handle X`.
 7. **Update the docs you touched** — architecture changes go to the matching `docs/*.md` file (see the list above); if a change introduced a new trap (an import path, invariant, reserved word, or security rule an agent would otherwise get wrong), add a bullet to `AGENTS.md`'s Gotchas section. Docs describe product behavior, never business strategy — design rationale in engineering terms.
-8. **Add a bullet to `CHANGELOG.md`** under `## [Unreleased]` in the same PR for any notable change (feature, behavior change, fix, security work), using the Keep a Changelog categories. Docs-only and routine chores are skipped. Never edit released sections (`## [x.y.z]`) — they're frozen history.
+8. **Add a bullet to `CHANGELOG.md`** under `## [Unreleased]` in the same PR for any notable change (feature, behavior change, fix, security work), with the category in the bullet's bold prefix (see Changelog discipline below). Docs-only and routine chores are skipped. Never edit released sections (`## [x.y.z]`) — they're frozen history.
 9. **Use the PR template** (`.github/PULL_REQUEST_TEMPLATE.md`) as your PR description.
 
 ## Changelog discipline
 
-Rule 8 above covers *when* to add an entry; this is *how* to write it. Entries use the Keep a Changelog categories (Added / Changed / Fixed / Security / Environment).
+Rule 8 above covers *when* to add an entry; this is *how* to write it. Entries use the Keep a Changelog categories (Added / Changed / Fixed / Security / Environment) — each category lives in the bullet's bold prefix, per the flat-regime bullet below.
 
 - **Write each bullet for someone deciding whether to upgrade, not for the implementer.** Keep what that reader would act on or observe — the behavior, where it surfaces, migrations, env vars, and user-facing error codes. Cut internals: schema field lists, internal identifiers/column names, refactoring moves, zod rules, and rationale clauses ("since X isn't Y") — if a detail wouldn't change the reader's decision, it doesn't belong in the entry.
 - **Size guide:** ~700 chars is the ceiling; a bullet at double that length is internals leaking. The count is the bullet's full text — including the `- ` marker — with all whitespace runs collapsed to single spaces, measured with:
@@ -91,7 +91,7 @@ Rule 8 above covers *when* to add an entry; this is *how* to write it. Entries u
   (A multi-line bullet measures a few chars higher raw than joined, because each wrapped continuation line adds two indent spaces — measure joined, not raw.)
 - **`[Unreleased]` runs flat: one newest-first bullet list, no `###` category subsections.** A bullet's category lives in its bold prefix (`- **Fixed: …**`), not in a header; add new bullets at the top of the section. Released sections (`## [x.y.z]`) are frozen history and keep whatever shape they shipped with.
 - **Never narrate the cycle's own history** ("previously accepted X") — state the final behavior only. If something is introduced and changed within the same unreleased cycle, fold the final state into the feature entry — never log a fix to unreleased work (release-notes readers never saw it). When a fold pushes an entry past the ~700-char ceiling, compacting it to its final user-facing shape is part of the same change — don't let it accrete.
-- Docs-only and routine chores are skipped (or one-lined under Docs). Released sections (`## [x.y.z]`) are frozen history — never edit them; the next release starts fresh from `[Unreleased]`.
+- Docs-only and routine chores are skipped (or one-lined as a `**Docs:**`-prefixed bullet — same bold-prefix shape as the examples above). Released sections (`## [x.y.z]`) are frozen history — never edit them; the next release starts fresh from `[Unreleased]`.
 
 ## Commit messages
 
