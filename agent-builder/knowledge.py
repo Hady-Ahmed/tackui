@@ -34,11 +34,13 @@ loaded: ``PgVector.create()`` runs ``CREATE EXTENSION IF NOT EXISTS vector``).
 If profiling ever shows the construction round-trips matter, cache ONLY the
 key-free prototype with a measured, documented reason (#233) — not now.
 """
+import hashlib
 import os
 from dataclasses import dataclass
 from typing import Any, Dict, Mapping, Optional
 
 from agno.db.base import BaseDb
+from agno.knowledge.content import Content
 from agno.knowledge.embedder.base import Embedder
 from agno.knowledge.knowledge import Knowledge
 from agno.utils.log import log_warning
@@ -264,6 +266,87 @@ def corpus_stamp(name: str) -> Dict[str, Any]:
     return {CORPUS_METADATA_KEY: name}
 
 
+class CorpusKnowledge(Knowledge):
+    """The corpus ``Knowledge`` with the service-owned content-hash recipe (#307).
+
+    The ONE ``Knowledge`` subclass this service builds — :func:`build_knowledge`
+    constructs it, so both halves (the upload routes and the dispatcher's
+    run-time attach) share the recipe. agno 3.1.12's ``_build_content_hash``
+    derivation is payload-blind on its ``file_data`` branch: when a filename is
+    present the bytes do NOT participate (only the filename does), and when
+    only a type is present the bytes do not either. Consequence: two uploads
+    with the same explicit ``name`` and the same filename (or two pasted texts
+    under the same name) but DIFFERENT contents hash to one id, and the second
+    upload silently dedupes against the first while the author believes the
+    document was updated — the worst outcome for authors, and the one the
+    #307 decision buys off fixing now.
+
+    Decision (Hady-Ahmed/tackui#307): the bytes feed the file-upload hash.
+    Same name + same filename + different bytes → distinct content ids; the
+    second upload never silently dedupes against the first. Identical bytes →
+    identical hash, so true re-upload dedupe is preserved; the same bytes
+    under different names stay separate entries (agno's name input, unchanged).
+
+    Recipe: agno's hash stays the base — owner digest, name, description,
+    metadata (the corpus stamp rides there), path/url, and the file_data
+    branch's own inputs (filename, or type/size when absent). The service then
+    composes a payload digest AFTER that base whenever ``file_data`` carries
+    content bytes::
+
+        sha256(f"{agno_base_hash}:{sha256(payload_bytes)[:16]}")
+
+    The inner digest is truncated to 16 hex chars to match agno's own
+    embedded-digest convention (its owner digest and its filename-absent
+    content fallback both use ``sha256(...)[:16]``); the outer composition is
+    domain-separated by the ``":"`` join so a base hash and an inner digest
+    can never blur into one input, and it stays deterministic — identical
+    payloads compose identically, which is what keeps dedupe intact.
+
+    Branch scope — deliberately narrow: ONLY ``file_data`` content
+    participates. The URL branch keeps its recipe because URL ingest HAS no
+    payload bytes at derivation time (the hardened reader fetches the page in
+    the background task, after the hash/id are pinned) and the submitted URL
+    is the identity by the one-page decision (#260). The topics, folder-path,
+    and remote-content branches are untouched (not reachable through this
+    service's routes). The ``FileData.type`` observation from the same review
+    pass is re-shaped by construction: the type-only sub-branch (filename
+    absent) is reachable here only via pasted text, whose type is the
+    service-set ``"manual"`` — never client-controlled — and with the digest
+    composing after the base, the type alone can no longer make two different
+    payloads collide.
+
+    Timing: knowledge run-time attach shipped Nov 27 with no traffic, so the
+    id reshaping invalidates no existing rows — every id from this release
+    forward is simply the new recipe's.
+    """
+
+    def _build_content_hash(self, content: Content) -> str:
+        """Compose the payload digest after agno's base content hash.
+
+        Args:
+            content: The upload's ``Content`` (metadata already corpus-stamped
+                by the route before this is called).
+
+        Returns:
+            The service's content hash — agno's recipe, with the file_data
+            payload folded in when the content carries bytes.
+        """
+        base = super()._build_content_hash(content)
+        file_data = content.file_data
+        if file_data is None or file_data.content is None:
+            return base
+        # Mirror agno's str/bytes tolerance (its filename-absent fallback does
+        # the same encode); this service's routes always pass bytes.
+        payload = (
+            file_data.content.encode("utf-8")
+            if isinstance(file_data.content, str)
+            else file_data.content
+        )
+        return hashlib.sha256(
+            f"{base}:{hashlib.sha256(payload).hexdigest()[:16]}".encode()
+        ).hexdigest()
+
+
 def url_ingest_reader():
     """The hardened single-page URL reader, or ``None`` when unavailable.
 
@@ -453,7 +536,9 @@ def build_knowledge(
             derivation would address an empty (or foreign) corpus.
 
     Returns:
-        A fresh, isolation-isolated Knowledge instance for the corpus.
+        A fresh, isolation-isolated ``CorpusKnowledge`` instance for the
+        corpus (the service subclass whose ``_build_content_hash`` carries
+        the #307 recipe — file_data bytes feed the identity).
 
     Raises:
         RuntimeError: No DSN is available (neither argument nor env).
@@ -491,7 +576,10 @@ def build_knowledge(
 
     def _construct() -> Knowledge:
         """One construction attempt (the table is probed/created in ``__post_init__``)."""
-        return Knowledge(
+        # The service subclass, not stock Knowledge: its ``_build_content_hash``
+        # override is the #307 recipe (file_data bytes feed the identity) —
+        # every corpus instance must carry it or the recipe is per-path drift.
+        return CorpusKnowledge(
             name=name or corpus_name(component_id),
             vector_db=vector_db,
             content_db=db,

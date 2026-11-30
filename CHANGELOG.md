@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: a knowledge re-upload with changed content no longer silently
+  dedupes against the old document (#307).** agno's content hash fed on the
+  upload's filename but not its bytes, so the same explicit name + same
+  filename with different file contents landed on one content id — the agent
+  kept answering from the old text while the author believed the doc was
+  updated. Upload hashes now fold in a digest of the payload (pasted text
+  too, which keyed on its type alone): identical bytes dedupe as before and
+  the same bytes under different names stay separate; different bytes land
+  as distinct documents. Applies to uploads from this release forward — no
+  existing ids are affected, since knowledge shipped with no traffic.
 - **Fixed: an invalid knowledge upload answers the same 400 on healthy and
   stripped installs (#306).** The URL branch constructed the hardened page
   reader before the raw-input caps (#287) and the chunk-params-on-URL
