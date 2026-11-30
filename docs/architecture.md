@@ -479,6 +479,10 @@ entirely by simply not setting the env vars.
   cross-statement `ROLLBACK`, or pg_catalog index metadata. DONE: the tests
   that need those run against a real Postgres via `@testcontainers/postgresql`
   (`lib/db/test-postgres.ts` — per-file container, skip-with-note when Docker
-  is down). What remains here is broader integration coverage: multi-connection
+  is down). The containers are reaped by ryuk when the vitest process exits,
+  after a 10s reconnection timeout plus a few seconds per container — so
+  `docker ps` stays dirty ~10–45s after
+  a suite run (expected; not a leak, see #312). What remains here is broader
+  integration coverage: multi-connection
   consistency tests would need the same harness extended beyond the current
   suites.

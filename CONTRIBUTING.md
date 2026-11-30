@@ -58,7 +58,8 @@ When adding new functionality, add tests alongside it. The suite uses [vitest](h
 - **Store / library functions** — unit-test each exported function. Cover happy paths, edge cases (missing records, duplicates), and zod validation rejections.
 - **Test files** — place `*.test.ts` next to the file under test (e.g. `lib/agents/agent-store.test.ts`, `app/api/agents/route.test.ts`).
 - **External calls** — mock with `vi.stubGlobal` (e.g. `fetch` in `/api/agents/reachability-probe` tests) or `vi.mock(...)` for module-level mocks. Restore in `afterEach`.
-- **No production code changes for testability** — the in-memory pg-mem emulator + vitest's `isolate: true` handle DB isolation without needing test-only exports. pg-mem doesn't support `WITH RECURSIVE` CTEs or cross-statement `ROLLBACK` — those paths have `.skip`'d tests, to be covered by a future testcontainers integration suite.
+- **No production code changes for testability** — the in-memory pg-mem emulator + vitest's `isolate: true` handle DB isolation without needing test-only exports. pg-mem doesn't support `WITH RECURSIVE` CTEs, cross-statement `ROLLBACK`, or pg_catalog index metadata — the tests that need those run against a real Postgres via `@testcontainers/postgresql` (`lib/db/test-postgres.ts`; Docker required — they skip locally when the daemon is down).
+- **Testcontainer reaping** — there is no explicit `container.stop()` wiring: ryuk reaps the suite's containers and itself when the vitest process exits, after its 10s reconnection timeout plus a few seconds per container. Expect `docker ps` to stay dirty ~10–45s after a suite run — that's the grace window, not a leak; dirty past the window is a bug. Watch mode holds containers until the process exits, by design (#312).
 
 See the `AGENTS.md` "Testing conventions" section for the full rationale.
 

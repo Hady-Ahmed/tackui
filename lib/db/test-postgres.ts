@@ -17,6 +17,16 @@
  * using this harness starts its own container — a few seconds of startup
  * amortized across that file's real-PG tests). Cleanup on process exit
  * is handled by testcontainers' Ryuk reaper; no explicit stop needed.
+ * Ryuk reaps only AFTER the vitest process exits — it notices the
+ * dropped reaper socket, waits its reconnection timeout (10s by
+ * default; the client-side env knob is `TESTCONTAINERS_RYUK_RECONNECTION_TIMEOUT`,
+ * forwarded into the container as `RYUK_RECONNECTION_TIMEOUT`), then stops
+ * the session's containers serially and itself — so `docker ps` stays dirty
+ * for ~10–45s after a suite run (reconnection wait plus a few seconds per
+ * container). That is the expected grace window, not a leak; dirty
+ * past it is a bug (#312). Watch mode holds containers until the process
+ * exits, by design. No failure path is special: a test file
+ * crashing mid-tier leaves its container to the same reaper.
  */
 import { setTestDb, getPoolOrTestClient, type PgClient } from "./pg";
 import { runMigrations } from "./migrate";
