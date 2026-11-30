@@ -715,7 +715,6 @@ All notable changes to this project will be documented in this file. The format 
   `depKeyForProvider` helper is gone. `docs/agent-builder.md` now describes
   the fail-closed 402 instead of the removed mechanical fallback.
 
-### Added
 - **The agent builder offers every model class a vendor ships — API doors
   included.** Discovery registers every model class each agno module defines,
   not one canonical per module: OpenAI's chat + Responses doors side by side,
@@ -727,7 +726,6 @@ All notable changes to this project will be documented in this file. The format 
   and label, the credentials page collapses a vendor's doors, and the key
   badge targets it.
 
-### Security
 - **Cross-tenant thread isolation (IDOR cluster).** The runner's thread
   endpoints dispatched on thread id alone: a signed-in member of any org could
   read another tenant's messages, events, and state — or kill its in-flight
@@ -782,7 +780,6 @@ All notable changes to this project will be documented in this file. The format 
   outright.
 - **Stale-snapshot agents can actually be saved again** — the run gate's 402 remedy for a snapshot-less row ("open it in the agent builder and save it again") was a dead end: the edit form diffs against the missing snapshot, sending an empty patch (409) or — if one tool was ticked — a partial config that would silently destroy the agent's real tool set. A snapshot-less edit now sends the FULL config (`buildEditPayload` with a null original), so a zero-edit save works, and an amber banner explains why the model/tools/connectors fields start blank.
 
-### Security (prior rounds)
 - **Builder-origin rows can no longer be edited through the generic `PATCH /api/agents/[id]`** — an org admin PATCHing a builder agent there would write fields the registry ignores (endpoint/authMode/jwtSecret) while desyncing the local name/description from the AgentOS component with no sync path. The route now 400s with `AGENT_BUILDER_MANAGED` and points at the builder; DELETE still works (it soft-deletes the remote component). The builder route owns every edit for these rows.
 - **Fixed a monetization bug where a 429 burned a daily platform-key run.**
   The builder run gate consumed the daily platform-key quota before acquiring
@@ -805,7 +802,6 @@ All notable changes to this project will be documented in this file. The format 
 - **SSRF guard on `PUT /api/connectors`** — connector URLs now run `assertSafeUrl` before persisting (the AgentOS fetches connector URLs at run time with the org's token attached; the previous http(s)-only check did nothing against private-IP targets). `ALLOW_PRIVATE_ENDPOINTS=true` preserves localhost MCP servers for self-hosters; SaaS mode hard-locks the guard on.
 - **Rate limit on `GET /api/connectors`** — member reads now go through the per-user `agentRead` bucket (writes were already limited).
 
-### Added
 - **Real-Postgres test coverage via testcontainers** — the five tests that were permanently skipped (pg-mem can't parse `WITH RECURSIVE` CTEs, do cross-statement ROLLBACK, or expose pg_catalog index metadata — the `pg-runner` connect() suite, the `withTransaction` rollback test, the migration index test) now run against a throwaway Postgres container (`lib/db/test-postgres.ts`); they skip with a console note when Docker isn't running, so Docker-less environments stay green.
 - **Agent builder (create your own agents)** — members can create and edit agents on the platform AgentOS service (identity, model picker, tool palette, connectors) with BYOK credentials, per-run dependency delivery, run-gate 402s, and a platform-key daily quota.
 - **DB-backed, discovery-driven models & tools admin (`/admin/platform`).**
@@ -820,7 +816,6 @@ All notable changes to this project will be documented in this file. The format 
 - **The agent builder as the single source of truth for the builder** — the tool palette and the BYOK provider catalog are derived live from the agent builder service (`GET /platform/tools`, `GET /platform/models`); adding a tool or model provider is a builder-side change with zero tackui code (not even env). The `BUILDER_TOOLS`/`CREDENTIAL_PROVIDERS` hardcodes are gone; the run gate is driven by the per-agent requirements snapshot captured at create/update time, and the builder's model/provider key-state badges derive from the same catalogs.
 - **API keys page (`/app/credentials`)** — a dedicated BYOK credentials page linked from the account menu (the builder's inline connect forms stay as contextual shortcuts). Saved rows always render from the local DB; add-rows come from the live platform catalog per request (no cache). When the platform is unreachable, a banner explains that saved keys are unaffected and only new keys can't be added — `PUT` is fail-closed against the live catalog, while `DELETE` accepts any saved provider (a provider removed from the catalog shows "No longer supported" and stays deletable).
 
-### Changed
 - **`/agents` is the one agent-management surface — the standalone builder
   pages are gone.** The sidebar's "Create agent"/"Add agent" entries collapse
   into one member-visible "Add agent" icon opening `/agents`, panel open.
@@ -860,7 +855,7 @@ All notable changes to this project will be documented in this file. The format 
   connector sessions now close cancellation-safely: a client disconnect can't
   skip the session close or leak an open connection to the MCP server, and the
   per-run credential reset runs on the cancellation path too.
-- **The platform catalogs are empty by default** — the AgentOS no longer ships default tools or models: a freshly deployed platform exposes nothing to the builder until the platform admin enables providers/toolkits on `/admin/platform` (see the Added entry — the old env-allowlist flow is gone). The tool palette, model picker, and the credentials page's Connect-a-key section each get empty-state copy ("The agent builder has no tools yet — a platform admin can enable them in Models & tools.") when a catalog is reachable but empty, while the unreachable banner keeps covering actual fetch failures. Create stays disabled while the model catalog is empty; edit is unaffected.
+- **The platform catalogs are empty by default** — the AgentOS no longer ships default tools or models: a freshly deployed platform exposes nothing to the builder until the platform admin enables providers/toolkits on `/admin/platform` (see the `/admin/platform` entry above — the old env-allowlist flow is gone). The tool palette, model picker, and the credentials page's Connect-a-key section each get empty-state copy ("The agent builder has no tools yet — a platform admin can enable them in Models & tools.") when a catalog is reachable but empty, while the unreachable banner keeps covering actual fetch failures. Create stays disabled while the model catalog is empty; edit is unaffected.
 - **BYOK credentials are multi-field** (migration 0014) — one row per provider
   with a per-field map (the old single-secret column is backfilled then
   dropped; field values are AES-256-GCM ciphertext at rest), matching how
@@ -875,7 +870,6 @@ All notable changes to this project will be documented in this file. The format 
 - **Quota 402 banner carries an inline Upgrade button** — chat run failures with 402 `AGENT_QUOTA_EXCEEDED` / `PLAN_AGENT_LOCKED` render as a calm blue info banner (quota exhaustion isn't an error — red stays for genuine failures like rate limits and removed agents) with an "Upgrade" button beside the message that opens the upgrade dialog, so the conversion ask lands at the paywall moment rather than behind the account menu. The button only renders when an upgrade actually helps: free-plan quota exhaustion (Pro raises the cap) and plan-locked agents (a higher tier always exists); paid plans exhausting a shared paid quota get the countdown without a button, since Team shares Pro's allowance.
 - **Quota 402 copy no longer says "daily"** — "You've reached your daily usage limit for this agent." → "You've reached your usage limit for this agent — you can use it again in 5h 12m." (the window is rolling-24h, not calendar-day; the countdown was already accurate).
 
-### Fixed
 - **A config edit on a builder row without a requirements snapshot can no longer silently wipe its tools and connectors** — a partial config patch (e.g. model only) on such a row defaulted the unpatched halves to empty and published a config with no tools; it now 409s with "include its model, tools, and connectors", mirroring the model half's existing refusal, and the compensating revert now restores (or clears) the snapshot unconditionally so a failed publish can never leave the local row leading the AgentOS. Unreachable through the app — every create writes a snapshot — this is a guard for hand-edited rows and future create paths. Pinned by tests.
 - **Clicking the "Tools" or "Connectors" heading no longer toggles the first checkbox** — the section titles were `<label>` elements, which browsers wire to the first checkbox inside them; they're now proper fieldset/legend headings.
 - **Thread rename/delete stop failing silently** — a network error during either action showed nothing; both now surface "Couldn't reach the server — please try again.", the rename/delete buttons also become visible on keyboard focus (they were hover-only, leaving keyboard users tabbing to invisible controls), and the status-dot/info icons are announced by assistive tech (`role="img"` — aria-label on a bare span is ignored).
@@ -920,9 +914,7 @@ All notable changes to this project will be documented in this file. The format 
   a network failure like every other loader, and save/delete on the
   credentials page disable each other.
 
-### agent-builder service (history imported from the agent-warehouse
-monorepo, where this service lived as `agents/platform-os` until the
-move above)
+*(agent-builder service history imported from the agent-warehouse monorepo, where this service lived as `agents/platform-os` until the move above)*
 
 - **The MCP cleanup close is capped like the attach.** When a connector
   handshake times out, the best-effort close of the in-flight session ran
