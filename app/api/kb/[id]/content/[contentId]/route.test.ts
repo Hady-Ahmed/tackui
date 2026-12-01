@@ -127,7 +127,12 @@ describe("DELETE /api/kb/[id]/content/[contentId]", () => {
 
   it("returns 403 for an authenticated non-owner org member (admins exempt)", async () => {
     mockGetCurrentUser.mockImplementation(async () => member);
-    expect((await deleteDoc(kb.id)).status).toBe(403);
+    const res = await deleteDoc(kb.id);
+    expect(res.status).toBe(403);
+    // The body names the gate and the remedy (#384).
+    const body = (await res.json()) as { error: string };
+    expect(body.error).toContain("owner and org admins");
+    expect(body.error).toContain("ask the owner or an org admin");
     expect(mockDeleteKnowledgeContent).not.toHaveBeenCalled();
   });
 

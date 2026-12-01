@@ -56,7 +56,7 @@ Two gates, shared by every KB-addressed route:
 | --- | --- | --- |
 | Read (KB list, detail, doc list, attachment resolve) | any org member | `resolveKb` — the org-scoped lookup IS the read gate; **404** for missing or foreign-org rows (no existence oracle) |
 | Create a KB | any org member | creator becomes the owner (`created_by`, server-stamped from the session — never client-supplied) |
-| Curate documents (upload/delete) | KB owner + org admins | `resolveCuratedKb` — the KB's creator OR `canManageAgents` (platform admins + org owners/admins); **403** for any other authenticated member |
+| Curate documents (upload/delete) | KB owner + org admins | `resolveCuratedKb` — the KB's creator OR `canManageAgents` (platform admins + org owners/admins); **403** for any other authenticated member, with a body that names the gate and the remedy ("Only the knowledge base's owner and org admins can manage it — ask the owner or an org admin") |
 | Rename / delete a KB | KB owner + org admins | same `resolveCuratedKb` |
 | Attach / switch / detach (agent edit) | the agent's AUTHOR only | the attachment route's author gate — NO admin override (it publishes the agent's config; builder PATCH semantics apply, see [agent-builder.md](./agent-builder.md)) |
 | Legacy no-owner rows | org admins only | there is no owner to exempt — `createdBy === viewer` can never match |
@@ -68,10 +68,17 @@ the owner/admins change the KB itself.
 The UI renders the same matrix client-side (`canCurate(kb)` =
 `createdBy === viewer || canManageAgents`) — the /knowledge page hides
 mutation controls for non-curators and renders the curation panel
-read-only; the routes remain the backstop. A stale render (role revoked,
-row deleted elsewhere) meets a 403/404, which the page surfaces AND
-treats as a signal to re-fetch — the view heals instead of leaving a
-dead button.
+read-only; the routes remain the backstop. The builder form's live view
+consumes the predicate server-side instead (#384): the attachment GET
+answers `{kb, canCurate}` with the bit derived by `canCurateKb` — the
+exact function `resolveCuratedKb` gates on, so the two can never
+disagree — and a non-curating viewer (an agent author who attached a
+colleague's KB) gets the document list read-only with a truthful
+"you can view but not change this knowledge base" note and NO
+upload/delete affordances. A stale render (role revoked,
+row deleted elsewhere) meets a 403/404, which the /knowledge page
+surfaces AND treats as a signal to re-fetch — that page heals instead
+of leaving a dead button.
 
 ## Attach / detach lifecycle (#375)
 
@@ -169,7 +176,7 @@ for content mutations, `kbMutate` for registry writes).
 | `GET /api/kb/[id]/content` | The corpus's doc list (any org member). |
 | `POST /api/kb/[id]/content` | One multipart upload (exactly one of `file`/`text`/`url` + optional `name` + optional `chunkSize`/`chunkOverlap`). The gates ride verbatim from the agent-addressed era: content-length pre-parse cap, 10 MB post-parse cap, the format allowlist (pinned in lockstep with the service's tuple), URL shape + https-only + `assertSafeUrl` (SSRF), chunk params with `overlap < size`, URL + chunk refused at the first gate (#269). The ACTOR's embedding key resolves server-side from their credentials — the browser's body never carries one; a curator without the capability-named provider's key gets 400 with copy naming the provider. 202; ingest is async (the contents row lands after the response — the UI re-fetches on a delay). |
 | `DELETE /api/kb/[id]/content/[contentId]` | Remove one doc. Idempotent service-side (`{ok: true}` on unknown ids); pure curation — no config publish, no detach machinery. |
-| `PUT/DELETE/GET /api/agents/[id]/knowledge/attachment` | The explicit attach/switch/detach + the attached-KB resolve. Author-only (agent-edit semantics); the lifecycle is above. |
+| `PUT/DELETE/GET /api/agents/[id]/knowledge/attachment` | The explicit attach/switch/detach + the attached-KB resolve, which also answers the viewer's curation bit (`{kb, canCurate}` — server-derived from the same predicate `resolveCuratedKb` gates on; the builder form's live view renders read-only from it, #384). Author-only (agent-edit semantics); the lifecycle is above. |
 | `GET /api/agents/[id]/knowledge/config` + `GET /api/knowledge/config` | The capability signal's two read-only proxies (the deployment-wide embedder answer; member-readable, no author gate). |
 
 ## The `/knowledge` management page

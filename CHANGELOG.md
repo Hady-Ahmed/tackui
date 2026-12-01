@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: the agent builder's knowledge live view no longer offers
+  changes it can't make (#384).** An agent author who attaches a
+  knowledge base owned by someone else sees its document list read-only
+  with a note explaining that only the owner and org admins can change
+  it — instead of upload and delete controls that always failed. The
+  knowledge routes' 403 says the same thing now, naming who can curate
+  and pointing to the owner or an org admin, instead of a bare
+  "Forbidden".
 - **Fixed: stale knowledge-base state around the builder's picker and the
   /knowledge delete dialog (#385).** A document-list fetch left in flight
   by a switch or detach can no longer overwrite the new knowledge base's

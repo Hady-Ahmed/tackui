@@ -1258,11 +1258,13 @@ half shipped in #235; the builder UI's Knowledge section and the run-gate
   KB is a first-class agent edit, not a side effect of document curation:
   `PUT` attaches the KB named by the body's `kbId` (or switches in ONE
   publish when the agent is attached to a different KB), `DELETE` detaches,
-  and `GET` (#376) answers `{kb: <KbEntry|null>}` — the edit page's
-  attachment read, so the form's picker and live view learn the attachment
-  from the ref's own truth (200 for an unattached agent — "none" is an
+  and `GET` (#376) answers `{kb: <KbEntry|null>, canCurate: boolean}` —
+  the edit page's attachment read, so the form's picker and live view
+  learn the attachment from the ref's own truth, with the viewer's
+  curation bit derived from the same membership logic `resolveCuratedKb`
+  gates on (200 for an unattached agent — "none" is an
   ANSWER, not a miss; a dangling ref whose KB row is gone also reads
-  `{kb: null}`, and the picker's attach converges it; a config-read
+  `{kb: null, canCurate: false}`, and the picker's attach converges it; a config-read
   failure maps through `agentosErrorResponse` and NEVER renders as
   "unattached" — fail-closed, the same posture as the capability signal).
   PUT/DELETE authz = the agent's author (the builder PATCH semantics — 403
@@ -1442,7 +1444,16 @@ half shipped in #235; the builder UI's Knowledge section and the run-gate
   list with delete — all addressed to `/api/kb/[id]/content` by the
   ATTACHED KB's id, never touching the agent's config (an empty attached
   KB stays attached; upload-into-empty just works, and switching KBs
-  resets the doc list to the new corpus). The doc list's loads are
+  resets the doc list to the new corpus). The curation surface is
+  gated by the attachment GET's server-derived `canCurate` bit — the
+  same predicate `resolveCuratedKb` enforces on the KB content routes,
+  so the UI and the gate cannot disagree (#384): a curator (the KB's
+  owner or an org admin) gets the upload rows and per-doc delete, while
+  any other member — an agent author who attached a colleague's KB —
+  gets the doc list read-only with a truthful "you can view but not
+  change this knowledge base" note and no affordances that would always
+  403 (the picker stays the author's — attaching is the agent edit, not
+  curation). The doc list's loads are
   generation-guarded — each load captures a counter that
   `loadAttachedKb` bumps, and a response resolving after a bump is
   dropped, so a list fetch left in flight by an attach/switch/detach

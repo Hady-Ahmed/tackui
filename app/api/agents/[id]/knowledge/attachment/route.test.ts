@@ -429,20 +429,21 @@ describe("PUT /api/agents/[id]/knowledge/attachment", () => {
   });
 });
 
-describe("GET /api/agents/[id]/knowledge/attachment", () => {
-  /** Point the config read at an attached ref — the default fixture's
-   *  config is ref-less, so attachment tests opt in through this. */
-  function configWithRef(storageKey: string) {
-    mockGetCurrentConfig.mockResolvedValue({
-      id: "comp-1",
-      name: "Fixture",
-      model: { id: "gpt-4o-mini", name: "OpenAIChat" },
-      instructions: ["base prompt"],
-      tools: [],
-      knowledge: { name: storageKey },
-    });
-  }
+/** Point the config read at an attached ref — the default fixture's
+ *  config is ref-less, so attachment tests opt in through this. Shared
+ *  by the GET's shape tests and the canCurate suite below. */
+function configWithRef(storageKey: string) {
+  mockGetCurrentConfig.mockResolvedValue({
+    id: "comp-1",
+    name: "Fixture",
+    model: { id: "gpt-4o-mini", name: "OpenAIChat" },
+    instructions: ["base prompt"],
+    tools: [],
+    knowledge: { name: storageKey },
+  });
+}
 
+describe("GET /api/agents/[id]/knowledge/attachment", () => {
   it("returns 401 when unauthenticated", async () => {
     mockGetCurrentUser.mockResolvedValue(null);
     expect((await getAttach(agent.id)).status).toBe(401);
@@ -477,10 +478,10 @@ describe("GET /api/agents/[id]/knowledge/attachment", () => {
     expect((await getAttach(notMine.id)).status).toBe(403);
   });
 
-  it("answers {kb: null} for an unattached agent — 200, not a 404", async () => {
+  it("answers {kb: null, canCurate: false} for an unattached agent — 200, not a 404", async () => {
     const res = await getAttach(agent.id);
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ kb: null });
+    expect(await res.json()).toEqual({ kb: null, canCurate: false });
   });
 
   it("resolves the attached KB row from the config ref's storage_key — verbatim, never derived", async () => {
@@ -492,14 +493,14 @@ describe("GET /api/agents/[id]/knowledge/attachment", () => {
     expect(body.kb).toMatchObject({ id: kb.id, name: "Docs", storageKey: kb.storageKey });
   });
 
-  it("answers {kb: null} for a config ref whose storage_key has no KB row (dangling ref)", async () => {
+  it("answers {kb: null, canCurate: false} for a config ref whose storage_key has no KB row (dangling ref)", async () => {
     // The crash-window state: a ref exists in the config but the registry
     // row is gone. Reads as unattached — the picker's attach converges
     // the ref — but only after a SUCCESSFUL config read said so.
     configWithRef("kb-vanished");
     const res = await getAttach(agent.id);
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ kb: null });
+    expect(await res.json()).toEqual({ kb: null, canCurate: false });
   });
 
   it("fails closed on a config-read failure — AgentosError mapped, NEVER {kb: null}", async () => {
@@ -517,6 +518,87 @@ describe("GET /api/agents/[id]/knowledge/attachment", () => {
     mockGetCurrentConfig.mockRejectedValue(new Error("boom"));
     const res = await getAttach(agent.id);
     expect(res.status).toBe(502);
+  });
+});
+
+describe("GET attachment — the viewer's canCurate bit (#384)", () => {
+  // The curation bit consults the org membership (canManageAgents), so
+  // these tests need the Better Auth member table the route tests for
+  // KB content seed the same way.
+  beforeEach(async () => {
+    const exists = await query<{ exists: number }>(
+      `SELECT count(*)::int as exists FROM information_schema.tables WHERE table_name = 'member'`,
+    );
+    if ((exists.rows[0]?.exists ?? 0) === 0) {
+      await query(
+        `CREATE TABLE member (id TEXT PRIMARY KEY, "organizationId" TEXT, "userId" TEXT, role TEXT, "createdAt" TIMESTAMPTZ)`,
+      );
+    }
+    await query(`DELETE FROM member`);
+  });
+
+  /** The agent's author, downgraded to a plain org member (no platform
+   *  role) — authorship still passes the GET's author gate; the bit is
+   *  what these tests observe. */
+  function authorAsMember() {
+    mockGetCurrentUser.mockImplementation(async () => ({
+      id: authorId,
+      role: "user",
+      orgId: testOrg,
+      name: "Author",
+      email: null,
+    }));
+  }
+
+  it("is true when the author owns the attached KB", async () => {
+    const kb = await createKnowledgeBase({ name: "Docs", createdBy: authorId }, testOrg);
+    configWithRef(kb.storageKey);
+    const res = await getAttach(agent.id);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { canCurate: boolean };
+    expect(body.canCurate).toBe(true);
+  });
+
+  it("is false for an author who neither owns the KB nor manages agents — the colleague's-KB case", async () => {
+    const kb = await createKnowledgeBase({ name: "Docs", createdBy: "someone-else" }, testOrg);
+    configWithRef(kb.storageKey);
+    authorAsMember();
+    const res = await getAttach(agent.id);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { canCurate: boolean };
+    expect(body.canCurate).toBe(false);
+  });
+
+  it("is true for a platform-admin author who does not own the KB", async () => {
+    const kb = await createKnowledgeBase({ name: "Docs", createdBy: "someone-else" }, testOrg);
+    configWithRef(kb.storageKey);
+    // The default viewer is the synthetic admin (role "admin").
+    const res = await getAttach(agent.id);
+    const body = (await res.json()) as { canCurate: boolean };
+    expect(body.canCurate).toBe(true);
+  });
+
+  it("is true for an org-admin author who does not own the KB", async () => {
+    await query(
+      `INSERT INTO member (id, "organizationId", "userId", role, "createdAt") VALUES ($1, $2, $3, 'admin', now())`,
+      [`m-${authorId}`, testOrg, authorId],
+    );
+    const kb = await createKnowledgeBase({ name: "Docs", createdBy: "someone-else" }, testOrg);
+    configWithRef(kb.storageKey);
+    authorAsMember();
+    const res = await getAttach(agent.id);
+    const body = (await res.json()) as { canCurate: boolean };
+    expect(body.canCurate).toBe(true);
+  });
+
+  it("a legacy no-owner row is admin-curated only — false for a non-admin author", async () => {
+    const kb = await createKnowledgeBase({ name: "Docs", createdBy: authorId }, testOrg);
+    await query(`UPDATE knowledge_bases SET created_by = NULL WHERE id = $1`, [kb.id]);
+    configWithRef(kb.storageKey);
+    authorAsMember();
+    const res = await getAttach(agent.id);
+    const body = (await res.json()) as { canCurate: boolean };
+    expect(body.canCurate).toBe(false);
   });
 });
 

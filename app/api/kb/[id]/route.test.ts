@@ -302,6 +302,10 @@ describe("PATCH /api/kb/[id]", () => {
     mockGetCurrentUser.mockImplementation(async () => member);
     const res = await patchKb(kb.id, { name: "Renamed" });
     expect(res.status).toBe(403);
+    // The shared curation gate's body names the gate and the remedy (#384).
+    expect(((await res.json()) as { error: string }).error).toContain(
+      "owner and org admins",
+    );
   });
 
   it("lets the owner rename even without an org role (created_by === user)", async () => {
@@ -375,7 +379,12 @@ describe("DELETE /api/kb/[id]", () => {
 
   it("returns 403 for an authenticated non-owner org member (admins exempt)", async () => {
     mockGetCurrentUser.mockImplementation(async () => member);
-    expect((await deleteKb(kb.id)).status).toBe(403);
+    const res = await deleteKb(kb.id);
+    expect(res.status).toBe(403);
+    // The shared curation gate's body names the gate and the remedy (#384).
+    expect(((await res.json()) as { error: string }).error).toContain(
+      "owner and org admins",
+    );
     expect(await getKnowledgeBase(kb.id, testOrg)).not.toBeNull();
   });
 
