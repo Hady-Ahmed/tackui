@@ -9,6 +9,7 @@
  * Postgres (the same discipline as the documented WITH RECURSIVE gap in
  * lib/agents/pg-runner.test.ts).
  */
+import { createHash } from "node:crypto";
 import { DataType, type IMemoryDb } from "pg-mem";
 
 export function registerPgMemShims(db: IMemoryDb): void {
@@ -26,5 +27,22 @@ export function registerPgMemShims(db: IMemoryDb): void {
       }
       return out;
     },
+  });
+
+  // Migration 0018 (knowledge bases) generates 12-hex backfill ids with
+  // md5(random()::text). Real Postgres evaluates random() per row; pg-mem
+  // evaluates it once per statement — the migration's backfill seeds the
+  // row's own data into the hash so ids stay distinct on both engines.
+  db.public.registerFunction({
+    name: "random",
+    returns: DataType.float,
+    implementation: () => Math.random(),
+  });
+  db.public.registerFunction({
+    name: "md5",
+    args: [DataType.text],
+    returns: DataType.text,
+    implementation: (value: string) =>
+      createHash("md5").update(value, "utf8").digest("hex"),
   });
 }
