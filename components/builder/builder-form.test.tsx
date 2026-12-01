@@ -958,6 +958,76 @@ describe("BuilderForm — the Knowledge section", () => {
     ).toBeNull();
   });
 
+  it("create mode: the deployment-capability Retry disables while its read is in flight — a double-click fires no duplicate capability GET (#408)", async () => {
+    // The create-mode banner's Retry mirrors the edit-mode capability
+    // banner's (#405): while the read is held the button renders
+    // disabled reading "Retrying…", a second click during the hold
+    // fires nothing, and once the read settles the button re-enables —
+    // pinned on the failing arm, the only arm that leaves the banner
+    // rendered (a landed read re-renders the picker and unmounts it).
+    const DEPLOYMENT_ERROR =
+      "The agent builder is unreachable — please try again shortly.";
+    const readHeld: Array<() => void> = [];
+    const { fetchMock } = stubKnowledgeFetch({
+      // Create mode's only /knowledge/config caller is the DEPLOYMENT
+      // loader (the edit-mode mount's per-agent loads early-return), so
+      // the per-call entries below are consumed in deployment order.
+      capabilityResults: [
+        // The mount's read fails into the banner.
+        { ok: false, status: 502, body: { error: DEPLOYMENT_ERROR } },
+        // The Retry's read — held in flight via the second gate, and
+        // failing once released: the banner stays up, so the re-enabled
+        // button is still rendered to observe.
+        { ok: false, status: 502, body: { error: DEPLOYMENT_ERROR } },
+        // A further Retry's read LANDS: the flag doesn't wedge the
+        // button — the picker replaces the banner.
+        { ok: true, status: 200, body: KB_ENABLED },
+      ],
+      capabilityGates: [
+        // The mount's read answers immediately; the RETRY's read is
+        // the held one.
+        async () => {},
+        () => new Promise<void>((resolve) => readHeld.push(resolve)),
+      ],
+    });
+    const capabilityGetCalls = () =>
+      fetchMock.mock.calls.filter(
+        (c) =>
+          String(c[0]).endsWith("/knowledge/config") &&
+          (c[1]?.method ?? "GET") === "GET",
+      ).length;
+    render(<BuilderForm {...builderProps({ mode: "create", agentId: undefined })} />);
+    await screen.findByText(DEPLOYMENT_ERROR);
+    expect(capabilityGetCalls()).toBe(1);
+    // Retry — the read goes in flight: the button flips to the
+    // disabled "Retrying…" posture.
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    const retrying = screen.getByRole("button", {
+      name: "Retrying…",
+    }) as HTMLButtonElement;
+    expect(retrying.disabled).toBe(true);
+    expect(capabilityGetCalls()).toBe(2);
+    // The double-click: the disabled button fires no second read.
+    fireEvent.click(retrying);
+    expect(capabilityGetCalls()).toBe(2);
+    // The held read settles (fails again) — the banner stays up and
+    // the button re-enables with its label restored.
+    await act(async () => {
+      readHeld.splice(0).forEach((release) => release());
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+    });
+    const reEnabled = screen.getByRole("button", {
+      name: "Retry",
+    }) as HTMLButtonElement;
+    expect(reEnabled.disabled).toBe(false);
+    expect(screen.getByText(DEPLOYMENT_ERROR)).toBeTruthy();
+    // A further Retry's read lands: the picker replaces the banner
+    // — the flag re-arms, it doesn't wedge the button.
+    fireEvent.click(reEnabled);
+    await screen.findByLabelText("Knowledge base");
+    expect(screen.queryByText(DEPLOYMENT_ERROR)).toBeNull();
+  });
+
   it("create mode + a 2xx capability body that won't parse: the banner, never the 'off' note (#295)", async () => {
     // The deployment loader parses with `.json().catch(() => ({}))` — an
     // unparseable 2xx body arrives as a "successful" `{}`. It is not a

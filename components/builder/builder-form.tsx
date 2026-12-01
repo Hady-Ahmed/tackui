@@ -272,6 +272,13 @@ export function BuilderForm({
   // the click gives no feedback and a double-click fires duplicate
   // capability GETs (the same `retryingCatalog` pattern).
   const [retryingCapability, setRetryingCapability] = useState(false);
+  // Create mode: the deployment-capability banner's Retry button's
+  // in-flight flag — without it the click gives no feedback and a
+  // double-click fires duplicate deployment capability GETs (the same
+  // `retryingCapability` pattern; the two banners render from disjoint
+  // modes, so they never need a shared flag).
+  const [retryingDeploymentCapability, setRetryingDeploymentCapability] =
+    useState(false);
   // Create mode: the agent the save flow created while its staged attach
   // failed — the form stays open with Retry/Skip instead of navigating
   // (the attach failure must be visible and retryable without losing the
@@ -1806,10 +1813,19 @@ export function BuilderForm({
                 </span>
                 <button
                   type="button"
-                  onClick={() => void loadDeploymentCapability()}
-                  className="shrink-0 text-xs font-medium text-red-700 underline underline-offset-2 dark:text-red-300"
+                  onClick={() => {
+                    // Same in-flight pattern as the edit-mode capability
+                    // banner's Retry — the flag keeps a rapid double-click
+                    // from racing duplicate deployment capability GETs.
+                    setRetryingDeploymentCapability(true);
+                    void loadDeploymentCapability().finally(() =>
+                      setRetryingDeploymentCapability(false),
+                    );
+                  }}
+                  disabled={retryingDeploymentCapability}
+                  className="shrink-0 text-xs font-medium text-red-700 underline underline-offset-2 disabled:opacity-50 dark:text-red-300"
                 >
-                  Retry
+                  {retryingDeploymentCapability ? "Retrying…" : "Retry"}
                 </button>
               </div>
             )}
