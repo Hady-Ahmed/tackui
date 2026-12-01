@@ -62,7 +62,7 @@ vi.mock("@/lib/agents/builder", async (importOriginal) => {
   };
 });
 
-import { PUT, DELETE } from "./route";
+import { PUT, DELETE, GET } from "./route";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import { AgentosError } from "@/lib/agents/builder";
 import { kbAttachmentLockKey } from "@/lib/agents/kb-attachment";
@@ -141,6 +141,12 @@ function deleteAttach(agentId: string) {
   return DELETE(new Request(`http://localhost/api/agents/${agentId}/knowledge/attachment`, {
     method: "DELETE",
   }), { params: Promise.resolve({ id: agentId }) });
+}
+
+function getAttach(agentId: string) {
+  return GET(new Request(`http://localhost/api/agents/${agentId}/knowledge/attachment`), {
+    params: Promise.resolve({ id: agentId }),
+  });
 }
 
 beforeEach(async () => {
@@ -420,6 +426,97 @@ describe("PUT /api/agents/[id]/knowledge/attachment", () => {
     // The compensating revert restored the ref-less snapshot.
     const stored = await getAgent(agent.id, testOrg);
     expect("knowledge" in (stored?.requirements ?? {})).toBe(false);
+  });
+});
+
+describe("GET /api/agents/[id]/knowledge/attachment", () => {
+  /** Point the config read at an attached ref — the default fixture's
+   *  config is ref-less, so attachment tests opt in through this. */
+  function configWithRef(storageKey: string) {
+    mockGetCurrentConfig.mockResolvedValue({
+      id: "comp-1",
+      name: "Fixture",
+      model: { id: "gpt-4o-mini", name: "OpenAIChat" },
+      instructions: ["base prompt"],
+      tools: [],
+      knowledge: { name: storageKey },
+    });
+  }
+
+  it("returns 401 when unauthenticated", async () => {
+    mockGetCurrentUser.mockResolvedValue(null);
+    expect((await getAttach(agent.id)).status).toBe(401);
+  });
+
+  it("rides the agentRead bucket (a read, like the section's other loads)", async () => {
+    await getAttach(agent.id);
+    expect(checkUserLimit).toHaveBeenCalledWith(authorId, "agentRead");
+  });
+
+  it("returns 404 for an unknown agent and 404 for a non-builder agent", async () => {
+    expect((await getAttach("nope")).status).toBe(404);
+    const manual = await createFixture({
+      name: "Manual",
+      origin: "manual",
+      remoteAgentId: undefined,
+      endpoint: "http://backend.example.com",
+      jwtSecret: undefined,
+      authMode: "none",
+    });
+    expect((await getAttach(manual.id)).status).toBe(404);
+  });
+
+  it("returns 403 for a non-author and for a platform admin who is not the author", async () => {
+    const notMine = await createFixture({ authorUserId: "someone-else" });
+    expect((await getAttach(notMine.id)).status).toBe(403);
+    mockGetCurrentUser.mockImplementation(async () => ({
+      id: "admin-1",
+      role: "admin",
+      orgId: testOrg,
+    }));
+    expect((await getAttach(notMine.id)).status).toBe(403);
+  });
+
+  it("answers {kb: null} for an unattached agent — 200, not a 404", async () => {
+    const res = await getAttach(agent.id);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ kb: null });
+  });
+
+  it("resolves the attached KB row from the config ref's storage_key — verbatim, never derived", async () => {
+    const kb = await createKnowledgeBase({ name: "Docs", createdBy: authorId }, testOrg);
+    configWithRef(kb.storageKey);
+    const res = await getAttach(agent.id);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { kb: { id: string; name: string; storageKey: string } };
+    expect(body.kb).toMatchObject({ id: kb.id, name: "Docs", storageKey: kb.storageKey });
+  });
+
+  it("answers {kb: null} for a config ref whose storage_key has no KB row (dangling ref)", async () => {
+    // The crash-window state: a ref exists in the config but the registry
+    // row is gone. Reads as unattached — the picker's attach converges
+    // the ref — but only after a SUCCESSFUL config read said so.
+    configWithRef("kb-vanished");
+    const res = await getAttach(agent.id);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ kb: null });
+  });
+
+  it("fails closed on a config-read failure — AgentosError mapped, NEVER {kb: null}", async () => {
+    // The 404-for-unreachable mismatch is exactly how the UI would end up
+    // offering attach while a ref exists: a failed read must surface an
+    // error state instead.
+    mockGetCurrentConfig.mockRejectedValue(
+      new AgentosError(503, "The agent builder is unavailable right now — please try again shortly."),
+    );
+    const res = await getAttach(agent.id);
+    expect(res.status).toBe(503);
+  });
+
+  it("maps a hard (non-AgentosError) config-read failure to the bounded 502 catch-all", async () => {
+    mockGetCurrentConfig.mockRejectedValue(new Error("boom"));
+    const res = await getAttach(agent.id);
+    expect(res.status).toBe(502);
   });
 });
 

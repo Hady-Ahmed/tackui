@@ -33,7 +33,6 @@ import {
   fetchAgentosModels,
   fetchKnowledgeConfig,
   fetchKnowledgeList,
-  knowledgeCorpusName,
   testPlatformModel,
   uploadKnowledgeContent,
   type AgentosModel,
@@ -700,10 +699,6 @@ describe("knowledge in the snapshot + config", () => {
     expect(refused).toBeNull();
     // A malformed ref refuses too.
     expect(deriveRequirementsFromConfig({ ...refConfig, knowledge: { nope: 1 } }, [model], [], new Map(), contract)).toBeNull();
-  });
-
-  it("knowledgeCorpusName derives kb-<component_id> — both sides agree by construction", () => {
-    expect(knowledgeCorpusName("abc123")).toBe("kb-abc123");
   });
 });
 

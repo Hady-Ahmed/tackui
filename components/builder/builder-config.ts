@@ -600,8 +600,9 @@ export interface KnowledgeCapability {
   unsupported?: boolean;
 }
 
-/** One content row of the corpus (GET /api/agents/[id]/knowledge —
- *  camelCase, the #235 list route's shape; `status` is agno's
+/** One content row of the corpus (GET /api/kb/[id]/content — the
+ *  KB-addressed list route the form's live view consumes; camelCase, the
+ *  #235 list shape; `status` is agno's
  *  ContentStatus or null on a row predating a status write;
  *  `statusMessage` is agno's classified failure reason — always present
  *  on the wire, null on healthy rows — shown to the author so "Failed"
@@ -621,7 +622,7 @@ export interface KnowledgeDocRow {
 
 /**
  * The upload allowlist — the SAME list the tackui route enforces
- * (app/api/agents/[id]/knowledge/route.ts ALLOWED_EXTENSIONS; the
+ * (app/api/kb/[id]/content/route.ts ALLOWED_EXTENSIONS; the
  * service enforces it a second time). Mirrored here so the file picker's
  * `accept` and the pre-check copy match the enforced gate without a
  * server round-trip. Drift = a file the picker offered but the route
@@ -643,22 +644,20 @@ export const KNOWLEDGE_MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
  *  (agno ingests async — processing can last seconds for big PDFs). */
 export const KNOWLEDGE_POLL_MS = 5000;
 
-/** Create-mode note — rides the INERT knowledge preview (the section
- *  renders disabled in create mode so the capability is visible before
- *  the first save; docs attach to a SAVED component's corpus). Upgraded
- *  from a bare save-first reminder to a feature statement after the
- *  Nov 26 demo: a reminder alone didn't register with first-time
- *  builders — it now names what the agent will be able to search. */
-export const KNOWLEDGE_CREATE_NOTE =
-  "Save the agent first, then add documents it can search — PDFs, pasted text, or web pages.";
+/** The create-mode picker's staged-attach note tail — composed after the
+ *  picked KB's name ("“Docs” is attached when you save the agent.").
+ *  Create mode has no agent id yet (the attachment route is author-gated
+ *  on a SAVED agent), so a picked KB is applied by the save flow's attach
+ *  call, right after the agent exists. */
+export const KNOWLEDGE_STAGED_NOTE = "is attached when you save the agent.";
 
-/** The Files row's helper line — shared by the edit section AND the
- *  create-mode preview so the two renderings cannot drift. */
+/** The Files row's helper line — the live upload rows' single source of
+ *  copy. */
 export const KNOWLEDGE_FILE_TYPE_HINT =
   "PDF, CSV, Excel, Word, PowerPoint, JSON, Markdown, TXT — up to 10 MB each.";
 
-/** The Web page row's helper line — same shared-constant rule as the
- *  Files hint (the preview must show the same copy the live row will). */
+/** The Web page row's helper line — same single-source rule as the
+ *  Files hint. */
 export const KNOWLEDGE_URL_HINT =
   "The page is fetched and read when it's added — not at run time.";
 
@@ -1031,13 +1030,69 @@ export function knowledgeKeyBadge(
 }
 
 /**
- * The detach-retry notice's copy (the row vanished; the config ref
- *  detach didn't finish). The delete may have LANDED with the detach
- *  publish failing (a 502/409 for an operation that did land — the #235
- *  review note), so the re-fetched list is the truth: a vanished row
- *  means the retry is safe and idempotent (the service delete is
- *  {ok:true} on unknown ids) and finishes the agent's knowledge update.
+ * One knowledge-base row as the picker and live view consume it — the
+ * subset of the KB row (`KbEntry` in lib/agents/kb-store.ts) the form
+ * needs. `GET /api/kb` (the org list) and `GET
+ * /api/agents/[id]/knowledge/attachment` (the attached row, resolved from
+ * the config ref) both deliver full rows; the type names only what the
+ * form reads, so an added server field can't leak into UI assumptions.
  */
-export const KNOWLEDGE_DETACH_RETRY_COPY =
-  "The document was removed, but finishing the agent's knowledge update didn't complete — retrying is safe.";
+export interface KnowledgeBaseSummary {
+  id: string;
+  /** Display name — renamable on the KB page; never used for resolution. */
+  name: string;
+}
+
+/**
+ * The edit-mode attachment's read state — tri-state and fail-closed:
+ * - loading   — the attachment GET is in flight (render nothing yet).
+ * - error     — the GET failed (transport, 5xx, or a body that isn't the
+ *               `{kb: …}` answer): an error banner, NEVER a "none" read —
+ *               a config read that fails must not render as "unattached",
+ *               or the form would offer attaching while a ref exists.
+ * - none      — the config carries no ref (or a dangling ref with no KB
+ *               row — the picker's attach converges it).
+ * - attached  — the resolved KB row; the live view renders against it.
+ */
+export type KnowledgeAttachmentState =
+  | { kind: "loading" }
+  | { kind: "error"; error: string }
+  | { kind: "none" }
+  | { kind: "attached"; kb: KnowledgeBaseSummary };
+
+/** The error copy for a 2xx attachment response whose body isn't the
+ *  `{kb: …}` answer — the couldn't-read flavor of the transport error.
+ *  Distinct from the capability loader's copy: the picker reads a
+ *  different endpoint, and the error must not claim to know why. */
+export const KNOWLEDGE_ATTACHMENT_MALFORMED_ERROR =
+  "Couldn't read the attached knowledge base — try again shortly.";
+
+/**
+ * The picker's action for the (selected, attached) pair — the explicit
+ * label under the select, and the verb the form wires:
+ * - "attach"  — nothing attached, a KB selected → PUT.
+ * - "switch"  — a different KB attached, another selected → PUT (the
+ *   route does one publish carrying the new ref).
+ * - "detach"  — a KB attached, "none" selected → DELETE.
+ * - null      — the selection matches the attachment: nothing to do.
+ */
+export type KnowledgeAttachmentAction = "attach" | "switch" | "detach";
+
+export function knowledgeAttachmentAction(
+  attachedId: string | null,
+  selectedId: string | null,
+): KnowledgeAttachmentAction | null {
+  if (selectedId === attachedId) return null;
+  if (selectedId === null) return attachedId === null ? null : "detach";
+  return attachedId === null ? "attach" : "switch";
+}
+
+export const KNOWLEDGE_ATTACHMENT_ACTION_LABEL: Record<
+  KnowledgeAttachmentAction,
+  string
+> = {
+  attach: "Attach knowledge base",
+  switch: "Switch knowledge base",
+  detach: "Detach knowledge base",
+};
 

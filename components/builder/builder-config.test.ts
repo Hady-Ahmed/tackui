@@ -16,6 +16,8 @@ import {
   groupModelsByProvider,
   groupToolsByToolkit,
   hasProcessingDocs,
+  knowledgeAttachmentAction,
+  KNOWLEDGE_ATTACHMENT_ACTION_LABEL,
   knowledgeCapabilityState,
   knowledgeDateLabel,
   knowledgeFileError,
@@ -1336,7 +1338,7 @@ const SERVICE_ALLOWLIST = extractAllowlist(
   /^ALLOWED_EXTENSIONS\s*=\s*\(([^)]*)\)/m,
 );
 const ROUTE_ALLOWLIST = extractAllowlist(
-  readFileSync(join(process.cwd(), "app", "api", "agents", "[id]", "knowledge", "route.ts"), "utf8"),
+  readFileSync(join(process.cwd(), "app", "api", "kb", "[id]", "content", "route.ts"), "utf8"),
   ROUTE_DECLARATION,
 );
 
@@ -1345,7 +1347,7 @@ describe("knowledge upload allowlist lockstep", () => {
   // identity, not membership — a pure reorder of one mirror fails the pin
   // and forces re-ordering all three mirrors in lockstep. Such a failure is
   // expected maintenance, not a product bug.
-  it("picker allowlist === proxy route gate === service tuple (read from the sources, never copied)", () => {
+  it("picker allowlist === KB content route gate === service tuple (read from the sources, never copied)", () => {
     expect(SERVICE_ALLOWLIST).not.toHaveLength(0);
     expect(ROUTE_ALLOWLIST).toEqual(SERVICE_ALLOWLIST);
     expect(KNOWLEDGE_ACCEPT_EXTENSIONS).toEqual(SERVICE_ALLOWLIST);
@@ -1371,11 +1373,36 @@ describe("URL combo 400 copy lockstep (#251)", () => {
   // sources — a copy drift on either side fails the pin.
   it("both server-facing copies name the platform's page reader", () => {
     const proxy = readFileSync(
-      join(process.cwd(), "app", "api", "agents", "[id]", "knowledge", "route.ts"),
+      join(process.cwd(), "app", "api", "kb", "[id]", "content", "route.ts"),
       "utf8",
     );
     const service = readFileSync(join(process.cwd(), "agent-builder", "knowledge_api.py"), "utf8");
     expect(proxy).toMatch(/URL ingest uses the platform's page reader/);
     expect(service).toMatch(/URL ingest uses the platform's page reader/);
+  });
+});
+
+describe("knowledgeAttachmentAction — the picker's verb per (selected, attached)", () => {
+  it("nothing attached + a KB selected → attach", () => {
+    expect(knowledgeAttachmentAction(null, "kb-1")).toBe("attach");
+  });
+
+  it("a different KB attached + another selected → switch (one publish)", () => {
+    expect(knowledgeAttachmentAction("kb-1", "kb-2")).toBe("switch");
+  });
+
+  it("a KB attached + nothing selected → detach", () => {
+    expect(knowledgeAttachmentAction("kb-1", null)).toBe("detach");
+  });
+
+  it("the selection matching the attachment → null (no button)", () => {
+    expect(knowledgeAttachmentAction("kb-1", "kb-1")).toBeNull();
+    expect(knowledgeAttachmentAction(null, null)).toBeNull();
+  });
+
+  it("every action carries a button label", () => {
+    for (const action of ["attach", "switch", "detach"] as const) {
+      expect(KNOWLEDGE_ATTACHMENT_ACTION_LABEL[action]).toBeTruthy();
+    }
   });
 });

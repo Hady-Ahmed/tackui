@@ -204,9 +204,8 @@ so the guard's threat model (user-controlled URL reaching internal
 services) doesn't apply. The guard still applies to every route where
 the endpoint comes from the user (admin agent create/edit, the
 reachability probe, catalog templates, **`PUT /api/connectors`**, and
-the knowledge URL-upload routes — **`POST /api/agents/[id]/knowledge`**
-and its KB-addressed twin **`POST /api/kb/[id]/content`** — URL uploads
-hand the service a user-supplied URL to fetch from inside the
+the knowledge URL-upload route — **`POST /api/kb/[id]/content`** — URL
+uploads hand the service a user-supplied URL to fetch from inside the
 deployment, the exact threat model; the guard runs before anything is
 forwarded, alongside the scheme/https checks).
 
@@ -406,12 +405,11 @@ Enforced in route handlers, post-auth, keyed by `user.id`. Limits (see
 | `/api/credentials` GET + `/api/connectors` GET | 60/min per user (shares `agentRead` bucket) | — |
 | `/api/credentials` PUT/DELETE | 20/min per user (`credentialMutate`) | — |
 | `/api/connectors` PUT/DELETE | 20/min per user (`connectorMutate`) | — |
-| `/api/agents/[id]/knowledge` GET + `/api/agents/[id]/knowledge/content*` GET | 60/min per user (shares `agentRead`) | — |
-| `/api/agents/[id]/knowledge` POST + `/api/agents/[id]/knowledge/content*` POST/DELETE | 20/min per user (`knowledgeMutate` — corpus ingest is expensive: multipart buffering plus an outbound embed call) | — |
+| `/api/agents/[id]/knowledge/attachment` GET | 60/min per user (shares `agentRead`) — the attached-KB resolve the builder form reads | — |
 | `/api/agents/[id]/knowledge/attachment` PUT/DELETE | 10/min per user (shares the `agentMutate` bucket) — attaching/switching/detaching is an agent edit: it round-trips the AgentOS (capability signal, config publish), not corpus work | — |
 | `/api/kb` GET + `/api/kb/[id]` GET + `/api/kb/[id]/content*` GET | 60/min per user (shares `agentRead`) | — |
 | `/api/kb` POST + `/api/kb/[id]` PATCH/DELETE | 20/min per user (`kbMutate` — separate from `knowledgeMutate`, which prices corpus work; registry writes must not compete with uploads) | — |
-| `/api/kb/[id]/content` POST + `/api/kb/[id]/content/[contentId]` DELETE | 20/min per user (shares `knowledgeMutate` — same bucket as the agent-addressed knowledge routes they mirror) | — |
+| `/api/kb/[id]/content` POST + `/api/kb/[id]/content/[contentId]` DELETE | 20/min per user (`knowledgeMutate` — corpus ingest is expensive: multipart buffering plus an outbound embed call) | — |
 | `/api/admin/platform/catalog` GET | 60/min per user (shares `agentRead`) — admin-only route | — |
 | `/api/admin/platform/catalog` PUT + `/api/admin/platform/test-model` POST | 30/min per user (`adminMutate`) — separate from `agentMutate`: admin configuration legitimately bursts (fix-and-resave loops, model testing) and must not compete with the member-facing mutation budget | — |
 | `/api/billing/checkout` POST + `/api/billing/portal` POST | 10/min per user (`billingMutate`) — each creates an outbound Stripe session | — |

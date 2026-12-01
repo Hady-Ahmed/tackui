@@ -1229,52 +1229,43 @@ half shipped in #235; the builder UI's Knowledge section and the run-gate
   (#373), so ref and corpus agree without a by-construction derivation;
   legacy corpora keep their `kb-<component_id>` keys, so existing refs
   resolve unchanged.
-- **Proxy routes (`app/api/agents/[id]/knowledge/`)** — GET (list) +
-  POST (upload) + `[contentId]` DELETE, service-token'd server-side.
-  PURE CORPUS CURATION — uploads and deletes never publish a config (the
-  implicit doc-existence-driven attach/detach is gone; pointing an agent
-  at a KB is the explicit attachment route below).
-  Author-gated with the builder PATCH/DELETE semantics: 403 anyone-but-author
-  (no admin override), 404 for missing/non-builder rows (no existence oracle
-  for foreign rows). GET rides the `agentRead` bucket; POST/DELETE ride the
-  dedicated `knowledgeMutate` bucket (20/min — corpus curation legitimately
-  bursts with multi-file drops). Cheap gates run FIRST, before anything is
-  buffered or forwarded: the content-length header is rejected past 10.5 MB
-  (the multipart-overhead allowance above the 10 MB payload cap) BEFORE
-  `formData()` buffers the body, then exactly-one-of (file/text/url), the
-  format allowlist, the 10 MB cap (file byte size; text UTF-8 length —
-  chunked bodies and lying headers still meet it post-parse), URL shape,
-  https-only for URL uploads (#251 — the service's fetch transport pins
-  every redirect to the submitted origin, scheme included), then
-  `assertSafeUrl` for URL uploads. Chunk params are integers,
-  `overlap < size`; they ride file/text uploads only — the URL + chunk
-  combo is refused at the first gate (#269: the URL reader owns its
-  chunking, so
-  forwarded values could never apply), with the service rejecting the
-  same combination as its second gate. The capability signal has its own
-  two read-only proxies, neither author-gated and both in the
+- **Proxy routes — the agent-addressed curation surface, DELETED (#376)** —
+  `app/api/agents/[id]/knowledge/` once carried GET (list) + POST (upload)
+  + `[contentId]` DELETE, the #235 corpus-curation proxies (uploads and
+  deletes never published a config — pointing an agent at a KB was already
+  the explicit attachment route below). With the KB registry directly
+  addressable (#374) the builder form curates the ATTACHED KB through the
+  KB's OWN routes (`app/api/kb/[id]/content` — see the KB-addressed routes
+  bullet below), and the agent-addressed twins were removed wholesale:
+  the routes, their tests, and the `resolveAgentCorpusName` corpus-address
+  resolution they existed to feed. The cheap curation gates those routes
+  pioneered (content-length cap before buffering, exactly-one-of, the
+  format allowlist, the 10 MB cap, URL shape + https-only +
+  `assertSafeUrl`, chunk params as integers with `overlap < size`, URL
+  rejects chunks #269) live UNCHANGED on the KB content routes (which ride
+  the same dedicated `knowledgeMutate` bucket — 20/min, corpus curation
+  legitimately bursts with multi-file drops).
+  The capability signal keeps its own two read-only proxies, neither
+  author-gated and both in the
   `agentRead` bucket: `app/api/agents/[id]/knowledge/config/route.ts`
   (the edit-mode section's URL — the `[id]` is deliberately unread, the
   capability is deployment-wide) and the deployment-level
   `app/api/knowledge/config/route.ts` (#282 — the same proxy minus the
-  dynamic segment, for the create-mode preview, which has no agent id
-  to address). The upload route still reads the signal once per upload —
-  embedding-key resolution only; with the attach phase gone it has no
-  second consumer (#333's single-read shape survives in the key path).
-  The corpus these routes address is RESOLVED, never the bare component
-  id (#374): `resolveAgentCorpusName` (in `lifecycle.ts`) uses the config
-  ref's `knowledge.name` — run truth, used verbatim per #373 — falling
-  back to the agent's KB row via the KB store (the migration's backfill
-  keyed legacy rows by the by-construction name), then to the
-  by-construction legacy name itself (the never-KB'd agent, whose first
-  upload creates the corpus here; attaching a KB afterwards re-points the
-  ref at the KB row's storage key).
+  dynamic segment, for create mode, which has no agent id
+  to address).
 - **Explicit attachment (`app/api/agents/[id]/knowledge/attachment/route.ts`
   + `lib/agents/kb-attachment.ts`, #375)** — pointing a builder agent at a
   KB is a first-class agent edit, not a side effect of document curation:
   `PUT` attaches the KB named by the body's `kbId` (or switches in ONE
-  publish when the agent is attached to a different KB), `DELETE` detaches.
-  Authz = the agent's author (the builder PATCH semantics — 403
+  publish when the agent is attached to a different KB), `DELETE` detaches,
+  and `GET` (#376) answers `{kb: <KbEntry|null>}` — the edit page's
+  attachment read, so the form's picker and live view learn the attachment
+  from the ref's own truth (200 for an unattached agent — "none" is an
+  ANSWER, not a miss; a dangling ref whose KB row is gone also reads
+  `{kb: null}`, and the picker's attach converges it; a config-read
+  failure maps through `agentosErrorResponse` and NEVER renders as
+  "unattached" — fail-closed, the same posture as the capability signal).
+  PUT/DELETE authz = the agent's author (the builder PATCH semantics — 403
   anyone-but-author, no admin override); rate limits ride the builder
   PATCH's `agentMutate` bucket (an agent edit, not corpus work). The
   publish machinery (`publishKnowledgeRefDiff`) reuses the builder PATCH
@@ -1372,9 +1363,11 @@ half shipped in #235; the builder UI's Knowledge section and the run-gate
   `ref ⇔ docs` invariant and its machinery (`ensureKnowledgeAttached`,
   `maybeDetachKnowledge`, `withoutKnowledge`) are DELETED — attachment is
   the explicit route above, and curation routes never publish. What
-  remains in `lifecycle.ts`: `resolveCuratedAgent` (the author gate) and
-  `resolveAgentCorpusName` (the corpus-address resolution above, which
-  reads the ref through `knowledgeRefOf`).
+  remains in `lifecycle.ts` is `resolveCuratedAgent` alone (the author
+  gate the attachment route's PUT/DELETE/GET share) — `resolveAgentCorpusName`,
+  the agent-addressed curation routes' corpus-address resolution, died
+  with those routes (#376); the KB content routes resolve the corpus
+  through the KB store instead.
 - **Config-publishing PATCHes preserve the ref** — the builder PATCH route
   reads the current config on every config-publishing PATCH and carries
   the knowledge ref through VERBATIM (#375: the ref lives ONLY in the
@@ -1418,75 +1411,66 @@ half shipped in #235; the builder UI's Knowledge section and the run-gate
   contract — exactly one item rides the run (the first delivery
   survives, matching the model-wins convention above). Without knowledge
   in the snapshot the check is a passthrough.
-- **The builder form's Knowledge section (#236)** — live curation is
-  edit-mode only (docs attach to a SAVED component; the corpus address
-  doesn't exist before the first save). Create mode instead renders the
-  section as an INERT PREVIEW (#259): the same header and the same three
-  upload rows the edit section carries, every control disabled and
-  nothing wired, with the note carrying the save-first explanation
-  ("Save the agent first, then add documents it can search — PDFs,
-  pasted text, or web pages."). The preview gates on the deployment-level
-  capability proxy `GET /api/knowledge/config` (#282 — the per-agent
-  proxy minus the dynamic segment, fetched ONCE per create-mode mount:
-  there is no agent id to address the per-agent route with, and the
-  capability is deployment-wide anyway). `enabled: true` keeps the
-  preview (create mode has no agent to attach a corpus to); `enabled:
-  false` — either flavor, plain-off or `unsupported` — swaps it for the
-  same one-line explanation the edit section's hidden state carries, so
-  a knowledge-disabled deployment says so before the first save instead
-  of the preview over-promising and the edit page reversing the message;
-  a fetch failure (or the in-flight window, or a 2xx body that isn't a
-  capability answer — #295/#310: the classifier reads a body without a
-  valid capability shape — no boolean `enabled`, or `enabled: true`
-  without the provider/model embedder pair, or a literal `null` body the
-  loaders refuse — as unreachable, not off) keeps the preview — a
-  transport failure must never read as "knowledge is off". The live
-  section gates on the per-agent capability proxy `GET
-  /api/agents/[id]/knowledge/config` (member-accessible, `agentRead`
-  bucket, NOT author-gated — read-only capability metadata, same posture
-  as `/api/tools`' palette): `enabled` renders the section, `enabled:
-  false` hides it with a one-line explanation (`unsupported` = the
-  deployment predates knowledge vs `disabled` = a platform admin can turn
-  it on), and a fetch failure or a 2xx body that isn't a capability
-  answer renders the error banner with Retry — a transport failure
-  must never read as "knowledge is off" (the empty-vs-unreachable
-  distinction the palette follows). The section
-  itself: multi-file upload (the picker's `accept` mirrors the route's
-  allowlist — the two lists are kept identical deliberately), paste-text
-  with a required name, a URL row; an Advanced disclosure for chunk
-  size/overlap where BLANK means "the platform's own defaults" (agno's
-  defaults differ per chunker, so the UI invents no number — fields ride
-  file/text uploads only; a URL upload carrying them is refused
-  client-side with an inline error before any request, and the proxy
-  route and the service 400 the same combination (#269), since
-  URL ingest rides the platform's single hardened page reader
-  (`public_only=True` — per-hop DNS classification, DNS pinning,
-  same-origin redirects, https-only; #251), fetched as exactly one
-  page — a page's own
-  `#anchor` nav links are NOT re-fetched as separate documents
-  (Hady-Ahmed/tackui#260)). The doc list shows status
-  chips over agno's ContentStatus — `processing`, `completed` (rendered
-  "Ready"), `partial` (its own amber chip: searchable but incomplete —
-  never a false "Ready" — plus agno's classified partial `status_message`
-  rendered the same break-words way as the failed reason: "N of M chunks
-  were embedded; Z failed and are not retrievable…"), `failed` (the
-  captured failure reason when the
-  service stored one — agno's classified `status_message`, e.g. an
-  expired key's "authentication (HTTP 401)" — above the inline re-upload
-  guidance: delete + re-upload, there is no resume) — and polls the
-  list every 5s WHILE any row is processing, stopping the moment every
-  row settles (the interval
-  is torn down on unmount too). Delete confirms first; a delete whose
-  RESPONSE failed after landing (a transport hiccup — the service delete
-  is idempotent, and with the detach phase gone a landed delete has no
-  config half to fail) re-fetches the
-  list as the truth — a vanished row surfaces a retry-safe notice whose
-  Retry re-fires the idempotent DELETE without re-confirming (nothing
-  left to undo). The header's key badge dedupes against the model's:
+- **The builder form's Knowledge section (#236, reworked by #376)** — the
+  section is an ATTACHMENT PICKER plus a live view of the attached KB,
+  inside a capability-gated frame shared by both modes. The picker: a
+  `<select>` listing the org's KBs (`GET /api/kb`, oldest first) plus the
+  "No knowledge base" option, with an explicit action button in edit mode
+  whose label is the verb the (selected, attached) pair implies — attach /
+  switch / detach, ONE publish per click through the attachment route; the
+  selection snaps back to the attached truth on every resolve (a failed
+  action's selection stays so its error is retryable in place). A failed
+  KB-list fetch keeps the picker (none option only) under an error banner
+  with Retry — a failed list fetch must never read as "no knowledge bases
+  exist". The "Create a knowledge base →" link-out points at `/knowledge`:
+  creating, renaming and deleting KBs live ONLY on that page, never in the
+  agent form. Create mode STAGES the choice: no agent id exists, so
+  nothing publishes pre-save — the picker renders with a per-KB note
+  ("… is attached when you save the agent."), and the save flow POSTs the
+  agent and then PUTs the attachment against the CREATED agent's
+  attachment route. A failed staged attach keeps the form open: the agent
+  exists (the submit button disables, so a second click can never create a
+  duplicate) and an amber block offers Retry (re-fires the idempotent PUT)
+  and Skip (abandon the attach, open the created agent unattached in
+  chat). The live view (edit mode, one KB attached) is the KB's OWN
+  curation surface: the three upload rows (files / pasted text with a
+  required name / web page), the Advanced chunk disclosure, and the doc
+  list with delete — all addressed to `/api/kb/[id]/content` by the
+  ATTACHED KB's id, never touching the agent's config (an empty attached
+  KB stays attached; upload-into-empty just works, and switching KBs
+  resets the doc list to the new corpus). Capability gating (#282)
+  governs the whole section per mode — edit mode reads the per-agent
+  proxy `GET /api/agents/[id]/knowledge/config`, create mode the
+  deployment-level `GET /api/knowledge/config` once per mount: `hidden`
+  (either flavor) renders the one-line explanation, `unreachable` renders
+  the error banner with Retry, and a 2xx body that isn't a capability
+  answer is unreachable too (#295/#310 — a transport failure must never
+  read as "knowledge is off"; the loading window renders nothing). The
+  attachment GET is fail-closed the same way: a failed read renders the
+  error banner, NEVER a false "unattached" picker (offering attach while
+  a ref exists is the config-vs-UI mismatch the lifecycle exists to
+  prevent). Uploads keep their #284 lockstep allowlist (the picker's
+  `accept` mirrors the KB content route's gate), the URL+chunk
+  client-side refusal (#269), and blank-means-platform-default chunk
+  fields. The doc list keeps the status chips over agno's ContentStatus —
+  `processing`, `completed` (rendered "Ready"), `partial` (its own amber
+  chip + agno's classified partial `status_message` rendered the same
+  break-words way as the failed reason), `failed` (the captured failure
+  reason above the inline re-upload guidance: delete + re-upload, there
+  is no resume) — and polls every 5s WHILE any row is processing, plus
+  the one delayed re-fetch after a 202 (the row insert races the
+  response). Delete confirms first, then DELETEs the KB content row and
+  reloads the list — the KB-addressed delete is pure corpus curation with
+  no config half to fail after landing, so the agent-addressed era's
+  landed-but-detach-failed retry machinery is gone: a failure surfaces
+  the route's error, and the reload either way is the truth. The header's
+  key badge (rendered only while a KB is attached — curation needs the
+  embedder, an unattached agent doesn't) dedupes against the model's:
   connected + docs → the green "runs on" chip; missing →
   "Needs your <Provider> key" with a connect shortcut — hidden when the
   MODEL badge already demands the same provider's key (one line, not
-  two). The pure logic (wire types, capability branching, payload
+  two). The pure logic (wire types, capability branching, the picker's
+  action mapping, payload
   shaping, chip mapping, badge dedupe) lives in
   `components/builder/builder-config.ts` — client-safe, no service
   imports.
@@ -1504,8 +1488,10 @@ half shipped in #235; the builder UI's Knowledge section and the run-gate
 - **Knowledge — the knowledge phase is complete** — the service's
   management routes shipped (#233), the dispatcher's run-time attach
   shipped (#234), the tackui server half shipped (#235): the knowledge
-  clients, the author-gated proxy routes with the attach/detach lifecycle,
-  the `requirementsSchema.knowledge` snapshot field, and the
-  credentials-catalog extension. The builder UI's Knowledge section and
+  clients, the author-gated attachment lifecycle, the
+  `requirementsSchema.knowledge` snapshot field, and the
+  credentials-catalog extension (the agent-addressed curation proxies
+  #235 also shipped were retired by #376 — curation addresses the KB
+  directly). The builder UI's Knowledge section and
   the run-gate 402 shipped (#236) — see the two #236 bullets in the
   Knowledge section above.

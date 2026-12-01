@@ -607,20 +607,6 @@ export async function deleteKnowledgeCorpus(corpusName: string): Promise<void> {
   }
 }
 
-/**
- * The LEGACY corpus name a builder agent's knowledge ref used to carry:
- * `kb-<component_id>`. Both sides used to derive it from the component id;
- * explicit attachment (kb-attachment.ts) writes the KB row's storage key
- * verbatim instead. What still derives the name: the dispatcher's
- * run-time attach fallback for pre-registry refs, and
- * resolveAgentCorpusName's last-resort address for a never-KB'd agent —
- * the agent whose first upload creates the corpus under exactly this
- * name.
- */
-export function knowledgeCorpusName(componentId: string): string {
-  return `kb-${componentId}`;
-}
-
 /* ---------------------------------------------------------------------- */
 /* Builder input schemas (what the builder UI sends)                       */
 /* ---------------------------------------------------------------------- */
