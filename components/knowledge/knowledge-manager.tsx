@@ -1213,8 +1213,9 @@ function DocRowView({
 }
 
 /* ---------------------------------------------------------------------- */
-/* The delete-confirm dialog — lists every attached agent, states the     */
-/* cascade, and only enables Delete once the used-by list has loaded.     */
+/* The delete-confirm dialog — lists the detail scan's agents,            */
+/* states the cascade and the re-check guarantee, and only enables        */
+/* Delete once the used-by list has loaded.                               */
 /* ---------------------------------------------------------------------- */
 
 function KbDeleteDialog({
@@ -1232,12 +1233,12 @@ function KbDeleteDialog({
   onClose: () => void;
   onDeleted: () => void;
 }) {
-  // The used-by list is fetched FRESH at open time: the dialog must list
-  // every attached agent, and agents can attach after the page loaded.
+  // The used-by list is fetched FRESH at open time: the dialog lists the
+  // detail scan's results, and agents can attach after the page loaded.
   // It re-fetches after a failed delete too — the displayed blast radius
   // must not drift between attempts. The cascade itself re-scans under
-  // the attachment lock server-side — this fetch makes the dialog honest,
-  // the scan makes the delete exact.
+  // the attachment lock server-side — the dialog's guarantee copy leans
+  // on that re-check; the scan makes the delete exact.
   const [usedBy, setUsedBy] = useState<KbUsedByAgent[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [docCount, setDocCount] = useState<number | null>(null);
@@ -1364,7 +1365,8 @@ function KbDeleteDialog({
                   ? "its 1 document"
                   : `its ${docCount} documents`}
               , and removes the knowledge base itself. This cannot be
-              undone.
+              undone. Every agent is re-checked at deletion time, so
+              nothing that still uses this knowledge base is missed.
             </p>
             <div className="mt-3 rounded-lg border border-zinc-200 px-3 py-2 dark:border-zinc-700">
               <p className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
