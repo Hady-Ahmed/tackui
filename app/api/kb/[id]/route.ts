@@ -65,7 +65,7 @@ export async function GET(
   }
   let usedBy;
   try {
-    usedBy = await listKbUsedBy(kb.storageKey, kb.orgId);
+    usedBy = await listKbUsedBy(kb.storageKey, kb.orgId, "detail");
   } catch (err) {
     return agentosErrorResponse(err);
   }
