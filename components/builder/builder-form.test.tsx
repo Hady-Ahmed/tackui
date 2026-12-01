@@ -483,6 +483,15 @@ type KbFetchOptions = {
    *  swallow into `{}`), `body` delivers an arbitrary
    *  valid-JSON-but-wrong-shape payload. */
   capabilityRaw?: { jsonThrows?: true; body?: unknown };
+  /** The capability GET's canned results consumed per call — a retry
+   *  test can fail the re-read and pass the retry (same shape as
+   *  attachmentResults). Absent or exhausted entries fall through to
+   *  the `capability`/`capabilityRaw` dispatch below. */
+  capabilityResults?: Array<{ ok: boolean; status: number; body: unknown }>;
+  /** Awaited per capability GET before the canned body returns
+   *  (consumed per call, like attachmentGates) — holding one stages
+   *  the capability banner's Retry GET in flight. */
+  capabilityGates?: Array<() => Promise<void>>;
   /** GET /api/kb — the org KB list (the picker's options). */
   kbs?: () => Array<{ id: string; name: string }>;
   kbListError?: { status: number; body: unknown };
@@ -553,6 +562,7 @@ function stubKnowledgeFetch(options: KbFetchOptions) {
   const deleteAttachCalls: number[] = [];
   const createCalls: number[] = [];
   let attachmentGetCalls = 0;
+  let capabilityGetCalls = 0;
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input instanceof Request ? input.url : input);
     const method = init?.method ?? "GET";
@@ -562,6 +572,11 @@ function stubKnowledgeFetch(options: KbFetchOptions) {
       json: async () => body,
     });
     if (url.endsWith("/knowledge/config")) {
+      const capabilityGate = options.capabilityGates?.shift();
+      if (capabilityGate) await capabilityGate();
+      const capCall = (capabilityGetCalls += 1);
+      const capResult = options.capabilityResults?.[capCall - 1];
+      if (capResult) return jsonRes(capResult.body, capResult.status);
       if (options.capabilityRaw) {
         const raw = options.capabilityRaw;
         return {
@@ -1938,6 +1953,75 @@ describe("BuilderForm — the Knowledge section", () => {
     fireEvent.click(reEnabled);
     await screen.findByText(/Documents in Docs/);
     expect(screen.queryByText(RE_READ_ERROR)).toBeNull();
+  });
+
+  it("the capability Retry disables while its read is in flight — a double-click fires no duplicate capability GET (#405)", async () => {
+    // The attachment banner's Retry carries an in-flight flag
+    // (`retryingAttachment`); the capability banner's Retry mirrors it:
+    // while the read is held the button renders disabled reading
+    // "Retrying…", a second click during the hold fires nothing, and
+    // once the read settles the button re-enables — pinned on the
+    // failing arm, the only arm that leaves the button rendered (a
+    // landed read re-renders the live view and unmounts it).
+    const CAPABILITY_ERROR =
+      "The agent builder is unavailable right now — please try again shortly.";
+    const readHeld: Array<() => void> = [];
+    const { fetchMock } = stubKnowledgeFetch({
+      kbs: () => [KB_ONE],
+      capabilityResults: [
+        // The mount's read fails into the banner.
+        { ok: false, status: 502, body: { error: CAPABILITY_ERROR } },
+        // The Retry's read — held in flight via the second gate, and
+        // failing once released: the banner stays up, so the re-enabled
+        // button is still rendered to observe.
+        { ok: false, status: 502, body: { error: CAPABILITY_ERROR } },
+        // A further Retry's read LANDS: the flag doesn't wedge the
+        // button — the section re-renders and the banner goes away.
+        { ok: true, status: 200, body: KB_ENABLED },
+      ],
+      capabilityGates: [
+        // The mount's read answers immediately; the RETRY's read is
+        // the held one.
+        async () => {},
+        () => new Promise<void>((resolve) => readHeld.push(resolve)),
+      ],
+    });
+    const capabilityGetCalls = () =>
+      fetchMock.mock.calls.filter(
+        (c) =>
+          String(c[0]).endsWith("/knowledge/config") &&
+          (c[1]?.method ?? "GET") === "GET",
+      ).length;
+    render(<BuilderForm {...editProps()} />);
+    await screen.findByText(CAPABILITY_ERROR);
+    expect(capabilityGetCalls()).toBe(1);
+    // Retry — the read goes in flight: the button flips to the
+    // disabled "Retrying…" posture.
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    const retrying = screen.getByRole("button", {
+      name: "Retrying…",
+    }) as HTMLButtonElement;
+    expect(retrying.disabled).toBe(true);
+    expect(capabilityGetCalls()).toBe(2);
+    // The double-click: the disabled button fires no second read.
+    fireEvent.click(retrying);
+    expect(capabilityGetCalls()).toBe(2);
+    // The held read settles (fails again) — the banner stays up and
+    // the button re-enables with its label restored.
+    await act(async () => {
+      readHeld.splice(0).forEach((release) => release());
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+    });
+    const reEnabled = screen.getByRole("button", {
+      name: "Retry",
+    }) as HTMLButtonElement;
+    expect(reEnabled.disabled).toBe(false);
+    expect(screen.getByText(CAPABILITY_ERROR)).toBeTruthy();
+    // A further Retry's read lands: the live view replaces the banner
+    // — the flag re-arms, it doesn't wedge the button.
+    fireEvent.click(reEnabled);
+    await screen.findByLabelText("Knowledge base");
+    expect(screen.queryByText(CAPABILITY_ERROR)).toBeNull();
   });
 
   it("a landed upload schedules one delayed re-fetch (the row insert races the 202)", async () => {
