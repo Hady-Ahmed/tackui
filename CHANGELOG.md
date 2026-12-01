@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: deleting a knowledge base no longer strands a live config ref
+  in the detach crash window (#382).** The delete cascade's used-by scan
+  trusted the local snapshot's knowledge contract to narrow its
+  candidates — but detach writes that contract-less snapshot BEFORE the
+  ref-less config publish, so a crash between the two (or a publish
+  failure whose compensating revert also fails) leaves an agent whose
+  config still names the corpus with no local contract. That agent never
+  entered the scan, and the delete removed the KB row and its documents
+  under the still-live ref. The cascade now scans every builder agent in
+  the org (one config read each) and lets the config ref alone decide;
+  the detail page's used-by count keeps the narrowed scan — the
+  crash-window agent already runs degraded with no retrieval, so an
+  understated count is the accepted cost.
 - **Fixed: a zero-edit "Save changes" on a builder agent no longer
   publishes a content-identical config version (#388).** The edit form
   prefills the agent's instructions from the stored config, and the save

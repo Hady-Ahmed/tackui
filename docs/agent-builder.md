@@ -1327,14 +1327,19 @@ half shipped in #235; the builder UI's Knowledge section and the run-gate
   attach could re-reference the corpus between its scan and the delete.
   A concurrent agent-edit 409 during the cascade surfaces as 409 with
   delete-flavored copy ("retry the deletion"); a bounded-wait lock
-  failure as a 503. The used-by LIST on the detail GET rides the same
-  ref-truth scan (`listKbUsedBy`): every knowledge-enabled builder agent
-  whose current config's `knowledge.name` equals the storage key — a
-  failed config read PROPAGATES (fail-closed: the usage answer must not
-  understate, and the cascade must not run on an unreadable
-  answer). The full subsystem doc — the entity, the authz matrix, the
-  lifecycle, the migration/backfill, the route map, and the `/knowledge`
-  management page — is docs/knowledge-bases.md. The content routes
+  failure as a 503. The used-by LIST on the detail GET rides the
+  ref-truth scan (`listKbUsedBy`) in its DETAIL scope, narrowed to
+  knowledge-enabled builder agents — every candidate whose current
+  config's `knowledge.name` equals the storage key — while the
+  cascade's scan drops the narrowing (#382): every builder agent with a
+  remote id is a candidate, because the detach crash window
+  (contract-less local + ref-in-config) is exactly the state a delete
+  must not strand. A failed config read PROPAGATES in both scopes
+  (fail-closed: the usage answer must not understate, and the cascade
+  must not run on an unreadable answer). The full subsystem doc — the
+  entity, the authz matrix, the lifecycle, the migration/backfill, the
+  route map, and the `/knowledge` management page — is
+  docs/knowledge-bases.md. The content routes
   carry the agent-addressed gates verbatim (content-length pre-parse
   gate, 10 MB cap, format allowlist, exactly-one-of file/text/url,
   https-only + `assertSafeUrl` for URL uploads, chunk params with

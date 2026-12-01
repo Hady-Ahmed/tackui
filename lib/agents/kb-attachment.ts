@@ -284,45 +284,78 @@ export interface KbUsedByAgent {
 }
 
 /**
- * The used-by scan: every builder agent in the org whose CURRENT config
+ * The used-by scan's candidate scope — the two callers need DIFFERENT
+ * narrowing, because attach/detach do not always write the contract and
+ * the ref together:
+ *
+ * - `"detail"` — the KB page's used-by list. Candidates narrow to
+ *   snapshot-declared knowledge contracts. What the narrowing can miss
+ *   is the detach crash window (below); such an agent already runs
+ *   degraded with no retrieval, so an understated count is the accepted
+ *   cost.
+ * - `"cascade"` — the KB delete cascade. NO narrowing: every builder
+ *   agent with a `remote_agent_id` is a candidate, one config read each.
+ *   The cascade is the one place a stranded ref becomes permanent damage
+ *   (the row and the corpus deleted under a live ref), so it must not
+ *   trust a snapshot the crash window can leave lying. Deletes are
+ *   rare; the extra reads are the price of exactness.
+ */
+export type KbUsedByScope = "detail" | "cascade";
+
+/**
+ * The used-by scan: builder agents in the org whose CURRENT config
  * references the corpus named `storageKey`. Count = the returned array's
- * length. Shared by the KB detail's used-by count and the delete cascade.
+ * length; the candidate set is `scope`'s (see KbUsedByScope).
  *
  * How "whose config references" is matched — REF TRUTH, not a derivation:
  * the config ref (`"knowledge": {"name": ...}`) is what the dispatcher
- * consumes at run time, so the scan reads each knowledge-enabled builder
- * agent's stored config and matches the ref's name against the storage
- * key. A local mirror column or a join table would be a second source of
- * truth that can drift from the config; deriving the name from the
- * component id broke the moment attach started writing KB-row storage
- * keys (`kb-<kb_id>`, not the legacy `kb-<component_id>`). The candidate
- * narrowing (the snapshot's knowledge contract present) is safe because
- * attach/detach always write the contract and the ref together — the one
- * divergence the app can produce (a crash between the local snapshot
- * write and the publish leaves contract-without-ref) resolves correctly
- * as "not used" once the config is read. The scan is bounded by the org's
- * knowledge-enabled builder agents, one config read each.
+ * consumes at run time, so the scan reads each candidate's stored config
+ * and matches the ref's name against the storage key. A local mirror
+ * column or a join table would be a second source of truth that can
+ * drift from the config; deriving the name from the component id broke
+ * the moment attach started writing KB-row storage keys (`kb-<kb_id>`,
+ * not the legacy `kb-<component_id>`).
  *
- * A failed config read PROPAGATES — fail-closed: the detail count must
- * not understate usage and the delete cascade must not run on an
- * unreadable answer (a skipped agent's ref could name the corpus being
- * deleted).
+ * The crash window the cascade scope exists for (#382): detach is
+ * local-first — the contract-less snapshot lands BEFORE the ref-less
+ * publish — so a crash between the two writes, or a publish failure
+ * whose compensating revert also fails (the revert is swallow-logged),
+ * leaves contract-less local + ref-in-config. The builder PATCH
+ * re-freeze produces the same state deliberately (a ref kept
+ * contract-less when the capability signal reads disabled). The old
+ * claim that the app's one divergence is contract-WITHOUT-ref was the
+ * attach direction only; ref-without-contract is equally producible, and
+ * only the config read resolves it. The narrowed detail scan excludes
+ * that agent (acceptable there); the cascade scan must not.
+ *
+ * A failed config read PROPAGATES — fail-closed in both scopes: the
+ * detail count must not understate usage and the delete cascade must not
+ * run on an unreadable answer (a skipped agent's ref could name the
+ * corpus being deleted).
  */
 export async function listKbUsedBy(
   storageKey: string,
   orgId: string,
+  scope: KbUsedByScope,
 ): Promise<KbUsedByAgent[]> {
   const result = await query<{
     id: string;
     name: string;
     remote_agent_id: string | null;
   }>(
-    `SELECT id, name, remote_agent_id
-     FROM agents
-     WHERE org_id = $1
-       AND origin = 'builder'
-       AND requirements->'knowledge'->>'provider' IS NOT NULL
-     ORDER BY created_at ASC`,
+    scope === "cascade"
+      ? `SELECT id, name, remote_agent_id
+         FROM agents
+         WHERE org_id = $1
+           AND origin = 'builder'
+           AND remote_agent_id IS NOT NULL
+         ORDER BY created_at ASC`
+      : `SELECT id, name, remote_agent_id
+         FROM agents
+         WHERE org_id = $1
+           AND origin = 'builder'
+           AND requirements->'knowledge'->>'provider' IS NOT NULL
+         ORDER BY created_at ASC`,
     [orgId],
   );
   const matches = await Promise.all(
@@ -350,8 +383,10 @@ export async function listKbUsedBy(
  * agent) or waits and then 404s against the deleted row — it can never
  * publish a ref the cascade is about to orphan.
  *
- * Sequence: detach every referencing agent (publish a ref-less config per
- * agent — ANY failed publish aborts the whole deletion; already-published
+ * Sequence: detach every referencing agent (the un-narrowed scan — every
+ * org builder agent with a remote id; see listKbUsedBy — then a ref-less
+ * config publish per agent whose config names the storage key — ANY
+ * failed publish aborts the whole deletion; already-published
  * agents stay detached, which is safe and converges: the KB row and
  * corpus survive, the retry's scan no longer finds them) → delete the
  * corpus service-side → delete the row. The row needs no in-lock
@@ -368,7 +403,7 @@ export async function cascadeDeleteKnowledgeBase(
     return await withKeyedLock(
       kbAttachmentLockKey(kb.orgId, kb.storageKey),
       async () => {
-        const usedBy = await listKbUsedBy(kb.storageKey, kb.orgId);
+        const usedBy = await listKbUsedBy(kb.storageKey, kb.orgId, "cascade");
         for (const target of usedBy) {
           const agent = await getAgent(target.id, kb.orgId);
           if (!agent) continue; // deleted concurrently — nothing to detach

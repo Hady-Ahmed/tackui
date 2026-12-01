@@ -116,13 +116,13 @@ a side effect of document curation:
 attachment lock:
 
 1. **Detach every referencing agent** — the ref-truth scan
-   (`listKbUsedBy`: every knowledge-enabled builder agent whose CURRENT
-   config's `knowledge.name` equals the storage_key — one config read
-   per candidate), then a ref-less publish per agent. **ANY failed
-   publish aborts the whole deletion**; already-published agents stay
-   detached, which is safe and converges (the retry's scan no longer
-   finds them). A concurrent agent-edit 409 surfaces as 409 with
-   delete-flavored copy ("retry the deletion").
+   (`listKbUsedBy` in its CASCADE scope: every builder agent in the org
+   with a `remote_agent_id`, one config read each, then a ref-less
+   publish per agent whose CURRENT config's `knowledge.name` equals the
+   storage_key). **ANY failed publish aborts the whole deletion**;
+   already-published agents stay detached, which is safe and converges
+   (the retry's scan no longer finds them). A concurrent agent-edit 409
+   surfaces as 409 with delete-flavored copy ("retry the deletion").
 2. **Delete the corpus service-side** (`DELETE
    /platform/knowledge/{name}` — every content row + vectors).
 3. **Delete the row.**
@@ -134,6 +134,22 @@ mirror column: the config ref is what the dispatcher consumes at run
 time, so it is the truth (a derived name broke the moment attach started
 writing `kb-<kb_id>` keys; issue #375's ref-truth scan superseded the
 migration's derived-name assumption — see below).
+
+The scan's candidate narrowing is per-scope. Attach and detach do NOT
+always write the contract and the ref together: detach is local-first
+(the contract-less snapshot lands BEFORE the ref-less publish), so a
+crash between the two writes — or a publish failure whose compensating
+revert also fails — leaves contract-less local + ref-in-config, and the
+builder PATCH re-freeze produces the same state deliberately (a ref kept
+contract-less when the capability signal reads disabled). The DETAIL
+count narrows its candidates to contract-declaring snapshots anyway:
+such an agent already runs degraded with no retrieval, so an understated
+count is the accepted cost. The CASCADE may not narrow (#382): it is the
+one place a stranded ref becomes permanent damage — the row and corpus
+deleted under a live ref — so it scans every builder agent with a remote
+id and lets the config ref alone decide. (The attach-direction
+divergence, contract-WITHOUT-ref, resolves correctly as "not used" in
+both scopes once the config is read.)
 
 ## Migration / backfill behavior
 
@@ -202,8 +218,10 @@ Open, and — curators only — Rename and Delete.
   reads), not counts-on-list.
 - **Create** (name required; the creator becomes the owner) and
   **rename** are inline forms. **Delete** opens a confirm dialog that
-  fetches the used-by list FRESH at open time, lists every attached
-  agent by name, states the cascade in verbs — detaches every agent
+  fetches the used-by list FRESH at open time, lists the agents the
+  detail scan finds by name (the scan stays narrowed for the dialog —
+  see the per-scope narrowing note above; the cascade's own scan is
+  the wider truth), states the cascade in verbs — detaches every agent
   using it, permanently deletes the documents, removes the KB;
   irreversible (no corpus-survival promise) — and keeps Delete
   disabled until the list resolves (deleting with the blast radius

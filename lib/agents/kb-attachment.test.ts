@@ -368,7 +368,7 @@ describe("listKbUsedBy (ref truth)", () => {
       if (componentId === "comp-other") return configFixture({ knowledge: { name: "kb-other" } });
       return configFixture();
     });
-    const rows = await listKbUsedBy("kb-target", TEST_ORG);
+    const rows = await listKbUsedBy("kb-target", TEST_ORG, "detail");
     expect(rows).toEqual([{ id: used.id, name: "Refs KB", remoteAgentId: "comp-refs" }]);
   });
 
@@ -379,7 +379,7 @@ describe("listKbUsedBy (ref truth)", () => {
     mockGetCurrentConfig.mockResolvedValue(
       configFixture({ knowledge: { name: "kb-comp-aaa" } }),
     );
-    const rows = await listKbUsedBy("kb-comp-aaa", TEST_ORG);
+    const rows = await listKbUsedBy("kb-comp-aaa", TEST_ORG, "detail");
     expect(rows).toHaveLength(1);
     expect(rows[0]!.id).toBe(agent.id);
   });
@@ -389,7 +389,7 @@ describe("listKbUsedBy (ref truth)", () => {
     // snapshot write and the publish can leave contract-without-ref. The
     // config read resolves it: no ref → not used.
     mockGetCurrentConfig.mockResolvedValue(configFixture());
-    expect(await listKbUsedBy("kb-comp-aaa", TEST_ORG)).toEqual([]);
+    expect(await listKbUsedBy("kb-comp-aaa", TEST_ORG, "detail")).toEqual([]);
   });
 
   it("is org-scoped", async () => {
@@ -397,15 +397,15 @@ describe("listKbUsedBy (ref truth)", () => {
     mockGetCurrentConfig.mockResolvedValue(
       configFixture({ knowledge: { name: "kb-comp-aaa" } }),
     );
-    expect(await listKbUsedBy("kb-comp-aaa", OTHER_ORG)).toHaveLength(1);
-    expect(await listKbUsedBy("kb-comp-aaa", TEST_ORG)).toHaveLength(1);
+    expect(await listKbUsedBy("kb-comp-aaa", OTHER_ORG, "detail")).toHaveLength(1);
+    expect(await listKbUsedBy("kb-comp-aaa", TEST_ORG, "detail")).toHaveLength(1);
   });
 
-  it("propagates a failed config read — fail-closed for the count and the cascade", async () => {
+  it("propagates a failed config read — fail-closed (the count must not understate)", async () => {
     mockGetCurrentConfig.mockRejectedValue(
       new AgentosError(503, "The agent builder is unavailable right now — please try again shortly."),
     );
-    await expect(listKbUsedBy("kb-comp-aaa", TEST_ORG)).rejects.toBeInstanceOf(AgentosError);
+    await expect(listKbUsedBy("kb-comp-aaa", TEST_ORG, "detail")).rejects.toBeInstanceOf(AgentosError);
   });
 
   it("returns an empty list when no builder agent declares knowledge", async () => {
@@ -420,7 +420,47 @@ describe("listKbUsedBy (ref truth)", () => {
     mockGetCurrentConfig.mockResolvedValue(
       configFixture({ knowledge: { name: "kb-comp-aaa" } }),
     );
-    expect(await listKbUsedBy("kb-comp-aaa", TEST_ORG)).toHaveLength(1);
+    expect(await listKbUsedBy("kb-comp-aaa", TEST_ORG, "detail")).toHaveLength(1);
+  });
+
+  it("the detail scope stays narrowed — a contract-less builder agent with a live config ref is NOT in the used-by list (#382's accepted cost)", async () => {
+    // The detach crash window: contract-less local + ref-in-config. The
+    // agent already runs degraded with no retrieval, so the detail count
+    // may exclude it — the snapshot narrowing decides without a read.
+    await createAgent(
+      builderAgentInput({
+        name: "Crash Window",
+        remoteAgentId: "comp-stranded",
+        requirements: { ...baseRequirements },
+      }),
+      TEST_ORG,
+    );
+    mockGetCurrentConfig.mockImplementation(async (componentId: string) =>
+      componentId === "comp-stranded"
+        ? configFixture({ id: componentId, knowledge: { name: "kb-target" } })
+        : configFixture(),
+    );
+    expect(await listKbUsedBy("kb-target", TEST_ORG, "detail")).toEqual([]);
+  });
+
+  it("the cascade scope drops the narrowing — the same crash-window agent IS a candidate (#382)", async () => {
+    await createAgent(
+      builderAgentInput({
+        name: "Crash Window",
+        remoteAgentId: "comp-stranded",
+        requirements: { ...baseRequirements },
+      }),
+      TEST_ORG,
+    );
+    mockGetCurrentConfig.mockImplementation(async (componentId: string) =>
+      componentId === "comp-stranded"
+        ? configFixture({ id: componentId, knowledge: { name: "kb-target" } })
+        : configFixture(),
+    );
+    const rows = await listKbUsedBy("kb-target", TEST_ORG, "cascade");
+    expect(rows).toEqual([
+      { id: expect.any(String), name: "Crash Window", remoteAgentId: "comp-stranded" },
+    ]);
   });
 });
 
@@ -439,14 +479,29 @@ describe("listKbUsedBy (real Postgres)", () => {
         builderAgentInput({ name: "Manual Agent", origin: "manual" }),
         TEST_ORG,
       );
-      mockGetCurrentConfig.mockResolvedValue(
-        configFixture({ knowledge: { name: "kb-comp-aaa" } }),
+      // The crash-window state: contract-less local + ref-in-config. The
+      // detail scan's SQL excludes it; the cascade scan's SQL must not
+      // (#382) — the divergence is in the SQL, so pin it on real Postgres.
+      const stranded = await createAgent(
+        builderAgentInput({
+          name: "Crash Window",
+          remoteAgentId: "comp-stranded",
+          requirements: { ...baseRequirements },
+        }),
+        TEST_ORG,
+      );
+      mockGetCurrentConfig.mockImplementation(async (componentId: string) =>
+        componentId === "comp-stranded"
+          ? configFixture({ id: componentId, knowledge: { name: "kb-comp-aaa" } })
+          : configFixture({ knowledge: { name: "kb-comp-aaa" } }),
       );
 
-      const used = await listKbUsedBy("kb-comp-aaa", TEST_ORG);
-      expect(used).toHaveLength(1);
-      expect(used[0]!.id).toBe(attached.id);
-      expect(await listKbUsedBy("kb-other", TEST_ORG)).toEqual([]);
+      const detail = await listKbUsedBy("kb-comp-aaa", TEST_ORG, "detail");
+      expect(detail.map((row) => row.id)).toEqual([attached.id]);
+      const cascade = await listKbUsedBy("kb-comp-aaa", TEST_ORG, "cascade");
+      expect(cascade.map((row) => row.id)).toEqual([attached.id, stranded.id]);
+      expect(await listKbUsedBy("kb-other", TEST_ORG, "detail")).toEqual([]);
+      expect(await listKbUsedBy("kb-other", TEST_ORG, "cascade")).toEqual([]);
     } finally {
       await clearTables();
       restore();
@@ -506,6 +561,58 @@ describe("cascadeDeleteKnowledgeBase", () => {
       expect(publish).toBeDefined();
       expect("knowledge" in (publish![1] ?? {})).toBe(false);
     }
+  });
+
+  it("detaches the detach-crash-window agent — contract-less local + ref-in-config is never stranded (#382)", async () => {
+    // Detach is local-first: the contract-less snapshot landed, the
+    // ref-less publish did not (a crash between the writes, or a publish
+    // failure whose compensating revert also failed). The snapshot alone
+    // says "not attached"; the config ref says otherwise. The cascade's
+    // un-narrowed scan must read the config and detach the agent — the
+    // old narrowed scan never entered it, so the KB row and corpus were
+    // deleted under the live ref.
+    const kb = await createKnowledgeBase({ name: "CrashWindow", createdBy: OWNER }, TEST_ORG);
+    const stranded = await createAgent(
+      builderAgentInput({
+        name: "Stranded",
+        remoteAgentId: "comp-stranded",
+        requirements: { ...baseRequirements },
+      }),
+      TEST_ORG,
+    );
+    refsByComponent.set("comp-stranded", kb.storageKey);
+    watchConfigs();
+
+    const error = await cascadeDeleteKnowledgeBase(kb);
+    expect(error).toBeNull();
+
+    expect(await getKnowledgeBase(kb.id, TEST_ORG)).toBeNull();
+    expect(mockDeleteCorpus).toHaveBeenCalledWith(kb.storageKey);
+    // The stranded agent WAS detached: its config was published ref-less.
+    const publish = mockUpdateConfig.mock.calls.find(
+      ([compId]) => compId === "comp-stranded",
+    ) as unknown as [string, Record<string, unknown>] | undefined;
+    expect(publish).toBeDefined();
+    expect("knowledge" in (publish![1] ?? {})).toBe(false);
+    // The snapshot never had a contract; the detach's local write leaves
+    // it contract-less still.
+    const stored = await getAgent(stranded.id, TEST_ORG);
+    expect("knowledge" in (stored?.requirements ?? {})).toBe(false);
+  });
+
+  it("a failed config read during the cascade scan aborts the delete — fail-closed (#382)", async () => {
+    // The un-narrowed scan widens the read set; it must not weaken the
+    // failure posture: an unreadable answer still refuses the deletion
+    // (a skipped agent's ref could name the corpus being deleted).
+    const kb = await createKnowledgeBase({ name: "ScanFail", createdBy: OWNER }, TEST_ORG);
+    await seedAttached("Reader", "comp-reader", kb.storageKey);
+    mockGetCurrentConfig.mockRejectedValue(
+      new AgentosError(503, "The agent builder is unavailable right now — please try again shortly."),
+    );
+
+    await expect(cascadeDeleteKnowledgeBase(kb)).rejects.toBeInstanceOf(AgentosError);
+    expect(await getKnowledgeBase(kb.id, TEST_ORG)).not.toBeNull();
+    expect(mockDeleteCorpus).not.toHaveBeenCalled();
   });
 
   it("aborts the WHOLE deletion when one publish fails — the row and corpus survive", async () => {
