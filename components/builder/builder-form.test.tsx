@@ -497,6 +497,11 @@ type KbFetchOptions = {
    *  `canCurate` bit). */
   attachmentRaw?: { jsonThrows?: true; body?: unknown };
   attachmentError?: { status: number; body: unknown };
+  /** The attachment GET's canned results consumed per call — a retry
+   *  test can fail the re-read and pass the retry (same shape as
+   *  putAttachResults). Absent or exhausted entries fall through to the
+   *  `attachmentError`/`attachmentRaw`/`attached` dispatch below. */
+  attachmentResults?: Array<{ ok: boolean; status: number; body: unknown }>;
   /** The content GET per KB id — may return a promise the test holds to
    *  stage an in-flight response (the staleness tests). A `{status, body}`
    *  return stages an arbitrary raw response (the stale NON-OK case). */
@@ -547,6 +552,7 @@ function stubKnowledgeFetch(options: KbFetchOptions) {
   const putAttachCalls: Array<Record<string, unknown>> = [];
   const deleteAttachCalls: number[] = [];
   const createCalls: number[] = [];
+  let attachmentGetCalls = 0;
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input instanceof Request ? input.url : input);
     const method = init?.method ?? "GET";
@@ -577,6 +583,9 @@ function stubKnowledgeFetch(options: KbFetchOptions) {
       if (method === "GET") {
         const attachmentGate = options.attachmentGates?.shift();
         if (attachmentGate) await attachmentGate();
+        const getCall = (attachmentGetCalls += 1);
+        const result = options.attachmentResults?.[getCall - 1];
+        if (result) return jsonRes(result.body, result.status);
         if (options.attachmentError) {
           return jsonRes(options.attachmentError.body, options.attachmentError.status);
         }
@@ -1577,6 +1586,93 @@ describe("BuilderForm — the Knowledge section", () => {
     expect(screen.queryByText(/old corpus unavailable/)).toBeNull();
     expect(screen.queryByText(/Failed to load the document list/)).toBeNull();
     expect(screen.queryByText("Wiki page.md")).toBeTruthy();
+  });
+
+  it("the attachment Retry re-syncs the doc list after a landed mutation whose re-read failed — a pre-mutation fetch's parked rows never render under the retried attachment (#390)", async () => {
+    // The pinned sequence: the switch's PUT LANDS, but the attachment
+    // re-read fails — the live view is replaced by the banner while
+    // attachedKbIdRef and the doc-list generation stay pre-mutation (the
+    // failure paths bump nothing). The mount's doc-list fetch — started
+    // BEFORE the switch, held — resolves inside that window: no bump
+    // ever fired, so the guard lets it park the old corpus's rows in the
+    // hidden section (the failed mutation's own trailing reload parks
+    // them right back too). The banner's Retry must re-sync the section:
+    // the re-read's landed answer wipes the parked state in the same
+    // commit that re-renders the live view, then the reload fetches the
+    // (possibly new) corpus. Merely firing a competing fetch would let
+    // the parked rows flash under the new attachment while it resolves.
+    const OLD_ROWS = [kbRow({ id: "old-1", name: "Handbook.pdf" })];
+    const NEW_ROWS = [kbRow({ id: "new-1", name: "Wiki page.md" })];
+    const staleHeld: Array<() => void> = [];
+    const freshHeld: Array<() => void> = [];
+    let kb1ListFetched = false;
+    let kb2ListCalls = 0;
+    const RE_READ_ERROR =
+      "The agent builder is unavailable right now — please try again shortly.";
+    stubKnowledgeFetch({
+      kbs: () => [KB_ONE, KB_TWO],
+      attachmentResults: [
+        { ok: true, status: 200, body: { kb: KB_ONE, canCurate: true } },
+        // The switch's re-read fails AFTER the PUT landed — the #390
+        // window: server truth is kb-2, the client's refs are not.
+        { ok: false, status: 502, body: { error: RE_READ_ERROR } },
+        // The Retry's re-read lands on the NEW attachment.
+        { ok: true, status: 200, body: { kb: KB_TWO, canCurate: true } },
+      ],
+      list: (kbId) => {
+        if (kbId === "kb-2") {
+          kb2ListCalls += 1;
+          // The retry's reload — held so the assertion observes the
+          // reveal commit's loading state before the fresh rows land.
+          return new Promise<KnowledgeDocRow[]>((resolve) =>
+            freshHeld.push(() => resolve(NEW_ROWS)),
+          );
+        }
+        if (!kb1ListFetched) {
+          kb1ListFetched = true;
+          // The mount's load — held so it is still in flight when the
+          // switch lands: the pre-mutation fetch under pin.
+          return new Promise<KnowledgeDocRow[]>((resolve) =>
+            staleHeld.push(() => resolve(OLD_ROWS)),
+          );
+        }
+        // The failed mutation's trailing reload still addresses the OLD
+        // ref (the failure wrote nothing) — it re-parks the old rows.
+        return OLD_ROWS;
+      },
+    });
+    render(<BuilderForm {...editProps()} />);
+    await waitFor(() => expect(pickerSelect().value).toBe("kb-1"));
+    await waitForPickerReady();
+    // The switch — the PUT lands; the re-read fails into the banner.
+    fireEvent.change(pickerSelect(), { target: { value: "kb-2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Switch knowledge base" }));
+    await screen.findByText(RE_READ_ERROR);
+    expect(screen.queryByText(/Documents in/)).toBeNull();
+    // The pre-mutation fetch resolves INSIDE the failed-re-read window:
+    // the guard lets it through (no bump ever happened), and the old
+    // rows park in the doc-list state behind the hidden section.
+    await act(async () => {
+      staleHeld.splice(0).forEach((release) => release());
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+    });
+    expect(screen.queryByText("Handbook.pdf")).toBeNull();
+    // Retry — the re-read lands on the NEW attachment and the section
+    // re-renders. The parked rows must not surface with it.
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByText(/Documents in Wiki/);
+    expect(screen.queryByText("Handbook.pdf")).toBeNull();
+    // The reload is in flight for the NEW KB (held) — rows and error are
+    // both wiped, so the doc list renders nothing under the header,
+    // never the old corpus.
+    expect(kb2ListCalls).toBe(1);
+    expect(screen.queryByText("Wiki page.md")).toBeNull();
+    await act(async () => {
+      freshHeld.splice(0).forEach((release) => release());
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+    });
+    expect(screen.getByText("Wiki page.md")).toBeTruthy();
+    expect(screen.queryByText("Handbook.pdf")).toBeNull();
   });
 
   it("a landed upload schedules one delayed re-fetch (the row insert races the 202)", async () => {

@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: the builder form's knowledge section no longer flashes the previous
+  knowledge base's document list under the newly attached one (#390).** When a
+  switch or detach landed but its follow-up attachment read failed, a
+  document-list fetch in flight from before the mutation could park the old
+  corpus's rows behind the section's error banner, and the banner's Retry
+  re-revealed them under the new attachment — where a delete click targeted
+  the new KB with an old row's content id. Retry now re-syncs the section:
+  the re-read's answer wipes the parked list and reloads the documents for
+  the (possibly new) attachment.
 - **Changed: the knowledge-base delete confirm states the re-check
   guarantee in its copy (#396) — "Every agent is re-checked at deletion
   time, so nothing that still uses this knowledge base is missed." The

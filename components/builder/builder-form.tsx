@@ -422,9 +422,21 @@ export function BuilderForm({
    * (the UI still shows the old KB attached), and a FAILED re-read that
    * follows no landed mutation must not invalidate loads that remain
    * correct for the unchanged attachment.
+   *
+   * A landed answer also resets the doc-list state, synchronously with
+   * the attachment write (#390): while a read is failing, the section
+   * is hidden but not idle — a poll tick or armed refresh that outlived
+   * a landed mutation (whose re-read a later retry re-does) can park the
+   * OLD corpus's rows (or its error) in the doc-list state, since no
+   * bump ever fires for them. Resetting in the same commit as the
+   * attachment write means those rows are never the live view's rendered
+   * state under the attachment this answer reveals. Returns whether the
+   * read landed — the attachment-error Retry reloads the doc list only
+   * then (a re-read that fails again keeps the banner up with the
+   * section hidden, its doc-list state untouched).
    */
   const loadAttachedKb = useCallback(async () => {
-    if (!agentId) return;
+    if (!agentId) return false;
     try {
       const res = await fetch(`/api/agents/${agentId}/knowledge/attachment`);
       const data = await res.json().catch(() => ({}));
@@ -436,7 +448,7 @@ export function BuilderForm({
             `Failed to load the agent's knowledge base (${res.status})`,
           ),
         });
-        return;
+        return false;
       }
       // Fail-closed on a corrupted answer, same discipline as the
       // capability loaders: a 2xx body that isn't the `{kb, canCurate}`
@@ -446,23 +458,28 @@ export function BuilderForm({
       // have).
       if (data === null || typeof data !== "object" || !("kb" in data)) {
         setAttachmentState({ kind: "error", error: KNOWLEDGE_ATTACHMENT_MALFORMED_ERROR });
-        return;
+        return false;
       }
       const canCurate = (data as { canCurate?: unknown }).canCurate;
       if (typeof canCurate !== "boolean") {
         setAttachmentState({ kind: "error", error: KNOWLEDGE_ATTACHMENT_MALFORMED_ERROR });
-        return;
+        return false;
       }
       const kbRaw = (data as { kb?: unknown }).kb;
       if (kbRaw === null) {
         // Unattach/dangling: the attachment truth changes HERE — advance
         // the generation synchronously with the ref write so every
-        // doc-list fetch that predates this instant is dropped.
+        // doc-list fetch that predates this instant is dropped, and
+        // reset the doc-list state in the same commit — rows a
+        // pre-mutation fetch parked while the section was hidden must
+        // not survive the reveal (#390).
         kbDocsGenerationRef.current += 1;
         attachedKbIdRef.current = null;
         setSelectedKbId("");
+        setKnowledgeDocs(null);
+        setKnowledgeDocsError(null);
         setAttachmentState({ kind: "none" });
-        return;
+        return true;
       }
       if (
         typeof kbRaw !== "object" ||
@@ -470,23 +487,29 @@ export function BuilderForm({
         typeof (kbRaw as KnowledgeBaseSummary).name !== "string"
       ) {
         setAttachmentState({ kind: "error", error: KNOWLEDGE_ATTACHMENT_MALFORMED_ERROR });
-        return;
+        return false;
       }
       const kb = kbRaw as KnowledgeBaseSummary;
       // Attach/switch: the attachment truth changes HERE — advance the
       // generation synchronously with the ref write so every doc-list
       // fetch that predates this instant (including one that STARTED
       // while this re-read was in flight and read the OLD ref) is
-      // dropped.
+      // dropped, and reset the doc-list state in the same commit — rows
+      // a pre-mutation fetch parked while the section was hidden must
+      // not survive the reveal (#390).
       kbDocsGenerationRef.current += 1;
       attachedKbIdRef.current = kb.id;
       setSelectedKbId(kb.id);
+      setKnowledgeDocs(null);
+      setKnowledgeDocsError(null);
       setAttachmentState({ kind: "attached", kb, canCurate });
+      return true;
     } catch {
       setAttachmentState({
         kind: "error",
         error: "Couldn't reach the server — try again shortly.",
       });
+      return false;
     }
   }, [agentId]);
 
@@ -1087,6 +1110,24 @@ export function BuilderForm({
     } finally {
       setKbBusy(false);
     }
+  };
+
+  /**
+   * The attachment-error banner's Retry — re-sync the section to server
+   * truth (#390). The failed read that raised the banner leaves the
+   * attachment truth untouched by design, so when a mutation had already
+   * landed the doc-list state can hold rows (or an error) a pre-mutation
+   * fetch parked behind the hidden section — nothing bumped, so the
+   * guard had no reason to drop it. The reset inside `loadAttachedKb`
+   * wipes that state in the same commit that re-renders the live view,
+   * and this reload then fetches the (possibly new) corpus: the parked
+   * rows are never the section's rendered state under the retried
+   * attachment, which a competing fetch alone could not promise. A
+   * re-read that fails again keeps the banner up with the section
+   * hidden — the reload only follows a landed answer.
+   */
+  const retryAttachment = async () => {
+    if (await loadAttachedKb()) await loadKnowledgeDocs();
   };
 
   /**
@@ -1890,7 +1931,7 @@ export function BuilderForm({
                     </span>
                     <button
                       type="button"
-                      onClick={() => void loadAttachedKb()}
+                      onClick={() => void retryAttachment()}
                       className="shrink-0 text-xs font-medium text-red-700 underline underline-offset-2 dark:text-red-300"
                     >
                       Retry

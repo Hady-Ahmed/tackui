@@ -1480,7 +1480,13 @@ half shipped in #235; the builder UI's Knowledge section and the run-gate
   attachment GET is fail-closed the same way: a failed read renders the
   error banner, NEVER a false "unattached" picker (offering attach while
   a ref exists is the config-vs-UI mismatch the lifecycle exists to
-  prevent). Uploads keep their #284 lockstep allowlist (the picker's
+  prevent). The banner's Retry re-syncs the section rather than re-reading
+  in isolation (#390): the re-read's landed answer resets the doc-list state
+  in the same commit that re-renders the live view — rows a pre-mutation
+  fetch parked while the section was hidden never flash under the retried
+  attachment — and then reloads the list for the (possibly new) corpus; a
+  re-read that fails again keeps the banner up with the section hidden.
+  Uploads keep their #284 lockstep allowlist (the picker's
   `accept` mirrors the KB content route's gate), the URL+chunk
   client-side refusal (#269), and blank-means-platform-default chunk
   fields. The doc list keeps the status chips over agno's ContentStatus —
