@@ -28,6 +28,7 @@ import {
   builderCreateBodySchema,
   BuilderValidationError,
   deleteKnowledgeContent,
+  deleteKnowledgeCorpus,
   deriveRequirementsFromConfig,
   fetchAgentosModels,
   fetchKnowledgeConfig,
@@ -621,6 +622,21 @@ describe("knowledge clients", () => {
   it("deleteKnowledgeContent maps a malformed body to a 502", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ unexpected: true })));
     const err = await rejection(deleteKnowledgeContent({ componentId: "abc123", contentId: "c9" }));
+    expect(err.status).toBe(502);
+  });
+
+  it("deleteKnowledgeCorpus hits the corpus path and parses the idempotent ok", async () => {
+    const fetchSpy = vi.fn(async () => jsonResponse({ ok: true }));
+    vi.stubGlobal("fetch", fetchSpy);
+    await deleteKnowledgeCorpus("kb-abc123def456");
+    const [url, init] = fetchSpy.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("http://agent-os.test/platform/knowledge/kb-abc123def456");
+    expect(init.method).toBe("DELETE");
+  });
+
+  it("deleteKnowledgeCorpus maps a malformed body to a 502", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ unexpected: true })));
+    const err = await rejection(deleteKnowledgeCorpus("kb-abc123def456"));
     expect(err.status).toBe(502);
   });
 });

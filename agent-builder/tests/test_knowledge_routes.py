@@ -125,16 +125,18 @@ def test_user_token_is_403_on_every_knowledge_route(client):
     assert client.get("/platform/knowledge/config", headers=h).status_code == 403
     assert client.get("/platform/knowledge/some-component", headers=h).status_code == 403
     assert client.post("/platform/knowledge/some-component/content", headers=h).status_code == 403
+    assert client.delete("/platform/knowledge/some-component", headers=h).status_code == 403
     assert client.delete(
         "/platform/knowledge/some-component/content/whatever", headers=h
     ).status_code == 403
 
 
 def test_anonymous_is_401_on_every_knowledge_route(client):
-    """No token → 401 on all four routes (the middleware answers before any handler)."""
+    """No token → 401 on all five routes (the middleware answers before any handler)."""
     assert client.get("/platform/knowledge/config").status_code == 401
     assert client.get("/platform/knowledge/some-component").status_code == 401
     assert client.post("/platform/knowledge/some-component/content").status_code == 401
+    assert client.delete("/platform/knowledge/some-component").status_code == 401
     assert client.delete("/platform/knowledge/some-component/content/whatever").status_code == 401
 
 
@@ -955,6 +957,52 @@ def test_delete_of_another_corpus_content_id_is_404(client, offline_embedder):
     # The foreign row survived.
     rows = client.get("/platform/knowledge/owner-a", headers=admin_headers()).json()
     assert [r["id"] for r in rows] == [foreign_id]
+
+
+# -- corpus-level delete (the KB delete cascade's service-side step) -----------
+
+
+def test_corpus_delete_removes_every_document(client, offline_embedder):
+    """DELETE /platform/knowledge/{name} strips every content row of THAT
+    corpus — the KB cascade's step, called only after tackui has detached
+    every referencing agent — and leaves a sibling corpus untouched (the
+    instance's linked_to filter is the scope, the same as the list route)."""
+    assert _post_text(client, component_id="cascade-a", text="The banana harvest ripens.", name="Notes").status_code == 202
+    assert _post_text(client, component_id="cascade-a", text="The oat harvest ripens.", name="Oats").status_code == 202
+    assert _post_text(client, component_id="cascade-b", text="The rocket engine launches.", name="Rockets").status_code == 202
+
+    res = client.delete("/platform/knowledge/cascade-a", headers=admin_headers())
+    assert res.status_code == 200
+    assert res.json() == {"ok": True}
+    assert client.get("/platform/knowledge/cascade-a", headers=admin_headers()).json() == []
+    assert [r["name"] for r in client.get("/platform/knowledge/cascade-b", headers=admin_headers()).json()] == [
+        "Rockets"
+    ]
+
+
+def test_corpus_delete_is_idempotent(client):
+    """An unknown/empty corpus is still {ok: true} — the delete IS the state,
+    same posture as the per-row delete (the cascade's retries converge: the
+    corpus delete re-runs after a failed attempt without re-finding rows)."""
+    res = client.delete("/platform/knowledge/never-seen-corpus", headers=admin_headers())
+    assert res.status_code == 200
+    assert res.json() == {"ok": True}
+
+
+def test_corpus_delete_failure_keeps_rows(client, offline_embedder, monkeypatch):
+    """A failed removal (the vector delete or a page cascade) is a 503 with
+    the rows KEPT — agno's remove_all_content keeps every failed row as the
+    retry's work list; answering ok would strand orphaned vectors."""
+    assert _post_text(client, component_id="keepme", text="The banana harvest ripens.").status_code == 202
+    monkeypatch.setattr(
+        knowledge_store.CorpusKnowledge,
+        "remove_content_by_id",
+        lambda self, content_id, user_id=None, _seen=None: False,
+    )
+    res = client.delete("/platform/knowledge/keepme", headers=admin_headers())
+    assert res.status_code == 503
+    rows = client.get("/platform/knowledge/keepme", headers=admin_headers()).json()
+    assert len(rows) == 1
 
 
 def test_failed_row_carries_the_status_message(client, offline_embedder, monkeypatch):

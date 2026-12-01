@@ -28,6 +28,7 @@ const mockUpdateConfig = vi.fn();
 const mockDeleteComponent = vi.fn();
 const mockFetchModels = vi.fn();
 const mockFetchToolFns = vi.fn();
+const mockFetchKnowledgeConfig = vi.fn();
 vi.mock("@/lib/agents/builder", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/agents/builder")>();
   return {
@@ -39,6 +40,7 @@ vi.mock("@/lib/agents/builder", async (importOriginal) => {
     deleteAgentosComponent: (...a: unknown[]) => mockDeleteComponent(...a),
     fetchAgentosModels: (...a: unknown[]) => mockFetchModels(...a),
     fetchBuilderTools: (...a: unknown[]) => mockFetchToolFns(...a),
+    fetchKnowledgeConfig: (...a: unknown[]) => mockFetchKnowledgeConfig(...a),
   };
 });
 
@@ -138,6 +140,10 @@ beforeEach(async () => {
   mockDeleteComponent.mockResolvedValue(undefined);
   mockFetchModels.mockResolvedValue(MODELS);
   mockFetchToolFns.mockResolvedValue([]);
+  // The capability signal is a read the diverged-state contract re-freeze
+  // may make (ref present, snapshot contract lost) — only that state reads
+  // it; the enabled default keeps unrelated PATCHes on the no-read path.
+  mockFetchKnowledgeConfig.mockResolvedValue({ enabled: true, provider: "openai", model: "text-embedding-3-small" });
   for (const a of await listAgents(testOrg, { bypassOrgScope: true })) {
     await deleteAgent(a.id, testOrg, { bypassOrgScope: true });
   }
@@ -426,12 +432,12 @@ describe("PATCH /api/agents/builder/[id]", () => {
     expect(res.status).toBe(503);
   });
 
-  describe("knowledge ref preservation on config-publishing PATCHes (#235)", () => {
-    it("carries the ref through and keeps the snapshot's knowledge contract", async () => {
-      // The stored config references the corpus while docs exist — an
-      // unrelated config edit (a prompt change) must not silently detach
-      // it, and the snapshot's embedding contract must survive the
-      // re-derivation.
+  describe("knowledge ref preservation on config-publishing PATCHes (#235, #375)", () => {
+    it("carries the ref through VERBATIM from the config — a KB-scoped storage key is never re-derived", async () => {
+      // The ref lives ONLY in the stored config (run truth): the local
+      // snapshot carries the contract, never the corpus name. An unrelated
+      // config edit (a prompt change) must not silently detach the corpus —
+      // nor re-point it at a derived name the KB row doesn't name.
       const attached = await createFixture({
         name: "With knowledge",
         requirements: {
@@ -441,11 +447,19 @@ describe("PATCH /api/agents/builder/[id]", () => {
           knowledge: { provider: "openai", model: "text-embedding-3-small" },
         },
       });
+      mockGetCurrentConfig.mockResolvedValue({
+        model: { id: "gpt-4o-mini", name: "OpenAIChat" },
+        instructions: ["base prompt"],
+        tools: [],
+        knowledge: { name: "kb-abc123def456" },
+      });
       const res = await patchAgent(attached.id, { instructions: "New prompt" });
       expect(res.status).toBe(200);
       expect(mockUpdateConfig).toHaveBeenCalledTimes(1);
       const config = mockUpdateConfig.mock.calls[0][1] as Record<string, unknown>;
-      expect(config.knowledge).toEqual({ name: "kb-comp-1" });
+      // The ref rides verbatim — the storage key as the config carried it,
+      // NOT `kb-comp-1` (the derivation would strand the KB row's corpus).
+      expect(config.knowledge).toEqual({ name: "kb-abc123def456" });
       const stored = await getAgent(attached.id, testOrg);
       expect(stored?.requirements?.knowledge).toEqual({
         provider: "openai",
@@ -460,6 +474,64 @@ describe("PATCH /api/agents/builder/[id]", () => {
       expect("knowledge" in config).toBe(false);
       const stored = await getAgent(agent.id, testOrg);
       expect("knowledge" in (stored?.requirements ?? {})).toBe(false);
+    });
+
+    it("drops the snapshot's contract when the config no longer carries the ref (one consistent detach)", async () => {
+      // The config is the authority: a ref it no longer carries means the
+      // snapshot's contract goes with it — the next run gate read sees a
+      // consistent ref-less agent instead of a contract with no corpus.
+      const attached = await createFixture({
+        name: "Was attached",
+        requirements: {
+          model: { provider: "openai", id: "gpt-4o-mini", platformTier: true, depKey: "openai_api_key", name: "OpenAIChat" },
+          tools: [],
+          connectors: [],
+          knowledge: { provider: "openai", model: "text-embedding-3-small" },
+        },
+      });
+      mockGetCurrentConfig.mockResolvedValue({
+        model: { id: "gpt-4o-mini", name: "OpenAIChat" },
+        instructions: ["base prompt"],
+        tools: [],
+      });
+      const res = await patchAgent(attached.id, { instructions: "New prompt" });
+      expect(res.status).toBe(200);
+      const config = mockUpdateConfig.mock.calls[0][1] as Record<string, unknown>;
+      expect("knowledge" in config).toBe(false);
+      const stored = await getAgent(attached.id, testOrg);
+      expect("knowledge" in (stored?.requirements ?? {})).toBe(false);
+    });
+
+    it("keeps the ref (run truth) even when the local snapshot lost the contract", async () => {
+      // The crash-window divergence (snapshot write landed, publish
+      // didn't): the config carries the ref, the snapshot has no contract.
+      // The publish must keep the ref; the snapshot is merely the gate's
+      // projection, re-converged by this save's re-derivation.
+      const diverged = await createFixture({
+        name: "Diverged",
+        requirements: {
+          model: { provider: "openai", id: "gpt-4o-mini", platformTier: true, depKey: "openai_api_key", name: "OpenAIChat" },
+          tools: [],
+          connectors: [],
+        },
+      });
+      mockGetCurrentConfig.mockResolvedValue({
+        model: { id: "gpt-4o-mini", name: "OpenAIChat" },
+        instructions: ["base prompt"],
+        tools: [],
+        knowledge: { name: "kb-abc123def456" },
+      });
+      const res = await patchAgent(diverged.id, { instructions: "New prompt" });
+      expect(res.status).toBe(200);
+      const config = mockUpdateConfig.mock.calls[0][1] as Record<string, unknown>;
+      expect(config.knowledge).toEqual({ name: "kb-abc123def456" });
+      // The snapshot re-converged: the ref is present, so the contract is
+      // re-derived into it.
+      const stored = await getAgent(diverged.id, testOrg);
+      expect(stored?.requirements?.knowledge).toEqual({
+        provider: "openai",
+        model: "text-embedding-3-small",
+      });
     });
 
     it("the 409 revert re-derives WITH the knowledge contract when the winning config references it", async () => {

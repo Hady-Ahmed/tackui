@@ -1052,6 +1052,7 @@ catch-alls; the inventory is pinned in `tests/test_auth_lockdown.py`):
 | `GET /platform/knowledge/{component_id}` | `[{"id","name","description","status","statusMessage","size","createdAt","updatedAt"}]` — epoch seconds; `description`/`statusMessage` null when absent; failed/processing rows included (status chips); unknown corpus = `[]` (component existence is tackui's truth to gate) |
 | `POST /platform/knowledge/{component_id}/content` | Multipart: exactly one of `file`/`text_content`/`url` + required `embedding_key` + optional `name`/`chunk_size`/`chunk_overlap`; `202 {id, name, status: "processing"}`; a changed-bytes file/text re-upload under the same display name lands as a second row (#307 — delete the superseded one; URL ingest keeps its URL identity — see #337); processing runs as a background task OFF the event loop (agno's PDF/DOCX parsing must not stall concurrently streaming runs). URL uploads are https-only, single-page, hardened-transport only (#251 — see the validation list below) |
 | `DELETE /platform/knowledge/{component_id}/content/{content_id}` | Idempotent (`{ok: true}` on unknown ids); a foreign-corpus id is 404 |
+| `DELETE /platform/knowledge/{component_id}` | Deletes the ENTIRE corpus (every content row + vectors) — the KB delete cascade's service-side step; idempotent the same way (unknown/empty corpus = `{ok: true}`); a 503 means rows were kept as retry anchors. Detach NEVER calls this — a corpus survives its agents' detaches; only the KB's own deletion removes it |
 
 Upload validation is fail-closed at the route: no/|>1 sources, missing or
 blank `embedding_key`, unsupported format (allowlist
@@ -1230,6 +1231,9 @@ half shipped in #235; the builder UI's Knowledge section and the run-gate
   resolve unchanged.
 - **Proxy routes (`app/api/agents/[id]/knowledge/`)** — GET (list) +
   POST (upload) + `[contentId]` DELETE, service-token'd server-side.
+  PURE CORPUS CURATION — uploads and deletes never publish a config (the
+  implicit doc-existence-driven attach/detach is gone; pointing an agent
+  at a KB is the explicit attachment route below).
   Author-gated with the builder PATCH/DELETE semantics: 403 anyone-but-author
   (no admin override), 404 for missing/non-builder rows (no existence oracle
   for foreign rows). GET rides the `agentRead` bucket; POST/DELETE ride the
@@ -1254,20 +1258,56 @@ half shipped in #235; the builder UI's Knowledge section and the run-gate
   capability is deployment-wide) and the deployment-level
   `app/api/knowledge/config/route.ts` (#282 — the same proxy minus the
   dynamic segment, for the create-mode preview, which has no agent id
-  to address).
+  to address). The upload route still reads the signal once per upload —
+  embedding-key resolution only; with the attach phase gone it has no
+  second consumer (#333's single-read shape survives in the key path).
   The corpus these routes address is RESOLVED, never the bare component
   id (#374): `resolveAgentCorpusName` (in `lifecycle.ts`) uses the config
   ref's `knowledge.name` — run truth, used verbatim per #373 — falling
   back to the agent's KB row via the KB store (the migration's backfill
   keyed legacy rows by the by-construction name), then to the
   by-construction legacy name itself (the never-KB'd agent, whose first
-  upload creates the corpus here and attaches the ref). The detach's
-  post-delete corpus-list read rides the SAME resolved address (one
-  resolution per request).
+  upload creates the corpus here; attaching a KB afterwards re-points the
+  ref at the KB row's storage key).
+- **Explicit attachment (`app/api/agents/[id]/knowledge/attachment/route.ts`
+  + `lib/agents/kb-attachment.ts`, #375)** — pointing a builder agent at a
+  KB is a first-class agent edit, not a side effect of document curation:
+  `PUT` attaches the KB named by the body's `kbId` (or switches in ONE
+  publish when the agent is attached to a different KB), `DELETE` detaches.
+  Authz = the agent's author (the builder PATCH semantics — 403
+  anyone-but-author, no admin override); rate limits ride the builder
+  PATCH's `agentMutate` bucket (an agent edit, not corpus work). The
+  publish machinery (`publishKnowledgeRefDiff`) reuses the builder PATCH
+  flow's ordering: current config read → diff → local snapshot write →
+  guarded `updateAgentosConfig(current_version)` publish → compensating
+  local revert on failure (a 409 is the "just updated by someone else —
+  reload" copy). The ref is the KB row's `storage_key`, attached VERBATIM
+  — never derived from the component id (a derivation would re-point the
+  agent at a corpus its KB row doesn't name). The snapshot freezes
+  `knowledge: {provider, model}` from ONE capability-signal read per
+  attach; a knowledge-disabled deployment refuses with 400. The embedder
+  contract does NOT change on a switch — the embedder is deployment-wide
+  (`KNOWLEDGE_EMBEDDER`), so switching KBs swaps the corpus, never the
+  contract. No-op semantics are exact: a re-attach of the
+  currently-attached KB (and a detach of a ref-less config) publishes
+  nothing. Attachment is STABLE: an empty attached KB stays attached (the
+  run gate still demands the embedding key; retrieval returns nothing
+  until documents land), and detach never deletes — the KB row and its
+  corpus survive, reattachable by any agent. The delete-the-docs reflex
+  of the old lifecycle is gone: removing a KB from an agent never removes
+  documents. Atomicity vs the KB delete cascade: PUT takes the target
+  KB's attachment lock (`kbAttachmentLockKey` —
+  `knowledge_base:<org_id>:<storage_key>`, `withKeyedLock`, bounded
+  waits) across the KB re-verify (a cascade may have deleted the row
+  while the request waited → 404) and the publish, so a ref can never
+  land on a corpus the cascade is deleting; the cascade holds the same
+  lock across its scan → detach → delete. A bounded-wait lock failure
+  surfaces as a 503 "please try again". Detach addresses no KB, so it
+  races the world at the publish's CAS guard like every other agent edit.
 - **KB-addressed routes (`app/api/kb/`, #374)** — the KB registry
   (migration 0018) becomes directly addressable: `GET/POST /api/kb`
   (org list / create), `GET/PATCH/DELETE /api/kb/[id]` (detail = KB row
-  + corpus doc list + used-by count from the store's snapshot scan;
+  + corpus doc list + used-by count from the config-ref scan;
   rename; delete), and the content twins `GET/POST
   /api/kb/[id]/content` + `DELETE /api/kb/[id]/content/[contentId]` —
   the agent-addressed curation surface's logic verbatim, addressed by
@@ -1276,10 +1316,25 @@ half shipped in #235; the builder UI's Knowledge section and the run-gate
   member; curate/rename/delete = the KB owner + org admins
   (`canManageAgents`'s set — platform admins and org owners/admins);
   403 for any other authenticated member; 404 for missing or
-  foreign-org rows (no existence oracle). KB DELETE is refused with 409
-  while any builder agent's config references the `storage_key` — the
-  corpus is run-truth for those agents; a later issue replaces this
-  guard with the all-or-nothing detach cascade. The content routes
+  foreign-org rows (no existence oracle). KB DELETE is the ALL-OR-NOTHING
+  detach cascade (#375 — `cascadeDeleteKnowledgeBase` in
+  `lib/agents/kb-attachment.ts`): inside the KB's attachment lock, every
+  builder agent whose CONFIG names the `storage_key` is detached first
+  (the ref-truth scan, then a ref-less publish per agent — ANY failed
+  publish aborts the whole deletion; already-published agents stay
+  detached, which is safe and converges: the retry's scan no longer finds
+  them), then the corpus is deleted service-side (the new
+  `DELETE /platform/knowledge/{name}` route), then the row. The interim
+  check-then-act 409 guard is gone — it had no lock, so a concurrent
+  attach could re-reference the corpus between its scan and the delete.
+  A concurrent agent-edit 409 during the cascade surfaces as 409 with
+  delete-flavored copy ("retry the deletion"); a bounded-wait lock
+  failure as a 503. The used-by COUNT on the detail GET rides the same
+  ref-truth scan (`listKbUsedBy`): every knowledge-enabled builder agent
+  whose current config's `knowledge.name` equals the storage key — a
+  failed config read PROPAGATES (fail-closed: the count must not
+  understate usage, and the cascade must not run on an unreadable
+  answer). The content routes
   carry the agent-addressed gates verbatim (content-length pre-parse
   gate, 10 MB cap, format allowlist, exactly-one-of file/text/url,
   https-only + `assertSafeUrl` for URL uploads, chunk params with
@@ -1288,7 +1343,7 @@ half shipped in #235; the builder UI's Knowledge section and the run-gate
   capability-named provider (the curator executing the upload), riding
   the multipart body only. They are pure corpus curation: NO
   attach/detach runs behind them — pointing an agent's config at a KB
-  is a separate agent-edit operation (a later issue). Rate limits:
+  is the explicit attachment route. Rate limits:
   reads ride `agentRead`, content mutations `knowledgeMutate`, KB
   create/rename/delete a dedicated `kbMutate` (20/min).
 - **The embedding key is the author's saved key for the provider the
@@ -1299,7 +1354,7 @@ half shipped in #235; the builder UI's Knowledge section and the run-gate
   that names no provider (knowledge off / an unsupported deployment / a
   misconfigured `KNOWLEDGE_EMBEDDER`) keeps the pre-capability OpenAI slot —
   no embedder exists to be provider-correct about, and those uploads fail
-  downstream (the service's own gates, or the attach's contradiction 502)
+  downstream (the service's own gates)
   regardless of which slot was read. An author without the named provider's
   key cannot upload: 400 with copy naming that provider and pointing at the
   API-keys page. The key rides in the multipart body ONLY — never in a
@@ -1309,40 +1364,34 @@ half shipped in #235; the builder UI's Knowledge section and the run-gate
   entry for the embedding provider
   when knowledge is enabled and no model carries it (otherwise the key could
   never be saved — dead knowledge).
-- **Attach/detach lifecycle (`app/api/agents/[id]/knowledge/lifecycle.ts`)** —
-  the stored config references the corpus while ≥1 doc exists. The FIRST
-  upload on a knowledge-less agent publishes a config version WITH the ref
-  (`"knowledge": {"name": "<storage_key>"}` — the corpus's opaque storage
-  key, attached verbatim; legacy refs carry the `kb-<component_id>` key);
-  deleting the LAST doc publishes WITHOUT it. Both directions reuse the
-  builder PATCH flow's
-  machinery: local snapshot first, then the guarded
-  `updateAgentosConfig(current_version)` publish, then the compensating
-  local revert on failure (a 409 is the "just updated by someone else —
-  reload" copy). The snapshot's `knowledge: {provider, model}` is captured
-  from the upload route's capability-signal read — the route reads the
-  signal once (embedding-key resolution) and feeds that same answer to the
-  attach, so one upload request costs one signal read and the contract the
-  snapshot freezes can't disagree with the key the upload rode (#333) —
-  and re-derived through
-  `deriveRequirementsFromConfig`; when full re-derivation declines (a config
-  shape the catalogs can't map), the fallback applies the single-key diff to
-  the existing snapshot — the config diff IS only the knowledge key. The
-  uploaded doc is NEVER deleted as compensation: the service dedupes
-  re-uploads by content hash, so a retry re-runs the attach and converges.
-  Detach truth is the post-delete corpus list — a raced concurrent upload's
-  landed row keeps the ref. That guard is best-effort, not airtight: a
-  just-202'd upload inserts its contents row inside agno's background
-  `process_content`, so an upload+delete interleave can publish a ref-less
-  config while the doc exists (the run degrades to no retrieval — the
-  snapshot's `knowledge` leaves in the same publish, so the #236 run gate
-  doesn't 402 either). The `ref ⇔ docs` invariant self-heals on the next
-  curation action (the next upload re-attaches); airtight would need
-  row-insertion synchronous with the 202 — agno's shape, not ours.
+- **Where the lifecycle USED to live (`app/api/agents/[id]/knowledge/lifecycle.ts`)** —
+  the pre-#375 lifecycle made the stored config reference the corpus while
+  ≥1 doc existed: the first upload published a config WITH the ref, deleting
+  the last doc published WITHOUT it, guarded by a best-effort post-delete
+  corpus-list read that a background-ingest race could outfox. That
+  `ref ⇔ docs` invariant and its machinery (`ensureKnowledgeAttached`,
+  `maybeDetachKnowledge`, `withoutKnowledge`) are DELETED — attachment is
+  the explicit route above, and curation routes never publish. What
+  remains in `lifecycle.ts`: `resolveCuratedAgent` (the author gate) and
+  `resolveAgentCorpusName` (the corpus-address resolution above, which
+  reads the ref through `knowledgeRefOf`).
 - **Config-publishing PATCHes preserve the ref** — the builder PATCH route
-  carries the knowledge ref (and the snapshot contract) through every
-  unrelated edit, re-deriving with the stored contract; otherwise a rename
-  would silently detach the corpus.
+  reads the current config on every config-publishing PATCH and carries
+  the knowledge ref through VERBATIM (#375: the ref lives ONLY in the
+  stored config — the snapshot carries the contract, never the corpus
+  name — so preserving it means reading it, not deriving it; a derivation
+  from the component id would re-point the agent at a corpus its KB row
+  doesn't name). The snapshot keeps its contract exactly while the ref is
+  present; a config that no longer carries the ref drops the snapshot's
+  contract (one consistent detach); the crash-window divergence (a ref
+  with no local contract — the snapshot write landed, the publish didn't)
+  keeps the ref AND re-freezes the contract from the capability signal so
+  the run gate regains its key demand. The 409 revert re-derives from the
+  platform's current config with the same rules. If that re-freeze's
+  capability signal reads disabled, the ref is kept with no contract —
+  the degenerate state: the run gate demands no embedding key and the
+  run executes with no retrieval until a re-attach (which refuses while
+  the deployment has knowledge off) or the signal's restoration.
 - **Snapshot field** — `AgentRequirements.knowledge?: {provider, model}`,
   optional WITHOUT a default in `requirementsSchema` (absent stays absent —
   the run gate reads PRESENCE as "this agent embeds with the author's key");
@@ -1427,8 +1476,10 @@ half shipped in #235; the builder UI's Knowledge section and the run-gate
   guidance: delete + re-upload, there is no resume) — and polls the
   list every 5s WHILE any row is processing, stopping the moment every
   row settles (the interval
-  is torn down on unmount too). Delete confirms first; a delete that
-  LANDED with a failed detach publish (the 502/409 case) re-fetches the
+  is torn down on unmount too). Delete confirms first; a delete whose
+  RESPONSE failed after landing (a transport hiccup — the service delete
+  is idempotent, and with the detach phase gone a landed delete has no
+  config half to fail) re-fetches the
   list as the truth — a vanished row surfaces a retry-safe notice whose
   Retry re-fires the idempotent DELETE without re-confirming (nothing
   left to undo). The header's key badge dedupes against the model's:

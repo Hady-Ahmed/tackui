@@ -204,16 +204,12 @@ describe("DELETE /api/agents/[id]/knowledge/[contentId]", () => {
       componentId: "kb-comp-1",
       contentId: "c9",
     });
-    // Docs remain → the config ref stays.
-    expect(mockUpdateConfig).not.toHaveBeenCalled();
-    // The detach's corpus-list read rides the SAME resolved address.
-    expect(mockFetchKnowledgeList).toHaveBeenCalledWith("kb-comp-1");
   });
 
-  it("addresses the config ref's corpus name when it is not the derived one, and detaches on the same address", async () => {
+  it("addresses the config ref's corpus name when it is not the derived one", async () => {
     // Post-#373 the ref's stored name is resolved verbatim at attach time;
-    // delete + detach must address THAT name (a future KB-row storage_key
-    // does not derive from the component id).
+    // curation must address THAT name (a KB-row storage_key does not
+    // derive from the component id).
     mockGetCurrentConfig.mockResolvedValue({
       id: "comp-1",
       name: "Fixture",
@@ -222,95 +218,30 @@ describe("DELETE /api/agents/[id]/knowledge/[contentId]", () => {
       tools: [],
       knowledge: { name: "kb-custom-corpus" },
     });
-    mockFetchKnowledgeList.mockResolvedValue([]);
     const res = await deleteContent(agent.id, "c1");
     expect(res.status).toBe(200);
     expect(mockDeleteKnowledgeContent).toHaveBeenCalledWith({
       componentId: "kb-custom-corpus",
       contentId: "c1",
     });
-    expect(mockFetchKnowledgeList).toHaveBeenCalledWith("kb-custom-corpus");
-    expect(mockUpdateConfig).toHaveBeenCalledTimes(1);
   });
 
   it("maps a service failure to the same status", async () => {
     mockDeleteKnowledgeContent.mockRejectedValue(new AgentosError(502, "unavailable"));
     const res = await deleteContent(agent.id);
     expect(res.status).toBe(502);
-    expect(mockFetchKnowledgeList).not.toHaveBeenCalled();
   });
 
-  it("deleting the LAST doc detaches the ref and re-derives the snapshot", async () => {
-    // After the delete the corpus is empty → the config publishes WITHOUT
-    // the ref and the snapshot loses its knowledge field.
+  it("deleting the LAST doc keeps the attachment — an empty attached KB stays attached", async () => {
+    // No config publish, no snapshot write, no corpus-list read behind the
+    // delete: the agent's attachment is explicit and stable, and the empty
+    // KB stays attached (the run gate still demands the key; retrieval
+    // returns nothing until documents land).
     mockFetchKnowledgeList.mockResolvedValue([]);
-    const res = await deleteContent(agent.id);
-    expect(res.status).toBe(200);
-    expect(mockUpdateConfig).toHaveBeenCalledTimes(1);
-    const [compId, config, version] = mockUpdateConfig.mock.calls[0] as [string, Record<string, unknown>, number];
-    expect(compId).toBe("comp-1");
-    expect(config.knowledge).toBeUndefined();
-    expect(config.model).toEqual({ id: "gpt-4o-mini", name: "OpenAIChat" });
-    expect(version).toBe(3);
-    const stored = await getAgent(agent.id, testOrg);
-    expect("knowledge" in (stored?.requirements ?? {})).toBe(false);
-    expect(stored?.requirements?.model.id).toBe("gpt-4o-mini");
-  });
-
-  it("falls back to the snapshot single-key diff on detach when re-derivation declines — every field but knowledge survives", async () => {
-    // The catalogs don't contain the fixture's model → the full derivation
-    // returns null → the existing snapshot minus knowledge must still land.
-    // The fallback keeps-with-rest: every AgentRequirements field but
-    // knowledge survives — a future field can't be silently dropped here.
-    mockFetchModels.mockResolvedValue([]);
-    mockFetchKnowledgeList.mockResolvedValue([]);
-    const res = await deleteContent(agent.id);
-    expect(res.status).toBe(200);
-    const stored = await getAgent(agent.id, testOrg);
-    expect("knowledge" in (stored?.requirements ?? {})).toBe(false);
-    expect(stored?.requirements?.model).toEqual({
-      provider: "openai",
-      id: "gpt-4o-mini",
-      platformTier: true,
-      depKey: "openai_api_key",
-      name: "OpenAIChat",
-    });
-    expect(stored?.requirements?.tools).toEqual([]);
-    expect(stored?.requirements?.connectors).toEqual([]);
-  });
-
-  it("keeps the ref when a raced concurrent upload's row is already visible", async () => {
-    // The corpus list is fetched AFTER the delete, so a doc whose row the
-    // list can see keeps the ref. That pins the VISIBLE-row case only —
-    // the ref ⇔ docs invariant is best-effort, not airtight: a just-202'd
-    // upload inserts its contents row inside agno's background
-    // process_content, so until it lands the doc is invisible to this
-    // list and an upload+delete interleave can publish a ref-less config
-    // while the doc exists (the run degrades to no retrieval — the
-    // snapshot's knowledge leaves in the same publish, so the #236 gate
-    // doesn't 402 either). It self-heals on the next curation action
-    // (the next upload re-attaches); airtight would need row-insertion
-    // synchronous with the 202, which is agno's shape, not ours.
-    mockFetchKnowledgeList.mockResolvedValue([KNOWLEDGE_ROWS[0]]);
     const res = await deleteContent(agent.id);
     expect(res.status).toBe(200);
     expect(mockUpdateConfig).not.toHaveBeenCalled();
-  });
-
-  it("fails the response when the post-delete list fetch fails (the retry re-runs the detach)", async () => {
-    mockFetchKnowledgeList.mockRejectedValue(new AgentosError(502, "unavailable"));
-    const res = await deleteContent(agent.id);
-    expect(res.status).toBe(502);
-    expect(mockUpdateConfig).not.toHaveBeenCalled();
-  });
-
-  it("surfaces the detach publish's 409 as reload-and-retry", async () => {
-    mockFetchKnowledgeList.mockResolvedValue([]);
-    mockUpdateConfig.mockRejectedValue(new AgentosError(409, "version conflict"));
-    const res = await deleteContent(agent.id);
-    expect(res.status).toBe(409);
-    expect((await res.json()).error).toContain("just updated by someone else");
-    // The compensating revert restored the pre-detach snapshot.
+    expect(mockGetComponent).not.toHaveBeenCalled();
     const stored = await getAgent(agent.id, testOrg);
     expect(stored?.requirements?.knowledge).toEqual({
       provider: "openai",
@@ -318,7 +249,7 @@ describe("DELETE /api/agents/[id]/knowledge/[contentId]", () => {
     });
   });
 
-  it("skips the detach entirely when the config no longer references the corpus", async () => {
+  it("deletes from a ref-less agent's corpus too (the legacy/KB-row resolution)", async () => {
     mockGetCurrentConfig.mockResolvedValue({
       id: "comp-1",
       name: "Fixture",
@@ -326,9 +257,13 @@ describe("DELETE /api/agents/[id]/knowledge/[contentId]", () => {
       instructions: ["base prompt"],
       tools: [],
     });
-    mockFetchKnowledgeList.mockResolvedValue([]);
     const res = await deleteContent(agent.id);
     expect(res.status).toBe(200);
-    expect(mockUpdateConfig).not.toHaveBeenCalled();
+    // The address fell back to the by-construction legacy name — the
+    // corpus a never-KB'd agent's first upload created.
+    expect(mockDeleteKnowledgeContent).toHaveBeenCalledWith({
+      componentId: "kb-comp-1",
+      contentId: "c2",
+    });
   });
 });

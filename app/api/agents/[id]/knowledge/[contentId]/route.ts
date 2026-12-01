@@ -2,13 +2,15 @@
  * DELETE /api/agents/[id]/knowledge/[contentId] — remove one doc from the
  * agent's corpus. Author-only (the builder PATCH/DELETE semantics, shared
  * with the parent route). The service delete is idempotent (an unknown id
- * is still {ok: true}); after it succeeds, deleting the LAST doc runs the
- * detach lifecycle (the config's knowledge ref is dropped).
+ * is still {ok: true}). Pure corpus curation: deleting a doc never
+ * publishes a config — the agent's attachment is explicit and stable (an
+ * empty attached KB stays attached); pointing the agent at a KB is the
+ * separate attachment operation.
  *
  * The corpus is addressed by its RESOLVED name (resolveAgentCorpusName —
  * the config ref's `knowledge.name`, else the agent's KB row via the KB
  * store, else the by-construction legacy name) — never the bare component
- * id; the detach's corpus-list read rides the SAME resolved address.
+ * id.
  */
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth/context";
@@ -18,7 +20,6 @@ import {
   deleteKnowledgeContent,
 } from "@/lib/agents/builder";
 import {
-  maybeDetachKnowledge,
   resolveAgentCorpusName,
   resolveCuratedAgent,
 } from "../lifecycle";
@@ -40,8 +41,6 @@ export async function DELETE(
   if ("error" in resolved) return resolved.error;
   const existing = resolved.agent;
 
-  // One resolution per request: the delete and the post-delete detach
-  // list must describe the same corpus.
   const corpusName = await resolveAgentCorpusName(existing, user.orgId);
 
   try {
@@ -52,16 +51,6 @@ export async function DELETE(
   } catch (err) {
     return agentosErrorResponse(err);
   }
-
-  // Detach phase — the corpus list (fetched after the delete) decides
-  // whether the config's knowledge ref goes with it.
-  let detachError: NextResponse | null;
-  try {
-    detachError = await maybeDetachKnowledge(existing, user.orgId, corpusName);
-  } catch (err) {
-    return agentosErrorResponse(err);
-  }
-  if (detachError) return detachError;
 
   return NextResponse.json({ ok: true });
 }

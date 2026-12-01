@@ -31,9 +31,9 @@ vi.mock("@/lib/net/safe-fetch", () => ({
   },
 }));
 
-// Mock every AgentOS round trip (clients + the attach/detach lifecycle's
-// machinery); agentosErrorResponse and the pure helpers stay real via
-// importOriginal — the 502/503 shaping is under test here.
+// Mock every AgentOS round trip (the corpus clients + the config reads
+// the corpus resolution makes); agentosErrorResponse and the pure helpers
+// stay real via importOriginal — the 502/503 shaping is under test here.
 const mockFetchKnowledgeList = vi.fn();
 const mockFetchKnowledgeConfig = vi.fn();
 const mockUploadKnowledgeContent = vi.fn();
@@ -564,29 +564,27 @@ describe("POST /api/agents/[id]/knowledge — the embedder key resolves from the
   it("keeps the pre-capability openai slot when the signal names no provider (knowledge off)", async () => {
     // A disabled/blanked signal names no provider — the key resolution
     // keeps the pre-capability slot so this state's flow is unchanged
-    // end-to-end (the upload still forwards and the attach's contradiction
-    // 502 is the pinned outcome).
+    // end-to-end. The upload lands 202: curation never gates on the
+    // signal's enabled flag (attachment does, on its own route).
     await setCredential({ userId: authorId, provider: "openai", kind: "llm", fields: { api_key: "sk-author-1" } });
     mockFetchKnowledgeConfig.mockResolvedValue({ enabled: false, provider: "", model: "" });
     const res = await postKnowledge(agent.id, textForm({ text: "hello" }));
-    expect(res.status).toBe(502);
+    expect(res.status).toBe(202);
     const call = mockUploadKnowledgeContent.mock.calls[0][0] as { embeddingKey: string };
     expect(call.embeddingKey).toBe("sk-author-1");
+    expect(mockUpdateConfig).not.toHaveBeenCalled();
   });
 
   it("reads the named provider's slot even when the signal is disabled but non-blank", async () => {
     // A schema-permitted shape the service never sends today (it blanks
     // provider when disabled): enabled:false with a non-empty provider.
     // The resolution is provider-driven, not enable-driven — the named
-    // provider's slot is demanded exactly as when enabled. The 502 is the
-    // pinned attach-contradiction outcome (the signal says disabled), the
-    // same end-state as the blank-provider test above — the point here is
-    // WHICH key the upload rode. Unreachable today, pinned so the
-    // behavior delta is deliberate.
+    // provider's slot is demanded exactly as when enabled. Unreachable
+    // today, pinned so the behavior delta is deliberate.
     await setCredential({ userId: authorId, provider: "voyage", kind: "tool", fields: { api_key: "vk-voyage-1" } });
     mockFetchKnowledgeConfig.mockResolvedValue({ enabled: false, provider: "voyage", model: "voyage-3" });
     const res = await postKnowledge(agent.id, textForm({ text: "hello" }));
-    expect(res.status).toBe(502);
+    expect(res.status).toBe(202);
     const call = mockUploadKnowledgeContent.mock.calls[0][0] as { embeddingKey: string };
     expect(call.embeddingKey).toBe("vk-voyage-1");
     await deleteCredential(authorId, "voyage");
@@ -603,7 +601,7 @@ describe("POST /api/agents/[id]/knowledge — the embedder key resolves from the
   });
 });
 
-describe("POST /api/agents/[id]/knowledge — forwarding + attach", () => {
+describe("POST /api/agents/[id]/knowledge — forwarding + curation", () => {
   it("forwards the upload with the author's resolved embedding key and answers 202", async () => {
     await setCredential({ userId: authorId, provider: "openai", kind: "llm", fields: { api_key: "sk-author-1" } });
     const res = await postKnowledge(agent.id, textForm({ text: "hello world" }));
@@ -679,60 +677,40 @@ describe("POST /api/agents/[id]/knowledge — forwarding + attach", () => {
     expect(mockUpdateConfig).not.toHaveBeenCalled();
   });
 
-  it("first upload attaches the knowledge ref to the config and re-derives the snapshot", async () => {
+  it("uploads NEVER publish a config — pointing the agent at a KB is the explicit attachment route", async () => {
     await setCredential({ userId: authorId, provider: "openai", kind: "llm", fields: { api_key: "sk-author-1" } });
     const res = await postKnowledge(agent.id, textForm({ text: "hello world" }));
     expect(res.status).toBe(202);
-    // The published config carries the ref, named from the component id.
-    expect(mockUpdateConfig).toHaveBeenCalledTimes(1);
-    const [compId, config, version] = mockUpdateConfig.mock.calls[0] as [string, Record<string, unknown>, number];
-    expect(compId).toBe("comp-1");
-    expect(config.knowledge).toEqual({ name: "kb-comp-1" });
-    expect(version).toBe(3);
-    // The local snapshot gained the embedding contract.
+    // No config publish, no component read, no snapshot write behind the
+    // upload — corpus curation and attachment are separate operations.
+    expect(mockUpdateConfig).not.toHaveBeenCalled();
+    expect(mockGetComponent).not.toHaveBeenCalled();
     const stored = await getAgent(agent.id, testOrg);
-    expect(stored?.requirements?.knowledge).toEqual({
-      provider: "openai",
-      model: "text-embedding-3-small",
-    });
-    expect(stored?.requirements?.model.id).toBe("gpt-4o-mini");
+    expect("knowledge" in (stored?.requirements ?? {})).toBe(false);
+    // The untouched snapshot fields survive verbatim (nothing rewrites the
+    // row on an upload).
+    expect(stored?.description).toBe("A fixture agent");
+    expect(stored?.name).toBe("Fixture");
   });
 
-  it("reads the capability signal exactly once per upload — the attach consumes the route's read (#333)", async () => {
-    // The route reads the signal once (embedding-key resolution) and feeds
-    // that SAME answer to the attach: no second platform roundtrip, and
-    // the snapshot's contract is frozen from the read the upload's key rode
-    // on — a fresh re-read at attach time would let a mid-request embedder
-    // flip land a different provider in the snapshot than the key actually
-    // used. A non-openai signal makes both halves observable: the key
-    // resolution rode voyage's slot AND the snapshot froze voyage.
+  it("reads the capability signal exactly once per upload — for key resolution only (#333)", async () => {
+    // The route reads the signal once (embedding-key resolution); with the
+    // attach phase gone there is no second consumer. A non-openai signal
+    // makes the resolution observable: the key rode voyage's slot.
     await setCredential({ userId: authorId, provider: "voyage", kind: "tool", fields: { api_key: "vk-voyage-1" } });
     mockFetchKnowledgeConfig.mockResolvedValue({ enabled: true, provider: "voyage", model: "voyage-3" });
     const res = await postKnowledge(agent.id, textForm({ text: "hello world" }));
     expect(res.status).toBe(202);
     expect(mockFetchKnowledgeConfig).toHaveBeenCalledTimes(1);
+    const call = mockUploadKnowledgeContent.mock.calls[0][0] as { embeddingKey: string };
+    expect(call.embeddingKey).toBe("vk-voyage-1");
+    // And no attach behind it — the snapshot never changes on an upload.
     const stored = await getAgent(agent.id, testOrg);
-    expect(stored?.requirements?.knowledge).toEqual({ provider: "voyage", model: "voyage-3" });
+    expect("knowledge" in (stored?.requirements ?? {})).toBe(false);
     await deleteCredential(authorId, "voyage");
   });
 
-  it("falls back to the single-key diff on the snapshot when re-derivation declines", async () => {
-    // The catalogs don't contain the fixture's model → the full derivation
-    // returns null → the existing snapshot ± knowledge must still land.
-    mockFetchModels.mockResolvedValue([]);
-    await setCredential({ userId: authorId, provider: "openai", kind: "llm", fields: { api_key: "sk-author-1" } });
-    const res = await postKnowledge(agent.id, textForm({ text: "hello world" }));
-    expect(res.status).toBe(202);
-    expect(mockUpdateConfig).toHaveBeenCalledTimes(1);
-    const stored = await getAgent(agent.id, testOrg);
-    expect(stored?.requirements?.knowledge).toEqual({
-      provider: "openai",
-      model: "text-embedding-3-small",
-    });
-    expect(stored?.requirements?.model.id).toBe("gpt-4o-mini");
-  });
-
-  it("skips the attach when the config already references the corpus (second doc)", async () => {
+  it("uploads into an already-attached corpus never publish either (second doc)", async () => {
     await setCredential({ userId: authorId, provider: "openai", kind: "llm", fields: { api_key: "sk-author-1" } });
     mockGetCurrentConfig.mockResolvedValue({
       id: "comp-1",
@@ -745,41 +723,5 @@ describe("POST /api/agents/[id]/knowledge — forwarding + attach", () => {
     const res = await postKnowledge(agent.id, textForm({ text: "second doc" }));
     expect(res.status).toBe(202);
     expect(mockUpdateConfig).not.toHaveBeenCalled();
-  });
-
-  it("reverts the local snapshot and surfaces 409 when the attach publish loses the version race", async () => {
-    await setCredential({ userId: authorId, provider: "openai", kind: "llm", fields: { api_key: "sk-author-1" } });
-    mockUpdateConfig.mockRejectedValue(new AgentosError(409, "version conflict"));
-    const res = await postKnowledge(agent.id, textForm({ text: "hello world" }));
-    expect(res.status).toBe(409);
-    expect((await res.json()).error).toContain("just updated by someone else");
-    // The compensating revert restored the pre-attach snapshot.
-    const stored = await getAgent(agent.id, testOrg);
-    expect("knowledge" in (stored?.requirements ?? {})).toBe(false);
-  });
-
-  it("reverts the local snapshot when the attach publish fails for other reasons", async () => {
-    await setCredential({ userId: authorId, provider: "openai", kind: "llm", fields: { api_key: "sk-author-1" } });
-    mockUpdateConfig.mockRejectedValue(new AgentosError(503, "agentos down"));
-    const res = await postKnowledge(agent.id, textForm({ text: "hello world" }));
-    expect(res.status).toBe(503);
-    const stored = await getAgent(agent.id, testOrg);
-    expect("knowledge" in (stored?.requirements ?? {})).toBe(false);
-  });
-
-  it("fails the request (doc retained) when the capability signal contradicts the accepted upload", async () => {
-    await setCredential({ userId: authorId, provider: "openai", kind: "llm", fields: { api_key: "sk-author-1" } });
-    mockFetchKnowledgeConfig.mockResolvedValue({ enabled: false, provider: "", model: "" });
-    const res = await postKnowledge(agent.id, textForm({ text: "hello world" }));
-    expect(res.status).toBe(502);
-    expect(mockUpdateConfig).not.toHaveBeenCalled();
-  });
-
-  it("preserves the untouched snapshot fields through the attach (description not clobbered)", async () => {
-    await setCredential({ userId: authorId, provider: "openai", kind: "llm", fields: { api_key: "sk-author-1" } });
-    await postKnowledge(agent.id, textForm({ text: "hello world" }));
-    const stored = await getAgent(agent.id, testOrg);
-    expect(stored?.description).toBe("A fixture agent");
-    expect(stored?.name).toBe("Fixture");
   });
 });

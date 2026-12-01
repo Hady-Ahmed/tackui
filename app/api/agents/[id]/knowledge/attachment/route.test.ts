@@ -1,0 +1,467 @@
+import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
+
+// AGENTOS env must be set before lib/config/agentos is imported.
+vi.hoisted(() => {
+  process.env.AGENTOS_BASE_URL = "http://agentos.test";
+  process.env.AGENTOS_JWT_SECRET = "b".repeat(64);
+});
+
+// The keyed lock is a controllable wrapper over the real one: every test
+// gets true FIFO semantics; the race and lock-unavailable tests flip it at
+// the seam.
+type KeyedLockFn = (key: string, fn: () => Promise<unknown>) => Promise<unknown>;
+const mockKeyedLock = vi.hoisted(() => ({
+  impl: undefined as undefined | ((key: string, fn: () => Promise<unknown>) => Promise<unknown>),
+  actual: undefined as undefined | KeyedLockFn,
+  keys: [] as string[],
+}));
+vi.mock("@/lib/db/keyed-lock", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/db/keyed-lock")>();
+  mockKeyedLock.actual = actual.withKeyedLock as unknown as KeyedLockFn;
+  return {
+    ...actual,
+    withKeyedLock: ((key: string, fn: () => Promise<unknown>) => {
+      mockKeyedLock.keys.push(key);
+      return mockKeyedLock.impl
+        ? mockKeyedLock.impl(key, fn)
+        : mockKeyedLock.actual!(key, fn);
+    }) as typeof actual.withKeyedLock,
+  };
+});
+
+// Partial auth mock: getCurrentUser controllable (401 test), getSyntheticAdmin real.
+const mockGetCurrentUser = vi.fn();
+vi.mock("@/lib/auth/context", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/auth/context")>();
+  return { ...actual, getCurrentUser: (...a: unknown[]) => mockGetCurrentUser(...a) };
+});
+
+// Rate limiter always allows (the bucket-name test flips this).
+vi.mock("@/lib/ratelimit/middleware", () => ({
+  checkUserLimit: vi.fn().mockReturnValue(null),
+}));
+
+// Mock every AgentOS round trip the publish machinery makes; the pure
+// helpers and the error shaping stay real via importOriginal.
+const mockFetchKnowledgeConfig = vi.fn();
+const mockGetComponent = vi.fn();
+const mockGetCurrentConfig = vi.fn();
+const mockUpdateConfig = vi.fn();
+const mockFetchModels = vi.fn();
+const mockFetchToolFns = vi.fn();
+vi.mock("@/lib/agents/builder", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/agents/builder")>();
+  return {
+    ...actual,
+    fetchKnowledgeConfig: (...a: unknown[]) => mockFetchKnowledgeConfig(...a),
+    getAgentosComponent: (...a: unknown[]) => mockGetComponent(...a),
+    getAgentosCurrentConfig: (...a: unknown[]) => mockGetCurrentConfig(...a),
+    updateAgentosConfig: (...a: unknown[]) => mockUpdateConfig(...a),
+    fetchAgentosModels: (...a: unknown[]) => mockFetchModels(...a),
+    fetchBuilderTools: (...a: unknown[]) => mockFetchToolFns(...a),
+  };
+});
+
+import { PUT, DELETE } from "./route";
+import { checkUserLimit } from "@/lib/ratelimit/middleware";
+import { AgentosError } from "@/lib/agents/builder";
+import { kbAttachmentLockKey } from "@/lib/agents/kb-attachment";
+import { KeyedLockUnavailableError } from "@/lib/db/keyed-lock";
+import {
+  createAgent,
+  getAgent,
+  listAgents,
+  deleteAgent,
+} from "@/lib/agents/agent-store";
+import {
+  createKnowledgeBase,
+  deleteKnowledgeBase,
+  listKnowledgeBases,
+} from "@/lib/agents/kb-store";
+import type { AgentEntry } from "@/lib/agents/agents.config";
+import { getSyntheticAdmin } from "@/lib/auth/context";
+import { runMigrations } from "@/lib/db/migrate";
+import { query } from "@/lib/db/pg";
+
+const MODELS = [
+  { provider: "openai", id: "gpt-4o-mini", platform_tier: true, requires_key: true, dep_key: "openai_api_key", name: "OpenAIChat" },
+];
+const KNOWLEDGE_ENABLED = { enabled: true, provider: "openai", model: "text-embedding-3-small" };
+const CONTRACT = { provider: "openai", model: "text-embedding-3-small" };
+
+let testOrg: string;
+let authorId: string;
+let agent: AgentEntry;
+
+function componentFixture(currentVersion = 3) {
+  return {
+    id: "comp-1",
+    component_id: "comp-1",
+    component_type: "agent",
+    name: "Fixture",
+    current_version: currentVersion,
+    deleted_at: null,
+  };
+}
+
+async function createFixture(
+  overrides: Partial<Parameters<typeof createAgent>[0]> = {},
+) {
+  return createAgent(
+    {
+      name: "Fixture",
+      description: "A fixture agent",
+      endpoint: "http://agentos.test/agui/comp-1",
+      authMode: "jwt",
+      jwtSecret: "s".repeat(48),
+      jwtScopes: ["app:user"],
+      origin: "builder",
+      authorUserId: authorId,
+      remoteAgentId: "comp-1",
+      requirements: {
+        model: { provider: "openai", id: "gpt-4o-mini", platformTier: true, depKey: "openai_api_key", name: "OpenAIChat" },
+        tools: [],
+        connectors: [],
+      },
+      ...overrides,
+    },
+    testOrg,
+  );
+}
+
+function putAttach(agentId: string, body: unknown) {
+  return PUT(new Request(`http://localhost/api/agents/${agentId}/knowledge/attachment`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  }), { params: Promise.resolve({ id: agentId }) });
+}
+
+function deleteAttach(agentId: string) {
+  return DELETE(new Request(`http://localhost/api/agents/${agentId}/knowledge/attachment`, {
+    method: "DELETE",
+  }), { params: Promise.resolve({ id: agentId }) });
+}
+
+beforeEach(async () => {
+  vi.clearAllMocks();
+  mockKeyedLock.impl = undefined;
+  mockKeyedLock.keys = [];
+  await runMigrations();
+  const synthetic = await getSyntheticAdmin();
+  testOrg = synthetic.orgId;
+  authorId = synthetic.id;
+  mockGetCurrentUser.mockImplementation(async () => synthetic);
+  mockFetchKnowledgeConfig.mockResolvedValue(KNOWLEDGE_ENABLED);
+  mockGetComponent.mockResolvedValue(componentFixture());
+  mockGetCurrentConfig.mockResolvedValue({
+    id: "comp-1",
+    name: "Fixture",
+    model: { id: "gpt-4o-mini", name: "OpenAIChat" },
+    instructions: ["base prompt"],
+    tools: [],
+  });
+  mockUpdateConfig.mockResolvedValue(undefined);
+  mockFetchModels.mockResolvedValue(MODELS);
+  mockFetchToolFns.mockResolvedValue([]);
+  for (const a of await listAgents(testOrg, { bypassOrgScope: true })) {
+    await deleteAgent(a.id, testOrg, { bypassOrgScope: true });
+  }
+  await query(`DELETE FROM knowledge_bases`);
+  agent = await createFixture();
+});
+
+afterEach(async () => {
+  for (const a of await listAgents(testOrg, { bypassOrgScope: true })) {
+    await deleteAgent(a.id, testOrg, { bypassOrgScope: true });
+  }
+  await query(`DELETE FROM knowledge_bases`);
+});
+
+describe("PUT /api/agents/[id]/knowledge/attachment", () => {
+  it("returns 401 when unauthenticated", async () => {
+    mockGetCurrentUser.mockResolvedValue(null);
+    const res = await putAttach(agent.id, { kbId: "nope" });
+    expect(res.status).toBe(401);
+  });
+
+  it("rides the agentMutate bucket (an agent edit, not corpus work)", async () => {
+    await putAttach(agent.id, { kbId: "nope" });
+    expect(checkUserLimit).toHaveBeenCalledWith(authorId, "agentMutate");
+  });
+
+  it("returns 404 for an unknown agent and 404 for a non-builder agent", async () => {
+    expect((await putAttach("nope", { kbId: "nope" })).status).toBe(404);
+    const manual = await createFixture({
+      name: "Manual",
+      origin: "manual",
+      remoteAgentId: undefined,
+      endpoint: "http://backend.example.com",
+      jwtSecret: undefined,
+      authMode: "none",
+    });
+    expect((await putAttach(manual.id, { kbId: "nope" })).status).toBe(404);
+    expect(mockGetComponent).not.toHaveBeenCalled();
+  });
+
+  it("returns 403 for a non-author and for a platform admin who is not the author", async () => {
+    const notMine = await createFixture({ authorUserId: "someone-else" });
+    expect((await putAttach(notMine.id, { kbId: "nope" })).status).toBe(403);
+    mockGetCurrentUser.mockImplementation(async () => ({
+      id: "admin-1",
+      role: "admin",
+      orgId: testOrg,
+    }));
+    expect((await putAttach(notMine.id, { kbId: "nope" })).status).toBe(403);
+  });
+
+  it("validates the body: missing kbId, empty kbId, malformed JSON", async () => {
+    expect((await putAttach(agent.id, {})).status).toBe(400);
+    expect((await putAttach(agent.id, { kbId: "" })).status).toBe(400);
+    const res = await PUT(new Request(`http://localhost/api/agents/${agent.id}/knowledge/attachment`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: "not json",
+    }), { params: Promise.resolve({ id: agent.id }) });
+    expect(res.status).toBe(400);
+  });
+
+  it("returns 404 for an unknown KB — before any capability read", async () => {
+    const res = await putAttach(agent.id, { kbId: "no-such-kb" });
+    expect(res.status).toBe(404);
+    expect((await res.json()).error).toBe("Knowledge base not found");
+    expect(mockFetchKnowledgeConfig).not.toHaveBeenCalled();
+  });
+
+  it("refuses a knowledge-disabled deployment with 400", async () => {
+    const kb = await createKnowledgeBase({ name: "Docs", createdBy: authorId }, testOrg);
+    mockFetchKnowledgeConfig.mockResolvedValue({ enabled: false });
+    const res = await putAttach(agent.id, { kbId: kb.id });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toContain("Knowledge isn't enabled");
+    expect(mockUpdateConfig).not.toHaveBeenCalled();
+  });
+
+  it("maps a capability-signal read failure through agentosErrorResponse — nothing published", async () => {
+    const kb = await createKnowledgeBase({ name: "Docs", createdBy: authorId }, testOrg);
+    mockFetchKnowledgeConfig.mockRejectedValue(
+      new AgentosError(503, "The agent builder is unavailable right now — please try again shortly."),
+    );
+    const res = await putAttach(agent.id, { kbId: kb.id });
+    expect(res.status).toBe(503);
+    expect(mockUpdateConfig).not.toHaveBeenCalled();
+  });
+
+  it("attaches: publishes the KB's storage_key verbatim, freezes the contract, answers the updated agent", async () => {
+    const kb = await createKnowledgeBase({ name: "Docs", createdBy: authorId }, testOrg);
+    const res = await putAttach(agent.id, { kbId: kb.id });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.requirements.knowledge).toEqual(CONTRACT);
+    expect(mockUpdateConfig).toHaveBeenCalledTimes(1);
+    const [, config] = mockUpdateConfig.mock.calls[0] as [string, Record<string, unknown>];
+    expect(config.knowledge).toEqual({ name: kb.storageKey });
+    const stored = await getAgent(agent.id, testOrg);
+    expect(stored?.requirements?.knowledge).toEqual(CONTRACT);
+  });
+
+  it("switches in ONE publish carrying only the new ref", async () => {
+    const oldKb = await createKnowledgeBase({ name: "Old", createdBy: authorId }, testOrg);
+    const newKb = await createKnowledgeBase({ name: "New", createdBy: authorId }, testOrg);
+    mockGetCurrentConfig.mockResolvedValue({
+      id: "comp-1",
+      name: "Fixture",
+      model: { id: "gpt-4o-mini", name: "OpenAIChat" },
+      instructions: ["base prompt"],
+      tools: [],
+      knowledge: { name: oldKb.storageKey },
+    });
+    const res = await putAttach(agent.id, { kbId: newKb.id });
+    expect(res.status).toBe(200);
+    expect(mockUpdateConfig).toHaveBeenCalledTimes(1);
+    const [, config] = mockUpdateConfig.mock.calls[0] as [string, Record<string, unknown>];
+    expect(config.knowledge).toEqual({ name: newKb.storageKey });
+  });
+
+  it("re-attaching the SAME kb is a no-op: 200, no publish", async () => {
+    const kb = await createKnowledgeBase({ name: "Docs", createdBy: authorId }, testOrg);
+    // The agent already carries the contract (a normal re-attach), so the
+    // config ref matching the target is a plain no-op: nothing published,
+    // nothing written.
+    const local = await createFixture({
+      requirements: {
+        model: { provider: "openai", id: "gpt-4o-mini", platformTier: true, depKey: "openai_api_key", name: "OpenAIChat" },
+        tools: [],
+        connectors: [],
+        knowledge: CONTRACT,
+      },
+    });
+    mockGetCurrentConfig.mockResolvedValue({
+      id: "comp-1",
+      name: "Fixture",
+      model: { id: "gpt-4o-mini", name: "OpenAIChat" },
+      instructions: ["base prompt"],
+      tools: [],
+      knowledge: { name: kb.storageKey },
+    });
+    const res = await putAttach(local.id, { kbId: kb.id });
+    expect(res.status).toBe(200);
+    expect(mockUpdateConfig).not.toHaveBeenCalled();
+    expect(mockGetComponent).not.toHaveBeenCalled();
+    const stored = await getAgent(local.id, testOrg);
+    expect(stored?.requirements?.knowledge).toEqual(CONTRACT);
+  });
+
+  it("re-attaching the SAME kb heals a crash-window ref-without-contract: contract written, nothing published", async () => {
+    const kb = await createKnowledgeBase({ name: "Docs", createdBy: authorId }, testOrg);
+    // The global fixture's snapshot has NO knowledge field while the
+    // config already carries the ref — the detach crash window / PATCH
+    // degenerate state. The re-attach converges the local projection.
+    mockGetCurrentConfig.mockResolvedValue({
+      id: "comp-1",
+      name: "Fixture",
+      model: { id: "gpt-4o-mini", name: "OpenAIChat" },
+      instructions: ["base prompt"],
+      tools: [],
+      knowledge: { name: kb.storageKey },
+    });
+    const res = await putAttach(agent.id, { kbId: kb.id });
+    expect(res.status).toBe(200);
+    expect(mockUpdateConfig).not.toHaveBeenCalled();
+    expect(mockGetComponent).not.toHaveBeenCalled();
+    const stored = await getAgent(agent.id, testOrg);
+    expect(stored?.requirements?.knowledge).toEqual(CONTRACT);
+  });
+
+  it("re-attaching with NO local snapshot leaves the untouched no-op path", async () => {
+    const kb = await createKnowledgeBase({ name: "Docs", createdBy: authorId }, testOrg);
+    await query(`UPDATE agents SET requirements = NULL WHERE id = $1`, [agent.id]);
+    mockGetCurrentConfig.mockResolvedValue({
+      id: "comp-1",
+      name: "Fixture",
+      model: { id: "gpt-4o-mini", name: "OpenAIChat" },
+      instructions: ["base prompt"],
+      tools: [],
+      knowledge: { name: kb.storageKey },
+    });
+    const res = await putAttach(agent.id, { kbId: kb.id });
+    expect(res.status).toBe(200);
+    expect(mockUpdateConfig).not.toHaveBeenCalled();
+    const stored = await getAgent(agent.id, testOrg);
+    expect(stored?.requirements ?? null).toBeNull();
+  });
+
+  it("maps an escaping AgentosError from the publish reads to its mapped status — nothing published", async () => {
+    const kb = await createKnowledgeBase({ name: "Docs", createdBy: authorId }, testOrg);
+    mockGetCurrentConfig.mockRejectedValue(
+      new AgentosError(503, "The agent builder is unavailable right now — please try again shortly."),
+    );
+    const res = await putAttach(agent.id, { kbId: kb.id });
+    expect(res.status).toBe(503);
+    expect(mockUpdateConfig).not.toHaveBeenCalled();
+  });
+
+  it("maps an escaping non-AgentosError to the bounded 502 catch-all", async () => {
+    const kb = await createKnowledgeBase({ name: "Docs", createdBy: authorId }, testOrg);
+    mockGetCurrentConfig.mockRejectedValue(new Error("boom"));
+    const res = await putAttach(agent.id, { kbId: kb.id });
+    expect(res.status).toBe(502);
+    const body = (await res.json()) as { error: string };
+    expect(body.error).toBe("The agent builder is unavailable right now — please try again shortly.");
+    expect(mockUpdateConfig).not.toHaveBeenCalled();
+  });
+
+  it("maps an escaping AgentosError from the detach reads to its mapped status", async () => {
+    mockGetCurrentConfig.mockRejectedValue(
+      new AgentosError(503, "The agent builder is unavailable right now — please try again shortly."),
+    );
+    const res = await deleteAttach(agent.id);
+    expect(res.status).toBe(503);
+    expect(mockUpdateConfig).not.toHaveBeenCalled();
+  });
+
+  it("takes the KB's attachment lock across the re-verify + publish", async () => {
+    const kb = await createKnowledgeBase({ name: "Docs", createdBy: authorId }, testOrg);
+    const res = await putAttach(agent.id, { kbId: kb.id });
+    expect(res.status).toBe(200);
+    expect(mockKeyedLock.keys).toEqual([kbAttachmentLockKey(testOrg, kb.storageKey)]);
+  });
+
+  it("404s when the KB was cascade-deleted while the request waited on the lock", async () => {
+    const kb = await createKnowledgeBase({ name: "Docs", createdBy: authorId }, testOrg);
+    // The race: the row read succeeded before the lock; the cascade
+    // deleted the row while this request waited — the in-lock re-verify
+    // must catch it BEFORE any publish.
+    mockKeyedLock.impl = async (_key, fn) => {
+      await deleteKnowledgeBase(kb.id, testOrg);
+      return fn();
+    };
+    const res = await putAttach(agent.id, { kbId: kb.id });
+    expect(res.status).toBe(404);
+    expect(mockUpdateConfig).not.toHaveBeenCalled();
+  });
+
+  it("surfaces a bounded-wait lock failure as a 503 'please try again'", async () => {
+    const kb = await createKnowledgeBase({ name: "Docs", createdBy: authorId }, testOrg);
+    mockKeyedLock.impl = () =>
+      Promise.reject(new KeyedLockUnavailableError("wait-timeout", "timed out"));
+    const res = await putAttach(agent.id, { kbId: kb.id });
+    expect(res.status).toBe(503);
+    expect((await res.json()).error).toContain("please try again");
+    expect(mockUpdateConfig).not.toHaveBeenCalled();
+  });
+
+  it("maps a publish 409 (concurrent edit) through with the concurrent-edit copy", async () => {
+    const kb = await createKnowledgeBase({ name: "Docs", createdBy: authorId }, testOrg);
+    mockUpdateConfig.mockRejectedValue(new AgentosError(409, "version conflict"));
+    const res = await putAttach(agent.id, { kbId: kb.id });
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toContain("just updated by someone else");
+    // The compensating revert restored the ref-less snapshot.
+    const stored = await getAgent(agent.id, testOrg);
+    expect("knowledge" in (stored?.requirements ?? {})).toBe(false);
+  });
+});
+
+describe("DELETE /api/agents/[id]/knowledge/attachment", () => {
+  it("returns 401 when unauthenticated, 404 for an unknown agent, 403 for a non-author", async () => {
+    mockGetCurrentUser.mockResolvedValue(null);
+    expect((await deleteAttach(agent.id)).status).toBe(401);
+    mockGetCurrentUser.mockImplementation(async () => getSyntheticAdmin());
+    expect((await deleteAttach("nope")).status).toBe(404);
+    const notMine = await createFixture({ authorUserId: "someone-else" });
+    expect((await deleteAttach(notMine.id)).status).toBe(403);
+  });
+
+  it("rides the agentMutate bucket", async () => {
+    await deleteAttach(agent.id);
+    expect(checkUserLimit).toHaveBeenCalledWith(authorId, "agentMutate");
+  });
+
+  it("detaches: publishes the config WITHOUT the ref — the KB row and corpus survive", async () => {
+    const kb = await createKnowledgeBase({ name: "Docs", createdBy: authorId }, testOrg);
+    mockGetCurrentConfig.mockResolvedValue({
+      id: "comp-1",
+      name: "Fixture",
+      model: { id: "gpt-4o-mini", name: "OpenAIChat" },
+      instructions: ["base prompt"],
+      tools: [],
+      knowledge: { name: kb.storageKey },
+    });
+    const res = await deleteAttach(agent.id);
+    expect(res.status).toBe(200);
+    expect(mockUpdateConfig).toHaveBeenCalledTimes(1);
+    const [, config] = mockUpdateConfig.mock.calls[0] as [string, Record<string, unknown>];
+    expect("knowledge" in config).toBe(false);
+    const stored = await getAgent(agent.id, testOrg);
+    expect("knowledge" in (stored?.requirements ?? {})).toBe(false);
+    // The KB row survives the detach (detach never deletes).
+    expect(await listKnowledgeBases(testOrg)).toHaveLength(1);
+  });
+
+  it("detaching a ref-less agent is a no-op: 200, no publish", async () => {
+    const res = await deleteAttach(agent.id);
+    expect(res.status).toBe(200);
+    expect(mockUpdateConfig).not.toHaveBeenCalled();
+  });
+});

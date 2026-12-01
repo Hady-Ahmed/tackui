@@ -35,6 +35,12 @@ Routes:
   idempotent (mirrors the connector-registry delete posture: an unknown id is
   still ``{ok: true}`` — the delete IS the state, and tackui's delete flow
   must not error on an already-gone row).
+- ``DELETE /platform/knowledge/{component_id}`` — delete the ENTIRE corpus
+  (every content row and its vectors), the KB delete cascade's service-side
+  step. Idempotent the same way (an unknown/empty corpus is still
+  ``{ok: true}``); a 503 means some rows were kept as retry anchors. Detach
+  never calls this — the corpus survives an agent's detach; only the KB's
+  own deletion removes it.
 
 A component id is just a string key here: these routes do NOT verify the
 component exists in the components catalog — tackui owns that truth and gates
@@ -691,4 +697,32 @@ def attach_knowledge_routes(app: FastAPI) -> None:
             # cascade failed — the row is the retry anchor; answering ok would
             # lie about state the UI shows.
             raise HTTPException(status_code=503, detail="Delete failed — the content row was kept; retry.")
+        return {"ok": True}
+
+    @app.delete(
+        "/platform/knowledge/{component_id}",
+        name="platform_knowledge_delete_corpus",
+    )
+    def delete_knowledge_corpus(component_id: str, request: Request):
+        """Delete the ENTIRE corpus — every content row (and its vectors).
+
+        SYNC def — blocking DB deletes (threadpool). The KB delete cascade's
+        service-side step: tackui detaches every referencing agent's config
+        FIRST (its own two-phase publish machinery) and calls this only once
+        no config names the corpus anymore, so the delete cannot strand a
+        live ref. Idempotent like the per-row delete: an unknown/empty corpus
+        constructs its (empty) instance — the shared table's lazy first-use
+        creation — and removes nothing, answering ``{ok: true}``; a 503 means
+        some rows were kept as retry anchors (agno's ``remove_all_content``
+        keeps every row whose vector delete or page cascade failed — the rows
+        are the retry's work list). Scoping is the instance's own
+        ``linked_to`` filter (same construction as the list route): no other
+        corpus's row is reachable here.
+        """
+        knowledge = _knowledge_for(request, component_id, None)
+        if not knowledge.remove_all_content():
+            raise HTTPException(
+                status_code=503,
+                detail="Delete failed — some content rows were kept; retry.",
+            )
         return {"ok": True}

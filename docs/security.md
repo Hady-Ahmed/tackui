@@ -408,6 +408,7 @@ Enforced in route handlers, post-auth, keyed by `user.id`. Limits (see
 | `/api/connectors` PUT/DELETE | 20/min per user (`connectorMutate`) | — |
 | `/api/agents/[id]/knowledge` GET + `/api/agents/[id]/knowledge/content*` GET | 60/min per user (shares `agentRead`) | — |
 | `/api/agents/[id]/knowledge` POST + `/api/agents/[id]/knowledge/content*` POST/DELETE | 20/min per user (`knowledgeMutate` — corpus ingest is expensive: multipart buffering plus an outbound embed call) | — |
+| `/api/agents/[id]/knowledge/attachment` PUT/DELETE | 10/min per user (shares the `agentMutate` bucket) — attaching/switching/detaching is an agent edit: it round-trips the AgentOS (capability signal, config publish), not corpus work | — |
 | `/api/kb` GET + `/api/kb/[id]` GET + `/api/kb/[id]/content*` GET | 60/min per user (shares `agentRead`) | — |
 | `/api/kb` POST + `/api/kb/[id]` PATCH/DELETE | 20/min per user (`kbMutate` — separate from `knowledgeMutate`, which prices corpus work; registry writes must not compete with uploads) | — |
 | `/api/kb/[id]/content` POST + `/api/kb/[id]/content/[contentId]` DELETE | 20/min per user (shares `knowledgeMutate` — same bucket as the agent-addressed knowledge routes they mirror) | — |
