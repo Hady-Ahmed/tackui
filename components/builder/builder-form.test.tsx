@@ -1862,6 +1862,75 @@ describe("BuilderForm — the Knowledge section", () => {
     expect(screen.queryByText(STALE_ERROR)).toBeNull();
   });
 
+  it("the attachment Retry disables while its re-read is in flight — a double-click fires no duplicate re-read (#401)", async () => {
+    // The catalog banner's Retry carries an in-flight flag
+    // (`retryingCatalog`); the attachment banner's Retry mirrors it:
+    // while the re-read is held the button renders disabled reading
+    // "Retrying…", a second click during the hold fires nothing, and
+    // once the re-read settles the button re-enables — pinned on the
+    // failing arm, the only arm that leaves the button rendered (a
+    // landed re-read re-renders the live view and unmounts it).
+    const RE_READ_ERROR =
+      "The agent builder is unavailable right now — please try again shortly.";
+    const reReadHeld: Array<() => void> = [];
+    const { fetchMock } = stubKnowledgeFetch({
+      kbs: () => [KB_ONE],
+      attachmentResults: [
+        // The mount's read fails into the banner.
+        { ok: false, status: 502, body: { error: RE_READ_ERROR } },
+        // The Retry's re-read — held in flight via the second gate, and
+        // failing once released: the banner stays up, so the re-enabled
+        // button is still rendered to observe.
+        { ok: false, status: 502, body: { error: RE_READ_ERROR } },
+        // A further Retry's re-read LANDS: the flag doesn't wedge the
+        // button — the section re-renders and the banner goes away.
+        { ok: true, status: 200, body: { kb: KB_ONE, canCurate: true } },
+      ],
+      attachmentGates: [
+        // The mount's read answers immediately; the RETRY's re-read is
+        // the held one.
+        async () => {},
+        () => new Promise<void>((resolve) => reReadHeld.push(resolve)),
+      ],
+    });
+    const attachmentGetCalls = () =>
+      fetchMock.mock.calls.filter(
+        (c) =>
+          String(c[0]).endsWith("/knowledge/attachment") &&
+          (c[1]?.method ?? "GET") === "GET",
+      ).length;
+    render(<BuilderForm {...editProps()} />);
+    await screen.findByText(RE_READ_ERROR);
+    expect(attachmentGetCalls()).toBe(1);
+    // Retry — the re-read goes in flight: the button flips to the
+    // disabled "Retrying…" posture.
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    const retrying = screen.getByRole("button", {
+      name: "Retrying…",
+    }) as HTMLButtonElement;
+    expect(retrying.disabled).toBe(true);
+    expect(attachmentGetCalls()).toBe(2);
+    // The double-click: the disabled button fires no second re-read.
+    fireEvent.click(retrying);
+    expect(attachmentGetCalls()).toBe(2);
+    // The held re-read settles (fails again) — the banner stays up and
+    // the button re-enables with its label restored.
+    await act(async () => {
+      reReadHeld.splice(0).forEach((release) => release());
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+    });
+    const reEnabled = screen.getByRole("button", {
+      name: "Retry",
+    }) as HTMLButtonElement;
+    expect(reEnabled.disabled).toBe(false);
+    expect(screen.getByText(RE_READ_ERROR)).toBeTruthy();
+    // A further Retry's re-read lands: the live view replaces the banner
+    // — the flag re-arms, it doesn't wedge the button.
+    fireEvent.click(reEnabled);
+    await screen.findByText(/Documents in Docs/);
+    expect(screen.queryByText(RE_READ_ERROR)).toBeNull();
+  });
+
   it("a landed upload schedules one delayed re-fetch (the row insert races the 202)", async () => {
     // The service writes the contents row AFTER the 202 — the immediate
     // list load can see no new row, and with no OTHER row processing the
