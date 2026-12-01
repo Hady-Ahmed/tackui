@@ -958,8 +958,11 @@ All corpora live in ONE shared pgvector table, `public.builder_knowledge`
 (the builder's `DATABASE_URL` Postgres, public schema — beside the catalog
 tables; the vector extension is loaded lazily by the first table creation).
 The content list rows (name/status/size/dates) live in agno's
-`ai.agno_knowledge`. Each corpus is a named agno `Knowledge` instance,
-`kb-<component_id>`, built with `isolate_vector_search=True`: agno stamps
+`ai.agno_knowledge`. Each corpus is a named agno `Knowledge` instance, its
+name the addressing key tackui supplies — an opaque string, attached
+verbatim, never derived or shape-validated service-side (#373; legacy
+corpora keep their `kb-<component_id>` names, knowledge bases carry their
+`kb-<kb_id>` storage keys) — built with `isolate_vector_search=True`: agno stamps
 `linked_to=<name>` into every chunk's metadata on insert and injects that
 filter server-side into every search — callers cannot opt out, so corpus B's
 search can never return corpus A's chunks. List and delete go through the
@@ -1140,8 +1143,10 @@ path.
 ### Run-time attach — the dispatcher (#234)
 
 A stored config references its corpus **by name**:
-`"knowledge": {"name": "kb-<component_id>"}` (written by tackui at
-attach/detach time — see the lifecycle rules in the tackui-half seam notes).
+`"knowledge": {"name": "<storage_key>"}` — an opaque string tackui writes at
+attach time by resolving the knowledge base's row to its storage key (legacy
+corpora keep their `kb-<component_id>` keys, so existing refs resolve
+unchanged — see the lifecycle rules in the tackui-half seam notes).
 Left in place, agno's rehydration resolves the name through the registry —
 and this service registers NO knowledge instances (they are per-run,
 key-carrying objects, the same rule as keyed toolkits) — so agno logs
@@ -1176,11 +1181,13 @@ key-carrying objects, the same rule as keyed toolkits) — so agno logs
   retrieval. tackui's pre-run gate (its issue adds the knowledge 402) is
   the primary guard — the service-side strip is belt-and-braces for runs
   that slip past it.
-- **The stored name wins on drift** — the dispatcher derives
-  `kb-<component_id>` from the run's agent id, so config name and
-  derivation agree by construction; on drift (an older naming scheme) the
-  stored name is attached verbatim after a warning — the corpus was
-  uploaded and `linked_to`-stamped under it.
+- **The stored name IS the corpus name** — attached verbatim, never
+  derived, rewritten, or shape-validated (#373): the corpus was uploaded
+  and `linked_to`-stamped under exactly this string, so addressing anything
+  else would land on an empty (or foreign) corpus. There is no derivation
+  and no drift concept: a name not matching the legacy
+  `kb-<component_id>` shape is a legitimate KB-scoped storage key, not an
+  anomaly — it attaches silently.
 
 Pinned by `tests/test_dispatcher_knowledge.py`: the fake
 `build_knowledge_for` seam for the key/strip/name decisions (with an
@@ -1216,9 +1223,11 @@ half shipped in #235; the builder UI's Knowledge section and the run-gate
   check in the file and settings, never a refresh/retry (#285, a
   permanent rejection must not pretend to be temporary); a 5xx keeps the
   try-again copy.
-  `knowledgeCorpusName` derives
-  `kb-<component_id>` on both sides, so the config ref and the corpus agree
-  by construction.
+  The config ref names the corpus by its storage key — tackui resolves the
+  knowledge base's row to that key and the service attaches it verbatim
+  (#373), so ref and corpus agree without a by-construction derivation;
+  legacy corpora keep their `kb-<component_id>` keys, so existing refs
+  resolve unchanged.
 - **Proxy routes (`app/api/agents/[id]/knowledge/`)** — GET (list) +
   POST (upload) + `[contentId]` DELETE, service-token'd server-side.
   Author-gated with the builder PATCH/DELETE semantics: 403 anyone-but-author
@@ -1267,8 +1276,10 @@ half shipped in #235; the builder UI's Knowledge section and the run-gate
 - **Attach/detach lifecycle (`app/api/agents/[id]/knowledge/lifecycle.ts`)** —
   the stored config references the corpus while ≥1 doc exists. The FIRST
   upload on a knowledge-less agent publishes a config version WITH the ref
-  (`"knowledge": {"name": "kb-<component_id>"}`); deleting the LAST doc
-  publishes WITHOUT it. Both directions reuse the builder PATCH flow's
+  (`"knowledge": {"name": "<storage_key>"}` — the corpus's opaque storage
+  key, attached verbatim; legacy refs carry the `kb-<component_id>` key);
+  deleting the LAST doc publishes WITHOUT it. Both directions reuse the
+  builder PATCH flow's
   machinery: local snapshot first, then the guarded
   `updateAgentosConfig(current_version)` publish, then the compensating
   local revert on failure (a 409 is the "just updated by someone else —

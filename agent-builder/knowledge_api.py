@@ -39,6 +39,9 @@ Routes:
 A component id is just a string key here: these routes do NOT verify the
 component exists in the components catalog — tackui owns that truth and gates
 authorship before proxying (the same posture as the catalog's template ids).
+The key IS the corpus's name, used verbatim: tackui resolves it (the KB row's
+storage key; legacy corpora keep their ``kb-<component_id>`` keys) and this
+service never derives, rewrites, or shape-validates it (#373).
 """
 import asyncio
 import os
@@ -152,7 +155,9 @@ def _knowledge_for(request: Request, component_id: str, api_key: Optional[str]):
 
     Args:
         request: The current request.
-        component_id: The component whose corpus to resolve.
+        component_id: The corpus's addressing key — used verbatim as the
+            corpus's Knowledge instance name (never derived or
+            shape-validated; tackui owns the resolution).
         api_key: The per-call embedding key (upload), or ``None`` on the
             key-free paths — list/delete never embed, so no key is required
             and none is sent.

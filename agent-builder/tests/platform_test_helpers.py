@@ -89,9 +89,10 @@ def component_payload(
         # the dispatcher's run-time allowlist for wire mcp_connectors.
         config["connectors"] = connectors
     if knowledge:
-        # Mirrors the frontend's builder: the knowledge reference is a NAME
-        # ("kb-<component_id>") — the dispatcher strips it pre-rehydration
-        # and attaches a fresh per-run Knowledge instance (#234).
+        # Mirrors the frontend's builder: the knowledge reference is a NAME —
+        # an opaque corpus name the dispatcher attaches verbatim (#373) —
+        # stripped pre-rehydration, with a fresh per-run Knowledge instance
+        # built in its place (#234).
         config["knowledge"] = knowledge
     return {
         "name": "Test Agent",

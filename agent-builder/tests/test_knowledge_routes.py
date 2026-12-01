@@ -1068,9 +1068,10 @@ CHUNK_PARAMS_TEXT = " ".join(f"w{i:03d}" for i in range(100))  # 499 chars
 def _stored_chunks(client, offline_embedder, agno_db, postgres_dsn, component_id, **form):
     """Upload the pinned text through the real route, then read the corpus's stored chunks.
 
-    The search-side corpus (``build_fake_knowledge`` — the same ``kb-<component_id>``
-    name, so the same shared table and stamp) reads back what the route's own
-    instance wrote. Vector search ranks by similarity, not position, so the
+    The search-side corpus (``build_fake_knowledge`` — the same
+    ``<component_id>``-verbatim name the route addresses the corpus by, so the
+    same shared table and stamp) reads back what the route's own instance
+    wrote. Vector search ranks by similarity, not position, so the
     hits are re-ordered by the chunker's own chunk number.
 
     Args:

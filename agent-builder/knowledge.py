@@ -7,7 +7,9 @@ table (``public.builder_knowledge`` — beside the catalog's tables in the same
 schema) and isolation between corpora is agno's ``isolate_vector_search``
 mechanics:
 
-- Every corpus is a named Knowledge instance, ``name = "kb-<component_id>"``.
+- Every corpus is a named Knowledge instance — the name is the caller's
+  addressing key, attached VERBATIM (never derived, rewritten, or
+  shape-validated here; tackui resolves it — the KB row's storage key).
 - Inserts stamp ``linked_to=<name>`` into each chunk's metadata
   (``Knowledge._prepare_documents_for_insert``).
 - Every search injects the ``linked_to`` filter server-side
@@ -224,23 +226,6 @@ def _provider_embedder(provider: str, model: str, api_key: Optional[str]) -> Emb
     )
 
 
-def corpus_name(component_id: str) -> str:
-    """The Knowledge instance name for a component's corpus: ``kb-<component_id>``.
-
-    This name IS the isolation key: it stamps ``linked_to`` on every chunk and
-    scopes every list. The run half (``dispatcher.plan_per_run_knowledge``)
-    derives the same name from the agent id, so both halves resolve one corpus
-    by construction.
-
-    Args:
-        component_id: The stored component's id (the builder agent's handle).
-
-    Returns:
-        The corpus name.
-    """
-    return f"kb-{component_id}"
-
-
 def corpus_stamp(name: str) -> Dict[str, Any]:
     """The service-owned metadata stamp that makes a corpus's content hashes unique.
 
@@ -258,7 +243,8 @@ def corpus_stamp(name: str) -> Dict[str, Any]:
     and all three paths corpus-scoped BY CONSTRUCTION.
 
     Args:
-        name: The corpus's Knowledge instance name (:func:`corpus_name`).
+        name: The corpus's Knowledge instance name (the caller's addressing
+            key — opaque, attached verbatim).
 
     Returns:
         The metadata dict to attach to the upload's ``Content``.
@@ -519,8 +505,9 @@ def build_knowledge(
     routes: 503), never be masked by a retry.
 
     Args:
-        component_id: The component whose corpus this is (drives the default
-            instance name).
+        component_id: The corpus's addressing key — the string the caller
+            addresses this corpus by (the upload routes' path key; opaque to
+            this service). Used as the instance name when ``name`` is None.
         db: The service's agno ``PostgresDb`` — the CONTENTS db (the
             ``ai.agno_knowledge`` rows agno keeps status/size/dates in).
         embedder: A fresh embedder carrying the caller's key (BYOK) — its
@@ -528,12 +515,12 @@ def build_knowledge(
         db_url: The vector store's Postgres DSN (defaults to ``DATABASE_URL``;
             the same Postgres the catalog and agno db live in — a separate
             store would only add an operational surface).
-        name: The Knowledge instance name. Defaults to :func:`corpus_name`
-            of ``component_id`` (``kb-<component_id>``). The run-time attach
-            passes the STORED config name explicitly instead: when it drifted
-            from the derivation, the stored name wins — the corpus was
-            uploaded (stamped ``linked_to``) under it, and matching the
-            derivation would address an empty (or foreign) corpus.
+        name: Explicit Knowledge instance name override. The run-time attach
+            passes the config's STORED name here — the reference is opaque
+            and attached verbatim (the corpus was uploaded and stamped
+            ``linked_to`` under exactly this string, so anything else would
+            address an empty or foreign corpus); ``None`` names the corpus
+            with ``component_id`` itself.
 
     Returns:
         A fresh, isolation-isolated ``CorpusKnowledge`` instance for the
@@ -580,7 +567,7 @@ def build_knowledge(
         # override is the #307 recipe (file_data bytes feed the identity) —
         # every corpus instance must carry it or the recipe is per-path drift.
         return CorpusKnowledge(
-            name=name or corpus_name(component_id),
+            name=name or component_id,
             vector_db=vector_db,
             content_db=db,
             isolate_vector_search=True,
@@ -632,13 +619,14 @@ def build_knowledge_for(
     silent platform-key spend.
 
     Args:
-        component_id: The component whose corpus this is.
+        component_id: The corpus's addressing key (used as the instance name
+            when ``name`` is None — opaque, never derived or shape-validated).
         db: The service's agno ``PostgresDb`` (the contents db).
         api_key: The per-call embedding key, or ``None`` on key-free paths.
         db_url: The vector store's Postgres DSN (defaults to ``DATABASE_URL``).
-        name: The Knowledge instance name (defaults to :func:`corpus_name` of
-            ``component_id``; the run-time attach threads the stored config's
-            name verbatim — see :func:`build_knowledge` for the drift rule).
+        name: Explicit Knowledge instance name override (the run-time attach
+            threads the config's stored name verbatim; ``None`` names the
+            corpus with ``component_id`` itself).
 
     Returns:
         A fresh Knowledge instance for the corpus.
