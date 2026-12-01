@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -368,7 +369,21 @@ type KbFetchOptions = {
   /** GET …/attachment — the attached KB row (null = unattached). */
   attached?: () => { id: string; name: string } | null;
   attachmentError?: { status: number; body: unknown };
-  list?: () => KnowledgeDocRow[];
+  /** The content GET per KB id — may return a promise the test holds to
+   *  stage an in-flight response (the staleness tests). A `{status, body}`
+   *  return stages an arbitrary raw response (the stale NON-OK case). */
+  list?:
+    | ((
+        kbId: string,
+      ) =>
+        | KnowledgeDocRow[]
+        | { status: number; body?: unknown }
+        | Promise<KnowledgeDocRow[] | { status: number; body?: unknown }>)
+  /** Awaited per attachment GET before the canned `{kb: …}` body returns
+   *  (consumed per call, like postGates) — holding one stages the switch
+   *  window: the re-read is in flight while the picker still shows the
+   *  OLD attachment. */
+  attachmentGates?: Array<() => Promise<void>>;
   deleteResult?: { ok: boolean; status: number; body: unknown };
   /** The DELETE rejects after `onDelete` fired — the lost response after
    *  the delete reached the server (a network blip). */
@@ -376,6 +391,9 @@ type KbFetchOptions = {
   onDelete?: () => void;
   /** POST /kb content results consumed per call (a batch walks the array). */
   postResults?: Array<{ ok: boolean; status: number; body: unknown }>;
+  /** Awaited per POST before the canned result returns — holding one
+   *  stages a mid-batch in-flight upload. */
+  postGates?: Array<() => Promise<void>>;
   /** The attachment lifecycle routes' canned results (default 200 {};
    *  PUT results are consumed per call, so a retry test can fail the
    *  first attempt and pass the second). */
@@ -397,7 +415,7 @@ type KbFetchOptions = {
  */
 function stubKnowledgeFetch(options: KbFetchOptions) {
   const contentDeleteCalls: string[] = [];
-  const postContentCalls: number[] = [];
+  const postContentCalls: string[] = [];
   const putAttachCalls: Array<Record<string, unknown>> = [];
   const deleteAttachCalls: number[] = [];
   const createCalls: number[] = [];
@@ -429,6 +447,8 @@ function stubKnowledgeFetch(options: KbFetchOptions) {
     }
     if (url.endsWith("/knowledge/attachment")) {
       if (method === "GET") {
+        const attachmentGate = options.attachmentGates?.shift();
+        if (attachmentGate) await attachmentGate();
         if (options.attachmentError) {
           return jsonRes(options.attachmentError.body, options.attachmentError.status);
         }
@@ -463,12 +483,18 @@ function stubKnowledgeFetch(options: KbFetchOptions) {
       const result = options.deleteResult ?? { ok: true, status: 200, body: { ok: true } };
       return jsonRes(result.body, result.status);
     }
-    if (url.endsWith("/content") && method === "GET") {
-      const rows = options.list?.() ?? [];
-      return jsonRes(rows);
+    const listRoute = url.match(/^\/api\/kb\/([^/]+)\/content$/);
+    if (listRoute && method === "GET") {
+      const out = await (options.list?.(decodeURIComponent(listRoute[1]!)) ?? []);
+      if (Array.isArray(out)) return jsonRes(out);
+      // A {status, body} return stages the raw response verbatim — the
+      // stale NON-OK resolution the generation guard must swallow.
+      return jsonRes(out.body ?? {}, out.status);
     }
     if (url.endsWith("/content") && method === "POST") {
-      postContentCalls.push(postContentCalls.length);
+      postContentCalls.push(url);
+      const gate = options.postGates?.shift();
+      if (gate) await gate();
       const result = options.postResults?.[postContentCalls.length - 1];
       if (result) return jsonRes(result.body, result.status);
       return jsonRes({ error: "unexpected POST in this test" }, 500);
@@ -488,7 +514,7 @@ function stubKnowledgeFetch(options: KbFetchOptions) {
     return jsonRes({ error: `unrouted fetch: ${method} ${url}` }, 500);
   });
   vi.stubGlobal("fetch", fetchMock);
-  return { fetchMock, contentDeleteCalls, putAttachCalls, deleteAttachCalls, createCalls };
+  return { fetchMock, contentDeleteCalls, postContentCalls, putAttachCalls, deleteAttachCalls, createCalls };
 }
 
 function editProps(overrides: Partial<BuilderFormProps> = {}): BuilderFormProps {
@@ -1167,6 +1193,187 @@ describe("BuilderForm — the Knowledge section", () => {
     await waitFor(() => expect(screen.queryByText("Handbook.pdf")).toBeNull());
   });
 
+  it("a doc-list fetch in flight across a switch is dropped — the old KB's rows never overwrite the new attachment's list (#385)", async () => {
+    // The pre-switch content GET is held so it resolves AFTER the switch
+    // has fully landed (PUT → re-resolve → the new KB's list written).
+    // The generation guard must drop it: without the guard this response
+    // overwrites the new KB's rows with the old KB's.
+    const OLD_ROWS = [kbRow({ id: "old-1", name: "Handbook.pdf" })];
+    const NEW_ROWS = [kbRow({ id: "new-1", name: "Wiki page.md" })];
+    const held: Array<() => void> = [];
+    let kb1ListFetched = false;
+    let attachedNow: { id: string; name: string } = KB_ONE;
+    stubKnowledgeFetch({
+      kbs: () => [KB_ONE, KB_TWO],
+      attached: () => attachedNow,
+      list: (kbId) => {
+        if (kbId === "kb-1" && !kb1ListFetched) {
+          kb1ListFetched = true;
+          return new Promise<KnowledgeDocRow[]>((resolve) =>
+            held.push(() => resolve(OLD_ROWS)),
+          );
+        }
+        return kbId === "kb-1" ? OLD_ROWS : NEW_ROWS;
+      },
+    });
+    render(<BuilderForm {...editProps()} />);
+    await waitFor(() => expect(pickerSelect().value).toBe("kb-1"));
+    await waitForPickerReady();
+    // The switch — the attachment GET must answer the NEW KB now.
+    attachedNow = KB_TWO;
+    fireEvent.change(pickerSelect(), { target: { value: "kb-2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Switch knowledge base" }));
+    await screen.findByText(/Documents in Wiki/);
+    await screen.findByText("Wiki page.md");
+    // NOW the stale pre-switch fetch resolves with the OLD KB's rows.
+    await act(async () => {
+      held.splice(0).forEach((release) => release());
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+    });
+    expect(screen.queryByText("Handbook.pdf")).toBeNull();
+    expect(screen.getByText("Wiki page.md")).toBeTruthy();
+  });
+
+  it("a doc-list fetch that STARTS inside the switch window is dropped too — the scheduled refresh reads the old ref before the re-read lands (#385)", async () => {
+    // The generation bumps when the attachment actually changes (the
+    // re-read's ref write), NOT at re-read entry: between the PUT
+    // landing and the re-read resolving, the attachment is still the OLD
+    // KB — the scheduled refresh (not cleared by the switch) can fire in
+    // that window, read the old ref, and capture whatever generation is
+    // current. Only a bump AT the ref write invalidates that fetch; an
+    // entry bump ran before it started, so its (slow) old-KB response
+    // would pass the guard and overwrite the new attachment's rows.
+    vi.useFakeTimers();
+    const OLD_ROWS = [kbRow({ id: "old-1", name: "Handbook.pdf" })];
+    const NEW_ROWS = [kbRow({ id: "new-1", name: "Wiki page.md" })];
+    const attachmentHeld: Array<() => void> = [];
+    const staleHeld: Array<() => void> = [];
+    let kb1ListCalls = 0;
+    let attachedNow: { id: string; name: string } = KB_ONE;
+    stubKnowledgeFetch({
+      kbs: () => [KB_ONE, KB_TWO],
+      attached: () => attachedNow,
+      // The mount's GET answers immediately; the SWITCH's re-read is
+      // held — that is the window under test.
+      attachmentGates: [
+        async () => {},
+        () => new Promise<void>((resolve) => attachmentHeld.push(resolve)),
+      ],
+      list: (kbId) => {
+        if (kbId !== "kb-1") return NEW_ROWS;
+        kb1ListCalls += 1;
+        // 1 = the mount's load, 2 = the post-upload refresh — both
+        // answer immediately; 3 = the scheduled refresh firing inside
+        // the window, held slow.
+        if (kb1ListCalls === 3) {
+          return new Promise<KnowledgeDocRow[]>((resolve) =>
+            staleHeld.push(() => resolve(OLD_ROWS)),
+          );
+        }
+        return OLD_ROWS;
+      },
+      postResults: [
+        { ok: true, status: 202, body: { id: "c1", name: "d", status: "completed" } },
+      ],
+    });
+    render(<BuilderForm {...editProps()} />);
+    // Drain the mount: capability → attachment → KB list → doc list.
+    // queryByLabelText (never getBy): the picker only renders once the
+    // attachment read leaves "loading", and waitFor doesn't tick under
+    // fake timers.
+    for (let i = 0; i < 30; i++) {
+      await vi.advanceTimersByTimeAsync(1);
+      const picker = screen.queryByLabelText("Knowledge base") as
+        | HTMLSelectElement
+        | null;
+      if (picker && !picker.disabled) break;
+    }
+    expect((screen.queryByLabelText("Knowledge base") as HTMLSelectElement).value).toBe("kb-1");
+    // One completed upload → exactly one delayed refresh timer (a
+    // completed row never engages the processing poll).
+    const input = screen.getByLabelText("Upload files") as HTMLInputElement;
+    fireEvent.change(input, {
+      target: { files: [new File(["x"], "a.md", { type: "text/markdown" })] },
+    });
+    for (let i = 0; i < 8; i++) await vi.advanceTimersByTimeAsync(1);
+    expect(kb1ListCalls).toBe(2);
+    expect(pickerSelect().disabled).toBe(false);
+    // The switch: the PUT lands, the re-read is HELD — the window is
+    // open, the picker still shows the OLD attachment.
+    attachedNow = KB_TWO;
+    fireEvent.change(pickerSelect(), { target: { value: "kb-2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Switch knowledge base" }));
+    for (let i = 0; i < 8 && attachmentHeld.length === 0; i++) {
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    expect(attachmentHeld).toHaveLength(1);
+    // The window is real: the live view still names the OLD KB (the
+    // picker's value is the user's pending target, not the truth).
+    expect(screen.queryByText(/Documents in Docs/)).toBeTruthy();
+    expect(pickerSelect().disabled).toBe(true);
+    // The scheduled refresh fires INSIDE the window: it fetches the OLD
+    // KB's list, and that response is held slow.
+    await vi.advanceTimersByTimeAsync(KB_POLL_MS);
+    expect(kb1ListCalls).toBe(3);
+    expect(staleHeld).toHaveLength(1);
+    // Complete the switch: the re-read resolves → the ref write bumps
+    // the generation → the new KB's list loads.
+    attachmentHeld.splice(0).forEach((release) => release());
+    for (let i = 0; i < 30 && !screen.queryByText("Wiki page.md"); i++) {
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    expect(screen.queryByText("Wiki page.md")).toBeTruthy();
+    // NOW the window's old-KB response resolves — the guard must drop
+    // it: the old rows never render under the new attachment.
+    await act(async () => {
+      staleHeld.splice(0).forEach((release) => release());
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+    });
+    expect(screen.queryByText("Handbook.pdf")).toBeNull();
+    expect(screen.queryByText("Wiki page.md")).toBeTruthy();
+  });
+
+  it("a stale doc-list response resolving NON-OK is dropped as well — no stale error under the new attachment (#385)", async () => {
+    // The guard precedes the `!res.ok` write too: a pre-switch fetch
+    // that resolves with a failure after the switch landed must not
+    // paint the OLD KB's load failure over the new attachment's list.
+    const NEW_ROWS = [kbRow({ id: "new-1", name: "Wiki page.md" })];
+    const held: Array<() => void> = [];
+    let kb1ListFetched = false;
+    let attachedNow: { id: string; name: string } = KB_ONE;
+    stubKnowledgeFetch({
+      kbs: () => [KB_ONE, KB_TWO],
+      attached: () => attachedNow,
+      list: (kbId) => {
+        if (kbId === "kb-1" && !kb1ListFetched) {
+          kb1ListFetched = true;
+          // Held, and answers NON-OK when finally released.
+          return new Promise<{ status: number; body: unknown }>((resolve) =>
+            held.push(() => resolve({ status: 500, body: { error: "old corpus unavailable" } })),
+          );
+        }
+        return kbId === "kb-1" ? [] : NEW_ROWS;
+      },
+    });
+    render(<BuilderForm {...editProps()} />);
+    await waitFor(() => expect(pickerSelect().value).toBe("kb-1"));
+    await waitForPickerReady();
+    // The switch — the attachment GET must answer the NEW KB now.
+    attachedNow = KB_TWO;
+    fireEvent.change(pickerSelect(), { target: { value: "kb-2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Switch knowledge base" }));
+    await screen.findByText(/Documents in Wiki/);
+    await screen.findByText("Wiki page.md");
+    // NOW the stale pre-switch fetch resolves NON-OK.
+    await act(async () => {
+      held.splice(0).forEach((release) => release());
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+    });
+    expect(screen.queryByText(/old corpus unavailable/)).toBeNull();
+    expect(screen.queryByText(/Failed to load the document list/)).toBeNull();
+    expect(screen.queryByText("Wiki page.md")).toBeTruthy();
+  });
+
   it("a landed upload schedules one delayed re-fetch (the row insert races the 202)", async () => {
     // The service writes the contents row AFTER the 202 — the immediate
     // list load can see no new row, and with no OTHER row processing the
@@ -1227,6 +1434,40 @@ describe("BuilderForm — the Knowledge section", () => {
     // refreshes (unconditional) instead of leaving file 1 invisible.
     await waitFor(() => expect(listCalls).toBeGreaterThanOrEqual(2));
     expect(screen.getByText(/Unsupported format/)).toBeTruthy();
+  });
+
+  it("the picker disables while an upload batch is in flight — no switch can redirect the remaining files (#385)", async () => {
+    // File 1's POST is held mid-batch: the batch is in flight, so the
+    // picker must refuse interaction until it drains (the upload helper
+    // re-reads the KB id per call — a switch here would send files 2..n
+    // to the NEW KB). The released batch completes on the KB it started.
+    const held: Array<() => void> = [];
+    const { postContentCalls } = stubKnowledgeFetch({
+      attached: () => KB_ONE,
+      list: () => [],
+      postResults: [
+        { ok: true, status: 202, body: { id: "c1", name: "d1", status: "processing" } },
+        { ok: true, status: 202, body: { id: "c2", name: "d2", status: "processing" } },
+      ],
+      postGates: [() => new Promise<void>((resolve) => held.push(resolve))],
+    });
+    render(<BuilderForm {...editProps()} />);
+    await waitForPickerReady();
+    const input = screen.getByLabelText("Upload files") as HTMLInputElement;
+    fireEvent.change(input, {
+      target: {
+        files: [
+          new File(["a"], "a.md", { type: "text/markdown" }),
+          new File(["b"], "b.md", { type: "text/markdown" }),
+        ],
+      },
+    });
+    await waitFor(() => expect(postContentCalls).toEqual(["/api/kb/kb-1/content"]));
+    expect(pickerSelect().disabled).toBe(true);
+    held.splice(0).forEach((release) => release());
+    await waitFor(() => expect(postContentCalls).toHaveLength(2));
+    expect(postContentCalls[1]).toBe("/api/kb/kb-1/content");
+    await waitFor(() => expect(pickerSelect().disabled).toBe(false));
   });
 
   it("a service-rejected upload renders the builder's honest no-retry copy — never refresh/retry advice (#285)", async () => {

@@ -200,7 +200,10 @@ Open, and — curators only — Rename and Delete.
   using it, permanently deletes the documents, removes the KB;
   irreversible (no corpus-survival promise) — and keeps Delete
   disabled until the list resolves (deleting with the blast radius
-  unknown defeats the confirm's purpose). The cascade itself re-scans
+  unknown defeats the confirm's purpose). A failed DELETE re-checks
+  the list in place — the displayed blast radius must not drift
+  between attempts (the error stays on screen, Delete re-gates on the
+  fresh fetch). The cascade itself re-scans
   under the lock; the dialog's list is the honest pre-flight, the scan
   is the truth.
 - **Curation** mirrors the builder form's live view (three upload rows,

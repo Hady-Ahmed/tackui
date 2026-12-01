@@ -1442,7 +1442,15 @@ half shipped in #235; the builder UI's Knowledge section and the run-gate
   list with delete — all addressed to `/api/kb/[id]/content` by the
   ATTACHED KB's id, never touching the agent's config (an empty attached
   KB stays attached; upload-into-empty just works, and switching KBs
-  resets the doc list to the new corpus). Capability gating (#282)
+  resets the doc list to the new corpus). The doc list's loads are
+  generation-guarded — each load captures a counter that
+  `loadAttachedKb` bumps, and a response resolving after a bump is
+  dropped, so a list fetch left in flight by an attach/switch/detach
+  never writes the previous KB's rows (or its error) under the new
+  attachment — and the picker disables while an upload is in flight:
+  uploads and switches don't interleave, so a multi-file batch can't
+  be redirected to the KB a mid-drain switch would target. Capability
+  gating (#282)
   governs the whole section per mode — edit mode reads the per-agent
   proxy `GET /api/agents/[id]/knowledge/config`, create mode the
   deployment-level `GET /api/knowledge/config` once per mount: `hidden`
