@@ -319,7 +319,7 @@ describe("KnowledgeManager — create / rename", () => {
     const kbs: KbFixture[] = [OWN];
     const { calls } = stubKbFetch({
       kbs: () => kbs,
-      renameResults: { "kb-own": { status: 403, body: { error: "Forbidden" } } },
+      renameResults: { "kb-own": { status: 403, body: { error: "Only the knowledge base's owner and org admins can manage it — ask the owner or an org admin." } } },
     });
     renderManager();
 
@@ -327,7 +327,9 @@ describe("KnowledgeManager — create / rename", () => {
     fireEvent.change(screen.getByLabelText("Knowledge base name"), { target: { value: "X" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
-    await waitFor(() => expect(screen.getByText("Forbidden")).toBeTruthy());
+    await waitFor(() =>
+      expect(screen.getByText("Only the knowledge base's owner and org admins can manage it — ask the owner or an org admin.")).toBeTruthy(),
+    );
     // The stale-render heal: the list re-fetched.
     await waitFor(() => expect(calls.listGets).toBeGreaterThanOrEqual(2));
   });
@@ -594,7 +596,7 @@ describe("KnowledgeManager — the curation panel", () => {
     const { calls } = stubKbFetch({
       kbs: () => [OWN],
       docsByKb: { "kb-own": docs },
-      uploadResults: [{ status: 403, body: { error: "Forbidden" } }],
+      uploadResults: [{ status: 403, body: { error: "Only the knowledge base's owner and org admins can manage it — ask the owner or an org admin." } }],
     });
     renderManager({ currentUserId: "user-1", canManage: false });
 
@@ -605,7 +607,9 @@ describe("KnowledgeManager — the curation panel", () => {
     fireEvent.change(screen.getByLabelText("Paste text to add as a document"), { target: { value: "text" } });
     fireEvent.click(screen.getByRole("button", { name: "Add text" }));
 
-    await waitFor(() => expect(screen.getByText("Forbidden")).toBeTruthy());
+    await waitFor(() =>
+      expect(screen.getByText("Only the knowledge base's owner and org admins can manage it — ask the owner or an org admin.")).toBeTruthy(),
+    );
     await waitFor(() => expect(calls.listGets).toBeGreaterThanOrEqual(2));
   });
 
