@@ -456,6 +456,25 @@ all (404, not 403 — no existence oracle for foreign rows).
   replace wholesale when present. If the agent's stored model has left
   the catalog, a config patch can't proceed without re-resolving it
   (400).
+- **Publishing is presence-based, not value-based.** `configChanged` —
+  the trigger for a config publish — is decided from which config
+  fields the body *carries*: `instructions`, `model`, `tools`,
+  `connectors` (any one present republishes the full config, unpatched
+  fields preserved from the stored config/snapshot — a row that predates
+  the snapshot contract 409s instead). Carried values are
+  never compared against the stored config, and the `current_version`
+  CAS guard serializes concurrent edits — it does not dedupe same-value
+  patches. A non-form caller (a script, a second API client) that
+  re-sends the values it just read back therefore publishes a new
+  version with a content-identical config — that is the contract, not a
+  bug; to save without publishing, send a PATCH that carries no config
+  fields (name/description-only is fine — the meta write never bumps
+  the version). Content-identical means the fields it sent: derived
+  parts — tool parameters, connector ids, the model binding — re-resolve
+  from live catalog state on every publish. The edit form complies
+  client-side: its payload builder
+  elides every unchanged field (#388/#393), so form saves publish only
+  genuinely-changed config.
 - **Two-phase update, local row first, compensating revert** when the
   AgentOS half fails — the local projection never leads the AgentOS.
   Config publishes are guarded with the component's `current_version`
