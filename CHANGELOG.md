@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Added: the Knowledge bases management page at `/knowledge` (#377).**
+  Knowledge bases are resources in their own right: create, rename, and
+  delete them on this page — deleting lists every attached agent and
+  detaches them all in one all-or-nothing step — and curate documents
+  (files, pasted text, or web pages) without opening an agent. The list
+  shows each knowledge base's document and usage counts; the owner and
+  org admins manage it, everyone in the workspace can view. Reached from
+  the new "Knowledge bases" sidebar link or the agent builder's
+  Knowledge section.
 - **Changed: the agent builder's Knowledge section is a knowledge-base
   picker with a live view of the attached KB (#376).** The form
   attaches / switches / detaches one of the org's knowledge bases

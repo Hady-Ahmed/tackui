@@ -33,8 +33,8 @@ import { validationFailedResponse } from "@/lib/api/validation";
 import { resolveCuratedKb, resolveKb } from "../kb-authz";
 
 /** GET /api/kb/[id] — the KB row, its corpus's doc list, and the used-by
- *  count (the ref-truth scan over knowledge-enabled builder agents'
- *  config refs). */
+ *  list (the ref-truth scan over knowledge-enabled builder agents'
+ *  config refs), mapped to {id, name} per agent. */
 export async function GET(
   _request: Request,
   { params }: { params: Promise<{ id: string }> },
@@ -70,10 +70,15 @@ export async function GET(
     return agentosErrorResponse(err);
   }
 
+  // The full used-by list, not just a count: the KB page's delete-confirm
+  // dialog must LIST every attached agent, and the count is the list's
+  // length client-side. id + name only — the scan's remoteAgentId (the
+  // platform publish handle) stays server-side, and agent names are
+  // org-member-visible via GET /api/agents anyway (no new exposure).
   return NextResponse.json({
     kb,
     docs,
-    usedByCount: usedBy.length,
+    usedBy: usedBy.map(({ id, name }) => ({ id, name })),
   });
 }
 

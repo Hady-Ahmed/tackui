@@ -229,7 +229,7 @@ describe("GET /api/kb/[id]", () => {
     expect((await getKb(foreign.id)).status).toBe(404);
   });
 
-  it("returns the KB row, the corpus doc list, and the used-by count — any org member", async () => {
+  it("returns the KB row, the corpus doc list, and the used-by list — any org member", async () => {
     const docs = [{ id: "c1", name: "handbook.pdf", status: "completed", size: 10, createdAt: 1, updatedAt: 2 }];
     mockFetchKnowledgeList.mockResolvedValue(docs);
     await seedReferencingAgent("Reader");
@@ -237,21 +237,24 @@ describe("GET /api/kb/[id]", () => {
     const res = await getKb(kb.id);
     expect(res.status).toBe(200);
     const body = (await res.json()) as {
-      kb: KbEntry; docs: typeof docs; usedByCount: number;
+      kb: KbEntry; docs: typeof docs; usedBy: Array<{ id: string; name: string }>;
     };
     expect(body.kb.id).toBe(kb.id);
     expect(body.kb.storageKey).toBe(kb.storageKey);
     expect(body.docs).toEqual(docs);
-    // The count is the ref-truth scan: the referencing agent's CONFIG
-    // names this KB's storage_key.
-    expect(body.usedByCount).toBe(1);
+    // The used-by list is the ref-truth scan: the referencing agent's
+    // CONFIG names this KB's storage_key. Mapped to {id, name} — the
+    // remoteAgentId publish handle stays server-side.
+    expect(body.usedBy).toEqual([
+      { id: expect.any(String), name: "Reader" },
+    ]);
     expect(mockFetchKnowledgeList).toHaveBeenCalledWith(kb.storageKey);
     expect(mockGetCurrentConfig).toHaveBeenCalledWith("comp-reader");
   });
 
-  it("counts zero for an unreferenced KB", async () => {
+  it("lists zero agents for an unreferenced KB", async () => {
     const res = await getKb(kb.id);
-    expect(((await res.json()) as { usedByCount: number }).usedByCount).toBe(0);
+    expect(((await res.json()) as { usedBy: unknown[] }).usedBy).toEqual([]);
   });
 
   it("fails closed when a config read fails — the count must not understate usage", async () => {

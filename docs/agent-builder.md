@@ -1298,9 +1298,11 @@ half shipped in #235; the builder UI's Knowledge section and the run-gate
 - **KB-addressed routes (`app/api/kb/`, #374)** — the KB registry
   (migration 0018) becomes directly addressable: `GET/POST /api/kb`
   (org list / create), `GET/PATCH/DELETE /api/kb/[id]` (detail = KB row
-  + corpus doc list + used-by count from the config-ref scan;
-  rename; delete), and the content twins `GET/POST
-  /api/kb/[id]/content` + `DELETE /api/kb/[id]/content/[contentId]` —
+  + corpus doc list + the used-by list — the config-ref scan mapped to
+  `{id, name}` per agent, so the KB page's delete-confirm dialog can
+  list every attached agent; rename; delete), and the content twins
+  `GET/POST /api/kb/[id]/content` +
+  `DELETE /api/kb/[id]/content/[contentId]` —
   the agent-addressed curation surface's logic verbatim, addressed by
   the KB row's `storage_key` (resolved by the store; routes never
   derive it). Authz (the batch's pinned matrix): reads = any org
@@ -1320,12 +1322,14 @@ half shipped in #235; the builder UI's Knowledge section and the run-gate
   attach could re-reference the corpus between its scan and the delete.
   A concurrent agent-edit 409 during the cascade surfaces as 409 with
   delete-flavored copy ("retry the deletion"); a bounded-wait lock
-  failure as a 503. The used-by COUNT on the detail GET rides the same
+  failure as a 503. The used-by LIST on the detail GET rides the same
   ref-truth scan (`listKbUsedBy`): every knowledge-enabled builder agent
   whose current config's `knowledge.name` equals the storage key — a
-  failed config read PROPAGATES (fail-closed: the count must not
-  understate usage, and the cascade must not run on an unreadable
-  answer). The content routes
+  failed config read PROPAGATES (fail-closed: the usage answer must not
+  understate, and the cascade must not run on an unreadable
+  answer). The full subsystem doc — the entity, the authz matrix, the
+  lifecycle, the migration/backfill, the route map, and the `/knowledge`
+  management page — is docs/knowledge-bases.md. The content routes
   carry the agent-addressed gates verbatim (content-length pre-parse
   gate, 10 MB cap, format allowlist, exactly-one-of file/text/url,
   https-only + `assertSafeUrl` for URL uploads, chunk params with
