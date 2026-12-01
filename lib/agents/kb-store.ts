@@ -8,8 +8,9 @@
  * names verbatim via the migration's backfill, so existing agent config
  * refs (`"knowledge": {"name": "<storage_key>"}`) keep resolving unchanged.
  *
- * Routes land in a later issue; the store is the CRUD + scan foundation
- * they (and the attach/detach lifecycle) build on.
+ * The KB-addressed REST routes (app/api/kb/*) are a thin shell over this
+ * store: they resolve ids to rows here and never derive or reshape a
+ * storage_key themselves.
  */
 
 import { randomUUID } from "node:crypto";
@@ -76,6 +77,16 @@ export type CreateKnowledgeBaseInput = z.infer<
 export const renameKnowledgeBaseInputSchema = z.object({
   name: kbNameSchema,
 });
+
+/**
+ * The POST /api/kb wire body: the create input minus `createdBy` — the
+ * owner is server-stamped from the session, never client-supplied (same
+ * discipline as orgId, which the caller stamps too). Routes validate with
+ * this; the store's full input schema (with the stamped owner) stays the
+ * write-path contract.
+ */
+export const createKnowledgeBaseBodySchema =
+  createKnowledgeBaseInputSchema.omit({ createdBy: true });
 
 /**
  * Generate a random 12-char lowercase hex KB id — the exact convention of
@@ -170,6 +181,27 @@ export async function deleteKnowledgeBase(
     [id, orgId],
   );
   return (result.rowCount ?? 0) > 0;
+}
+
+/**
+ * Get a KB by its storage_key, scoped to an org — the reverse of the
+ * id→row lookup: "which KB row does this corpus name belong to". The
+ * agent-addressed knowledge routes' corpus resolution (the keep-working
+ * bridge: the config ref's name, else the agent's KB row) resolves
+ * through this — never by re-deriving the name route-side. Org-scoped on
+ * purpose even though storage_key is globally UNIQUE: a foreign org's row
+ * must not resolve (no cross-org leakage).
+ */
+export async function getKnowledgeBaseByStorageKey(
+  storageKey: string,
+  orgId: string,
+): Promise<KbEntry | null> {
+  const result = await query<KbRow>(
+    `SELECT ${KB_SELECT_COLUMNS}
+     FROM knowledge_bases WHERE storage_key = $1 AND org_id = $2`,
+    [storageKey, orgId],
+  );
+  return result.rows[0] ? rowToEntry(result.rows[0]) : null;
 }
 
 /** A builder agent whose config references a KB's corpus — the used-by

@@ -73,6 +73,7 @@ import { setCredential, getCredentialSecrets, deleteCredential } from "@/lib/cre
 import type { AgentEntry } from "@/lib/agents/agents.config";
 import { getSyntheticAdmin } from "@/lib/auth/context";
 import { runMigrations } from "@/lib/db/migrate";
+import { query } from "@/lib/db/pg";
 
 const MODELS = [
   { provider: "openai", id: "gpt-4o-mini", platform_tier: true, requires_key: true, dep_key: "openai_api_key", name: "OpenAIChat" },
@@ -240,7 +241,48 @@ describe("GET /api/agents/[id]/knowledge", () => {
     const res = await getKnowledge(agent.id);
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual(rows);
-    expect(mockFetchKnowledgeList).toHaveBeenCalledWith("comp-1");
+    // The corpus is addressed by its RESOLVED name — the config ref's
+    // knowledge.name (absent on this fixture → the KB row via the store,
+    // absent → the by-construction legacy `kb-<component_id>` name) —
+    // never the bare component id.
+    expect(mockFetchKnowledgeList).toHaveBeenCalledWith("kb-comp-1");
+  });
+
+  it("prefers the config ref's knowledge.name when the config carries one — even a non-derived name", async () => {
+    // Post-#373 the ref's stored name is resolved verbatim at attach time;
+    // the route must address THAT name, whatever it is (a future KB-row
+    // storage_key does not derive from the component id).
+    mockGetCurrentConfig.mockResolvedValue({
+      id: "comp-1",
+      name: "Fixture",
+      model: { id: "gpt-4o-mini", name: "OpenAIChat" },
+      instructions: ["base prompt"],
+      tools: [],
+      knowledge: { name: "kb-custom-corpus" },
+    });
+    await getKnowledge(agent.id);
+    expect(mockFetchKnowledgeList).toHaveBeenCalledWith("kb-custom-corpus");
+  });
+
+  it("falls back to the agent's KB row via the store when the config carries no ref", async () => {
+    // A detached legacy agent (no config ref) whose corpus was registered
+    // by the migration's backfill: the KB row's storage_key is the address.
+    // The row is backfill-shaped (storage_key = the legacy corpus name),
+    // which app-side creates can't produce (they mint kb-<kb_id> keys).
+    await query(
+      `INSERT INTO knowledge_bases (id, org_id, name, storage_key, created_by)
+       VALUES ('legacykb01', $1, 'Legacy', 'kb-comp-1', $2)`,
+      [testOrg, authorId],
+    );
+    mockGetCurrentConfig.mockResolvedValue({
+      id: "comp-1",
+      name: "Fixture",
+      model: { id: "gpt-4o-mini", name: "OpenAIChat" },
+      instructions: ["base prompt"],
+      tools: [],
+    });
+    await getKnowledge(agent.id);
+    expect(mockFetchKnowledgeList).toHaveBeenCalledWith("kb-comp-1");
   });
 });
 
@@ -573,11 +615,27 @@ describe("POST /api/agents/[id]/knowledge — forwarding + attach", () => {
       text?: string;
       embeddingKey: string;
     };
-    expect(call.componentId).toBe("comp-1");
+    expect(call.componentId).toBe("kb-comp-1");
     expect(call.text).toBe("hello world");
     expect(call.embeddingKey).toBe("sk-author-1");
     // The embedding key never leaves the server.
     expect(JSON.stringify(body)).not.toContain("sk-author-1");
+  });
+
+  it("uploads to the config ref's corpus name when the config carries one — even a non-derived name", async () => {
+    await setCredential({ userId: authorId, provider: "openai", kind: "llm", fields: { api_key: "sk-author-1" } });
+    mockGetCurrentConfig.mockResolvedValue({
+      id: "comp-1",
+      name: "Fixture",
+      model: { id: "gpt-4o-mini", name: "OpenAIChat" },
+      instructions: ["base prompt"],
+      tools: [],
+      knowledge: { name: "kb-custom-corpus" },
+    });
+    const res = await postKnowledge(agent.id, textForm({ text: "hello world" }));
+    expect(res.status).toBe(202);
+    const call = mockUploadKnowledgeContent.mock.calls[0][0] as { componentId: string };
+    expect(call.componentId).toBe("kb-custom-corpus");
   });
 
   it("maps a service 502/503 to the same status through agentosErrorResponse", async () => {

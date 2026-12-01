@@ -39,6 +39,7 @@ import {
   type KnowledgeContentRow,
 } from "@/lib/agents/builder";
 import { updateAgent, getAgent } from "@/lib/agents/agent-store";
+import { getKnowledgeBaseByStorageKey } from "@/lib/agents/kb-store";
 import { listConnectors } from "@/lib/connectors/connector-store";
 import type { AgentEntry, AgentRequirements } from "@/lib/agents/agents.config";
 import { logError } from "@/lib/log/error";
@@ -69,6 +70,42 @@ export async function resolveCuratedAgent(
     return { error: NextResponse.json({ error: "Forbidden" }, { status: 403 }) };
   }
   return { agent: existing };
+}
+
+/**
+ * The corpus name the agent-addressed content routes address — resolved,
+ * never the bare component id (#374's keep-working bridge; these routes
+ * are deleted in issue 5, the PR that stops calling them):
+ *
+ * 1. the config ref's `knowledge.name` — run truth, used verbatim
+ *    (#373's contract: tackui resolves the address, the service never
+ *    derives or rewrites it), whatever name the attach wrote;
+ * 2. else the agent's KB row via the store, looked up by the
+ *    by-construction legacy name — the migration's backfill keyed legacy
+ *    rows exactly that way, so this finds the row a detached (ref-absent)
+ *    legacy agent's corpus was registered under;
+ * 3. else the by-construction legacy name itself — the never-KB'd agent,
+ *    whose first upload creates the corpus here; the attach then writes
+ *    exactly this name, so ref and corpus agree.
+ *
+ * A failed config read degrades to the local steps (the resolution picks
+ * an ADDRESS — it does not gate on component liveness; the operation that
+ * follows surfaces the service's own error, and an unknown corpus lists
+ * empty there). A failed KB-row lookup propagates — the DB is already
+ * proven up by the agent read.
+ */
+export async function resolveAgentCorpusName(
+  agent: AgentEntry,
+  orgId: string,
+): Promise<string> {
+  const config = await getAgentosCurrentConfig(agent.remoteAgentId!).catch(
+    () => undefined,
+  );
+  const refName = config ? knowledgeRefOf(config)?.name : undefined;
+  if (refName) return refName;
+  const legacyName = knowledgeCorpusName(agent.remoteAgentId!);
+  const kb = await getKnowledgeBaseByStorageKey(legacyName, orgId);
+  return kb?.storageKey ?? legacyName;
 }
 
 /** The config's knowledge ref when well-formed (`{name}`), else null. */
@@ -279,11 +316,14 @@ export async function ensureKnowledgeAttached(
 
 /**
  * Drop the agent's config knowledge ref once its corpus is empty — called
- * after a successful content delete. The corpus list (fetched AFTER the
- * delete, so a raced concurrent upload's landed row keeps the ref) is the
- * truth about "last doc" — best-effort, not airtight: a just-202'd upload
- * inserts its contents row inside agno's background process_content, so
- * until it lands the doc is invisible to this list and an upload+delete
+ * after a successful content delete. `corpusName` is the SAME resolved
+ * address the delete itself rode (one resolution per request — the
+ * corpus list must describe the corpus the doc left, not a re-derived
+ * guess at it). The corpus list (fetched AFTER the delete, so a raced
+ * concurrent upload's landed row keeps the ref) is the truth about "last
+ * doc" — best-effort, not airtight: a just-202'd upload inserts its
+ * contents row inside agno's background process_content, so until it
+ * lands the doc is invisible to this list and an upload+delete
  * interleave can publish a ref-less config while the doc exists (the run
  * degrades to no retrieval — the snapshot's knowledge leaves in the same
  * publish, so the run gate doesn't 402 either). The invariant self-heals
@@ -297,15 +337,16 @@ export async function ensureKnowledgeAttached(
 export async function maybeDetachKnowledge(
   agent: AgentEntry,
   orgId: string,
+  corpusName: string,
 ): Promise<NextResponse | null> {
   if (!agent.remoteAgentId) return null;
   let rows: KnowledgeContentRow[];
   try {
-    rows = await fetchKnowledgeList(agent.remoteAgentId);
+    rows = await fetchKnowledgeList(corpusName);
   } catch (err) {
     logError("[knowledge] corpus list fetch failed after delete — detach deferred to the retry", err, {
       agentId: agent.id,
-      remoteAgentId: agent.remoteAgentId,
+      corpusName,
     });
     throw err;
   }

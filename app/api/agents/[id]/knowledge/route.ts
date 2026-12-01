@@ -20,6 +20,11 @@
  * embedding key is resolved server-side from the credential store and
  * rides in the upload body ONLY — never in a response, a log line, or an
  * error detail.
+ *
+ * The corpus is addressed by its RESOLVED name (resolveAgentCorpusName in
+ * ./lifecycle: the config ref's `knowledge.name`, else the agent's KB row
+ * via the KB store, else the by-construction legacy `kb-<component_id>`
+ * name) — never the bare component id.
  */
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth/context";
@@ -39,7 +44,7 @@ import {
   prettifyProviderLabel,
   providerForDepKey,
 } from "@/lib/credentials/catalog";
-import { ensureKnowledgeAttached, resolveCuratedAgent } from "./lifecycle";
+import { ensureKnowledgeAttached, resolveAgentCorpusName, resolveCuratedAgent } from "./lifecycle";
 import { logError } from "@/lib/log/error";
 
 /** Cheap request hygiene before anything is forwarded (the service
@@ -115,9 +120,13 @@ export async function GET(
   const resolved = await resolveCuratedAgent(id, user.orgId, user.id);
   if ("error" in resolved) return resolved.error;
 
+  // The corpus address is resolved (config ref → KB row → the by-
+  // construction legacy name), never the bare component id.
+  const corpusName = await resolveAgentCorpusName(resolved.agent, user.orgId);
+
   let rows;
   try {
-    rows = await fetchKnowledgeList(resolved.agent.remoteAgentId!);
+    rows = await fetchKnowledgeList(corpusName);
   } catch (err) {
     return agentosErrorResponse(err);
   }
@@ -286,6 +295,11 @@ export async function POST(
     }
   }
 
+  // The corpus address — resolved (config ref → KB row → the by-
+  // construction legacy name), never the bare component id. Resolved
+  // after the request-shape gates, so an invalid request pays no reads.
+  const corpusName = await resolveAgentCorpusName(existing, user.orgId);
+
   // The embedding key — the author's own key for the embedding provider the
   // deployment's capability signal names (BYOK), resolved with the same
   // dep-key math the run gate applies to the snapshot's knowledge contract:
@@ -343,7 +357,7 @@ export async function POST(
     // forwarded unconditionally when present (the service validates the
     // same shapes and applies them to the file_data reader).
     uploaded = await uploadKnowledgeContent({
-      componentId: existing.remoteAgentId!,
+      componentId: corpusName,
       ...(file !== undefined
         ? { file }
         : hasText
