@@ -1675,6 +1675,193 @@ describe("BuilderForm — the Knowledge section", () => {
     expect(screen.queryByText("Handbook.pdf")).toBeNull();
   });
 
+  it("a Retry whose re-read fails AGAIN keeps the banner up with the section hidden and fires no doc-list reload (#390)", async () => {
+    // The false arm of `retryAttachment`: a re-read that fails again must
+    // leave the post-failure posture alone — the banner stays up, the
+    // section stays hidden, the parked doc-list state (the mount fetch's
+    // answer plus the failed switch's own trailing reload) is untouched,
+    // and NO doc-list fetch fires. An unconditional reload here would
+    // address the OLD ref — the failure wrote nothing — and refetch the
+    // retired corpus behind the banner, so both list counters are the
+    // load-bearing pins. A further Retry then succeeding proves the flow
+    // still recovers (the #390 assertions follow).
+    const OLD_ROWS = [kbRow({ id: "old-1", name: "Handbook.pdf" })];
+    const NEW_ROWS = [kbRow({ id: "new-1", name: "Wiki page.md" })];
+    const staleHeld: Array<() => void> = [];
+    const freshHeld: Array<() => void> = [];
+    let kb1ListCalls = 0;
+    let kb2ListCalls = 0;
+    const RE_READ_ERROR =
+      "The agent builder is unavailable right now — please try again shortly.";
+    stubKnowledgeFetch({
+      kbs: () => [KB_ONE, KB_TWO],
+      attachmentResults: [
+        { ok: true, status: 200, body: { kb: KB_ONE, canCurate: true } },
+        // The switch's re-read fails AFTER the PUT landed — the banner.
+        { ok: false, status: 502, body: { error: RE_READ_ERROR } },
+        // The FIRST Retry's re-read fails again — the false arm under pin.
+        { ok: false, status: 502, body: { error: RE_READ_ERROR } },
+        // The SECOND Retry's re-read lands on the NEW attachment.
+        { ok: true, status: 200, body: { kb: KB_TWO, canCurate: true } },
+      ],
+      list: (kbId) => {
+        if (kbId === "kb-2") {
+          kb2ListCalls += 1;
+          // The successful retry's reload — held so the assertion observes
+          // the reveal commit's loading state before the fresh rows land.
+          return new Promise<KnowledgeDocRow[]>((resolve) =>
+            freshHeld.push(() => resolve(NEW_ROWS)),
+          );
+        }
+        kb1ListCalls += 1;
+        if (kb1ListCalls === 1) {
+          // The mount's load — held so it is still in flight when the
+          // switch lands: the pre-mutation fetch parking the old rows.
+          return new Promise<KnowledgeDocRow[]>((resolve) =>
+            staleHeld.push(() => resolve(OLD_ROWS)),
+          );
+        }
+        // The failed switch's trailing reload still addresses the OLD ref
+        // (the failure wrote nothing) — it re-parks the old rows.
+        return OLD_ROWS;
+      },
+    });
+    render(<BuilderForm {...editProps()} />);
+    await waitFor(() => expect(pickerSelect().value).toBe("kb-1"));
+    await waitForPickerReady();
+    // The switch — the PUT lands; the re-read fails into the banner.
+    fireEvent.change(pickerSelect(), { target: { value: "kb-2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Switch knowledge base" }));
+    await screen.findByText(RE_READ_ERROR);
+    expect(screen.queryByText(/Documents in/)).toBeNull();
+    // The pre-mutation fetch resolves INSIDE the failed-re-read window:
+    // the guard lets it through (no bump ever happened), parking the old
+    // rows behind the hidden section.
+    await act(async () => {
+      staleHeld.splice(0).forEach((release) => release());
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+    });
+    expect(screen.queryByText("Handbook.pdf")).toBeNull();
+    // Retry — the re-read FAILS AGAIN. The banner stays up, the section
+    // stays hidden, the parked rows stay parked, and no doc-list fetch
+    // fires: the kb-1 counter holds at the mount load + the failed
+    // switch's trailing reload, and kb-2 is never addressed.
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await act(async () => {
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+    });
+    expect(screen.getByText(RE_READ_ERROR)).toBeTruthy();
+    expect(screen.queryByText(/Documents in/)).toBeNull();
+    expect(screen.queryByText("Handbook.pdf")).toBeNull();
+    expect(kb1ListCalls).toBe(2);
+    expect(kb2ListCalls).toBe(0);
+    // Retry again — this re-read LANDS on the new attachment: the section
+    // re-syncs exactly as the #390 test pins it.
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByText(/Documents in Wiki/);
+    expect(screen.queryByText("Handbook.pdf")).toBeNull();
+    expect(kb1ListCalls).toBe(2);
+    expect(kb2ListCalls).toBe(1);
+    expect(screen.queryByText("Wiki page.md")).toBeNull();
+    await act(async () => {
+      freshHeld.splice(0).forEach((release) => release());
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+    });
+    expect(screen.getByText("Wiki page.md")).toBeTruthy();
+    expect(screen.queryByText("Handbook.pdf")).toBeNull();
+  });
+
+  it("the retry's landed re-read wipes the parked doc-list ERROR too — a pre-mutation fetch's stale failure never renders under the retried attachment (#390)", async () => {
+    // The rows flavor of the reveal-commit wipe is pinned above; this is
+    // the error flavor: the same window, but the pre-mutation fetch
+    // resolves NON-OK — the guard lets it through (no bump ever fired)
+    // and it parks its failure in the doc-list error state behind the
+    // hidden section. The retry's landed re-read resets BOTH writes in
+    // the same commit that reveals the live view: no stale error banner
+    // may flash under the new attachment while the fresh load is in
+    // flight, and the fresh load's own answer then renders.
+    const OLD_ROWS = [kbRow({ id: "old-1", name: "Handbook.pdf" })];
+    const NEW_ROWS = [kbRow({ id: "new-1", name: "Wiki page.md" })];
+    const staleHeld: Array<() => void> = [];
+    const freshHeld: Array<() => void> = [];
+    let kb1ListCalls = 0;
+    let kb2ListCalls = 0;
+    const STALE_ERROR = "old corpus unavailable";
+    const RE_READ_ERROR =
+      "The agent builder is unavailable right now — please try again shortly.";
+    stubKnowledgeFetch({
+      kbs: () => [KB_ONE, KB_TWO],
+      attachmentResults: [
+        { ok: true, status: 200, body: { kb: KB_ONE, canCurate: true } },
+        // The switch's re-read fails AFTER the PUT landed — the banner.
+        { ok: false, status: 502, body: { error: RE_READ_ERROR } },
+        // The Retry's re-read lands on the NEW attachment.
+        { ok: true, status: 200, body: { kb: KB_TWO, canCurate: true } },
+      ],
+      list: (kbId) => {
+        if (kbId === "kb-2") {
+          kb2ListCalls += 1;
+          // The retry's reload — held so the assertion observes the reveal
+          // commit's loading state before the fresh rows land.
+          return new Promise<KnowledgeDocRow[]>((resolve) =>
+            freshHeld.push(() => resolve(NEW_ROWS)),
+          );
+        }
+        kb1ListCalls += 1;
+        if (kb1ListCalls === 1) {
+          // The mount's load — held, and answers NON-OK when finally
+          // released: the stale failure parked inside the window.
+          return new Promise<{ status: number; body: unknown }>((resolve) =>
+            staleHeld.push(() => resolve({ status: 500, body: { error: STALE_ERROR } })),
+          );
+        }
+        // The failed switch's trailing reload still addresses the OLD ref
+        // (the failure wrote nothing) — it re-parks the old rows first.
+        return OLD_ROWS;
+      },
+    });
+    render(<BuilderForm {...editProps()} />);
+    await waitFor(() => expect(pickerSelect().value).toBe("kb-1"));
+    await waitForPickerReady();
+    // The switch — the PUT lands; the re-read fails into the banner.
+    fireEvent.change(pickerSelect(), { target: { value: "kb-2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Switch knowledge base" }));
+    await screen.findByText(RE_READ_ERROR);
+    expect(screen.queryByText(/Documents in/)).toBeNull();
+    // Let the failed mutation's own trailing reload settle FIRST — it
+    // addresses the OLD ref and would overwrite a too-early park; the
+    // stale failure under pin must land after it to survive to the retry.
+    await act(async () => {
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+    });
+    // NOW the pre-mutation fetch resolves NON-OK inside the window: the
+    // guard lets it through, parking its error behind the hidden section
+    // on top of the re-parked rows.
+    await act(async () => {
+      staleHeld.splice(0).forEach((release) => release());
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+    });
+    // Retry — the re-read lands on the NEW attachment and the section
+    // re-renders: the wipe covers the parked ERROR the same way it covers
+    // the parked rows — no stale error banner under the new attachment.
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByText(/Documents in Wiki/);
+    expect(screen.queryByText(STALE_ERROR)).toBeNull();
+    expect(screen.queryByText(/Failed to load the document list/)).toBeNull();
+    expect(screen.queryByText("Handbook.pdf")).toBeNull();
+    // The reload is in flight for the NEW KB (held) — rows and error are
+    // both wiped, so the doc list renders nothing under the header.
+    expect(kb1ListCalls).toBe(2);
+    expect(kb2ListCalls).toBe(1);
+    expect(screen.queryByText("Wiki page.md")).toBeNull();
+    await act(async () => {
+      freshHeld.splice(0).forEach((release) => release());
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+    });
+    expect(screen.getByText("Wiki page.md")).toBeTruthy();
+    expect(screen.queryByText(STALE_ERROR)).toBeNull();
+  });
+
   it("a landed upload schedules one delayed re-fetch (the row insert races the 202)", async () => {
     // The service writes the contents row AFTER the 202 — the immediate
     // list load can see no new row, and with no OTHER row processing the
