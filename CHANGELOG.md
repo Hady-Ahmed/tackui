@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: the knowledge-base delete confirm states the re-check
+  guarantee in its copy (#396) — "Every agent is re-checked at deletion
+  time, so nothing that still uses this knowledge base is missed." The
+  dialog still lists the agents the usage scan finds, with the promise
+  rather than the list carrying the assurance that the deletion
+  detaches everything using the knowledge base.**
 - **Fixed: deleting a knowledge base no longer strands a live config ref
   in the detach crash window (#382).** The delete cascade's used-by scan
   trusted the local snapshot's knowledge contract to narrow its

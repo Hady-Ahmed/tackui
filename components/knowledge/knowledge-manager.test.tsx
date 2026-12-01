@@ -387,6 +387,29 @@ describe("KnowledgeManager — the delete dialog", () => {
     expect(screen.getByText("Wiki")).toBeTruthy();
   });
 
+  it("the confirm's guarantee sentence carries the re-check promise (#396)", async () => {
+    stubKbFetch({
+      kbs: () => [OWN],
+      detailBodies: { "kb-own": { kb: OWN, docs: [DOC_DONE], usedBy: [{ id: "a1", name: "Reader" }] } },
+      deleteResults: { "kb-own": { status: 200, body: { ok: true } } },
+    });
+    renderManager();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete Handbook" });
+    await waitFor(() => expect(within(dialog).getByText("Reader")).toBeTruthy());
+
+    // The honesty mechanism is the re-check promise, framed as a
+    // guarantee — the narrowed detail scan can't see every attached
+    // state, but incompleteness hedging on a destructive confirm would
+    // erode trust in the list instead.
+    expect(within(dialog).getByText(/detaches every agent using it/)).toBeTruthy();
+    expect(within(dialog).getByText(/re-checked at deletion time/)).toBeTruthy();
+    expect(within(dialog).getByText(/nothing that still uses this knowledge base is missed/)).toBeTruthy();
+    expect(within(dialog).queryByText(/may not be complete/i)).toBeNull();
+    expect(within(dialog).queryByText(/could be more/i)).toBeNull();
+  });
+
   it("an empty used-by list says so and still enables Delete", async () => {
     stubKbFetch({
       kbs: () => [OWN],

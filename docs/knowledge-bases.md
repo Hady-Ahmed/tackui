@@ -218,19 +218,22 @@ Open, and — curators only — Rename and Delete.
   reads), not counts-on-list.
 - **Create** (name required; the creator becomes the owner) and
   **rename** are inline forms. **Delete** opens a confirm dialog that
-  fetches the used-by list FRESH at open time, lists the agents the
+  fetches the used-by list FRESH at open time and lists the agents the
   detail scan finds by name (the scan stays narrowed for the dialog —
-  see the per-scope narrowing note above; the cascade's own scan is
-  the wider truth), states the cascade in verbs — detaches every agent
-  using it, permanently deletes the documents, removes the KB;
-  irreversible (no corpus-survival promise) — and keeps Delete
-  disabled until the list resolves (deleting with the blast radius
-  unknown defeats the confirm's purpose). A failed DELETE re-checks
-  the list in place — the displayed blast radius must not drift
+  see the per-scope narrowing note above), states the cascade in verbs
+  — detaches every agent using it, permanently deletes the documents,
+  removes the KB; irreversible (no corpus-survival promise) — and keeps
+  Delete disabled until the list resolves (deleting with the blast
+  radius unknown defeats the confirm's purpose). The guarantee sentence
+  carries the honesty for the attached states the narrowed scan can't
+  see: it promises the re-check — "Every agent is re-checked at
+  deletion time, so nothing that still uses this knowledge base is
+  missed" — framed as a guarantee, never as an incompleteness hedge
+  that would erode trust in the list. A failed DELETE re-checks the
+  list in place — the displayed blast radius must not drift
   between attempts (the error stays on screen, Delete re-gates on the
   fresh fetch). The cascade itself re-scans
-  under the lock; the dialog's list is the honest pre-flight, the scan
-  is the truth.
+  under the lock; the scan is the truth.
 - **Curation** mirrors the builder form's live view (three upload rows,
   the Advanced chunk disclosure, status chips + polling while
   processing, delete-with-confirm) as a standalone panel over the KB's
