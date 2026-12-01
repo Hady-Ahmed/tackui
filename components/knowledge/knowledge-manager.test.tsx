@@ -1,0 +1,609 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { KnowledgeDocRow } from "@/components/builder/builder-config";
+import { KnowledgeManager } from "./knowledge-manager";
+
+/**
+ * Component-level wiring of the /knowledge page's manager: the lazy
+ * per-row counts fill (and its fail-closed degradation), the
+ * create/rename/delete flows, the delete-confirm dialog's fresh used-by
+ * fetch, per-row authz rendering (owner / admin / plain member / legacy
+ * no-owner), and the standalone curation panel's upload + delete
+ * against the KB content routes.
+ *
+ * The component takes the viewer identity (currentUserId, canManage)
+ * as props — the page owns the session hooks — so there are no
+ * page-data hooks to mock; fetch is stubbed per route, and `confirm`
+ * per test. RTL cleanup runs in afterEach (vitest's `globals: false`
+ * disables auto-cleanup). This file follows the repo's component-test
+ * template (components/builder/builder-form.test.tsx).
+ */
+
+const DOC_DONE: KnowledgeDocRow = {
+  id: "c1",
+  name: "handbook.pdf",
+  description: null,
+  status: "completed",
+  statusMessage: null,
+  size: 1234,
+  createdAt: 1767225600,
+  updatedAt: 1767225600,
+};
+
+const DOC_PROCESSING: KnowledgeDocRow = {
+  ...DOC_DONE,
+  id: "c2",
+  name: "intro.md",
+  status: "processing",
+  size: null,
+};
+
+type KbFixture = {
+  id: string;
+  name: string;
+  storageKey: string;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+const OWN: KbFixture = {
+  id: "kb-own",
+  name: "Handbook",
+  storageKey: "kb-own0000001",
+  createdBy: "user-1",
+  createdAt: "2026-01-01T00:00:00.000Z",
+  updatedAt: "2026-01-01T00:00:00.000Z",
+};
+
+const OTHER: KbFixture = {
+  id: "kb-other",
+  name: "Wiki",
+  storageKey: "kb-other00001",
+  createdBy: "user-2",
+  createdAt: "2026-01-02T00:00:00.000Z",
+  updatedAt: "2026-01-02T00:00:00.000Z",
+};
+
+const LEGACY: KbFixture = {
+  // A backfilled row with no recorded owner — admin-curated only.
+  id: "kb-legacy",
+  name: "Legacy corpus",
+  storageKey: "kb-comp-legacy",
+  createdAt: "2026-01-03T00:00:00.000Z",
+  updatedAt: "2026-01-03T00:00:00.000Z",
+};
+
+type Route = { status: number; body: unknown };
+
+type StubOptions = {
+  kbs?: () => KbFixture[];
+  listStatus?: number;
+  listBody?: unknown;
+  detailBodies?: Record<string, unknown>;
+  detailStatuses?: Record<string, number>;
+  /** Hold a KB's detail response until the test releases it — the gate
+   *  fires per request; release all via the returned list. */
+  detailGates?: Record<string, Array<() => void>>;
+  docsByKb?: Record<string, KnowledgeDocRow[]>;
+  createResult?: Route;
+  renameResults?: Record<string, Route>;
+  deleteResults?: Record<string, Route>;
+  uploadResults?: Route[];
+  contentDeleteResults?: Route[];
+};
+
+function stubKbFetch(options: StubOptions) {
+  const calls = {
+    listGets: 0,
+    detailGets: [] as Array<{ id: string; method: string }>,
+    createBodies: [] as unknown[],
+    renameBodies: [] as Array<{ id: string; body: unknown }>,
+    deleteKb: [] as string[],
+    uploads: [] as string[],
+    contentDeletes: [] as string[],
+  };
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input instanceof Request ? input.url : input);
+    const method = init?.method ?? "GET";
+    const json = (body: unknown, status = 200) => ({
+      ok: status >= 200 && status < 300,
+      status,
+      json: async () => body,
+    });
+    if (url === "/api/kb") {
+      if (method === "GET") {
+        calls.listGets += 1;
+        if (options.listStatus !== undefined) {
+          return json(options.listBody ?? { error: "list failed" }, options.listStatus);
+        }
+        return json(options.kbs?.() ?? []);
+      }
+      if (method === "POST") {
+        calls.createBodies.push(init?.body ? JSON.parse(String(init.body)) : null);
+        const r = options.createResult;
+        if (!r) return json({ error: "unexpected create in this test" }, 500);
+        return json(r.body, r.status);
+      }
+    }
+    const kbRoute = url.match(/^\/api\/kb\/([^/]+)$/);
+    if (kbRoute) {
+      const id = decodeURIComponent(kbRoute[1]!);
+      if (method === "GET") {
+        calls.detailGets.push({ id, method });
+        const gate = options.detailGates?.[id]?.shift();
+        if (gate) await gate();
+        if (options.detailStatuses?.[id] !== undefined) {
+          return json(options.detailBodies?.[id] ?? { error: "detail failed" }, options.detailStatuses[id]!);
+        }
+        if (options.detailBodies?.[id] !== undefined) return json(options.detailBodies[id]);
+        const row = options.kbs?.().find((k) => k.id === id) ?? null;
+        return json({ kb: row, docs: [], usedBy: [] });
+      }
+      if (method === "PATCH") {
+        calls.renameBodies.push({ id, body: init?.body ? JSON.parse(String(init.body)) : null });
+        const r = options.renameResults?.[id];
+        if (!r) return json({ error: "unexpected rename in this test" }, 500);
+        return json(r.body, r.status);
+      }
+      if (method === "DELETE") {
+        calls.deleteKb.push(id);
+        const r = options.deleteResults?.[id];
+        if (!r) return json({ error: "unexpected kb delete in this test" }, 500);
+        return json(r.body, r.status);
+      }
+    }
+    const contentRoute = url.match(/^\/api\/kb\/([^/]+)\/content\/([^/]+)$/);
+    if (contentRoute && method === "DELETE") {
+      calls.contentDeletes.push(`${contentRoute[1]}/${contentRoute[2]}`);
+      const r = options.contentDeleteResults?.[calls.contentDeletes.length - 1];
+      if (!r) return json({ error: "unexpected content delete in this test" }, 500);
+      return json(r.body, r.status);
+    }
+    const docsRoute = url.match(/^\/api\/kb\/([^/]+)\/content$/);
+    if (docsRoute) {
+      const id = decodeURIComponent(docsRoute[1]!);
+      if (method === "GET") return json(options.docsByKb?.[id] ?? []);
+      if (method === "POST") {
+        calls.uploads.push(id);
+        const r = options.uploadResults?.[calls.uploads.length - 1];
+        if (!r) return json({ error: "unexpected upload in this test" }, 500);
+        return json(r.body, r.status);
+      }
+    }
+    return json({ error: `unrouted fetch: ${method} ${url}` }, 500);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  return { fetchMock, calls };
+}
+
+type ManagerProps = Parameters<typeof KnowledgeManager>[0];
+
+function renderManager(overrides: Partial<ManagerProps> = {}) {
+  return render(
+    <KnowledgeManager
+      currentUserId="user-1"
+      canManage={false}
+      onUnauthorized={vi.fn()}
+      {...overrides}
+    />,
+  );
+}
+
+const rowByName = (name: string) => screen.getByText(name).closest("li")!;
+
+describe("KnowledgeManager — the list + lazy counts", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it("renders the org's KBs and fills the doc/used-by counts from the detail endpoint", async () => {
+    stubKbFetch({
+      kbs: () => [OWN, OTHER],
+      detailBodies: {
+        "kb-own": { kb: OWN, docs: [DOC_DONE], usedBy: [{ id: "a1", name: "Reader" }] },
+      },
+      // kb-other uses the default detail answer (no docs, no agents).
+    });
+    renderManager();
+
+    // The rows render immediately (the list fetch), counts follow.
+    expect(await screen.findByText("Handbook")).toBeTruthy();
+    await waitFor(() => expect(screen.getByText("1 doc")).toBeTruthy());
+    expect(screen.getByText("used by 1 agent")).toBeTruthy();
+    // The detail fetch per KB carried the used-by scan.
+    await waitFor(() => expect(screen.getByText("used by 0 agents")).toBeTruthy());
+    expect(screen.getByText("0 docs")).toBeTruthy();
+  });
+
+  it("a count that can't be read renders — with a retry, never 0; retry refills", async () => {
+    const detailBodies: Record<string, unknown> = {
+      "kb-own": { error: "The agent builder is unavailable right now — please try again shortly." },
+    };
+    const detailStatuses: Record<string, number> = { "kb-own": 502 };
+    stubKbFetch({ kbs: () => [OWN], detailBodies, detailStatuses });
+    renderManager();
+
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "retry" })).toHaveLength(2));
+    // No zero read: an unreadable count must not understate usage.
+    expect(screen.queryByText("0 docs")).toBeNull();
+    expect(screen.queryByText("used by 0 agents")).toBeNull();
+
+    // The retry re-fires the detail fetch with the CURRENT stub state.
+    detailBodies["kb-own"] = { kb: OWN, docs: [DOC_DONE], usedBy: [] };
+    delete detailStatuses["kb-own"];
+    fireEvent.click(screen.getAllByRole("button", { name: "retry" })[0]!);
+    await waitFor(() => expect(screen.getByText("1 doc")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("used by 0 agents")).toBeTruthy());
+  });
+
+  it("a failed list fetch renders the error + retry, never the empty state", async () => {
+    stubKbFetch({ listStatus: 502, listBody: { error: "The agent builder is unavailable right now — please try again shortly." } });
+    renderManager();
+    await waitFor(() =>
+      expect(screen.getByText("The agent builder is unavailable right now — please try again shortly.")).toBeTruthy(),
+    );
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(screen.queryByText(/No knowledge bases yet/)).toBeNull();
+  });
+
+  it("an empty org shows the empty state with a create affordance", async () => {
+    stubKbFetch({ kbs: () => [] });
+    renderManager();
+    await waitFor(() => expect(screen.getByText(/No knowledge bases yet/)).toBeTruthy());
+    expect(screen.getByRole("button", { name: "Create a knowledge base" })).toBeTruthy();
+  });
+});
+
+describe("KnowledgeManager — create / rename", () => {
+  beforeEach(() => {
+    vi.stubGlobal("confirm", vi.fn(() => false));
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it("create: an empty name is refused client-side without a POST; a valid name POSTs and refreshes", async () => {
+    const kbs: KbFixture[] = [];
+    const { calls } = stubKbFetch({
+      kbs: () => kbs,
+      createResult: { status: 201, body: { ...OWN, name: "Handbook" } },
+    });
+    renderManager();
+
+    fireEvent.click(await screen.findByRole("button", { name: "+ New knowledge base" }));
+    // A whitespace name passes the input's native `required` check but
+    // fails the trim — the manager's own refusal, no POST.
+    fireEvent.change(screen.getByLabelText("Knowledge base name"), { target: { value: "   " } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(screen.getByText("Name the knowledge base first.")).toBeTruthy());
+    expect(calls.createBodies).toHaveLength(0);
+
+    fireEvent.change(screen.getByLabelText("Knowledge base name"), { target: { value: "Handbook" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(calls.createBodies).toHaveLength(1));
+    expect(calls.createBodies[0]).toEqual({ name: "Handbook" });
+    // The list re-fetched (the stub's kbs() was mutated by the test
+    // setup? No — the refresh is the assertion here).
+    await waitFor(() => expect(calls.listGets).toBeGreaterThanOrEqual(2));
+  });
+
+  it("rename: the inline input prefills, PATCHes the display name, and the refreshed list shows it", async () => {
+    const renamed: KbFixture = { ...OWN, name: "Handbook v2" };
+    const kbs: KbFixture[] = [OWN];
+    stubKbFetch({
+      kbs: () => kbs,
+      renameResults: { "kb-own": { status: 200, body: renamed } },
+    });
+    renderManager();
+
+    const row = await screen.findByText("Handbook");
+    fireEvent.click(within(row.closest("li")!).getByRole("button", { name: "Rename" }));
+    const input = screen.getByLabelText("Knowledge base name") as HTMLInputElement;
+    expect(input.value).toBe("Handbook");
+    fireEvent.change(input, { target: { value: "Handbook v2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    // The server applied the rename; the manager's post-rename list
+    // refresh reads the stub's array — hand it the renamed row before
+    // that refresh consumes it.
+    kbs[0] = renamed;
+
+    await waitFor(() => expect(screen.getByText("Handbook v2")).toBeTruthy());
+  });
+
+  it("rename: a 403 after a stale render surfaces the error AND re-fetches the list", async () => {
+    const kbs: KbFixture[] = [OWN];
+    const { calls } = stubKbFetch({
+      kbs: () => kbs,
+      renameResults: { "kb-own": { status: 403, body: { error: "Forbidden" } } },
+    });
+    renderManager();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Rename" }));
+    fireEvent.change(screen.getByLabelText("Knowledge base name"), { target: { value: "X" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(screen.getByText("Forbidden")).toBeTruthy());
+    // The stale-render heal: the list re-fetched.
+    await waitFor(() => expect(calls.listGets).toBeGreaterThanOrEqual(2));
+  });
+});
+
+describe("KnowledgeManager — the delete dialog", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it("lists the attached agents, gates Delete on the fresh used-by fetch, and removes the row on success", async () => {
+    const kbs: KbFixture[] = [OWN, OTHER];
+    const held: Array<() => void> = [];
+    // Two kb-own detail GETs fire in this test — the row's lazy counts
+    // fill and the dialog's fresh used-by fetch — and both are held.
+    const gate = () => new Promise<void>((resolve) => { held.push(resolve); });
+    const { calls } = stubKbFetch({
+      kbs: () => kbs,
+      detailGates: { "kb-own": [gate, gate] },
+      detailBodies: {
+        // The dialog's fresh detail fetch: one agent attached now.
+        "kb-own": { kb: OWN, docs: [DOC_DONE, DOC_PROCESSING], usedBy: [{ id: "a1", name: "Reader" }] },
+        "kb-other": { kb: OTHER, docs: [], usedBy: [] },
+      },
+      deleteResults: { "kb-own": { status: 200, body: { ok: true } } },
+    });
+    renderManager();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete Handbook" });
+    // While the fresh fetch is held, Delete is disabled — deleting with
+    // the blast radius unknown defeats the confirm's purpose.
+    expect((within(dialog).getByRole("button", { name: "Delete knowledge base" }) as HTMLButtonElement).disabled).toBe(true);
+
+    // Release (the row's counts fetch and the dialog's fetch share the
+    // gate list) — the cascade copy states what the delete DOES:
+    // detach-all, docs gone, KB gone, irreversible. No corpus-survival
+    // promise.
+    held.splice(0).forEach((release) => release());
+    await waitFor(() => expect(within(dialog).getByText("Reader")).toBeTruthy());
+    expect(within(dialog).getByText(/detaches every agent using it/)).toBeTruthy();
+    expect(within(dialog).getByText(/permanently deletes its 2 documents/)).toBeTruthy();
+    expect(within(dialog).getByText("Agents using it now (1)")).toBeTruthy();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete knowledge base" }));
+    // The cascade ran; the manager's post-delete list refresh reads the
+    // stub's array — hand it the post-delete org before that refresh
+    // consumes it.
+    kbs.splice(kbs.indexOf(OWN), 1);
+    await waitFor(() => expect(calls.deleteKb).toEqual(["kb-own"]));
+    // The dialog closes and the refreshed list no longer has the row.
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(screen.queryByText("Handbook")).toBeNull());
+    expect(screen.getByText("Wiki")).toBeTruthy();
+  });
+
+  it("an empty used-by list says so and still enables Delete", async () => {
+    stubKbFetch({
+      kbs: () => [OWN],
+      deleteResults: { "kb-own": { status: 200, body: { ok: true } } },
+    });
+    renderManager();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete Handbook" });
+    await waitFor(() => expect(within(dialog).getByText("No agents are using it.")).toBeTruthy());
+    await waitFor(() =>
+      expect((within(dialog).getByRole("button", { name: "Delete knowledge base" }) as HTMLButtonElement).disabled).toBe(false),
+    );
+    expect(within(dialog).getByText(/permanently deletes its 0 documents/)).toBeTruthy();
+  });
+
+  it("a failed cascade surfaces the route's copy (503 lock contention) and keeps the dialog open", async () => {
+    stubKbFetch({
+      kbs: () => [OWN],
+      detailBodies: { "kb-own": { kb: OWN, docs: [], usedBy: [] } },
+      deleteResults: {
+        "kb-own": {
+          status: 503,
+          body: { error: "Couldn't delete this knowledge base right now — please try again." },
+        },
+      },
+    });
+    renderManager();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete Handbook" });
+    await waitFor(() =>
+      expect((within(dialog).getByRole("button", { name: "Delete knowledge base" }) as HTMLButtonElement).disabled).toBe(false),
+    );
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete knowledge base" }));
+    await waitFor(() =>
+      expect(within(dialog).getByText("Couldn't delete this knowledge base right now — please try again.")).toBeTruthy(),
+    );
+    expect(screen.getByRole("dialog", { name: "Delete Handbook" })).toBeTruthy();
+  });
+});
+
+describe("KnowledgeManager — per-row authz rendering", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it("a plain member curates only their own KB — others' and legacy rows hide Rename/Delete", async () => {
+    stubKbFetch({ kbs: () => [OWN, OTHER, LEGACY] });
+    renderManager({ currentUserId: "user-1", canManage: false });
+
+    await screen.findByText("Legacy corpus");
+    expect(within(rowByName("Handbook")).getByRole("button", { name: "Rename" })).toBeTruthy();
+    expect(within(rowByName("Handbook")).getByRole("button", { name: "Delete" })).toBeTruthy();
+    expect(within(rowByName("Wiki")).queryByRole("button", { name: "Rename" })).toBeNull();
+    expect(within(rowByName("Wiki")).queryByRole("button", { name: "Delete" })).toBeNull();
+    expect(within(rowByName("Legacy corpus")).queryByRole("button", { name: "Rename" })).toBeNull();
+    expect(within(rowByName("Legacy corpus")).queryByRole("button", { name: "Delete" })).toBeNull();
+    // Every row stays openable — reads are any org member.
+    expect(within(rowByName("Wiki")).getByRole("button", { name: "Open" })).toBeTruthy();
+    // The owner relation is honest about what the client can see.
+    expect(within(rowByName("Handbook")).getByText(/Owned by you/)).toBeTruthy();
+    expect(within(rowByName("Wiki")).getByText(/Owned by another member/)).toBeTruthy();
+    expect(within(rowByName("Legacy corpus")).getByText(/No recorded owner/)).toBeTruthy();
+  });
+
+  it("an org admin curates every row, including legacy no-owner rows", async () => {
+    stubKbFetch({ kbs: () => [OWN, OTHER, LEGACY] });
+    renderManager({ currentUserId: "user-1", canManage: true });
+
+    await screen.findByText("Legacy corpus");
+    for (const name of ["Handbook", "Wiki", "Legacy corpus"]) {
+      expect(within(rowByName(name)).getByRole("button", { name: "Rename" })).toBeTruthy();
+      expect(within(rowByName(name)).getByRole("button", { name: "Delete" })).toBeTruthy();
+    }
+  });
+
+  it("a member opening a colleague's KB gets the read-only panel with an explanation", async () => {
+    stubKbFetch({
+      kbs: () => [OTHER],
+      docsByKb: { "kb-other": [DOC_DONE] },
+    });
+    renderManager({ currentUserId: "user-1", canManage: false });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Open" }));
+    await waitFor(() => expect(screen.getByText("handbook.pdf")).toBeTruthy());
+    // Read-only: no upload rows, no doc delete buttons, explanation shown.
+    expect(screen.queryByText("Files")).toBeNull();
+    expect(screen.queryByText("Choose files…")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
+    expect(screen.getByText(/viewing it read-only/)).toBeTruthy();
+    // The status chip still renders for the reader.
+    expect(screen.getByText("Ready")).toBeTruthy();
+  });
+});
+
+describe("KnowledgeManager — the curation panel", () => {
+  beforeEach(() => {
+    vi.stubGlobal("confirm", vi.fn(() => false));
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it("an empty KB is manageable: the upload rows render next to the empty copy", async () => {
+    stubKbFetch({ kbs: () => [OWN], docsByKb: { "kb-own": [] } });
+    renderManager({ currentUserId: "user-1", canManage: false });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Open" }));
+    await waitFor(() => expect(screen.getByText("No documents yet — add files, paste text, or a URL below.")).toBeTruthy());
+    expect(screen.getByText("Choose files…")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add text" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add URL" })).toBeTruthy();
+    expect(screen.getByText("Advanced — chunk size and overlap")).toBeTruthy();
+  });
+
+  it("a text upload POSTs the KB-addressed route, reloads the list, and invalidates the row's counts", async () => {
+    const docs: KnowledgeDocRow[] = [];
+    const { calls } = stubKbFetch({
+      kbs: () => [OWN],
+      docsByKb: { "kb-own": docs },
+      uploadResults: [{ status: 202, body: { id: "c9", name: "Intro", status: "processing" } }],
+    });
+    renderManager({ currentUserId: "user-1", canManage: false });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Open" }));
+    await waitFor(() => expect(screen.getByText("No documents yet — add files, paste text, or a URL below.")).toBeTruthy());
+    const detailsBefore = calls.detailGets.filter((d) => d.id === "kb-own").length;
+
+    fireEvent.change(screen.getByLabelText("Pasted text document name"), { target: { value: "Intro" } });
+    fireEvent.change(screen.getByLabelText("Paste text to add as a document"), { target: { value: "hello" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add text" }));
+    // The upload's 202 lands and the manager reloads the list — the
+    // stub's docs array must carry the new row before that reload
+    // consumes it (the service writes the row after its 202; here the
+    // stub plays the service).
+    docs.push(DOC_PROCESSING);
+    await waitFor(() => expect(calls.uploads).toEqual(["kb-own"]));
+
+    await waitFor(() => expect(screen.getByText("intro.md")).toBeTruthy());
+    expect(screen.getByText("Processing")).toBeTruthy();
+    // The counts were invalidated and the detail fetch re-fired.
+    await waitFor(() =>
+      expect(calls.detailGets.filter((d) => d.id === "kb-own").length).toBeGreaterThan(detailsBefore),
+    );
+  });
+
+  it("a 403 upload surfaces the route's error and re-fetches the list (stale render heals)", async () => {
+    const docs: KnowledgeDocRow[] = [];
+    const { calls } = stubKbFetch({
+      kbs: () => [OWN],
+      docsByKb: { "kb-own": docs },
+      uploadResults: [{ status: 403, body: { error: "Forbidden" } }],
+    });
+    renderManager({ currentUserId: "user-1", canManage: false });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Open" }));
+    await waitFor(() => expect(screen.getByText("Choose files…")).toBeTruthy());
+
+    fireEvent.change(screen.getByLabelText("Pasted text document name"), { target: { value: "X" } });
+    fireEvent.change(screen.getByLabelText("Paste text to add as a document"), { target: { value: "text" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add text" }));
+
+    await waitFor(() => expect(screen.getByText("Forbidden")).toBeTruthy());
+    await waitFor(() => expect(calls.listGets).toBeGreaterThanOrEqual(2));
+  });
+
+  it("doc delete confirms, DELETEs the KB-addressed route, and the reload is the truth", async () => {
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    const docs: KnowledgeDocRow[] = [DOC_DONE];
+    const { calls } = stubKbFetch({
+      kbs: () => [OWN],
+      docsByKb: { "kb-own": docs },
+      contentDeleteResults: [{ status: 200, body: { ok: true } }],
+    });
+    renderManager({ currentUserId: "user-1", canManage: false });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Open" }));
+    await waitFor(() => expect(screen.getByText("handbook.pdf")).toBeTruthy());
+
+    // Scope to the DOC row — the owner's list row carries a Delete too.
+    const docRow = screen.getByText("handbook.pdf").closest("div")!;
+    fireEvent.click(within(docRow).getByRole("button", { name: "Delete" }));
+    // The confirm passed; the stub records the DELETE synchronously and
+    // the manager's post-delete reload reads the array — hand it the
+    // post-delete corpus before that reload consumes it.
+    docs.pop();
+    await waitFor(() => expect(calls.contentDeletes).toEqual(["kb-own/c1"]));
+    await waitFor(() => expect(screen.queryByText("handbook.pdf")).toBeNull());
+    await waitFor(() => expect(screen.getByText("No documents yet — add files, paste text, or a URL below.")).toBeTruthy());
+  });
+
+  it("a declined confirm never fires the DELETE", async () => {
+    const confirmFn = vi.fn(() => false);
+    vi.stubGlobal("confirm", confirmFn);
+    const docs: KnowledgeDocRow[] = [DOC_DONE];
+    const { calls } = stubKbFetch({
+      kbs: () => [OWN],
+      docsByKb: { "kb-own": docs },
+      contentDeleteResults: [{ status: 200, body: { ok: true } }],
+    });
+    renderManager({ currentUserId: "user-1", canManage: false });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Open" }));
+    await waitFor(() => expect(screen.getByText("handbook.pdf")).toBeTruthy());
+    const docRow = screen.getByText("handbook.pdf").closest("div")!;
+    fireEvent.click(within(docRow).getByRole("button", { name: "Delete" }));
+    expect(confirmFn).toHaveBeenCalled();
+    expect(calls.contentDeletes).toEqual([]);
+    expect(screen.getByText("handbook.pdf")).toBeTruthy();
+  });
+
+  it("a 401 anywhere hands off to onUnauthorized", async () => {
+    const onUnauthorized = vi.fn();
+    stubKbFetch({ listStatus: 401, listBody: { error: "Unauthorized" } });
+    renderManager({ onUnauthorized });
+    await waitFor(() => expect(onUnauthorized).toHaveBeenCalled());
+  });
+});

@@ -1,0 +1,223 @@
+# Knowledge bases
+
+Knowledge bases (KBs) are the org-scoped, reusable document corpora
+behind builder-agent knowledge. One KB owns exactly one thing of
+consequence: its **`storage_key`** — the vector-store corpus name on
+the shared multi-tenant AgentOS. Agents attach to a KB by name; the
+KB row resolves that name; documents are curated against the KB
+directly. The subsystem spans migration 0018 (the registry), the
+KB-addressed REST routes (`app/api/kb/`), the explicit attachment
+lifecycle (`lib/agents/kb-attachment.ts`), and the `/knowledge`
+management page. The service-side half (the pgvector store, the
+`/platform/knowledge/*` routes, the run-time attach) is documented in
+[agent-builder.md](./agent-builder.md) — this doc is the registry and
+its surfaces.
+
+## The entity (migration `0018_knowledge_bases.sql`)
+
+`knowledge_bases` — one row per corpus:
+
+- `id` — 12-char lowercase hex, server-generated (`generateKbId`, the
+  same convention as agent ids; never client-supplied). The PK is
+  **composite `(id, org_id)`** (mirrors agents): app-side ids are
+  random so intra-org collisions are effectively impossible, and org
+  scoping stays explicit in the row identity.
+- `org_id` — owning org. No FK (Better Auth tables are runtime tables
+  created outside the migration set — same convention as
+  `agents.org_id`); deletion cleanup is app-side.
+- `name` — display name, renamable, NEVER used for resolution.
+- `storage_key` — the vector-store corpus name. **UNIQUE across orgs**,
+  not per-org: the corpus lives on the shared multi-tenant AgentOS, so
+  the namespace is service-wide. The unique index also makes the
+  migration's backfill re-run safe.
+- `created_by` — the member who owns the KB (the creator on app-side
+  creates; attribution survives membership changes, like
+  `agents.author_user_id`). Nullable: backfilled legacy rows copy
+  `agents.author_user_id`, which is nullable.
+
+Two storage_key conventions coexist, both opaque by contract — routes
+NEVER derive or reshape a storage_key; the store resolves it:
+
+- `kb-<kb_id>` — new KBs (the store's `kbStorageKeyFor`).
+- `kb-<component_id>` — legacy corpora kept verbatim by the migration's
+  backfill, so pre-existing config refs
+  (`"knowledge": {"name": "<storage_key>"}`) keep resolving unchanged.
+  No config rewrites, no vector restamping, nothing re-embeds.
+
+Deliberately **no `shareable_on_publish` column** — that ships with the
+later publish batch; an inert toggle today would only invite "what does
+this do?". Nothing in the entity, the routes, or the UI references it.
+
+## Authz matrix (pinned — `app/api/kb/kb-authz.ts`)
+
+Two gates, shared by every KB-addressed route:
+
+| Action | Who | Gate |
+| --- | --- | --- |
+| Read (KB list, detail, doc list, attachment resolve) | any org member | `resolveKb` — the org-scoped lookup IS the read gate; **404** for missing or foreign-org rows (no existence oracle) |
+| Create a KB | any org member | creator becomes the owner (`created_by`, server-stamped from the session — never client-supplied) |
+| Curate documents (upload/delete) | KB owner + org admins | `resolveCuratedKb` — the KB's creator OR `canManageAgents` (platform admins + org owners/admins); **403** for any other authenticated member |
+| Rename / delete a KB | KB owner + org admins | same `resolveCuratedKb` |
+| Attach / switch / detach (agent edit) | the agent's AUTHOR only | the attachment route's author gate — NO admin override (it publishes the agent's config; builder PATCH semantics apply, see [agent-builder.md](./agent-builder.md)) |
+| Legacy no-owner rows | org admins only | there is no owner to exempt — `createdBy === viewer` can never match |
+
+Attaching is deliberately outside the curation gate: any org member can
+point their OWN agent at any org KB (reads are member-wide), but only
+the owner/admins change the KB itself.
+
+The UI renders the same matrix client-side (`canCurate(kb)` =
+`createdBy === viewer || canManageAgents`) — the /knowledge page hides
+mutation controls for non-curators and renders the curation panel
+read-only; the routes remain the backstop. A stale render (role revoked,
+row deleted elsewhere) meets a 403/404, which the page surfaces AND
+treats as a signal to re-fetch — the view heals instead of leaving a
+dead button.
+
+## Attach / detach lifecycle (#375)
+
+Pointing a builder agent at a KB is a **first-class agent edit**, never
+a side effect of document curation:
+
+- **Attach / switch** publish a config version WITH the ref
+  (`"knowledge": {"name": "<storage_key>"}` — attached VERBATIM, never
+  derived from the component id) and freeze the embedding contract
+  (`{provider, model}`) into the local snapshot from ONE
+  capability-signal read. One publish per action: attach, switch (one
+  publish carrying the new ref), or detach.
+- **Detach** publishes the config WITHOUT the ref — the KB row and its
+  corpus survive, reattachable by any agent. Detach NEVER deletes
+  documents.
+- **No `ref ⇔ docs` invariant**: an empty attached KB stays attached
+  (the run gate still demands the embedding key; retrieval returns
+  nothing until documents land). Uploads and deletes never publish a
+  config; agents referencing the corpus see curation through their
+  existing ref.
+- **Serialization**: attach/switch take the target KB's attachment lock
+  (`knowledge_base:<org_id>:<storage_key>`, `withKeyedLock`, bounded
+  waits — waiter timeout 30s, queue cap 32; a bounded-wait failure
+  surfaces as 503 "please try again") across the KB re-verify and the
+  publish, so a ref can never land on a corpus the delete cascade is
+  removing. The cascade holds the same lock across its whole sequence
+  (below), so a concurrent attach can never re-reference a corpus
+  mid-cascade. The lock is in-process (today's single-process
+  deployment shape; multi-process would additionally need row-level
+  locking).
+
+### The delete cascade (all-or-nothing)
+
+`DELETE /api/kb/[id]` runs `cascadeDeleteKnowledgeBase` inside the KB's
+attachment lock:
+
+1. **Detach every referencing agent** — the ref-truth scan
+   (`listKbUsedBy`: every knowledge-enabled builder agent whose CURRENT
+   config's `knowledge.name` equals the storage_key — one config read
+   per candidate), then a ref-less publish per agent. **ANY failed
+   publish aborts the whole deletion**; already-published agents stay
+   detached, which is safe and converges (the retry's scan no longer
+   finds them). A concurrent agent-edit 409 surfaces as 409 with
+   delete-flavored copy ("retry the deletion").
+2. **Delete the corpus service-side** (`DELETE
+   /platform/knowledge/{name}` — every content row + vectors).
+3. **Delete the row.**
+
+The scan is **fail-closed**: a failed config read propagates (502-class)
+— the detail's used-by answer must not understate usage and the cascade
+must not run on an unreadable answer. The scan reads config refs, not a
+mirror column: the config ref is what the dispatcher consumes at run
+time, so it is the truth (a derived name broke the moment attach started
+writing `kb-<kb_id>` keys; issue #375's ref-truth scan superseded the
+migration's derived-name assumption — see below).
+
+## Migration / backfill behavior
+
+Migration 0018 backfills **one KB row per DISTINCT legacy corpus
+referenced by a knowledge-attached builder agent**:
+
+- The local requirements snapshot carries the knowledge CONTRACT
+  (`{provider, model}`) but never the corpus name — pre-0018 the name
+  was DERIVED by construction on both sides as `kb-<remote_agent_id>`.
+  The backfill derives the same value from `remote_agent_id` wherever
+  the snapshot proves a corpus is referenced (the `->>'provider'` check
+  keeps malformed values from minting rows).
+- Default name: `"<Agent name> — Knowledge"` (renamable); `created_by`
+  copies the agent's author (nullable — admin-curated only when absent).
+- `ON CONFLICT DO NOTHING` on the global storage_key index keeps the
+  migration re-run safe; two agents of one org cannot share a corpus
+  under by-construction naming, so the `GROUP BY (org_id, storage_key)`
+  is a correctness backstop.
+- **Unreferenced legacy corpora get NO row** — dormant service-side
+  storage with exactly the same reachability as before the migration.
+- The backfill encoded the derived-name assumption; #375's explicit
+  attach lifecycle made the config ref the only truth (new attaches
+  write KB-row storage keys a derivation can't produce), and the
+  used-by scan + cascade read the ref — the backfilled rows keep
+  working because their legacy refs name them verbatim.
+
+## Route map
+
+All authz per the matrix above; rate-limit buckets per
+[security.md](./security.md) (`agentRead` for reads, `knowledgeMutate`
+for content mutations, `kbMutate` for registry writes).
+
+| Route | What it does |
+| --- | --- |
+| `GET /api/kb` | The org's KB list, oldest first — bare `KbEntry[]` (id, name, storage_key, createdBy, createdAt…). **No counts** — the builder form's picker consumes this on every agent edit and must stay cheap; the /knowledge page fills counts lazily per row from the detail route. |
+| `POST /api/kb` | Create. Body `{name}` (zod: trimmed 1–100). `id`/`storageKey`/`createdBy`/`orgId` are server-stamped; client-forged values are stripped. |
+| `GET /api/kb/[id]` | Detail: `{kb, docs, usedBy}` — the row, the corpus's doc list (service read; unknown/empty corpus = `[]`), and the used-by list mapped to `{id, name}` per agent (the ref-truth scan; a failed read fails the request — fail-closed). The delete-confirm dialog lists agents from `usedBy`; the count is `usedBy.length`. The scan's `remoteAgentId` (the platform publish handle) stays server-side. |
+| `PATCH /api/kb/[id]` | Rename (display name only — storage_key is the immutable corpus identity). Plain UPDATE, no read-merge-write. |
+| `DELETE /api/kb/[id]` | The all-or-nothing cascade above. 503 on lock contention, 409 delete-flavored copy on a concurrent agent edit. |
+| `GET /api/kb/[id]/content` | The corpus's doc list (any org member). |
+| `POST /api/kb/[id]/content` | One multipart upload (exactly one of `file`/`text`/`url` + optional `name` + optional `chunkSize`/`chunkOverlap`). The gates ride verbatim from the agent-addressed era: content-length pre-parse cap, 10 MB post-parse cap, the format allowlist (pinned in lockstep with the service's tuple), URL shape + https-only + `assertSafeUrl` (SSRF), chunk params with `overlap < size`, URL + chunk refused at the first gate (#269). The ACTOR's embedding key resolves server-side from their credentials — the browser's body never carries one; a curator without the capability-named provider's key gets 400 with copy naming the provider. 202; ingest is async (the contents row lands after the response — the UI re-fetches on a delay). |
+| `DELETE /api/kb/[id]/content/[contentId]` | Remove one doc. Idempotent service-side (`{ok: true}` on unknown ids); pure curation — no config publish, no detach machinery. |
+| `PUT/DELETE/GET /api/agents/[id]/knowledge/attachment` | The explicit attach/switch/detach + the attached-KB resolve. Author-only (agent-edit semantics); the lifecycle is above. |
+| `GET /api/agents/[id]/knowledge/config` + `GET /api/knowledge/config` | The capability signal's two read-only proxies (the deployment-wide embedder answer; member-readable, no author gate). |
+
+## The `/knowledge` management page
+
+KBs are resources in their own right — the page manages them SOLO, and
+it is the ONLY surface for create/rename/delete (the agent edit page is
+a picker + live view + link-out; locked decision). Per row: name, the
+ownership relation ("Owned by you" / "Owned by another member" / "No
+recorded owner — org admins manage it"; the roster's names aren't
+client-resolvable, the raw id rides the tooltip), doc + used-by counts,
+Open, and — curators only — Rename and Delete.
+
+- **Counts are lazy and fail-closed per row.** The list renders
+  immediately from `GET /api/kb`; one detail GET per KB fills the
+  counts in parallel. A count that can't be read renders "—" with a
+  per-row retry — never 0 (the detail route's own fail-closed posture,
+  carried to the row). The cost is N×(1+A) service reads per visit
+  (A = knowledge-enabled builder agents); acceptable for a management
+  page, and deliberately NOT pushed into the list route — the picker
+  must never trigger the used-by scan. If KB counts grow, the honest
+  optimization is a dedicated aggregate pass (read each knowledge-
+  enabled agent's config ONCE, bucket refs per storage key: A + N
+  reads), not counts-on-list.
+- **Create** (name required; the creator becomes the owner) and
+  **rename** are inline forms. **Delete** opens a confirm dialog that
+  fetches the used-by list FRESH at open time, lists every attached
+  agent by name, states the cascade in verbs — detaches every agent
+  using it, permanently deletes the documents, removes the KB;
+  irreversible (no corpus-survival promise) — and keeps Delete
+  disabled until the list resolves (deleting with the blast radius
+  unknown defeats the confirm's purpose). The cascade itself re-scans
+  under the lock; the dialog's list is the honest pre-flight, the scan
+  is the truth.
+- **Curation** mirrors the builder form's live view (three upload rows,
+  the Advanced chunk disclosure, status chips + polling while
+  processing, delete-with-confirm) as a standalone panel over the KB's
+  OWN content routes. Owner + org admins mutate; other org members get
+  the read-only list with a one-line explanation. Empty KBs are legal
+  and manageable — a KB may exist before any attachment and before any
+  document lands.
+- **Sidebar**: a "Knowledge bases" icon-link to `/knowledge` in the
+  chat sidebar's expanded header row (alongside Browse catalog) and in
+  the collapsed rail's bottom link group — both spots, same pattern.
+
+## Not in this batch
+
+- **`shareable_on_publish`** — no column, no UI, no route field. The
+  publish batch owns making KBs cross-org; until then a KB is
+  org-scoped and member-readable within its org only.
+- **Cross-org sharing, per-KB permissions, audit trails** — the
+  owner+admin model is the whole of the authz surface today.

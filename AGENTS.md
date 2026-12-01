@@ -231,6 +231,10 @@ full how-it-works detail this file deliberately omits:
 - **`docs/agent-builder.md`** — the agent builder subsystem: AgentOS platform
   integration, builder create/update flows, run gate + per-run dependency
   delivery, BYOK credentials, connectors, platform-key quota
+- **`docs/knowledge-bases.md`** — the knowledge-base subsystem: the entity +
+  storage_key identity, the authz matrix, the explicit attach/detach lifecycle
+  and the delete cascade, migration/backfill, the route map, the `/knowledge`
+  management page
 - **`docs/catalog.md`** — templates vs installed copies, install semantics,
   lifecycle/tombstones, run gates, monetization gates + copy policy
 - **`docs/auth-and-orgs.md`** — Better Auth setup, access control, orgs,
