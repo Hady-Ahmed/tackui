@@ -103,8 +103,9 @@ export interface BuilderCreateWire {
 /**
  * The PATCH /api/agents/builder/[id] body shape — all fields optional,
  * model/tools/connectors replace wholesale. `instructions` is only sent
- * when the user typed one (the current instructions live on the AgentOS
- * component config, not the local row — blank preserves them).
+ * when it differs from the saved ones (the edit form prefills them from
+ * the AgentOS component config, so a same-value send would publish a
+ * content-identical config version; blank still preserves them).
  */
 export type BuilderUpdateWire = {
   name?: string;
@@ -525,9 +526,12 @@ export function buildEditPayload(
 }
 
 /**
- * Serialize the changed subset of the form to the PATCH body. Blank
- * instructions on edit are omitted (preserve); model/tools/connectors
- * are only included when they differ from the original.
+ * Serialize the changed subset of the form to the PATCH body. Every
+ * field is elided unless it differs from the original — instructions
+ * included, since the edit form prefills them from the AgentOS config
+ * and a same-value send would publish a content-identical config
+ * version (#388). A blank instructions edit still omits the field
+ * (preserve): the server falls back to the stored config's prompt.
  */
 export function buildUpdatePayload(
   form: BuilderFormState,
@@ -538,7 +542,8 @@ export function buildUpdatePayload(
   if (form.description.trim() !== original.description.trim())
     patch.description = form.description.trim();
   const instructions = form.instructions.trim();
-  if (instructions) patch.instructions = instructions;
+  if (instructions && instructions !== original.instructions.trim())
+    patch.instructions = instructions;
   if (form.model?.provider !== original.model?.provider || form.model?.id !== original.model?.id)
     patch.model = form.model ?? { provider: "", id: "" };
   if (

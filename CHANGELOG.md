@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: a zero-edit "Save changes" on a builder agent no longer
+  publishes a content-identical config version (#388).** The edit form
+  prefills the agent's instructions from the stored config, and the save
+  payload carried them unchanged on every save — the service treats any
+  config field in the patch as a change and published a new version even
+  though nothing differed (spotted publishing versions 3 and 4 back to
+  back in live testing). The payload now elides instructions that match
+  the stored ones: an untouched save sends nothing at all, the form just
+  navigates to chat as its label already promised, and a real edit still
+  publishes exactly one version.
 - **Fixed: the agent builder's knowledge live view no longer offers
   changes it can't make (#384).** An agent author who attaches a
   knowledge base owned by someone else sees its document list read-only

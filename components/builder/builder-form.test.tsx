@@ -294,6 +294,126 @@ describe("BuilderForm — the key-aware defaulting effect (component wiring)", (
 });
 
 /* ---------------------------------------------------------------------- */
+/* Zero-diff save (#388): an untouched edit form must not PATCH at all —     */
+/* the button says "Open in chat" and the click navigates silently. The      */
+/* pure-logic pins live in builder-config.test.ts; this covers the wiring    */
+/* they can't: prefill → baseline → label → the no-PATCH submit.             */
+/* ------------------------------------------------------------------------ */
+
+const SAVE_AGENT: PublicAgent = {
+  id: "b5",
+  name: "Prompt agent",
+  description: "A prompt agent",
+  orgId: "o1",
+  authMode: "jwt",
+  hasJwtSecret: false,
+  jwtSecretStatus: "none",
+  origin: "builder",
+  authorUserId: "user-1",
+  instructions: "Be helpful.",
+  requirements: {
+    model: {
+      provider: "openai",
+      id: "gpt-4o-mini",
+      platformTier: false,
+      requiresKey: true,
+      depKey: "openai_api_key",
+      name: "OpenAIChat",
+    },
+    tools: [{ name: "web_search", platformFallback: false }],
+    connectors: [],
+  },
+};
+
+describe("BuilderForm — the zero-diff save (edit mode)", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  /** Routes the edit-mode GETs and records any save PATCH body. The
+   *  knowledge capability answers disabled so the KB section stays
+   *  inert; the attachment GET still fires unconditionally in edit
+   *  mode, so it is routed explicitly (an unrouted fetch would be a
+   *  loud 500 and a hidden attachment error). */
+  function stubEditFetch() {
+    const patchBodies: unknown[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      const method = init?.method ?? "GET";
+      if (url === `/api/agents/${SAVE_AGENT.id}`) {
+        return { ok: true, status: 200, json: async () => SAVE_AGENT };
+      }
+      if (url === `/api/agents/${SAVE_AGENT.id}/knowledge/config`) {
+        return { ok: true, status: 200, json: async () => ({ enabled: false }) };
+      }
+      if (url === `/api/agents/${SAVE_AGENT.id}/knowledge/attachment`) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ kb: null, canCurate: false }),
+        };
+      }
+      if (url === `/api/agents/builder/${SAVE_AGENT.id}` && method === "PATCH") {
+        patchBodies.push(JSON.parse(String(init?.body ?? "{}")));
+        return { ok: true, status: 200, json: async () => SAVE_AGENT };
+      }
+      return {
+        ok: false,
+        status: 500,
+        json: async () => ({ error: `unrouted fetch: ${method} ${url}` }),
+      };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    return patchBodies;
+  }
+
+  it("zero edits: the button reads 'Open in chat' and the click navigates without any PATCH", async () => {
+    // The live repro: an untouched save still PATCHed (a prefilled,
+    // unchanged instructions field rode along) and the service
+    // published a content-identical config version. The fix elides
+    // same-value instructions in the payload, so the zero-diff save is
+    // a true no-op: no PATCH, straight to onSaved.
+    const onSaved = vi.fn();
+    const patchBodies = stubEditFetch();
+    render(
+      <BuilderForm
+        {...builderProps({
+          mode: "edit",
+          agentId: SAVE_AGENT.id,
+          credentials: credentialsWith(["openai"]),
+          onSaved,
+        })}
+      />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Open in chat" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith(SAVE_AGENT));
+    expect(patchBodies).toEqual([]);
+  });
+
+  it("a genuine change: the button flips to 'Save changes' and the PATCH carries only the changed field", async () => {
+    const onSaved = vi.fn();
+    const patchBodies = stubEditFetch();
+    render(
+      <BuilderForm
+        {...builderProps({
+          mode: "edit",
+          agentId: SAVE_AGENT.id,
+          credentials: credentialsWith(["openai"]),
+          onSaved,
+        })}
+      />,
+    );
+    await screen.findByRole("button", { name: "Open in chat" });
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "Renamed" } });
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    expect(patchBodies).toEqual([{ name: "Renamed" }]);
+  });
+});
+
+/* ---------------------------------------------------------------------- */
 /* Knowledge section (#236 → picker + live view) — capability gating,       */
 /* attachment lifecycle, live-view curation, polling, badge. The pure-logic */
 /* cases live in builder-config.test.ts; this file covers what a pure       */
