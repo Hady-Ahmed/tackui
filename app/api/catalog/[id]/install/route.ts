@@ -60,6 +60,19 @@ export async function POST(
       { status: 400 },
     );
   }
+  if (template.origin === "builder") {
+    // Builder-origin listings are NOT platform templates: installing one
+    // through the managed-plugin path would create a live-reference row
+    // from a listing whose endpoint column is a '' placeholder. The owned
+    // copy install flow (different semantics — snapshot at install,
+    // never re-synced) ships with the install batch; until then the
+    // platform path refuses. The catalog list never surfaces builder
+    // listings, so this is reachable only by a hand-held listing id.
+    return NextResponse.json(
+      { error: "Builder-origin listings can't be installed from this endpoint." },
+      { status: 400 },
+    );
+  }
 
   const planLimited = await checkTemplateInstall(template, user.orgId);
   if (planLimited) return planLimited;

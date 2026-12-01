@@ -44,9 +44,17 @@ NEVER derive or reshape a storage_key; the store resolves it:
   (`"knowledge": {"name": "<storage_key>"}`) keep resolving unchanged.
   No config rewrites, no vector restamping, nothing re-embeds.
 
-Deliberately **no `shareable_on_publish` column** — that ships with the
-later publish batch; an inert toggle today would only invite "what does
-this do?". Nothing in the entity, the routes, or the UI references it.
+**`shareable_on_publish`** ships with the publish batch (migration
+0019, #416): a `BOOLEAN NOT NULL DEFAULT FALSE` column — owner-controlled
+shareability for the catalog publish flow. When true, the (upcoming)
+owned-copy install flow copies the KB's corpus into the installer's org;
+when false — every pre-0019 row, via the DEFAULT — it installs empty.
+Read AT INSTALL TIME, so flips don't reach installs already made, and a
+KB whose flag was never set shares nothing. Mutable through the PATCH
+route's `shareableOnPublish` field under the same owner+org-admin gate
+as rename (any member CANNOT toggle their way into cross-org sharing);
+client-forged values are stripped on create (server-stamped like
+`createdBy` — new KBs share nothing until the owner flips the flag).
 
 ## Authz matrix (pinned — `app/api/kb/kb-authz.ts`)
 
@@ -187,7 +195,7 @@ for content mutations, `kbMutate` for registry writes).
 | `GET /api/kb` | The org's KB list, oldest first — bare `KbEntry[]` (id, name, storage_key, createdBy, createdAt…). **No counts** — the builder form's picker consumes this on every agent edit and must stay cheap; the /knowledge page fills counts lazily per row from the detail route. |
 | `POST /api/kb` | Create. Body `{name}` (zod: trimmed 1–100). `id`/`storageKey`/`createdBy`/`orgId` are server-stamped; client-forged values are stripped. |
 | `GET /api/kb/[id]` | Detail: `{kb, docs, usedBy}` — the row, the corpus's doc list (service read; unknown/empty corpus = `[]`), and the used-by list mapped to `{id, name}` per agent (the ref-truth scan; a failed read fails the request — fail-closed). The delete-confirm dialog lists agents from `usedBy`; the count is `usedBy.length`. The scan's `remoteAgentId` (the platform publish handle) stays server-side. |
-| `PATCH /api/kb/[id]` | Rename (display name only — storage_key is the immutable corpus identity). Plain UPDATE, no read-merge-write. |
+| `PATCH /api/kb/[id]` | Rename and/or toggle publish-shareability (`{name?, shareableOnPublish?}`, at least one required — absent keys preserve stored values, an explicit `false` still lands). Owner + org admins via `resolveCuratedKb`; storage_key stays the immutable corpus identity. Plain UPDATE, no read-merge-write. |
 | `DELETE /api/kb/[id]` | The all-or-nothing cascade above. 503 on lock contention, 409 delete-flavored copy on a concurrent agent edit. |
 | `GET /api/kb/[id]/content` | The corpus's doc list (any org member). |
 | `POST /api/kb/[id]/content` | One multipart upload (exactly one of `file`/`text`/`url` + optional `name` + optional `chunkSize`/`chunkOverlap`). The gates ride verbatim from the agent-addressed era: content-length pre-parse cap, 10 MB post-parse cap, the format allowlist (pinned in lockstep with the service's tuple), URL shape + https-only + `assertSafeUrl` (SSRF), chunk params with `overlap < size`, URL + chunk refused at the first gate (#269). The ACTOR's embedding key resolves server-side from their credentials — the browser's body never carries one; a curator without the capability-named provider's key gets 400 with copy naming the provider. 202; ingest is async (the contents row lands after the response — the UI re-fetches on a delay). |
@@ -247,8 +255,9 @@ Open, and — curators only — Rename and Delete.
 
 ## Not in this batch
 
-- **`shareable_on_publish`** — no column, no UI, no route field. The
-  publish batch owns making KBs cross-org; until then a KB is
-  org-scoped and member-readable within its org only.
 - **Cross-org sharing, per-KB permissions, audit trails** — the
   owner+admin model is the whole of the authz surface today.
+  (`shareable_on_publish` itself now SHIPS with the publish batch —
+  see the entity section above — but it is only the owner's consent
+  flag; the install flow that reads it, and any per-KB permission
+  model, belong to the install batch.)

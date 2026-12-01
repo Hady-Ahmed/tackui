@@ -213,7 +213,7 @@ describe("listKnowledgeBases", () => {
 describe("renameKnowledgeBase", () => {
   it("renames without touching the storage_key", async () => {
     const created = await createKnowledgeBase({ name: "Before", createdBy: OWNER }, TEST_ORG);
-    const renamed = await renameKnowledgeBase(created.id, "After", TEST_ORG);
+    const renamed = await renameKnowledgeBase(created.id, { name: "After" }, TEST_ORG);
     expect(renamed?.name).toBe("After");
     expect(renamed?.storageKey).toBe(created.storageKey);
     expect(renamed?.id).toBe(created.id);
@@ -226,19 +226,65 @@ describe("renameKnowledgeBase", () => {
   });
 
   it("returns null for an unknown id", async () => {
-    expect(await renameKnowledgeBase("nonexistent", "X", TEST_ORG)).toBeNull();
+    expect(await renameKnowledgeBase("nonexistent", { name: "X" }, TEST_ORG)).toBeNull();
   });
 
   it("is org-scoped — another org cannot rename the row", async () => {
     const created = await createKnowledgeBase({ name: "Before", createdBy: OWNER }, TEST_ORG);
-    expect(await renameKnowledgeBase(created.id, "Hijacked", OTHER_ORG)).toBeNull();
+    expect(await renameKnowledgeBase(created.id, { name: "Hijacked" }, OTHER_ORG)).toBeNull();
     expect((await getKnowledgeBase(created.id, TEST_ORG))?.name).toBe("Before");
   });
 
   it("rejects an invalid name through the store (zod throws)", async () => {
     const created = await createKnowledgeBase({ name: "Docs", createdBy: OWNER }, TEST_ORG);
-    await expect(renameKnowledgeBase(created.id, "", TEST_ORG)).rejects.toThrow();
-    await expect(renameKnowledgeBase(created.id, "   ", TEST_ORG)).rejects.toThrow();
+    await expect(renameKnowledgeBase(created.id, { name: "" }, TEST_ORG)).rejects.toThrow();
+    await expect(renameKnowledgeBase(created.id, { name: "   " }, TEST_ORG)).rejects.toThrow();
+  });
+});
+
+describe("shareable_on_publish (publish core #416)", () => {
+  it("defaults to false — new KBs share nothing until the owner flips the flag", async () => {
+    const created = await createKnowledgeBase({ name: "Docs", createdBy: OWNER }, TEST_ORG);
+    expect(created.shareableOnPublish).toBe(false);
+    const loaded = await getKnowledgeBase(created.id, TEST_ORG);
+    expect(loaded?.shareableOnPublish).toBe(false);
+  });
+
+  it("persists an explicit shareable=true create-time value (store-level input)", async () => {
+    // The WIRE schema strips this field (server-stamped, like createdBy);
+    // the store's full input schema accepts it — e.g. a future backfill
+    // or an internal flow that copies a KB.
+    const created = await createKnowledgeBase(
+      { name: "Open Docs", createdBy: OWNER, shareableOnPublish: true },
+      TEST_ORG,
+    );
+    expect(created.shareableOnPublish).toBe(true);
+  });
+
+  it("toggles the flag without touching the name", async () => {
+    const created = await createKnowledgeBase({ name: "Docs", createdBy: OWNER }, TEST_ORG);
+    const on = await renameKnowledgeBase(created.id, { shareableOnPublish: true }, TEST_ORG);
+    expect(on?.name).toBe("Docs");
+    expect(on?.shareableOnPublish).toBe(true);
+    // An explicit false must land (COALESCE preserves the stored value for
+    // ABSENT keys, not for explicit values).
+    const off = await renameKnowledgeBase(created.id, { shareableOnPublish: false }, TEST_ORG);
+    expect(off?.shareableOnPublish).toBe(false);
+  });
+
+  it("renames without resetting the flag (absent keys preserve stored values)", async () => {
+    const created = await createKnowledgeBase(
+      { name: "Docs", createdBy: OWNER, shareableOnPublish: true },
+      TEST_ORG,
+    );
+    const renamed = await renameKnowledgeBase(created.id, { name: "Renamed" }, TEST_ORG);
+    expect(renamed?.name).toBe("Renamed");
+    expect(renamed?.shareableOnPublish).toBe(true);
+  });
+
+  it("rejects a patch with no fields (at least one required)", async () => {
+    const created = await createKnowledgeBase({ name: "Docs", createdBy: OWNER }, TEST_ORG);
+    await expect(renameKnowledgeBase(created.id, {}, TEST_ORG)).rejects.toThrow();
   });
 });
 
@@ -299,7 +345,7 @@ describe("kb-store (real Postgres)", () => {
       expect(loaded?.name).toBe("Real Docs");
       expect(loaded?.createdAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
 
-      const renamed = await renameKnowledgeBase(created.id, "Renamed", TEST_ORG);
+      const renamed = await renameKnowledgeBase(created.id, { name: "Renamed" }, TEST_ORG);
       expect(renamed?.name).toBe("Renamed");
       expect(renamed?.storageKey).toBe(created.storageKey);
 

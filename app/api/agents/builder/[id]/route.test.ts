@@ -64,6 +64,7 @@ import { upsertConnector } from "@/lib/connectors/connector-store";
 import type { AgentEntry } from "@/lib/agents/agents.config";
 import { getSyntheticAdmin } from "@/lib/auth/context";
 import { runMigrations } from "@/lib/db/migrate";
+import { query } from "@/lib/db/pg";
 
 const MODELS = [
   { provider: "openai", id: "gpt-4o-mini", platform_tier: true, requires_key: true, dep_key: "openai_api_key", name: "OpenAIChat" },
@@ -147,6 +148,7 @@ beforeEach(async () => {
   for (const a of await listAgents(testOrg, { bypassOrgScope: true })) {
     await deleteAgent(a.id, testOrg, { bypassOrgScope: true });
   }
+  await query(`DELETE FROM agent_templates`);
   agent = await createFixture();
 });
 
@@ -154,6 +156,7 @@ afterEach(async () => {
   for (const a of await listAgents(testOrg, { bypassOrgScope: true })) {
     await deleteAgent(a.id, testOrg, { bypassOrgScope: true });
   }
+  await query(`DELETE FROM agent_templates`);
 });
 
 describe("PATCH /api/agents/builder/[id]", () => {
@@ -625,6 +628,32 @@ describe("DELETE /api/agents/builder/[id]", () => {
 
   it("still removes the local row when the AgentOS delete fails", async () => {
     mockDeleteComponent.mockRejectedValue(new AgentosError(503, "agentos down"));
+    const res = await deleteAgentById(agent.id);
+    expect(res.status).toBe(200);
+    expect(await getAgent(agent.id, testOrg)).toBeNull();
+  });
+
+  it("auto-unpublishes the agent's live catalog listing in the same flow (#416)", async () => {
+    // A live-tracking listing must not stay published behind a deleted
+    // agent. The flip runs BEFORE the deletes, so no failure order can
+    // leave a live listing behind a dead source.
+    const { publishBuilderTemplate, getBuilderTemplateBySourceAgentId } =
+      await import("@/lib/catalog/template-store");
+    await publishBuilderTemplate({
+      sourceAgentId: agent.id,
+      authorUserId: authorId,
+      authorOrgId: testOrg,
+      card: { name: "Fixture Listing", tagline: "t", description: "d" },
+    });
+    const res = await deleteAgentById(agent.id);
+    expect(res.status).toBe(200);
+    expect(await getAgent(agent.id, testOrg)).toBeNull();
+    // The listing row remains (attribution) but is unpublished.
+    const listing = await getBuilderTemplateBySourceAgentId(agent.id);
+    expect(listing?.isActive).toBe(false);
+  });
+
+  it("deletes cleanly when the agent has no listing (the auto-unpublish is a no-op)", async () => {
     const res = await deleteAgentById(agent.id);
     expect(res.status).toBe(200);
     expect(await getAgent(agent.id, testOrg)).toBeNull();

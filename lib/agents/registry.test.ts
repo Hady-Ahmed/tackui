@@ -522,6 +522,7 @@ describe("getAgents", () => {
           jwtSecret: TEST_SECRET,
           sortOrder: 0,
           isActive: true,
+          origin: "platform",
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
         },

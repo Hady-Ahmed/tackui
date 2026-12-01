@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Added: builder agents can be published to the catalog (#416).** The
+  author publishes their builder agent as a listing that live-tracks
+  their edits; installing it (when the install flow ships) grants an
+  editable copy, never a managed reference. Unpublishing is reversible
+  (author, platform admin, or authoring-org admins); deleting the
+  source agent unpublishes its listing. Knowledge bases gain a
+  "shareable on publish" flag (KB owner or org admins) deciding whether
+  installers get the documents. Catalog lists and platform
+  install/admin routes refuse builder rows until the install flow
+  ships; the migration is additive.
 - **Fixed: the builder form's knowledge section no longer flashes the previous
   knowledge base's document list under the newly attached one (#390).** When a
   switch or detach landed but its follow-up attachment read failed, a

@@ -63,6 +63,9 @@ const validInput = {
 
 async function cleanup() {
   for (const t of await listTemplates({ activeOnly: false })) await deleteTemplate(t.id);
+  // listTemplates is platform-only by default — builder-origin listings
+  // (created by the admin-guard tests) are wiped directly.
+  await query(`DELETE FROM agent_templates WHERE origin = 'builder'`);
   await query(`DELETE FROM agents`);
 }
 
@@ -134,6 +137,28 @@ describe("PATCH /api/catalog/[id]", () => {
       ctx("missing"),
     );
     expect(res.status).toBe(404);
+  });
+
+  it("refuses builder-origin listings — author-managed, the admin form is platform-only (#416)", async () => {
+    const { publishBuilderTemplate } = await import("@/lib/catalog/template-store");
+    const { listing } = await publishBuilderTemplate({
+      sourceAgentId: "builder-agent-1",
+      authorUserId: "author-1",
+      authorOrgId: "org-1",
+      card: { name: "Builder Listing", tagline: "t", description: "d" },
+    });
+    const res = await PATCH(
+      new Request("http://localhost/api/catalog/x", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "Renamed" }),
+      }),
+      ctx(listing.id),
+    );
+    expect(res.status).toBe(400);
+    expect((await res.json()).code).toBe("BUILDER_MANAGED");
+    // The listing is untouched.
+    expect((await getTemplate(listing.id))?.name).toBe("Builder Listing");
   });
 
   it("returns 403 for non-platform-admins", async () => {
@@ -297,6 +322,21 @@ describe("DELETE /api/catalog/[id]", () => {
     const res = await DELETE(new Request("http://localhost/api/catalog/x", { method: "DELETE" }), ctx(tpl.id));
     expect(res.status).toBe(403);
     expect(await getTemplate(tpl.id)).not.toBeNull();
+  });
+
+  it("refuses builder-origin listings — no platform tombstone of owned-copy installs (#416)", async () => {
+    const { publishBuilderTemplate } = await import("@/lib/catalog/template-store");
+    const { listing } = await publishBuilderTemplate({
+      sourceAgentId: "builder-agent-1",
+      authorUserId: "author-1",
+      authorOrgId: "org-1",
+      card: { name: "Builder Listing", tagline: "t", description: "d" },
+    });
+    const res = await DELETE(new Request("http://localhost/api/catalog/x", { method: "DELETE" }), ctx(listing.id));
+    expect(res.status).toBe(400);
+    expect((await res.json()).code).toBe("BUILDER_MANAGED");
+    // The listing row survives (unpublish, not delete, is its lifecycle).
+    expect(await getTemplate(listing.id)).not.toBeNull();
   });
 });
 

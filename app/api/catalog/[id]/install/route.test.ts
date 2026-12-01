@@ -58,6 +58,7 @@ import { runMigrations } from "@/lib/db/migrate";
 import { checkTemplateInstall, checkAgentCountLimit } from "@/lib/plans/enforcement";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import { NextResponse } from "next/server";
+import { query } from "@/lib/db/pg";
 
 function managerUser() {
   return { id: "owner-1", role: "user", orgId: "org-1", name: "Owner", email: null };
@@ -82,6 +83,9 @@ async function cleanup() {
     await deleteAgent(a.id, "org-1", { bypassOrgScope: true });
   }
   for (const t of await listTemplates({ activeOnly: false })) await deleteTemplate(t.id);
+  // listTemplates is platform-only by default — builder-origin listings
+  // (created by the builder-guard test) are wiped directly.
+  await query(`DELETE FROM agent_templates WHERE origin = 'builder'`);
 }
 
 function ctx(id: string) {
@@ -167,6 +171,24 @@ describe("POST /api/catalog/[id]/install", () => {
     const tpl = await createTemplate({ ...validInput, isActive: false });
     const res = await POST(new Request("http://localhost/x", { method: "POST" }), ctx(tpl.id));
     expect(res.status).toBe(400);
+  });
+
+  it("refuses builder-origin listings — the platform path never installs them (#416)", async () => {
+    // The owned-copy install flow ships with its own batch; until then a
+    // hand-held listing id must not enter the managed-plugin path (it
+    // would create a live-reference row from the '' endpoint placeholder).
+    const { publishBuilderTemplate } = await import("@/lib/catalog/template-store");
+    const listing = await publishBuilderTemplate({
+      sourceAgentId: "builder-agent-1",
+      authorUserId: "author-1",
+      authorOrgId: "org-1",
+      card: { name: "Builder Listing", tagline: "t", description: "d" },
+    });
+    const res = await POST(new Request("http://localhost/x", { method: "POST" }), ctx(listing.listing.id));
+    expect(res.status).toBe(400);
+    const data = await res.json();
+    expect(data.error).toContain("Builder-origin");
+    expect(await listAgents("org-1")).toHaveLength(0);
   });
 
   it("returns 403 for members without agent-management rights", async () => {

@@ -50,6 +50,7 @@ import type { UpdateBuilderAgentInput } from "@/lib/agents/agent-store";
 import { agentosErrorResponse } from "@/lib/agents/builder";
 import { logError } from "@/lib/log/error";
 import { validationFailedResponse } from "@/lib/api/validation";
+import { unpublishBuilderTemplate } from "@/lib/catalog/template-store";
 
 export async function PATCH(
   request: Request,
@@ -520,6 +521,28 @@ export async function DELETE(
   }
   if (existing.authorUserId !== user.id) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
+
+  // Auto-unpublish (#416): live-tracking needs a live source — a listing
+  // must not stay published behind a deleted agent. The flip runs FIRST
+  // (before the AgentOS + local deletes) and is abortable: nothing else
+  // has happened yet, so a transient failure 500s a retry-safe request.
+  // Any other ordering could leave a LIVE listing behind a deleted agent
+  // (the one unrecoverable outcome — re-publish needs the live agent
+  // row, 404 once deleted, so the orphaned listing would sit live with
+  // no way to correct it). Unpublishing an already-unpublished listing
+  // is a no-op; no listing at all skips the write.
+  try {
+    await unpublishBuilderTemplate(id);
+  } catch (err) {
+    logError("[builder] listing auto-unpublish failed", err, {
+      agentId: id,
+      orgId: user.orgId,
+    });
+    return NextResponse.json(
+      { error: "Couldn't delete the agent — please try again." },
+      { status: 500 },
+    );
   }
 
   // AgentOS soft-delete best-effort: when it fails the local row is still

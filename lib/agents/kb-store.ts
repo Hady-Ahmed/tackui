@@ -28,6 +28,15 @@ export interface KbEntry {
   /** The member who created/owns the KB. Absent on legacy backfilled rows
    *  whose agent had no recorded author. */
   createdBy?: string;
+  /**
+   * Owner-controlled shareability for the publish flow (migration 0019):
+   * when true, the install flow copies the KB's corpus into the
+   * installer's org; when false (the default — every pre-0019 row) it
+   * installs empty. Read AT INSTALL TIME, so flips don't reach installs
+   * already made. Mutable by the KB owner + org admins (the PATCH route's
+   * resolveCuratedKb gate — consistent with the KB mutate matrix).
+   */
+  shareableOnPublish: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -38,12 +47,13 @@ interface KbRow {
   name: string;
   storage_key: string;
   created_by: string | null;
+  shareable_on_publish: boolean;
   created_at: Date | string;
   updated_at: Date | string;
 }
 
 const KB_SELECT_COLUMNS =
-  `id, org_id, name, storage_key, created_by, created_at, updated_at` as const;
+  `id, org_id, name, storage_key, created_by, shareable_on_publish, created_at, updated_at` as const;
 
 function rowToEntry(row: KbRow): KbEntry {
   return {
@@ -52,6 +62,7 @@ function rowToEntry(row: KbRow): KbEntry {
     name: row.name,
     storageKey: row.storage_key,
     ...(row.created_by ? { createdBy: row.created_by } : {}),
+    shareableOnPublish: row.shareable_on_publish,
     createdAt: new Date(row.created_at).toISOString(),
     updatedAt: new Date(row.updated_at).toISOString(),
   };
@@ -65,28 +76,50 @@ const kbNameSchema = z.string().trim().min(1).max(100);
  * Create input. `orgId` is NOT here: it is server-stamped by the caller
  * from the session, never client-supplied (same discipline as
  * createAgent). `id`/`storageKey` are server-generated.
+ * `shareableOnPublish` defaults false — new KBs share nothing until the
+ * owner flips the flag (and the wire body schema below strips it, so a
+ * forged create-time value never lands).
  */
 export const createKnowledgeBaseInputSchema = z.object({
   name: kbNameSchema,
   createdBy: z.string().min(1),
+  shareableOnPublish: z.boolean().default(false),
 });
-export type CreateKnowledgeBaseInput = z.infer<
+export type CreateKnowledgeBaseInput = z.input<
   typeof createKnowledgeBaseInputSchema
 >;
 
-export const renameKnowledgeBaseInputSchema = z.object({
-  name: kbNameSchema,
-});
+/**
+ * Rename/toggle input — PATCH /api/kb/[id]. Display name and the publish
+ * shareability flag, each optional; at least one must be present. The
+ * fields use .optional() (NOT .default) on purpose: under zod 4 a
+ * defaulted field materializes for absent keys, which would make every
+ * rename an implicit shareable=false flip.
+ */
+export const renameKnowledgeBaseInputSchema = z
+  .object({
+    name: kbNameSchema.optional(),
+    shareableOnPublish: z.boolean().optional(),
+  })
+  .refine(
+    (v) => v.name !== undefined || v.shareableOnPublish !== undefined,
+    "At least one field must be provided",
+  );
 
 /**
- * The POST /api/kb wire body: the create input minus `createdBy` — the
- * owner is server-stamped from the session, never client-supplied (same
- * discipline as orgId, which the caller stamps too). Routes validate with
- * this; the store's full input schema (with the stamped owner) stays the
+ * The POST /api/kb wire body: the create input minus `createdBy` (the
+ * owner is server-stamped from the session, never client-supplied) and
+ * minus `shareableOnPublish` (new KBs share nothing until the owner
+ * flips the flag — a client-forged value is stripped, same discipline as
+ * the other server-stamped fields). Routes validate with this; the
+ * store's full input schema (with the stamped owner) stays the
  * write-path contract.
  */
 export const createKnowledgeBaseBodySchema =
-  createKnowledgeBaseInputSchema.omit({ createdBy: true });
+  createKnowledgeBaseInputSchema.omit({
+    createdBy: true,
+    shareableOnPublish: true,
+  });
 
 /**
  * Generate a random 12-char lowercase hex KB id — the exact convention of
@@ -118,10 +151,10 @@ export async function createKnowledgeBase(
   const parsed = createKnowledgeBaseInputSchema.parse(input);
   const id = generateKbId();
   const result = await query<KbRow>(
-    `INSERT INTO knowledge_bases (id, org_id, name, storage_key, created_by)
-     VALUES ($1, $2, $3, $4, $5)
+    `INSERT INTO knowledge_bases (id, org_id, name, storage_key, created_by, shareable_on_publish)
+     VALUES ($1, $2, $3, $4, $5, $6)
      RETURNING ${KB_SELECT_COLUMNS}`,
-    [id, orgId, parsed.name, kbStorageKeyFor(id), parsed.createdBy],
+    [id, orgId, parsed.name, kbStorageKeyFor(id), parsed.createdBy, parsed.shareableOnPublish],
   );
   return rowToEntry(result.rows[0]);
 }
@@ -150,23 +183,32 @@ export async function listKnowledgeBases(orgId: string): Promise<KbEntry[]> {
 }
 
 /**
- * Rename a KB (display name only — storage_key is immutable: it IS the
- * corpus identity the vector store and agent configs resolve). A plain
+ * Rename and/or toggle the publish-shareability flag on a KB
+ * (storage_key is immutable: it IS the corpus identity the vector store
+ * and agent configs resolve). Absent patch keys preserve the stored
+ * values (COALESCE'd params — an explicit `false` still lands). A plain
  * UPDATE, not read-merge-write, so no row lock is needed. Null when the
  * KB doesn't exist in the org.
  */
 export async function renameKnowledgeBase(
   id: string,
-  name: string,
+  patch: { name?: string; shareableOnPublish?: boolean },
   orgId: string,
 ): Promise<KbEntry | null> {
-  const parsed = renameKnowledgeBaseInputSchema.parse({ name });
+  const parsed = renameKnowledgeBaseInputSchema.parse(patch);
   const result = await query<KbRow>(
     `UPDATE knowledge_bases
-     SET name = $1, updated_at = now()
-     WHERE id = $2 AND org_id = $3
+     SET name = COALESCE($1, name),
+         shareable_on_publish = COALESCE($2, shareable_on_publish),
+         updated_at = now()
+     WHERE id = $3 AND org_id = $4
      RETURNING ${KB_SELECT_COLUMNS}`,
-    [parsed.name, id, orgId],
+    [
+      parsed.name ?? null,
+      parsed.shareableOnPublish ?? null,
+      id,
+      orgId,
+    ],
   );
   return result.rows[0] ? rowToEntry(result.rows[0]) : null;
 }

@@ -29,6 +29,7 @@ import { runMigrations } from "@/lib/db/migrate";
 import { assertSafeUrl, UnsafeUrlError } from "@/lib/net/safe-fetch";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import { NextResponse } from "next/server";
+import { query } from "@/lib/db/pg";
 
 function adminUser() {
   return { id: "admin-1", role: "admin", orgId: "org-1", name: "Admin", email: null };
@@ -47,6 +48,9 @@ const validBody = {
 
 async function cleanup() {
   for (const t of await listTemplates({ activeOnly: false })) await deleteTemplate(t.id);
+  // listTemplates is platform-only by default — builder-origin listings
+  // (created by the filter test) are wiped directly.
+  await query(`DELETE FROM agent_templates WHERE origin = 'builder'`);
 }
 
 beforeEach(async () => {
@@ -89,6 +93,28 @@ describe("GET /api/catalog", () => {
     mockGetCurrentUser.mockImplementation(async () => memberUser());
     const res = await GET(new Request("http://localhost/api/catalog?all=1"));
     expect(await res.json()).toHaveLength(1);
+  });
+
+  it("excludes builder-origin listings — the catalog lists platform templates only (#416)", async () => {
+    // Builder listings surface in the catalog when the owned-copy install
+    // flow ships; until then the platform list (public AND ?all=1) filters
+    // them, so a published listing can't look installable through the
+    // managed-plugin path.
+    const { publishBuilderTemplate } = await import("@/lib/catalog/template-store");
+    await POST(post({ ...validBody, slug: "platform-one" }));
+    await publishBuilderTemplate({
+      sourceAgentId: "builder-agent-1",
+      authorUserId: "author-1",
+      authorOrgId: "org-1",
+      card: { name: "Builder Listing", tagline: "t", description: "d" },
+    });
+    const pub = await GET(new Request("http://localhost/api/catalog"));
+    const pubRows = await pub.json();
+    expect(pubRows).toHaveLength(1);
+    expect(pubRows[0].slug).toBe("platform-one");
+    expect(pubRows[0].origin).toBe("platform");
+    const all = await GET(new Request("http://localhost/api/catalog?all=1"));
+    expect(await all.json()).toHaveLength(1);
   });
 
   it("returns 429 when rate limited", async () => {

@@ -499,7 +499,108 @@ registry stops resolving it → no more runs) and the orphaned component
 is logged for platform-side cleanup; a 404 (already deleted) is fine.
 Delete before AgentOS-vs-local ordering is inverted vs. create: the
 AgentOS call comes first precisely because its failure is tolerable
-here.
+here. Before both deletes, the route **auto-unpublishes the agent's
+catalog listing** (#416) — see "Publishing to the catalog" below: a
+live-tracking listing must not stay published behind a deleted agent,
+and the flip runs first because it is the abortable step (a failure is
+a retryable 500 with nothing else done, never a live listing behind a
+dead source). The standard `/api/agents/[id]` DELETE (org admins
+deleting a member's builder agent from the agents page) auto-unpublishes
+with the same ordering and failure posture.
+
+## Publishing to the catalog (#416 — publish core)
+
+A builder agent can be published to the catalog as a **builder-origin
+listing** (`agent_templates.origin = 'builder'`, migration 0019). The
+listing live-tracks the agent (no config copy — the install flow
+snapshots at install; see
+[catalog.md](./catalog.md#two-publication-models-migration-0019--agent_templatesorigin)
+for why installs are owned copies). The store half lives in
+`lib/catalog/template-store.ts` (`publishBuilderTemplate`,
+`unpublishBuilderTemplate`, `canUnpublish`).
+
+### `POST /api/agents/builder/[id]/publish` — author-only
+
+Gate chain: 401 → `agentMutate` rate limit → `getAgent(id, user.orgId)`
+(404) → non-builder/no `remoteAgentId` 404 (not addressable here at
+all — no existence oracle for foreign rows) → **`authorUserId ===
+user.id` else 403** — the exact predicate PATCH/DELETE use, with **no
+platform-admin and no org-admin override**: publication stays with the
+creator (org admins get governance via unpublish, below). Then the
+publishable-state bar (the same AgentOS-is-truth reads as create;
+failures are 409 with actionable copy — fix it in the builder):
+
+- `getAgentosComponent` — 404 on `deleted_at` (like PATCH); platform
+  failures map through `agentosErrorResponse` (502/503).
+- `resolveBuilderModel` against `fetchAgentosModels` — 409 "model is no
+  longer available" when the snapshot's model left the platform catalog.
+- `getAgentosCurrentConfig` instructions non-empty — 409 "no
+  instructions"; a missing requirements snapshot → 409 "incomplete
+  configuration".
+
+Body: `{ name, tagline, description, icon? }` (`builderPublishBodySchema`
+— the platform card shapes verbatim; `icon` optional → the first-letter
+fallback; platform-model fields are stripped, not rejected — a client
+can't smuggle an `endpoint`/`authMode`/`requiredPlan` onto a builder
+listing). No SSRF guard: nothing here accepts a backend URL.
+
+Statuses (all three documented, all three tested):
+
+- **201 `created`** — first publish; slug derived from the name
+  server-side (NFKD-stripped, dashed, 64-capped) and uniquified `-2`,
+  `-3`, … under the slug UNIQUE constraint.
+- **409 `alreadyPublished`** — re-publishing an agent whose listing is
+  LIVE. Not a silent 200 no-op: the author may not know a listing is
+  live (a concurrent publish, a stale client), and the response names
+  where it lives (`/catalog#slug` + the listing object) so the UI can
+  route there.
+- **200 `republished`** — re-publishing after an unpublish: reactivates
+  the SAME row and applies the submitted card copy (author-authored
+  listing metadata, wholesale replace; icon absent clears it). The
+  **slug stays as first published** — it is the public `/catalog#slug`
+  anchor, stable across renames and unpublish cycles.
+
+Concurrency is DB-enforced: the 0019 partial unique index on
+`source_agent_id` makes one-listing-per-agent an invariant; a losing
+concurrent publish re-reads the winner and surfaces its CURRENT state
+(same-agent race → 409/200 per the winner's state; a plain slug
+collision → the `-N` retry loop). Provenance (`author_user_id`,
+`author_org_id`) is server-stamped from the session, never
+client-supplied.
+
+Operator flag: no storage cap exists yet. Publishing itself stores
+nothing, but the install flow copies corpora into installer orgs
+(#412) — a storage cap must land before SaaS-mode publishing is
+promoted publicly (deferred with the install batch; see
+[catalog.md](./catalog.md#builder-listing-lifecycle-publish-core-416)).
+
+### `DELETE /api/agents/builder/[id]/publish` — three authorities
+
+The reversible kill switch: `is_active = FALSE` — the exact machinery
+the catalog run gate reads (installed copies 402 `AGENT_UNPUBLISHED`
+until re-published, history stays viewable, installed copies untouched
+— owned copies are frozen and keep running). Addressed by the AGENT id
+(not a listing id): the route resolves the listing globally by
+`source_agent_id` — NOT through `getAgent(id, user.orgId)` — because a
+platform admin's active org doesn't contain the author's agent, and the
+listing row is the resource the authorities are evaluated against.
+
+`canUnpublish(listing, user)` (exported from the template store so the
+takedown surface #415 derives from the same predicate) allows exactly:
+
+1. **The author** — `listing.authorUserId === user.id` (ownership;
+   survives membership changes, same semantics as `agents.author_user_id`).
+2. **The platform admin** — `user.role === "admin"` (moderation).
+3. **An admin/owner of the listing's `author_org_id`** — the `member`
+   table query, same shape as `canManageAgents`' org-admin branch
+   (governance — the org's name is on the listing).
+
+Everyone else — including a plain member of the source org and an admin
+of a DIFFERENT org — gets **404, identical to the no-listing response**
+(no existence oracle: an unrelated actor learns nothing about the
+listing). Unpublishing an already-unpublished listing is idempotent
+(200). The route rides the `agentMutate` bucket; no SSRF guard (no URLs
+accepted).
 
 ## Run gate — `lib/agents/run-gate.ts`
 
@@ -846,6 +947,13 @@ The admin UI is the Connectors section on `/agents`
   literal build), then drops the column.
 - `connectors` table: `id` PK, `org_id`, `name`, `url`, `token`
   (ciphertext, empty = no auth), `UNIQUE (org_id, name)`.
+- Migration `0019_builder_publish.sql` (publish core, #416) adds the
+  catalog side: `agent_templates.origin` (`'platform'` DEFAULT) +
+  `source_agent_id`/`author_user_id`/`author_org_id` and the partial
+  UNIQUE index on `source_agent_id` (one listing per agent), plus
+  `knowledge_bases.shareable_on_publish` (see
+  [knowledge-bases.md](./knowledge-bases.md)). Additive throughout —
+  old code keeps writing platform rows via the DEFAULT.
 
 ## UI surface
 
@@ -1533,14 +1641,14 @@ half shipped in #235; the builder UI's Knowledge section and the run-gate
 
 ## Not in Phase 1
 
-- **Publishing** — builder agents are org-scoped; there is no catalog
-  publishing (making a builder agent installable by other orgs is
-  Phase 3).
-- **The platform-key free tier** — dormant until publishing: the tier
-  flags, `platformFallback`, and the daily platform-key quota machinery
-  all stay wired (snapshot fields, quota route wiring, plan limits) but
+- **The platform-key free tier** — dormant: the tier flags,
+  `platformFallback`, and the daily platform-key quota machinery all
+  stay wired (snapshot fields, quota route wiring, plan limits) but
   builder runs are 100% BYOK today; the run gate ignores the tier
-  fields and the quota phase never fires.
+  fields and the quota phase never fires. (Publishing itself SHIPPED
+  in #416 — see "Publishing to the catalog" — with builder listings
+  staying free/ungated in v1: BYOK means no platform cost, so the
+  dormant tier stays dormant.)
 - **Knowledge — the knowledge phase is complete** — the service's
   management routes shipped (#233), the dispatcher's run-time attach
   shipped (#234), the tackui server half shipped (#235): the knowledge

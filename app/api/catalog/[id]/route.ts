@@ -63,6 +63,25 @@ export async function PATCH(
   if (limited) return limited;
 
   const { id } = await params;
+  const template = await getTemplate(id);
+  if (!template) {
+    return NextResponse.json({ error: "Template not found" }, { status: 404 });
+  }
+  if (template.origin === "builder") {
+    // Builder-origin listings are managed by their author through the
+    // builder publish routes — the catalog-admin form is platform-only.
+    // updateTemplate's merged-row validation is platform-shaped anyway
+    // (endpoint is a required URL), so a builder row must never reach it.
+    return NextResponse.json(
+      {
+        error:
+          "This listing is managed by its author — platform admins can't edit it here.",
+        code: "BUILDER_MANAGED",
+      },
+      { status: 400 },
+    );
+  }
+
   let body: unknown;
   try {
     body = await request.json();
@@ -136,6 +155,27 @@ export async function DELETE(
   if (limited) return limited;
 
   const { id } = await params;
+  const template = await getTemplate(id);
+  if (!template) {
+    return NextResponse.json({ error: "Template not found" }, { status: 404 });
+  }
+  if (template.origin === "builder") {
+    // Builder-origin listings can't be platform-deleted: the platform
+    // delete tombstones installed copies ("Removed by the publisher" —
+    // managed-plugin semantics), which is wrong for builder installs
+    // (owned copies are frozen and keep running). Builder listing
+    // lifecycle is unpublish (reversible, three authorities) + the
+    // auto-unpublish on the author deleting their agent; irreversible
+    // removal is moderation territory (#415).
+    return NextResponse.json(
+      {
+        error:
+          "This listing is managed by its author — platform admins can't delete it here.",
+        code: "BUILDER_MANAGED",
+      },
+      { status: 400 },
+    );
+  }
   const ok = await deleteTemplate(id);
   if (!ok) {
     return NextResponse.json({ error: "Template not found" }, { status: 404 });
