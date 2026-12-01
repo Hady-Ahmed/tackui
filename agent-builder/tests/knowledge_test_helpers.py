@@ -183,12 +183,14 @@ def build_fake_knowledge(component_id: str, db, db_url: str):
     against a real pgvector container without any OpenAI call.
 
     Args:
-        component_id: The component whose corpus to build.
+        component_id: The corpus's addressing key (used verbatim as the
+            Knowledge instance's name — #373).
         db: The agno PostgresDb used as the corpus's contents db.
         db_url: The vector-store DSN (the throwaway container's).
 
     Returns:
-        A fresh Knowledge instance named ``kb-<component_id>``.
+        A fresh Knowledge instance named exactly ``component_id`` (the
+        caller's key, verbatim — no derivation).
     """
     return knowledge_store.build_knowledge(
         component_id,

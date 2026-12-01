@@ -203,7 +203,7 @@ def plan_per_run_knowledge(
     """Split the stored config's knowledge reference off for per-run attach.
 
     Stored configs reference knowledge by NAME: ``{"knowledge": {"name":
-    "kb-<component_id>"}}``. Left in place, agno's rehydration resolves that
+    "<storage_key>"}}``. Left in place, agno's rehydration resolves that
     name through the registry — and this service registers NO knowledge
     instances (they are per-run, key-carrying objects, for the same reason
     keyed toolkits are), so agno would log ``Knowledge '<name>' not found in
@@ -222,12 +222,12 @@ def plan_per_run_knowledge(
     run arriving without the key runs WITHOUT retrieval after a warning —
     the client's pre-run gate is the real guard (its issue adds the 402).
 
-    The corpus name is threaded from the config verbatim: tackui writes
-    ``kb-<component_id>`` and this dispatcher derives the same name from the
-    run's ``agent_id``, so they agree by construction; on drift the STORED
-    name wins (an older naming scheme, say) — the corpus was uploaded and
-    ``linked_to``-stamped under it, and matching the derivation instead would
-    address an empty (or foreign) corpus.
+    The corpus name is the config's STORED name, attached verbatim: it is an
+    opaque string tackui resolves (the knowledge base's storage key; legacy
+    corpora keep their ``kb-<component_id>`` names), and this service never
+    derives, rewrites, or shape-validates it — the corpus was uploaded and
+    ``linked_to``-stamped under exactly this string, so addressing anything
+    else would land on an empty (or foreign) corpus.
 
     Every degradation (missing key, misconfigured embedder, unreachable
     vector store) degrades the SAME way — strip + warn + run without
@@ -240,9 +240,9 @@ def plan_per_run_knowledge(
             applied to a shallow copy; the caller still reads the ORIGINAL
             for the connectors allowlist).
         agent_os: The AgentOS (its ``db`` is the corpus's contents db).
-        agent_id: The component id the run is addressed under — the corpus
-            name's derivation input, and the same id tackui's knowledge
-            proxy addresses uploads with.
+        agent_id: The component id the run is addressed under — the same id
+            tackui's knowledge proxy addresses uploads with. The corpus name
+            comes from the config, never from this id.
         deps: The run's dependency dict (the AG-UI context), or ``None``
             (anonymous/unscoped callers — treated exactly as no key).
         db_url: The vector store's Postgres DSN — the SAME source the
@@ -278,10 +278,9 @@ def plan_per_run_knowledge(
 
     stored_name = knowledge_cfg.get("name")
     if not isinstance(stored_name, str) or not stored_name:
-        # A reference without a usable name cannot address a corpus; the
-        # derived name is NOT silently substituted (the config is tackui's
-        # write — drifting far enough to lose the name is an anomaly worth
-        # surfacing, not papering over).
+        # A reference without a usable name cannot address a corpus — and
+        # there is no name to fall back to (the config is tackui's write;
+        # losing the name is an anomaly worth surfacing, not papering over).
         log_warning(
             f"dispatcher: component '{agent_id}' declares knowledge without a usable "
             f"name — running without retrieval"
@@ -310,19 +309,11 @@ def plan_per_run_knowledge(
         )
         return stripped_cfg, None
 
-    # Agree by construction; warn and use the stored name on drift.
-    derived_name = knowledge_store.corpus_name(agent_id)
-    if stored_name != derived_name:
-        log_warning(
-            f"dispatcher: component '{agent_id}' declares knowledge '{stored_name}' "
-            f"(derived '{derived_name}' does not match) — attaching the stored name "
-            f"(the corpus was created under it)"
-        )
-
     try:
         # Fresh per run — the instance owns this run's embedder (and its
         # key); construction also probes/creates the shared vector table on
-        # first use (one round-trip, the accepted per-call cost).
+        # first use (one round-trip, the accepted per-call cost). The stored
+        # name rides through untouched — opaque on purpose (#373).
         knowledge = knowledge_store.build_knowledge_for(
             agent_id,
             agent_os.db,

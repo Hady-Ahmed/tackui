@@ -284,7 +284,7 @@ async def _isolate_two_corpora(agno_db, postgres_dsn):
     """Shared setup: corpus A (banana doc) and corpus B (rocket doc) on the one table."""
     kb_a = build_fake_knowledge("iso-agent-a", agno_db, postgres_dsn)
     kb_b = build_fake_knowledge("iso-agent-b", agno_db, postgres_dsn)
-    assert kb_a.name == "kb-iso-agent-a" and kb_b.name == "kb-iso-agent-b"
+    assert kb_a.name == "iso-agent-a" and kb_b.name == "iso-agent-b"
     assert kb_a.isolate_vector_search is True and kb_b.isolate_vector_search is True
     await process_content(kb_a, _stamped_content(kb_a, "a.txt", BANANA_DOC))
     await process_content(kb_b, _stamped_content(kb_b, "b.txt", ROCKET_DOC))
@@ -333,7 +333,7 @@ async def test_isolation_delete(agno_db, postgres_dsn):
     """Deleting through corpus A does not remove corpus B's rows (list OR retrieval)."""
     kb_a, kb_b = await _isolate_two_corpora(agno_db, postgres_dsn)
     a_id = kb_a.get_content()[0][0].id
-    assert knowledge_store.corpus_of(kb_a.get_content_by_id(a_id).metadata) == "kb-iso-agent-a"
+    assert knowledge_store.corpus_of(kb_a.get_content_by_id(a_id).metadata) == "iso-agent-a"
     assert kb_a.remove_content_by_id(a_id) is True
 
     assert [c.name for c in kb_a.get_content()[0]] == []
@@ -455,7 +455,9 @@ def test_cold_start_duplicate_table_race_retries_cleanly(postgres_dsn, agno_db, 
         component_id, agno_db, FakeEmbedder(), db_url=postgres_dsn
     )
 
-    assert knowledge.name == knowledge_store.corpus_name(component_id)
+    # The instance's name is the caller's addressing key, verbatim — no
+    # ``kb-`` derivation, no shape validation (#373).
+    assert knowledge.name == component_id
     # Both forced-absent reads were consumed (the stale probe AND create()'s
     # re-check) — the CREATE TABLE really raced, the retry really fired.
     assert state["left"] == 0
@@ -501,7 +503,7 @@ def test_parallel_cold_constructions_on_fresh_table_both_succeed(postgres_dsn, a
         thread.join(30)
 
     assert len(built) == 2, "both constructions succeeded (no exception escaped)"
-    assert [k.name for k in built] == ["kb-race-par-agent", "kb-race-par-agent"]
+    assert [k.name for k in built] == ["race-par-agent", "race-par-agent"]
     assert all(k.vector_db.table_exists() is True for k in built)
 
 
@@ -538,7 +540,7 @@ def test_cold_start_retry_pins_the_duplicate_table_flavor(monkeypatch):
     )
 
     assert isinstance(knowledge, RacedKnowledge)
-    assert knowledge.kwargs["name"] == "kb-sim-race-agent"
+    assert knowledge.kwargs["name"] == "sim-race-agent"
     assert len(calls) == 2, "the duplicate-table failure is absorbed by exactly one retry"
     assert calls[0] == calls[1], "the retry re-runs the SAME construction"
 
@@ -604,7 +606,7 @@ def test_cold_start_retry_pins_the_catalog_name_conflict_flavor(monkeypatch):
         )
 
         assert isinstance(knowledge, RacedKnowledge)
-        assert knowledge.kwargs["name"] == "kb-sim-overlap-agent"
+        assert knowledge.kwargs["name"] == "sim-overlap-agent"
         assert len(calls) == 2, (
             f"the catalog name-conflict ({constraint}) is absorbed by exactly one retry"
         )

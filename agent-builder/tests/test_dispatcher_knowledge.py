@@ -7,7 +7,7 @@ Two test layers:
   and pin the dispatcher's decisions without any vector store: per-run key
   resolution (runner wins, deps-only), the pre-``from_dict`` strip (observable
   through an ``Agent.from_dict`` spy), the strip+warn degradation postures, and
-  the stored-name threading on drift.
+  the stored-name verbatim threading (#373 — no derivation, no drift warning).
 - **Real retrieval (integration):** one test builds the REAL Knowledge
   instance (FakeEmbedder swapped in at the ``knowledge._provider_embedder``
   provider seam — the same seam the #233 tests use) against the pgvector
@@ -77,7 +77,8 @@ class FakeKnowledgeFactory:
             db: The contents db handed over (expected: the AgentOS's agno db).
             api_key: The per-run embedding key the dispatcher resolved.
             db_url: The vector-store DSN threaded from the run route.
-            name: The corpus name the dispatcher decided on (the stored name).
+            name: The corpus name the dispatcher threaded (the config's
+                stored name, verbatim).
 
         Returns:
             A distinct sentinel per call (``is not``-comparable across runs).
@@ -193,16 +194,21 @@ def _create_component(client, component_id: str, knowledge: Optional[dict]) -> s
     return res.json()["component_id"]
 
 
-def _fake_knowledge_entry(component_id: str) -> dict:
-    """The config's knowledge reference exactly as tackui writes it.
+def _fake_knowledge_entry(corpus_name: str) -> dict:
+    """The config's knowledge reference — an opaque corpus name.
+
+    Deliberately NOT the legacy ``kb-<component_id>`` derivation of the
+    component id (#373): the name is opaque on both sides now (tackui
+    resolves the KB row's storage key), and the attach must thread it
+    through verbatim. A bare component id is a legitimate non-legacy name.
 
     Args:
-        component_id: The component's handle.
+        corpus_name: The corpus name the ref carries.
 
     Returns:
-        ``{"name": "kb-<component_id>"}``.
+        ``{"name": corpus_name}``.
     """
-    return {"name": f"kb-{component_id}"}
+    return {"name": corpus_name}
 
 
 def _build_for_run(app, component_id: str, deps: Optional[Dict[str, Any]], db_url: Optional[str] = None):
@@ -286,7 +292,7 @@ def test_attach_with_runner_key_and_strip_before_rehydration(app, client, from_d
     assert call["component_id"] == component_id
     assert call["api_key"] == "sk-runner"
     assert call["api_key"] != PLATFORM_OPENAI_KEY, "the platform env key must never embed"
-    assert call["name"] == f"kb-{component_id}"
+    assert call["name"] == component_id, "the stored name attaches VERBATIM (no derivation)"
     assert call["db"] is app.state.agent_os.db, "the corpus's contents db is the AgentOS's db"
     assert call["db_url"] == "postgresql://vector-store.example/vectors", "the route-threaded DSN"
     assert agent.knowledge is call["knowledge"], "the built instance is the one attached"
@@ -416,23 +422,24 @@ def test_no_knowledge_ref_is_a_passthrough(app, client, from_dict_spy, monkeypat
     assert "knowledge" not in from_dict_spy[-1]
 
 
-def test_stored_name_mismatch_warns_and_uses_stored_name(app, client, monkeypatch, caplog):
-    """A stored knowledge name that does NOT match the ``kb-<component_id>``
-    derivation is used VERBATIM (the corpus was uploaded and linked_to-stamped
-    under it) — after a warning naming both names."""
-    component_id = _create_component(client, "kb-drift-agent", {"name": "kb-legacy-corpus"})
+def test_stored_name_attaches_verbatim_whatever_its_shape(app, client, monkeypatch, caplog):
+    """A legacy ``kb-<component_id>``-shaped stored name (a backfilled corpus)
+    is just a name: attached VERBATIM with NO per-run warning (#373). There is
+    no derivation and no drift concept — a name not matching that shape is a
+    legitimate KB-scoped key, and the corpus was uploaded and linked_to-stamped
+    under exactly this string."""
+    component_id = _create_component(client, "kb-legacy-agent", {"name": "kb-legacy-corpus"})
     factory = FakeKnowledgeFactory().install(monkeypatch)
 
     with caplog.at_level(logging.WARNING, logger="agno"):
         agent, _stored, _fns = _build_for_run(app, component_id, deps={"openai_api_key": "sk-runner"})
 
     assert len(factory.calls) == 1
-    assert factory.calls[0]["name"] == "kb-legacy-corpus", "the STORED name wins"
+    assert factory.calls[0]["name"] == "kb-legacy-corpus", "the STORED name attaches verbatim"
     assert factory.calls[0]["component_id"] == component_id
     assert agent.knowledge is factory.calls[0]["knowledge"]
-    assert any(
-        "kb-legacy-corpus" in r.message and f"kb-{component_id}" in r.message
-        for r in caplog.records
+    assert all("kb-legacy-corpus" not in r.message for r in caplog.records), (
+        "a legacy-shaped stored name is legitimate — it must not warn per-run"
     )
 
 
@@ -490,7 +497,7 @@ def test_wire_run_resolves_the_runner_key_and_threads_the_dsn(client, app, abort
     assert len(factory.calls) == 1
     assert factory.calls[0]["api_key"] == "sk-wire-runner"
     assert factory.calls[0]["db_url"] == app.state.db_url
-    assert factory.calls[0]["name"] == f"kb-{component_id}"
+    assert factory.calls[0]["name"] == component_id, "the stored name, verbatim"
 
 
 def test_wire_run_without_key_still_streams(client, app, abort_registry, caplog):
@@ -514,15 +521,18 @@ def test_wire_run_without_key_still_streams(client, app, abort_registry, caplog)
 
 
 def test_attached_knowledge_searches_the_component_corpus(client, app, offline_embedder):
-    """The two halves' name agreement, pinned against real storage: a document
-    uploaded into the corpus the attach DERIVES (``kb-<component_id>``) is
-    retrievable through the Knowledge instance the run attach built — with the
-    REAL ``build_knowledge_for`` (FakeEmbedder at the provider seam, the
-    pgvector container serving the shared table)."""
+    """The config ref's name agreement with storage, pinned against real
+    storage: a document uploaded into the corpus the config NAMES (the ref,
+    attached verbatim — ``build_fake_knowledge`` names the corpus with the
+    same key the ref carries) is retrievable through the Knowledge instance
+    the run attach built — with the REAL ``build_knowledge_for`` (FakeEmbedder
+    at the provider seam, the pgvector container serving the shared table)."""
     component_id = _create_component(client, "kb-real-agent", _fake_knowledge_entry("kb-real-agent"))
 
-    # Upload into the derived corpus first — the same construction the upload
-    # route performs (fake embedder; the processing flow is agno's stock).
+    # Upload into the ref-named corpus first — the same construction the
+    # upload route performs (fake embedder; the processing flow is agno's
+    # stock). The helper names the corpus with the caller's key verbatim —
+    # the exact string the config ref carries.
     upload_kb = build_fake_knowledge(component_id, app.state.agent_os.db, app.state.db_url)
     content = Content(
         name="orchard-notes.txt",
@@ -542,7 +552,7 @@ def test_attached_knowledge_searches_the_component_corpus(client, app, offline_e
     # the provider seam, the same DSN the route threads.
     agent, _stored, _fns = _build_for_run(app, component_id, deps={"openai_api_key": "sk-runner"})
     assert isinstance(agent.knowledge, Knowledge)
-    assert agent.knowledge.name == f"kb-{component_id}"
+    assert agent.knowledge.name == component_id, "the attached instance is named by the ref, verbatim"
     assert agent.knowledge.isolate_vector_search is True
 
     hits = agent.knowledge.search("banana harvest orchard", max_results=2)

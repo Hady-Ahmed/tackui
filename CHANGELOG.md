@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: the agent-builder attaches a builder agent's knowledge corpus
+  by its config's stored name verbatim (#373).** The service no longer
+  derives `kb-<component_id>` from the component id — knowledge base
+  storage keys are opaque strings — so the per-run warning for a stored
+  name not matching that legacy shape is gone. Legacy names keep resolving
+  unchanged; runs and uploads address the same corpus through the stored
+  name.
 - **Added: knowledge bases are becoming first-class, reusable entities
   (#372, foundation).** A builder agent's document corpus was invisible —
   its vector-store name was derived from the agent's component id, so a
