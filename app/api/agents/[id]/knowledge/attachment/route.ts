@@ -1,9 +1,22 @@
 /**
- * The explicit knowledge attachment routes — PUT (attach / switch) and
- * DELETE (detach) on /api/agents/[id]/knowledge/attachment. Pointing a
- * builder agent's config at a knowledge base is a first-class agent edit,
- * not a side effect of document curation:
+ * The explicit knowledge attachment routes — GET (read), PUT (attach /
+ * switch) and DELETE (detach) on /api/agents/[id]/knowledge/attachment.
+ * Pointing a builder agent's config at a knowledge base is a first-class
+ * agent edit, not a side effect of document curation:
  *
+ * - GET resolves the attached KB — the config ref (`knowledge.name` = the
+ *   KB row's storage_key, #373) read through `knowledgeRefOf` and resolved
+ *   to its row via the KB store — so the builder form's edit page can
+ *   render the picker's selection and the live view without any local
+ *   persistence of the ref (the ref's ONLY home is the stored config;
+ *   #382/#383 history). Answers `{kb: <row|null>}` — `null` is the
+ *   unattached case (also a config ref whose corpus has no KB row: the
+ *   crash-window/dangling state reads as unattached, and the picker's
+ *   attach re-points the ref, converging it) — and a FAILED CONFIG READ is
+ *   never masqueraded as "unattached": it maps through
+ *   `agentosErrorResponse` like every other service read, so the form
+ *   shows an error state, not a false empty pick (the 404-for-unreachable
+ *   mismatch is exactly how #375's crash windows happen).
  * - PUT attaches the KB named by the body's `kbId` — or, when the agent
  *   is attached to a different KB, switches in ONE publish carrying the
  *   new ref. The ref is the KB row's storage_key, attached verbatim
@@ -19,8 +32,11 @@
  * documents land), and content upload/delete never publishes a config.
  *
  * Authz = the agent's author (the builder PATCH/DELETE semantics via
- * resolveCuratedAgent — no admin override); rate limits ride the builder
- * PATCH route's `agentMutate` bucket (an agent edit, not corpus work).
+ * resolveCuratedAgent — no admin override) on ALL three verbs — GET too:
+ * it resolves this author's agent's attachment and the form rendering it
+ * is the author-gated edit surface. Rate limits: the mutations ride the
+ * builder PATCH route's `agentMutate` bucket (an agent edit, not corpus
+ * work); the read rides `agentRead` like the section's other loads.
  *
  * Atomicity vs the KB delete cascade: PUT takes the target KB's
  * attachment lock (lib/agents/kb-attachment.ts) across the KB re-verify
@@ -40,10 +56,12 @@ import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import {
   agentosErrorResponse,
   fetchKnowledgeConfig,
+  getAgentosCurrentConfig,
+  knowledgeRefOf,
   type KnowledgeConfig,
 } from "@/lib/agents/builder";
 import { toPublicAgent, getAgent } from "@/lib/agents/agent-store";
-import { getKnowledgeBase } from "@/lib/agents/kb-store";
+import { getKnowledgeBase, getKnowledgeBaseByStorageKey } from "@/lib/agents/kb-store";
 import {
   kbAttachmentLockKey,
   publishKnowledgeRefDiff,
@@ -73,6 +91,46 @@ async function attachmentResponse(
     return NextResponse.json({ error: "Agent not found" }, { status: 404 });
   }
   return NextResponse.json(toPublicAgent(row));
+}
+
+/** GET /api/agents/[id]/knowledge/attachment — the attached KB, resolved
+ *  from the config ref (ref truth — never a local mirror, never derived).
+ *  `{kb: null}` = unattached (or a dangling ref with no KB row — the
+ *  picker's attach converges it); a failed config read is an
+ *  AgentosError-shaped error response, NEVER a null — the form must be
+ *  able to tell "nothing attached" from "couldn't read the truth". */
+export async function GET(
+  _request: Request,
+  { params }: { params: Promise<{ id: string }> },
+) {
+  const user = await getCurrentUser();
+  if (!user) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  const limited = checkUserLimit(user.id, "agentRead");
+  if (limited) return limited;
+
+  const { id } = await params;
+  const resolved = await resolveCuratedAgent(id, user.orgId, user.id);
+  if ("error" in resolved) return resolved.error;
+
+  // Fail-closed: a config read that throws maps through the standard
+  // error shaping — a transport/5xx failure must not read as "unattached"
+  // (the UI would offer attaching while a ref exists, the exact
+  // config-vs-UI mismatch the attachment lifecycle exists to prevent).
+  let config: Record<string, unknown> | undefined;
+  try {
+    config = await getAgentosCurrentConfig(resolved.agent.remoteAgentId!);
+  } catch (err) {
+    return agentosErrorResponse(err);
+  }
+  const refName = config ? knowledgeRefOf(config)?.name : undefined;
+  if (!refName) {
+    return NextResponse.json({ kb: null });
+  }
+  const kb = await getKnowledgeBaseByStorageKey(refName, user.orgId);
+  return NextResponse.json({ kb });
 }
 
 /** PUT /api/agents/[id]/knowledge/attachment — attach, or switch in one

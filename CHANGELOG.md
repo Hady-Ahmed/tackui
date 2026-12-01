@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: the agent builder's Knowledge section is a knowledge-base
+  picker with a live view of the attached KB (#376).** The form
+  attaches / switches / detaches one of the org's knowledge bases
+  instead of uploading against the agent; documents are managed on the
+  KB itself, and creating or renaming knowledge
+  bases lives on the `/knowledge` page the section links to. Create
+  mode stages the pick — the agent is created first, then the KB
+  attaches, with a retry on failure (never a duplicate agent). Routes
+  that addressed documents via the agent are removed.
 - **Changed: knowledge attachment is explicit, and deleting a knowledge
   base detaches every agent in one all-or-nothing cascade (#375).**
   Pointing a builder agent at a knowledge base is now its own author-only
