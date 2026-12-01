@@ -1106,9 +1106,11 @@ export function BuilderForm({
       // Re-read the ref truth (the route answers the updated agent, not
       // the KB row) and reset the doc list for the new attachment — stale
       // rows of the previous corpus must never render for the new one.
+      // The reload follows only a landed re-read (#402): a failed one
+      // wrote nothing, so reloading then would address the old ref and
+      // fetch the retired corpus behind the hidden section.
       setKnowledgeDocs(null);
-      await loadAttachedKb();
-      await loadKnowledgeDocs();
+      if (await loadAttachedKb()) await loadKnowledgeDocs();
     } catch {
       setKnowledgeActionError("Couldn't reach the server — please try again.");
     } finally {
