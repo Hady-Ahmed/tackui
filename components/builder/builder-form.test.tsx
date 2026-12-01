@@ -368,6 +368,14 @@ type KbFetchOptions = {
   kbListError?: { status: number; body: unknown };
   /** GET …/attachment — the attached KB row (null = unattached). */
   attached?: () => { id: string; name: string } | null;
+  /** The attached viewer's curation bit for the live view (default true —
+   *  the curator posture every existing test exercises; the read-only
+   *  tests pass false explicitly). */
+  canCurate?: boolean;
+  /** A raw 2xx attachment response — bypasses the typed dispatch to pin
+   *  the loader's malformed-body refusal (e.g. a body missing the
+   *  `canCurate` bit). */
+  attachmentRaw?: { jsonThrows?: true; body?: unknown };
   attachmentError?: { status: number; body: unknown };
   /** The content GET per KB id — may return a promise the test holds to
    *  stage an in-flight response (the staleness tests). A `{status, body}`
@@ -452,7 +460,19 @@ function stubKnowledgeFetch(options: KbFetchOptions) {
         if (options.attachmentError) {
           return jsonRes(options.attachmentError.body, options.attachmentError.status);
         }
-        return jsonRes({ kb: options.attached?.() ?? null });
+        if (options.attachmentRaw) {
+          const raw = options.attachmentRaw;
+          return {
+            ok: true,
+            status: 200,
+            json: raw.jsonThrows
+              ? async () => {
+                  throw new SyntaxError("Unexpected end of JSON input");
+                }
+              : async () => raw.body,
+          };
+        }
+        return jsonRes({ kb: options.attached?.() ?? null, canCurate: options.canCurate ?? true });
       }
       if (method === "PUT") {
         putAttachCalls.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
@@ -861,6 +881,71 @@ describe("BuilderForm — the Knowledge section", () => {
     // Key connected? Not yet — the header shows the demand (no model
     // badge covers OpenAI — the model is Anthropic).
     expect(screen.getByText(/Needs your OpenAI key/)).toBeTruthy();
+  });
+
+  it("a non-curatable viewer's live view is read-only — the doc list renders, no upload/delete affordances, the note says why (#384)", async () => {
+    // An agent author attaching a COLLEAGUE's KB: reads are member-wide
+    // (the doc list renders), but every upload/delete would always 403 —
+    // the server-derived canCurate bit gates the controls off and the
+    // truthful note takes their place.
+    stubKnowledgeFetch({
+      kbs: () => [KB_ONE],
+      attached: () => KB_ONE,
+      canCurate: false,
+      list: () => [kbRow()],
+    });
+    render(<BuilderForm {...editProps()} />);
+    await screen.findByText("Handbook.pdf");
+    expect(screen.getByText("Ready")).toBeTruthy();
+    // The note — the full sentence, pinned.
+    expect(
+      screen.getByText(
+        /You can view this knowledge base but not change it — only its owner and org admins can add or remove documents\./,
+      ),
+    ).toBeTruthy();
+    // No affordance that would always 403.
+    expect(screen.queryByLabelText("Upload files")).toBeNull();
+    expect(screen.queryByText("Choose files…")).toBeNull();
+    expect(screen.queryByText("Paste text")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add text" })).toBeNull();
+    expect(screen.queryByText("Web page")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add URL" })).toBeNull();
+    expect(screen.queryByText("Advanced — chunk size and overlap")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
+    // The picker stays the author's — attach/switch/detach is the agent
+    // edit, independent of KB curation.
+    expect(screen.getByLabelText("Knowledge base")).toBeTruthy();
+  });
+
+  it("a curator's live view keeps the full curation UI — upload rows and per-doc delete, no read-only note", async () => {
+    stubKnowledgeFetch({
+      kbs: () => [KB_ONE],
+      attached: () => KB_ONE,
+      canCurate: true,
+      list: () => [kbRow()],
+    });
+    render(<BuilderForm {...editProps()} />);
+    await screen.findByText("Handbook.pdf");
+    expect(screen.queryByText(/You can view this knowledge base but not change it/)).toBeNull();
+    expect(screen.getByLabelText("Upload files")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Delete" })).toBeTruthy();
+  });
+
+  it("a 2xx attachment body without the canCurate bit is malformed — the error banner, never a guessed posture", async () => {
+    // The response shape is `{kb, canCurate}`; a body missing the bit is
+    // not the answer. Guessing (false) would hide a curator's controls,
+    // guessing (true) would render controls that always 403 — the
+    // fail-closed posture refuses the body instead.
+    stubKnowledgeFetch({
+      kbs: () => [KB_ONE],
+      attachmentRaw: { body: { kb: KB_ONE } },
+      list: () => [kbRow()],
+    });
+    render(<BuilderForm {...editProps()} />);
+    await screen.findByText(/Couldn't read the attached knowledge base/);
+    expect(screen.queryByText("Handbook.pdf")).toBeNull();
+    expect(screen.queryByLabelText("Upload files")).toBeNull();
+    expect(screen.queryByLabelText("Knowledge base")).toBeNull();
   });
 
   it("unattached: selecting a KB raises the Attach button; confirming PUTs the picked id and re-resolves", async () => {

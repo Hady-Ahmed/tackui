@@ -9,14 +9,18 @@
  *   to its row via the KB store — so the builder form's edit page can
  *   render the picker's selection and the live view without any local
  *   persistence of the ref (the ref's ONLY home is the stored config;
- *   #382/#383 history). Answers `{kb: <row|null>}` — `null` is the
- *   unattached case (also a config ref whose corpus has no KB row: the
+ *   #382/#383 history). Answers `{kb: <row|null>, canCurate}` — `null` is
+ *   the unattached case (also a config ref whose corpus has no KB row: the
  *   crash-window/dangling state reads as unattached, and the picker's
  *   attach re-points the ref, converging it) — and a FAILED CONFIG READ is
  *   never masqueraded as "unattached": it maps through
  *   `agentosErrorResponse` like every other service read, so the form
  *   shows an error state, not a false empty pick (the 404-for-unreachable
- *   mismatch is exactly how #375's crash windows happen).
+ *   mismatch is exactly how #375's crash windows happen). `canCurate` is
+ *   the viewer's curation bit for the attached KB, derived by the same
+ *   predicate `resolveCuratedKb` gates on (`canCurateKb`) — the live view
+ *   renders read-only from it instead of re-deriving the membership rule
+ *   client-side (#384).
  * - PUT attaches the KB named by the body's `kbId` — or, when the agent
  *   is attached to a different KB, switches in ONE publish carrying the
  *   new ref. The ref is the KB row's storage_key, attached verbatim
@@ -70,6 +74,7 @@ import {
 import { withKeyedLock, KeyedLockUnavailableError } from "@/lib/db/keyed-lock";
 import { validationFailedResponse } from "@/lib/api/validation";
 import { resolveCuratedAgent } from "../lifecycle";
+import { canCurateKb } from "../../../../kb/kb-authz";
 
 const attachBodySchema = z.object({
   kbId: z.string().min(1),
@@ -94,11 +99,12 @@ async function attachmentResponse(
 }
 
 /** GET /api/agents/[id]/knowledge/attachment — the attached KB, resolved
- *  from the config ref (ref truth — never a local mirror, never derived).
- *  `{kb: null}` = unattached (or a dangling ref with no KB row — the
- *  picker's attach converges it); a failed config read is an
- *  AgentosError-shaped error response, NEVER a null — the form must be
- *  able to tell "nothing attached" from "couldn't read the truth". */
+ *  from the config ref (ref truth — never a local mirror, never derived),
+ *  plus the viewer's curation bit for it. `{kb: null, canCurate: false}` =
+ *  unattached (or a dangling ref with no KB row — the picker's attach
+ *  converges it); a failed config read is an AgentosError-shaped error
+ *  response, NEVER a null — the form must be able to tell "nothing
+ *  attached" from "couldn't read the truth". */
 export async function GET(
   _request: Request,
   { params }: { params: Promise<{ id: string }> },
@@ -127,10 +133,13 @@ export async function GET(
   }
   const refName = config ? knowledgeRefOf(config)?.name : undefined;
   if (!refName) {
-    return NextResponse.json({ kb: null });
+    return NextResponse.json({ kb: null, canCurate: false });
   }
   const kb = await getKnowledgeBaseByStorageKey(refName, user.orgId);
-  return NextResponse.json({ kb });
+  if (!kb) {
+    return NextResponse.json({ kb: null, canCurate: false });
+  }
+  return NextResponse.json({ kb, canCurate: await canCurateKb(kb, user) });
 }
 
 /** PUT /api/agents/[id]/knowledge/attachment — attach, or switch in one

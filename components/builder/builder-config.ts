@@ -1047,22 +1047,28 @@ export interface KnowledgeBaseSummary {
  * The edit-mode attachment's read state — tri-state and fail-closed:
  * - loading   — the attachment GET is in flight (render nothing yet).
  * - error     — the GET failed (transport, 5xx, or a body that isn't the
- *               `{kb: …}` answer): an error banner, NEVER a "none" read —
- *               a config read that fails must not render as "unattached",
- *               or the form would offer attaching while a ref exists.
+ *               `{kb, canCurate}` answer): an error banner, NEVER a "none"
+ *               read — a config read that fails must not render as
+ *               "unattached", or the form would offer attaching while a
+ *               ref exists.
  * - none      — the config carries no ref (or a dangling ref with no KB
  *               row — the picker's attach converges it).
  * - attached  — the resolved KB row; the live view renders against it.
+ *               `canCurate` is the viewer's curation bit, server-derived
+ *               from the same predicate the KB content routes gate on —
+ *               the live view renders its upload/delete controls or its
+ *               read-only note from it (#384), never from a client-side
+ *               re-derivation of the membership rule.
  */
 export type KnowledgeAttachmentState =
   | { kind: "loading" }
   | { kind: "error"; error: string }
   | { kind: "none" }
-  | { kind: "attached"; kb: KnowledgeBaseSummary };
+  | { kind: "attached"; kb: KnowledgeBaseSummary; canCurate: boolean };
 
 /** The error copy for a 2xx attachment response whose body isn't the
- *  `{kb: …}` answer — the couldn't-read flavor of the transport error.
- *  Distinct from the capability loader's copy: the picker reads a
+ *  `{kb, canCurate}` answer — the couldn't-read flavor of the transport
+ *  error. Distinct from the capability loader's copy: the picker reads a
  *  different endpoint, and the error must not claim to know why. */
 export const KNOWLEDGE_ATTACHMENT_MALFORMED_ERROR =
   "Couldn't read the attached knowledge base — try again shortly.";

@@ -439,9 +439,17 @@ export function BuilderForm({
         return;
       }
       // Fail-closed on a corrupted answer, same discipline as the
-      // capability loaders: a 2xx body that isn't the `{kb: …}` shape is
-      // an error posture, never a "none" read.
+      // capability loaders: a 2xx body that isn't the `{kb, canCurate}`
+      // shape is an error posture, never a "none" read — and the missing
+      // curation bit is part of that (a guessed posture could render
+      // controls that always 403, or hide controls a curator should
+      // have).
       if (data === null || typeof data !== "object" || !("kb" in data)) {
+        setAttachmentState({ kind: "error", error: KNOWLEDGE_ATTACHMENT_MALFORMED_ERROR });
+        return;
+      }
+      const canCurate = (data as { canCurate?: unknown }).canCurate;
+      if (typeof canCurate !== "boolean") {
         setAttachmentState({ kind: "error", error: KNOWLEDGE_ATTACHMENT_MALFORMED_ERROR });
         return;
       }
@@ -473,7 +481,7 @@ export function BuilderForm({
       kbDocsGenerationRef.current += 1;
       attachedKbIdRef.current = kb.id;
       setSelectedKbId(kb.id);
-      setAttachmentState({ kind: "attached", kb });
+      setAttachmentState({ kind: "attached", kb, canCurate });
     } catch {
       setAttachmentState({
         kind: "error",
@@ -730,6 +738,13 @@ export function BuilderForm({
   // "what is attached" (a failed action's selection is undone with it).
   // Edit mode only: the live view's target.
   const attachedKb = attachmentState.kind === "attached" ? attachmentState.kb : null;
+  // Whether the viewer may curate the ATTACHED KB — the server-derived
+  // bit from the attachment GET (#384). The doc list renders for any
+  // member (reads are member-wide); only the upload rows and per-doc
+  // delete are gated, so a non-curating author (a colleague's KB) never
+  // sees affordances that would always 403.
+  const attachedKbCuratable =
+    attachmentState.kind === "attached" ? attachmentState.canCurate : false;
   const pickerAction: KnowledgeAttachmentAction | null =
     mode === "edit" && kbList !== null && attachmentState.kind !== "loading"
       ? knowledgeAttachmentAction(
@@ -1902,151 +1917,168 @@ export function BuilderForm({
                   />
                 )}
 
-                {/* The live view — the attached KB's own curation surface
-                    (upload + doc list + delete), addressed by the KB's id
-                    and never touching the agent's config. Upload-into-an-
-                    attached-empty-KB just works; the KB stays attached
-                    whether or not it has documents. */}
+                {/* The live view — the attached KB's doc list for any
+                    member (reads are member-wide), with the curation
+                    surface (upload + delete) only for a viewer the KB's
+                    own curation gate admits — the server-derived
+                    `canCurate` bit (#384). A non-curating author — an
+                    agent author attaching a colleague's KB — gets the
+                    truthful read-only note instead of upload/delete
+                    affordances that would always 403; the picker above
+                    stays theirs (attach/switch/detach is the author's
+                    agent edit, independent of KB curation). Upload-into-
+                    an-attached-empty-KB just works; the KB stays
+                    attached whether or not it has documents. */}
                 {attachedKb && (
                   <>
                     <p className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
                       Documents in {attachedKb.name}
                     </p>
+                    {!attachedKbCuratable && (
+                      <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                        You can view this knowledge base but not change it —
+                        only its owner and org admins can add or remove
+                        documents.
+                      </p>
+                    )}
                     {/* Upload rows — three labeled sources (files / pasted
                         text / web page). Each is one POST (the route takes
-                        exactly one source). */}
-                    <div className="space-y-4 rounded-lg border border-zinc-200 px-3 py-3 dark:border-zinc-700">
-                      <div className="space-y-1.5">
-                        <p className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
-                          Files
-                        </p>
-                        {/* The native input is sr-only — the dashed row is the
-                            visible picker (a bare file input reads as a text
-                            field and was missed in the first live pass). */}
-                        <label
-                          className={`flex cursor-pointer items-center justify-center rounded-lg border border-dashed border-zinc-300 px-3 py-3 text-xs text-zinc-600 transition-colors hover:border-zinc-400 hover:bg-zinc-50 focus-within:border-blue-500 dark:border-zinc-600 dark:text-zinc-300 dark:hover:border-zinc-500 dark:hover:bg-zinc-800 ${
-                            knowledgeUploading ? "pointer-events-none opacity-50" : ""
-                          }`}
-                        >
-                          <input
-                            ref={knowledgeFileInputRef}
-                            type="file"
-                            multiple
-                            accept={KNOWLEDGE_FILE_ACCEPT}
-                            disabled={knowledgeUploading}
-                            onChange={(e) => void handleKnowledgeFiles(e.target.files)}
-                            aria-label="Upload files"
-                            className="sr-only"
-                          />
-                          <span>Choose files…</span>
-                        </label>
-                        <p className="text-[11px] text-zinc-400">
-                          {KNOWLEDGE_FILE_TYPE_HINT}
-                        </p>
-                      </div>
+                        exactly one source). Curators only (#384). */}
+                    {attachedKbCuratable && (
+                      <div className="space-y-4 rounded-lg border border-zinc-200 px-3 py-3 dark:border-zinc-700">
+                        <div className="space-y-1.5">
+                          <p className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                            Files
+                          </p>
+                          {/* The native input is sr-only — the dashed row is the
+                              visible picker (a bare file input reads as a text
+                              field and was missed in the first live pass). */}
+                          <label
+                            className={`flex cursor-pointer items-center justify-center rounded-lg border border-dashed border-zinc-300 px-3 py-3 text-xs text-zinc-600 transition-colors hover:border-zinc-400 hover:bg-zinc-50 focus-within:border-blue-500 dark:border-zinc-600 dark:text-zinc-300 dark:hover:border-zinc-500 dark:hover:bg-zinc-800 ${
+                              knowledgeUploading ? "pointer-events-none opacity-50" : ""
+                            }`}
+                          >
+                            <input
+                              ref={knowledgeFileInputRef}
+                              type="file"
+                              multiple
+                              accept={KNOWLEDGE_FILE_ACCEPT}
+                              disabled={knowledgeUploading}
+                              onChange={(e) => void handleKnowledgeFiles(e.target.files)}
+                              aria-label="Upload files"
+                              className="sr-only"
+                            />
+                            <span>Choose files…</span>
+                          </label>
+                          <p className="text-[11px] text-zinc-400">
+                            {KNOWLEDGE_FILE_TYPE_HINT}
+                          </p>
+                        </div>
 
-                      <div className="space-y-1.5">
-                        <p className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
-                          Paste text
-                        </p>
-                        <input
-                          value={pasteName}
-                          onChange={(e) => setPasteName(e.target.value)}
-                          maxLength={200}
-                          placeholder="Document name"
-                          aria-label="Pasted text document name"
-                          className={inputClass()}
-                        />
-                        <textarea
-                          value={pasteText}
-                          onChange={(e) => setPasteText(e.target.value)}
-                          rows={3}
-                          placeholder="Paste the document's text here…"
-                          aria-label="Paste text to add as a document"
-                          maxLength={KNOWLEDGE_MAX_UPLOAD_BYTES}
-                          className={inputClass()}
-                        />
-                        {/* Directly under the textarea it submits — "Add text"
-                            next to the name field read as a second document
-                            flow in the first live pass. */}
-                        <button
-                          type="button"
-                          onClick={() => void handleKnowledgeText()}
-                          disabled={knowledgeUploading}
-                          className="rounded-lg border border-zinc-200 px-3 py-2 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
-                        >
-                          Add text
-                        </button>
-                      </div>
-
-                      <div className="space-y-1.5">
-                        <p className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
-                          Web page
-                        </p>
-                        <div className="flex gap-2">
+                        <div className="space-y-1.5">
+                          <p className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                            Paste text
+                          </p>
                           <input
-                            value={knowledgeUrl}
-                            onChange={(e) => setKnowledgeUrl(e.target.value)}
-                            placeholder="https://example.com/page"
-                            aria-label="Page URL to add as a document"
+                            value={pasteName}
+                            onChange={(e) => setPasteName(e.target.value)}
+                            maxLength={200}
+                            placeholder="Document name"
+                            aria-label="Pasted text document name"
                             className={inputClass()}
                           />
+                          <textarea
+                            value={pasteText}
+                            onChange={(e) => setPasteText(e.target.value)}
+                            rows={3}
+                            placeholder="Paste the document's text here…"
+                            aria-label="Paste text to add as a document"
+                            maxLength={KNOWLEDGE_MAX_UPLOAD_BYTES}
+                            className={inputClass()}
+                          />
+                          {/* Directly under the textarea it submits — "Add text"
+                              next to the name field read as a second document
+                              flow in the first live pass. */}
                           <button
                             type="button"
-                            onClick={() => void handleKnowledgeUrl()}
+                            onClick={() => void handleKnowledgeText()}
                             disabled={knowledgeUploading}
-                            className="shrink-0 rounded-lg border border-zinc-200 px-3 py-2 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                            className="rounded-lg border border-zinc-200 px-3 py-2 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
                           >
-                            Add URL
+                            Add text
                           </button>
                         </div>
-                        <p className="text-[11px] text-zinc-400">{KNOWLEDGE_URL_HINT}</p>
-                      </div>
 
-                      {/* Advanced — chunk fields. Blank = the platform's own
-                          defaults (agno's defaults differ per chunker, so the
-                          UI shows blanks rather than inventing a number).
-                          Applies to files and pasted text; a URL upload
-                          carrying chunk params is rejected (#269) — agno's
-                          URL auto-detection owns the reader. */}
-                      <details className="text-xs text-zinc-500 dark:text-zinc-400">
-                        <summary className="cursor-pointer select-none">
-                          Advanced — chunk size and overlap
-                        </summary>
-                        <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                          <Field label="Chunk size" hint="Leave blank for the default">
+                        <div className="space-y-1.5">
+                          <p className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                            Web page
+                          </p>
+                          <div className="flex gap-2">
                             <input
-                              type="number"
-                              min={1}
-                              value={chunkSizeText}
-                              onChange={(e) => setChunkSizeText(e.target.value)}
-                              aria-label="Chunk size"
+                              value={knowledgeUrl}
+                              onChange={(e) => setKnowledgeUrl(e.target.value)}
+                              placeholder="https://example.com/page"
+                              aria-label="Page URL to add as a document"
                               className={inputClass()}
                             />
-                          </Field>
-                          <Field label="Chunk overlap" hint="Leave blank for the default">
-                            <input
-                              type="number"
-                              min={0}
-                              value={chunkOverlapText}
-                              onChange={(e) => setChunkOverlapText(e.target.value)}
-                              aria-label="Chunk overlap"
-                              className={inputClass()}
-                            />
-                          </Field>
+                            <button
+                              type="button"
+                              onClick={() => void handleKnowledgeUrl()}
+                              disabled={knowledgeUploading}
+                              className="shrink-0 rounded-lg border border-zinc-200 px-3 py-2 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                            >
+                              Add URL
+                            </button>
+                          </div>
+                          <p className="text-[11px] text-zinc-400">{KNOWLEDGE_URL_HINT}</p>
                         </div>
-                        <p className="mt-2">
-                          Applies to files and pasted text — the platform&apos;s
-                          own defaults apply when left blank. URL uploads use the
-                          platform&apos;s page reader, so chunk settings
-                          don&apos;t apply to them.
-                        </p>
-                      </details>
-                    </div>
+
+                        {/* Advanced — chunk fields. Blank = the platform's own
+                            defaults (agno's defaults differ per chunker, so the
+                            UI shows blanks rather than inventing a number).
+                            Applies to files and pasted text; a URL upload
+                            carrying chunk params is rejected (#269) — agno's
+                            URL auto-detection owns the reader. */}
+                        <details className="text-xs text-zinc-500 dark:text-zinc-400">
+                          <summary className="cursor-pointer select-none">
+                            Advanced — chunk size and overlap
+                          </summary>
+                          <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                            <Field label="Chunk size" hint="Leave blank for the default">
+                              <input
+                                type="number"
+                                min={1}
+                                value={chunkSizeText}
+                                onChange={(e) => setChunkSizeText(e.target.value)}
+                                aria-label="Chunk size"
+                                className={inputClass()}
+                              />
+                            </Field>
+                            <Field label="Chunk overlap" hint="Leave blank for the default">
+                              <input
+                                type="number"
+                                min={0}
+                                value={chunkOverlapText}
+                                onChange={(e) => setChunkOverlapText(e.target.value)}
+                                aria-label="Chunk overlap"
+                                className={inputClass()}
+                              />
+                            </Field>
+                          </div>
+                          <p className="mt-2">
+                            Applies to files and pasted text — the platform&apos;s
+                            own defaults apply when left blank. URL uploads use the
+                            platform&apos;s page reader, so chunk settings
+                            don&apos;t apply to them.
+                          </p>
+                        </details>
+                      </div>
+                    )}
 
                     {/* The corpus's doc list — rows with status chips, polling
                         while any row processes (the effect above), delete with
-                        confirm. A failed fetch renders the error banner, not
+                        confirm for a curator (#384 gates the button the same
+                        way). A failed fetch renders the error banner, not
                         an empty-list claim. */}
                     {knowledgeDocsError ? (
                       <div className="flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 dark:border-red-900 dark:bg-red-950">
@@ -2071,6 +2103,7 @@ export function BuilderForm({
                           <KnowledgeDocRowView
                             key={doc.id}
                             doc={doc}
+                            canDelete={attachedKbCuratable}
                             deleting={knowledgeDeletingId === doc.id}
                             onDelete={() => void deleteKnowledgeDoc(doc.id)}
                           />
@@ -2660,7 +2693,9 @@ function KnowledgePickerView({
  * ready / partial / failed; no chip on a row predating a status write),
  * the document's description as a muted truncated second line when the
  * row carries one (absent for pasted text — its name IS what the user
- * typed), size, upload date, and delete-with-confirm. A failed row
+ * typed), size, upload date, and delete-with-confirm for a curator
+ * (`canDelete` — the server-derived curation bit; a non-curating viewer's
+ * row renders without the control, #384). A failed row
  * carries the captured failure reason when the service stored one (agno's
  * classified ``status_message`` — e.g. an expired key's "authentication
  * (HTTP 401)") plus the re-upload guidance inline (the upload creates a
@@ -2672,10 +2707,12 @@ function KnowledgePickerView({
  */
 function KnowledgeDocRowView({
   doc,
+  canDelete,
   deleting,
   onDelete,
 }: {
   doc: KnowledgeDocRow;
+  canDelete: boolean;
   deleting: boolean;
   onDelete: () => void;
 }) {
@@ -2698,14 +2735,16 @@ function KnowledgeDocRowView({
         <span className="shrink-0 text-xs text-zinc-400">
           {knowledgeDateLabel(doc.createdAt)}
         </span>
-        <button
-          type="button"
-          onClick={onDelete}
-          disabled={deleting}
-          className="shrink-0 text-xs font-medium text-red-600 hover:underline disabled:opacity-50 dark:text-red-400"
-        >
-          {deleting ? "Deleting…" : "Delete"}
-        </button>
+        {canDelete && (
+          <button
+            type="button"
+            onClick={onDelete}
+            disabled={deleting}
+            className="shrink-0 text-xs font-medium text-red-600 hover:underline disabled:opacity-50 dark:text-red-400"
+          >
+            {deleting ? "Deleting…" : "Delete"}
+          </button>
+        )}
       </div>
       {doc.description ? (
         // Single truncated line — a description can be long and the row

@@ -207,7 +207,13 @@ describe("POST /api/kb/[id]/content — authz and forwarding", () => {
 
   it("returns 403 for an authenticated non-owner org member (admins exempt)", async () => {
     mockGetCurrentUser.mockImplementation(async () => member);
-    expect((await postDoc(kb.id, textForm({ text: "x" }))).status).toBe(403);
+    const res = await postDoc(kb.id, textForm({ text: "x" }));
+    expect(res.status).toBe(403);
+    // The body names the gate and the remedy — never a bare "Forbidden"
+    // (#384: the offered-but-always-403 affordance had a one-word error).
+    const body = (await res.json()) as { error: string };
+    expect(body.error).toContain("owner and org admins");
+    expect(body.error).toContain("ask the owner or an org admin");
     expect(mockUploadKnowledgeContent).not.toHaveBeenCalled();
   });
 
