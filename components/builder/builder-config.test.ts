@@ -747,19 +747,43 @@ describe("buildEditPayload", () => {
     });
   });
 
-  it("still diffs against the original when a snapshot exists", () => {
-    expect(buildEditPayload({ ...validForm, name: "Renamed" }, validForm)).toEqual({
-      name: "Renamed",
-      instructions: validForm.instructions,
-    });
+  it("still diffs against the original when a snapshot exists — a zero-edit save carries no config fields (#388)", () => {
+    // The form state is exactly what the prefill produces from the
+    // agent snapshot, so nothing differs — the PATCH body must be
+    // empty (the route's configChanged stays false and no version
+    // publishes; the form silent-navigates instead).
+    const untouchedForm = { ...validForm };
+    expect(buildEditPayload(untouchedForm, validForm)).toEqual({});
+  });
+
+  it("a zero-edit save on a fully-loaded snapshot carries no config fields (#388)", () => {
+    // The repro's shape: builder form and baseline both built from a
+    // real agent snapshot (prefilled instructions, mapped connector
+    // names, snapshot tool order) — mirroring builder-form.tsx's
+    // loadAgent prefill and edit-mode `original` construction. Nothing
+    // the user changed → nothing the PATCH carries.
+    const snapshot: BuilderFormState = {
+      name: "  Researcher  ",
+      description: "Web research assistant ",
+      instructions: "You are a research assistant.\nBe concise.",
+      model: { provider: "openai", id: "gpt-4o-mini" },
+      tools: ["web_search", "search_news"],
+      connectors: ["github", "notion"],
+    };
+    expect(buildEditPayload(snapshot, { ...snapshot })).toEqual({});
+    // Trim-symmetric comparison: whitespace-only divergence between the
+    // form state and the baseline (the issue's lead-1
+    // storage-whitespace phantom) still elides.
+    expect(
+      buildEditPayload(
+        { ...snapshot, instructions: " You are a research assistant.\nBe concise. " },
+        { ...snapshot, instructions: "You are a research assistant.\nBe concise.\n" },
+      ),
+    ).toEqual({});
   });
 });
 
 describe("buildUpdatePayload", () => {
-  it("omits unchanged fields when instructions are blank", () => {
-    expect(buildUpdatePayload({ ...validForm, instructions: "" }, validForm)).toEqual({});
-  });
-
   it("includes only the changed fields", () => {
     const form = {
       ...validForm,
@@ -775,10 +799,28 @@ describe("buildUpdatePayload", () => {
     });
   });
 
-  it("sends instructions whenever non-blank — the local row never carries them", () => {
+  it("sends instructions when they differ from the original — a typed edit", () => {
+    // The field is prefilled from the AgentOS config, so "non-blank"
+    // alone no longer means "changed" — the value must differ from the
+    // baseline for the patch to carry it.
     expect(buildUpdatePayload({ ...validForm, instructions: " new " }, validForm)).toEqual({
       instructions: "new",
     });
+  });
+
+  it("elides instructions equal to the original — a zero-edit save carries no config fields (#388)", () => {
+    // The repro: two zero-edit saves each published a content-identical
+    // config version because the prefilled instructions were sent
+    // unchanged (the route publishes whenever a config field is
+    // present). The prefill and the baseline now compare equal, so the
+    // patch is empty and no version publishes.
+    expect(buildUpdatePayload(validForm, validForm)).toEqual({});
+  });
+
+  it("blanking a non-blank original still omits instructions (preserve, never an empty send)", () => {
+    // Blank means "keep the stored prompt" — sending "" would fail the
+    // server's min-length validation and wipe nothing anyway.
+    expect(buildUpdatePayload({ ...validForm, instructions: "" }, validForm)).toEqual({});
   });
 
   it("detects reordered tool and connector sets", () => {

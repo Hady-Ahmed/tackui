@@ -436,17 +436,20 @@ READ via the org's `GET /api/agents`, only the author edits/deletes).
 Non-builder agents and deleted components are not addressable here at
 all (404, not 403 — no existence oracle for foreign rows).
 
-- **Blank instructions preserve the stored ones.** Instructions live in
-  the AgentOS component config, not the local row (the local GET
-  response doesn't carry them), so the UI starts the field blank and
-  only sends `instructions` when the user typed one — the same
-  blank-preserve pattern as `agents.jwtSecret`. When instructions
-  *aren't* in the patch, the route reads the current config from the
-  AgentOS; if that config has no instructions (empty array — builder
-  agents always carry a system prompt, min 1 char at create), PATCH
-  returns **409** ("Cannot update the agent without its current
-  instructions.") rather than silently wiping the prompt. An AgentOS
-  read *failure* surfaces as 502/503 instead.
+- **Instructions send only when they differ from the stored ones.**
+  Instructions live in the AgentOS component config, not the local row;
+  `GET /api/agents/[id]` reads them back for builder agents and the
+  edit form prefills the field. The PATCH carries `instructions` only
+  when the edited value differs from the prefilled one (and a blank
+  field omits it — preserve), so a zero-edit save produces an empty
+  patch: the form skips the request entirely and just navigates to
+  chat, and the service publishes no config version (#388). When
+  instructions *aren't* in the patch, the route reads the current
+  config from the AgentOS; if that config has no instructions (empty
+  array — builder agents always carry a system prompt, min 1 char at
+  create), PATCH returns **409** ("Cannot update the agent without its
+  current instructions.") rather than silently wiping the prompt. An
+  AgentOS read *failure* surfaces as 502/503 instead.
 - Config changes (instructions/model/tools/connectors) re-derive the
   requirements snapshot — model tier, tool credential contracts +
   parameters (same trust posture as create); model, tools, connectors
