@@ -1595,17 +1595,18 @@ describe("BuilderForm — the Knowledge section", () => {
     // failure paths bump nothing). The mount's doc-list fetch — started
     // BEFORE the switch, held — resolves inside that window: no bump
     // ever fired, so the guard lets it park the old corpus's rows in the
-    // hidden section (the failed mutation's own trailing reload parks
-    // them right back too). The banner's Retry must re-sync the section:
-    // the re-read's landed answer wipes the parked state in the same
-    // commit that re-renders the live view, then the reload fetches the
-    // (possibly new) corpus. Merely firing a competing fetch would let
-    // the parked rows flash under the new attachment while it resolves.
+    // hidden section (the only parker since #402: the failed re-read
+    // fires no trailing doc-list reload). The banner's Retry must
+    // re-sync the section: the re-read's landed answer wipes the parked
+    // state in the same commit that re-renders the live view, then the
+    // reload fetches the (possibly new) corpus. Merely firing a competing
+    // fetch would let the parked rows flash under the new attachment
+    // while it resolves.
     const OLD_ROWS = [kbRow({ id: "old-1", name: "Handbook.pdf" })];
     const NEW_ROWS = [kbRow({ id: "new-1", name: "Wiki page.md" })];
     const staleHeld: Array<() => void> = [];
     const freshHeld: Array<() => void> = [];
-    let kb1ListFetched = false;
+    let kb1ListCalls = 0;
     let kb2ListCalls = 0;
     const RE_READ_ERROR =
       "The agent builder is unavailable right now — please try again shortly.";
@@ -1628,16 +1629,17 @@ describe("BuilderForm — the Knowledge section", () => {
             freshHeld.push(() => resolve(NEW_ROWS)),
           );
         }
-        if (!kb1ListFetched) {
-          kb1ListFetched = true;
+        kb1ListCalls += 1;
+        if (kb1ListCalls === 1) {
           // The mount's load — held so it is still in flight when the
-          // switch lands: the pre-mutation fetch under pin.
+          // switch lands: the pre-mutation fetch parking the old rows.
           return new Promise<KnowledgeDocRow[]>((resolve) =>
             staleHeld.push(() => resolve(OLD_ROWS)),
           );
         }
-        // The failed mutation's trailing reload still addresses the OLD
-        // ref (the failure wrote nothing) — it re-parks the old rows.
+        // Extra kb-1 GETs answered with the old rows — unreachable since
+        // #402 (a failed re-read fires no trailing reload), so one here
+        // is caught by the counter pin in the retry phase.
         return OLD_ROWS;
       },
     });
@@ -1657,11 +1659,20 @@ describe("BuilderForm — the Knowledge section", () => {
       for (let i = 0; i < 20; i++) await Promise.resolve();
     });
     expect(screen.queryByText("Handbook.pdf")).toBeNull();
+    // #402: the failed re-read fired no trailing doc-list reload — the
+    // kb-1 fetch count already holds at the mount's load (the only
+    // parker whose rows the wipe had to cover) right after the failed
+    // switch, pinning the skip to this phase rather than the retry's.
+    expect(kb1ListCalls).toBe(1);
     // Retry — the re-read lands on the NEW attachment and the section
     // re-renders. The parked rows must not surface with it.
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await screen.findByText(/Documents in Wiki/);
     expect(screen.queryByText("Handbook.pdf")).toBeNull();
+    // #402: the failed re-read fired no trailing doc-list reload — the
+    // kb-1 fetches hold at the mount's load, the only parker whose rows
+    // the wipe had to cover.
+    expect(kb1ListCalls).toBe(1);
     // The reload is in flight for the NEW KB (held) — rows and error are
     // both wiped, so the doc list renders nothing under the header,
     // never the old corpus.
@@ -1679,12 +1690,12 @@ describe("BuilderForm — the Knowledge section", () => {
     // The false arm of `retryAttachment`: a re-read that fails again must
     // leave the post-failure posture alone — the banner stays up, the
     // section stays hidden, the parked doc-list state (the mount fetch's
-    // answer plus the failed switch's own trailing reload) is untouched,
-    // and NO doc-list fetch fires. An unconditional reload here would
-    // address the OLD ref — the failure wrote nothing — and refetch the
-    // retired corpus behind the banner, so both list counters are the
-    // load-bearing pins. A further Retry then succeeding proves the flow
-    // still recovers (the #390 assertions follow).
+    // answer; the failed switch fires no trailing reload since #402) is
+    // untouched, and NO doc-list fetch fires. An unconditional reload
+    // here would address the OLD ref — the failure wrote nothing — and
+    // refetch the retired corpus behind the banner, so both list
+    // counters are the load-bearing pins. A further Retry then succeeding
+    // proves the flow still recovers (the #390 assertions follow).
     const OLD_ROWS = [kbRow({ id: "old-1", name: "Handbook.pdf" })];
     const NEW_ROWS = [kbRow({ id: "new-1", name: "Wiki page.md" })];
     const staleHeld: Array<() => void> = [];
@@ -1721,8 +1732,9 @@ describe("BuilderForm — the Knowledge section", () => {
             staleHeld.push(() => resolve(OLD_ROWS)),
           );
         }
-        // The failed switch's trailing reload still addresses the OLD ref
-        // (the failure wrote nothing) — it re-parks the old rows.
+        // Extra kb-1 GETs answered with the old rows — unreachable since
+        // #402 (the failed switch fires no trailing reload), so one here
+        // is caught by the counter pins below.
         return OLD_ROWS;
       },
     });
@@ -1744,8 +1756,9 @@ describe("BuilderForm — the Knowledge section", () => {
     expect(screen.queryByText("Handbook.pdf")).toBeNull();
     // Retry — the re-read FAILS AGAIN. The banner stays up, the section
     // stays hidden, the parked rows stay parked, and no doc-list fetch
-    // fires: the kb-1 counter holds at the mount load + the failed
-    // switch's trailing reload, and kb-2 is never addressed.
+    // fires: the kb-1 counter holds at the mount load alone (the failed
+    // switch fires no trailing reload since #402), and kb-2 is never
+    // addressed.
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await act(async () => {
       for (let i = 0; i < 20; i++) await Promise.resolve();
@@ -1753,14 +1766,14 @@ describe("BuilderForm — the Knowledge section", () => {
     expect(screen.getByText(RE_READ_ERROR)).toBeTruthy();
     expect(screen.queryByText(/Documents in/)).toBeNull();
     expect(screen.queryByText("Handbook.pdf")).toBeNull();
-    expect(kb1ListCalls).toBe(2);
+    expect(kb1ListCalls).toBe(1);
     expect(kb2ListCalls).toBe(0);
     // Retry again — this re-read LANDS on the new attachment: the section
     // re-syncs exactly as the #390 test pins it.
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await screen.findByText(/Documents in Wiki/);
     expect(screen.queryByText("Handbook.pdf")).toBeNull();
-    expect(kb1ListCalls).toBe(2);
+    expect(kb1ListCalls).toBe(1);
     expect(kb2ListCalls).toBe(1);
     expect(screen.queryByText("Wiki page.md")).toBeNull();
     await act(async () => {
@@ -1815,8 +1828,9 @@ describe("BuilderForm — the Knowledge section", () => {
             staleHeld.push(() => resolve({ status: 500, body: { error: STALE_ERROR } })),
           );
         }
-        // The failed switch's trailing reload still addresses the OLD ref
-        // (the failure wrote nothing) — it re-parks the old rows first.
+        // Extra kb-1 GETs answered with the old rows — unreachable since
+        // #402 (the failed switch fires no trailing reload), so one here
+        // is caught by the counter pin below.
         return OLD_ROWS;
       },
     });
@@ -1828,15 +1842,10 @@ describe("BuilderForm — the Knowledge section", () => {
     fireEvent.click(screen.getByRole("button", { name: "Switch knowledge base" }));
     await screen.findByText(RE_READ_ERROR);
     expect(screen.queryByText(/Documents in/)).toBeNull();
-    // Let the failed mutation's own trailing reload settle FIRST — it
-    // addresses the OLD ref and would overwrite a too-early park; the
-    // stale failure under pin must land after it to survive to the retry.
-    await act(async () => {
-      for (let i = 0; i < 20; i++) await Promise.resolve();
-    });
     // NOW the pre-mutation fetch resolves NON-OK inside the window: the
     // guard lets it through, parking its error behind the hidden section
-    // on top of the re-parked rows.
+    // — since #402 it is the last write the retry's landed re-read has
+    // to wipe.
     await act(async () => {
       staleHeld.splice(0).forEach((release) => release());
       for (let i = 0; i < 20; i++) await Promise.resolve();
@@ -1851,7 +1860,7 @@ describe("BuilderForm — the Knowledge section", () => {
     expect(screen.queryByText("Handbook.pdf")).toBeNull();
     // The reload is in flight for the NEW KB (held) — rows and error are
     // both wiped, so the doc list renders nothing under the header.
-    expect(kb1ListCalls).toBe(2);
+    expect(kb1ListCalls).toBe(1);
     expect(kb2ListCalls).toBe(1);
     expect(screen.queryByText("Wiki page.md")).toBeNull();
     await act(async () => {
