@@ -1234,8 +1234,10 @@ function KbDeleteDialog({
 }) {
   // The used-by list is fetched FRESH at open time: the dialog must list
   // every attached agent, and agents can attach after the page loaded.
-  // The cascade itself re-scans under the attachment lock server-side —
-  // this fetch makes the dialog honest, the scan makes the delete exact.
+  // It re-fetches after a failed delete too — the displayed blast radius
+  // must not drift between attempts. The cascade itself re-scans under
+  // the attachment lock server-side — this fetch makes the dialog honest,
+  // the scan makes the delete exact.
   const [usedBy, setUsedBy] = useState<KbUsedByAgent[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [docCount, setDocCount] = useState<number | null>(null);
@@ -1296,6 +1298,11 @@ function KbDeleteDialog({
         const data = await res.json().catch(() => ({}));
         setError(extractErrorMessage(data, `Delete failed (${res.status})`));
         if (res.status === 403 || res.status === 404) onAuthzStale();
+        // The pre-attempt used-by list may have drifted since it loaded
+        // (agents attach/detach independently) — a failed attempt
+        // re-checks it so the next decision reads the current blast
+        // radius, not the open-time one. The fresh fetch re-gates Delete.
+        void loadUsedBy();
         return;
       }
       onDeleted();

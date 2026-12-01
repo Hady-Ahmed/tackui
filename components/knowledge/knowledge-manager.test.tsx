@@ -425,6 +425,60 @@ describe("KnowledgeManager — the delete dialog", () => {
     );
     expect(screen.getByRole("dialog", { name: "Delete Handbook" })).toBeTruthy();
   });
+
+  it("a failed delete re-checks the used-by list in place — the displayed blast radius can't drift between attempts (#385)", async () => {
+    // Three kb-own detail GETs fire: the row's lazy counts, the dialog's
+    // fresh fetch, and the re-check after the failed DELETE. The re-check
+    // is held so the stub's answer can change underneath it (an agent
+    // detached elsewhere between the attempt and the re-check).
+    const held: Array<() => void> = [];
+    const gate = () => new Promise<void>((resolve) => held.push(resolve));
+    const detailBodies: Record<string, unknown> = {
+      "kb-own": { kb: OWN, docs: [], usedBy: [{ id: "a1", name: "Reader" }] },
+    };
+    const { calls } = stubKbFetch({
+      kbs: () => [OWN],
+      detailGates: { "kb-own": [gate, gate, gate] },
+      detailBodies,
+      deleteResults: {
+        "kb-own": {
+          status: 503,
+          body: { error: "Couldn't delete this knowledge base right now — please try again." },
+        },
+      },
+    });
+    renderManager();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete Handbook" });
+    held.splice(0).forEach((release) => release());
+    await waitFor(() => expect(within(dialog).getByText("Reader")).toBeTruthy());
+    const detailGetsBefore = calls.detailGets.length;
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete knowledge base" }));
+    await waitFor(() =>
+      expect(within(dialog).getByText("Couldn't delete this knowledge base right now — please try again.")).toBeTruthy(),
+    );
+    // The failed attempt fired a fresh used-by fetch and Delete re-gates
+    // on it (the blast radius is unknown until the re-check lands).
+    await waitFor(() => expect(calls.detailGets.length).toBeGreaterThan(detailGetsBefore));
+    expect(
+      (within(dialog).getByRole("button", { name: "Delete knowledge base" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+
+    // The re-check's answer differs from the open-time list — the dialog
+    // shows the CURRENT usage, error still on screen, Delete re-enabled.
+    detailBodies["kb-own"] = { kb: OWN, docs: [], usedBy: [] };
+    held.splice(0).forEach((release) => release());
+    await waitFor(() => expect(within(dialog).getByText("No agents are using it.")).toBeTruthy());
+    expect(within(dialog).getByText("Agents using it now (0)")).toBeTruthy();
+    expect(
+      within(dialog).getByText("Couldn't delete this knowledge base right now — please try again."),
+    ).toBeTruthy();
+    expect(
+      (within(dialog).getByRole("button", { name: "Delete knowledge base" }) as HTMLButtonElement).disabled,
+    ).toBe(false);
+  });
 });
 
 describe("KnowledgeManager — per-row authz rendering", () => {

@@ -247,6 +247,15 @@ export function BuilderForm({
   // from a timer scheduled before a switch (the closure would capture a
   // stale id otherwise). Set synchronously alongside the state above.
   const attachedKbIdRef = useRef<string | null>(null);
+  // Bumped synchronously alongside every id-ref write (the moment the
+  // attachment actually changes): a doc-list fetch that was in flight
+  // across an attach/switch/detach must never write the OLD KB's rows
+  // over the new attachment's list, so the loader drops any response
+  // whose generation advanced before it resolved. NOT bumped when a
+  // re-read fails without a mutation having landed — the attachment
+  // didn't change, so loads still in flight for the unchanged
+  // attachment remain valid (the doc-list Retry path keeps them).
+  const kbDocsGenerationRef = useRef(0);
   // The picker's selection: edit mode = the pending attach/switch/detach
   // target ("" = "no knowledge base"); create mode = the staged choice
   // applied by the save flow (the attachment route needs a SAVED agent —
@@ -406,7 +415,13 @@ export function BuilderForm({
    * the live view's target re-resolve here after every lifecycle action.
    * Sets the id ref synchronously alongside the state (the doc-list
    * loader reads the ref, and a timer scheduled before a switch must
-   * address the CURRENT attachment, never a stale one).
+   * address the CURRENT attachment, never a stale one). The doc-list
+   * generation bumps at the same instant as the ref write — NOT at
+   * entry: until the answer lands the attachment hasn't changed, so a
+   * doc-list fetch resolving inside the round trip is still legitimate
+   * (the UI still shows the old KB attached), and a FAILED re-read that
+   * follows no landed mutation must not invalidate loads that remain
+   * correct for the unchanged attachment.
    */
   const loadAttachedKb = useCallback(async () => {
     if (!agentId) return;
@@ -432,6 +447,10 @@ export function BuilderForm({
       }
       const kbRaw = (data as { kb?: unknown }).kb;
       if (kbRaw === null) {
+        // Unattach/dangling: the attachment truth changes HERE — advance
+        // the generation synchronously with the ref write so every
+        // doc-list fetch that predates this instant is dropped.
+        kbDocsGenerationRef.current += 1;
         attachedKbIdRef.current = null;
         setSelectedKbId("");
         setAttachmentState({ kind: "none" });
@@ -446,6 +465,12 @@ export function BuilderForm({
         return;
       }
       const kb = kbRaw as KnowledgeBaseSummary;
+      // Attach/switch: the attachment truth changes HERE — advance the
+      // generation synchronously with the ref write so every doc-list
+      // fetch that predates this instant (including one that STARTED
+      // while this re-read was in flight and read the OLD ref) is
+      // dropped.
+      kbDocsGenerationRef.current += 1;
       attachedKbIdRef.current = kb.id;
       setSelectedKbId(kb.id);
       setAttachmentState({ kind: "attached", kb });
@@ -484,13 +509,21 @@ export function BuilderForm({
    * failure/no attachment) — callers use the return value to settle
    * post-mutation state. Addresses the CURRENT attachment via the id ref,
    * so a poll/refresh scheduled before a switch lands on the new KB.
+   *
+   * Generation-guarded: the generation is captured at entry and the
+   * response is dropped if the attachment changed since (the
+   * `loadAttachedKb` ref write bumps it) — a list fetch left in flight
+   * by a switch/detach must never write the old KB's rows (or its
+   * error) over the new attachment's state.
    */
   const loadKnowledgeDocs = useCallback(async (): Promise<KnowledgeDocRow[] | null> => {
     const kbId = attachedKbIdRef.current;
+    const generation = kbDocsGenerationRef.current;
     if (!kbId) return null;
     try {
       const res = await fetch(`/api/kb/${kbId}/content`);
       const data = await res.json().catch(() => ({}));
+      if (kbDocsGenerationRef.current !== generation) return null;
       if (!res.ok) {
         setKnowledgeDocsError(
           extractErrorMessage(data, `Failed to load the document list (${res.status})`),
@@ -502,6 +535,7 @@ export function BuilderForm({
       setKnowledgeDocsError(null);
       return rows;
     } catch {
+      if (kbDocsGenerationRef.current !== generation) return null;
       setKnowledgeDocsError("Couldn't reach the server — try again shortly.");
       return null;
     }
@@ -1856,7 +1890,10 @@ export function BuilderForm({
                     kbsError={kbListError}
                     loading={kbList === null && kbListError === null}
                     selectedId={selectedKbId}
-                    disabled={kbBusy}
+                    // Uploads and switches don't interleave: a switch
+                    // mid-batch would redirect the remaining files (the
+                    // upload helper re-reads the KB id per call).
+                    disabled={kbBusy || knowledgeUploading}
                     action={pickerAction}
                     onSelect={setSelectedKbId}
                     onApply={() => void applyAttachment()}

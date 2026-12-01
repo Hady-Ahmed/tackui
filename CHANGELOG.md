@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: stale knowledge-base state around the builder's picker and the
+  /knowledge delete dialog (#385).** A document-list fetch left in flight
+  by a switch or detach can no longer overwrite the new knowledge base's
+  list with the previous one's documents, the picker disables while an
+  upload runs so a multi-file batch can't be redirected to another
+  knowledge base mid-drain, and a failed delete on /knowledge re-checks
+  its attached-agent list in place instead of keeping the pre-attempt
+  blast radius until close/reopen.
 - **Added: the Knowledge bases management page at `/knowledge` (#377).**
   Knowledge bases are resources in their own right: create, rename, and
   delete them on this page — deleting lists every attached agent and
