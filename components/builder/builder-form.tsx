@@ -264,6 +264,10 @@ export function BuilderForm({
   const [stagedKbId, setStagedKbId] = useState<string | null>(null);
   // Edit mode: an attach/switch/detach publish in flight.
   const [kbBusy, setKbBusy] = useState(false);
+  // The attachment-error Retry button's in-flight flag — without it the
+  // click gives no feedback and a double-click fires duplicate re-reads
+  // (the catalog-failure Retry's `retryingCatalog` pattern).
+  const [retryingAttachment, setRetryingAttachment] = useState(false);
   // Create mode: the agent the save flow created while its staged attach
   // failed — the form stays open with Retry/Skip instead of navigating
   // (the attach failure must be visible and retryable without losing the
@@ -1931,10 +1935,19 @@ export function BuilderForm({
                     </span>
                     <button
                       type="button"
-                      onClick={() => void retryAttachment()}
-                      className="shrink-0 text-xs font-medium text-red-700 underline underline-offset-2 dark:text-red-300"
+                      onClick={() => {
+                        // Same in-flight pattern as the catalog banner's
+                        // Retry — the flag keeps a rapid double-click
+                        // from racing duplicate re-reads.
+                        setRetryingAttachment(true);
+                        void retryAttachment().finally(() =>
+                          setRetryingAttachment(false),
+                        );
+                      }}
+                      disabled={retryingAttachment}
+                      className="shrink-0 text-xs font-medium text-red-700 underline underline-offset-2 disabled:opacity-50 dark:text-red-300"
                     >
-                      Retry
+                      {retryingAttachment ? "Retrying…" : "Retry"}
                     </button>
                   </div>
                 )}
