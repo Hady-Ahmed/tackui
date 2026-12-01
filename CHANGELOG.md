@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Added: knowledge bases are becoming first-class, reusable entities
+  (#372, foundation).** A builder agent's document corpus was invisible —
+  its vector-store name was derived from the agent's component id, so a
+  corpus was 1:1 with its agent and reusing it across agents meant
+  re-uploading every document. Migration 0018 adds an org-scoped
+  `knowledge_bases` table (unique corpus name, renamable display name,
+  owner attribution) and backfills one row per legacy corpus already
+  referenced by a builder agent — existing config refs keep resolving
+  unchanged and nothing re-embeds. Store CRUD and a used-by scan land now;
+  REST routes, the builder form, and the KB page follow in later issues.
 - **Added: the Webex toolkit is available in the agent builder's tool
   palette (#357).** The agent-builder service now ships with
   `webexpythonsdk`, so its boot-time discovery scan constructs the Webex

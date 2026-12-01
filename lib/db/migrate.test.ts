@@ -1,10 +1,12 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { newDb, type IMemoryDb } from "pg-mem";
 import {
   runMigrations,
   listAppliedMigrations,
 } from "./migrate";
-import { setTestDb, query, closePool, type PgClient } from "./pg";
+import { setTestDb, query, closePool, withTransaction, type PgClient } from "./pg";
 import { registerPgMemShims } from "./pg-test-shim";
 import { useRealPostgres } from "./test-postgres";
 
@@ -25,9 +27,9 @@ afterEach(async () => {
 });
 
 describe("runMigrations", () => {
-  it("applies 0001–0017 migrations, creates all expected tables", async () => {
+  it("applies 0001–0018 migrations, creates all expected tables", async () => {
     const result = await runMigrations();
-    expect(result.applied).toEqual(["0001", "0002", "0003", "0004", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017"]);
+    expect(result.applied).toEqual(["0001", "0002", "0003", "0004", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018"]);
     expect(result.skipped).toEqual([]);
 
     const tables = await query<{ table_name: string }>(`
@@ -48,12 +50,13 @@ describe("runMigrations", () => {
     expect(names).toContain("subscriptions");
     expect(names).toContain("credentials");
     expect(names).toContain("connectors");
+    expect(names).toContain("knowledge_bases");
   });
 
   it("records each applied migration in schema_migrations", async () => {
     await runMigrations();
     const applied = await listAppliedMigrations();
-    expect(applied).toHaveLength(16);
+    expect(applied).toHaveLength(17);
     expect(applied[0].id).toBe("0001");
     expect(applied[0].filename).toBe("0001_init.sql");
     expect(applied[1].id).toBe("0002");
@@ -84,6 +87,8 @@ describe("runMigrations", () => {
     expect(applied[14].filename).toBe("0016_run_id_unique_per_thread.sql");
     expect(applied[15].id).toBe("0017");
     expect(applied[15].filename).toBe("0017_deleted_threads_tombstones.sql");
+    expect(applied[16].id).toBe("0018");
+    expect(applied[16].filename).toBe("0018_knowledge_bases.sql");
     // applied_at is returned as a Date by pg-mem and as an ISO string by real
     // pg (depending on driver parsing). Accept both.
     const appliedAt = applied[0].applied_at;
@@ -94,12 +99,12 @@ describe("runMigrations", () => {
   it("is idempotent — second run reports skipped, no new inserts", async () => {
     const first = await runMigrations();
     const second = await runMigrations();
-    expect(first.applied).toEqual(["0001", "0002", "0003", "0004", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017"]);
+    expect(first.applied).toEqual(["0001", "0002", "0003", "0004", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018"]);
     expect(second.applied).toEqual([]);
-    expect(second.skipped).toEqual(["0001", "0002", "0003", "0004", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017"]);
+    expect(second.skipped).toEqual(["0001", "0002", "0003", "0004", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018"]);
 
     const applied = await listAppliedMigrations();
-    expect(applied).toHaveLength(16);
+    expect(applied).toHaveLength(17);
   });
 
   it("creates the agents table with the documented columns", async () => {
@@ -174,6 +179,253 @@ describe("runMigrations", () => {
       const names = indexes.rows.map((r) => r.indexname);
       expect(names).toContain("idx_thread_metadata_user_id");
       expect(names).toContain("idx_thread_metadata_org_id");
+    } finally {
+      restore();
+    }
+  });
+
+  it("creates knowledge_bases with the documented columns (0018)", async () => {
+    await runMigrations();
+    const cols = await query<{ column_name: string; data_type: string }>(`
+      SELECT column_name, data_type
+      FROM information_schema.columns
+      WHERE table_name = 'knowledge_bases'
+      ORDER BY ordinal_position
+    `);
+    const colMap = new Map(cols.rows.map((r) => [r.column_name, r.data_type]));
+    expect(colMap.get("id")).toBe("text");
+    expect(colMap.get("org_id")).toBe("text");
+    expect(colMap.get("name")).toBe("text");
+    expect(colMap.get("storage_key")).toBe("text");
+    expect(colMap.get("created_by")).toBe("text");
+    expect(["timestamptz", "timestamp with time zone"]).toContain(
+      colMap.get("created_at"),
+    );
+    expect(["timestamptz", "timestamp with time zone"]).toContain(
+      colMap.get("updated_at"),
+    );
+    // Deliberately absent — the shareable flag ships with the publish
+    // batch; an inert toggle now would only invite "what does this do?".
+    expect(colMap.has("shareable_on_publish")).toBe(false);
+  });
+});
+
+/* ---------------------------------------------------------------------- */
+/* 0018 backfill — one KB row per DISTINCT legacy corpus referenced by a   */
+/* knowledge-attached builder agent.                                       */
+/* ---------------------------------------------------------------------- */
+
+const SEED_LEGACY_AGENTS_SQL = `
+  INSERT INTO agents (id, name, endpoint, org_id, origin, author_user_id, remote_agent_id, requirements)
+  VALUES
+    -- org1: two builder agents, each with its own knowledge corpus.
+    ('kbseed-a1', 'Corpus Agent', 'http://localhost:8000/agent', 'kbseed-org1', 'builder', 'kbseed-user-1', 'kbseed-compa', $1::jsonb),
+    ('kbseed-a2', 'Other Corpus Agent', 'http://localhost:8000/agent', 'kbseed-org1', 'builder', 'kbseed-user-2', 'kbseed-compb', $1::jsonb),
+    -- org1: builder WITHOUT knowledge — no corpus, no row.
+    ('kbseed-a3', 'No Knowledge Agent', 'http://localhost:8000/agent', 'kbseed-org1', 'builder', 'kbseed-user-1', 'kbseed-compc', '{}'::jsonb),
+    -- org1: knowledge-attached but NOT a builder agent — legacy corpora
+    -- only ever come from the builder.
+    ('kbseed-a4', 'Manual Agent', 'http://localhost:8000/agent', 'kbseed-org1', 'manual', 'kbseed-user-1', 'kbseed-compd', $1::jsonb),
+    -- org2: builder agent with a NULL author — the KB row's created_by
+    -- must be NULL, not dropped.
+    ('kbseed-a5', 'Null Author Agent', 'http://localhost:8000/agent', 'kbseed-org2', 'builder', null, 'kbseed-compe', $1::jsonb),
+    -- org1: TWO builders sharing one corpus (same remote_agent_id) — the
+    -- DISTINCT backfill mints exactly ONE row for the pair. Authors and
+    -- names are swapped on purpose so the min() name tie-break and the
+    -- min() author tie-break resolve from DIFFERENT source rows.
+    ('kbseed-a6', 'Shared Corpus Agent A', 'http://localhost:8000/agent', 'kbseed-org1', 'builder', 'kbseed-user-2', 'kbseed-compf', $1::jsonb),
+    ('kbseed-a7', 'Shared Corpus Agent B', 'http://localhost:8000/agent', 'kbseed-org1', 'builder', 'kbseed-user-1', 'kbseed-compf', $1::jsonb),
+    -- org1: builder whose snapshot's knowledge is JSON null — malformed,
+    -- mints no row (the ->>'provider' guard).
+    ('kbseed-a8', 'Null Knowledge Agent', 'http://localhost:8000/agent', 'kbseed-org1', 'builder', 'kbseed-user-1', 'kbseed-compg', '{"knowledge": null}'::jsonb)
+`;
+
+const LEGACY_REQUIREMENTS = JSON.stringify({
+  model: {
+    provider: "openai",
+    id: "gpt-4o",
+    platformTier: true,
+    requiresKey: true,
+    depKey: "openai_api_key",
+    name: "OpenAIChat",
+  },
+  tools: [],
+  connectors: [],
+  knowledge: { provider: "openai", model: "text-embedding-3-small" },
+});
+
+/**
+ * Re-run ONLY the 0018 file against the current database: the migration
+ * runner has already applied it (before seeding), so drop the table and
+ * un-record the migration, then execute the file's actual bytes. This
+ * exercises the real migration text end to end — not a reimplementation.
+ */
+async function rerunMigration0018(): Promise<void> {
+  const sql = await readFile(
+    join(process.cwd(), "lib", "db", "migrations", "0018_knowledge_bases.sql"),
+    "utf8",
+  );
+  // pg-mem quirk: DROP TABLE leaves constraint-born index names in its
+  // catalog, so the re-created table's inline PK collides on re-create
+  // ("relation knowledge_bases_pkey already exists") and stale standalone
+  // index names would make IF NOT EXISTS skip attaching them. Real
+  // Postgres drops a table's indexes with it, so these are no-ops there.
+  await query(`DROP TABLE IF EXISTS knowledge_bases`);
+  await query(`DROP INDEX IF EXISTS knowledge_bases_pkey`);
+  await query(`DROP INDEX IF EXISTS knowledge_bases_storage_key_uniq`);
+  await query(`DROP INDEX IF EXISTS idx_knowledge_bases_org_id`);
+  await query(`DELETE FROM schema_migrations WHERE id = '0018'`);
+  await withTransaction((tx) => tx.query(sql));
+}
+
+async function seedLegacyAgents(): Promise<void> {
+  await query(SEED_LEGACY_AGENTS_SQL, [LEGACY_REQUIREMENTS]);
+}
+
+interface BackfillRow {
+  id: string;
+  org_id: string;
+  name: string;
+  storage_key: string;
+  created_by: string | null;
+}
+
+/** The assertions shared by the pg-mem and real-Postgres backfill tests. */
+async function expectLegacyBackfillRows(): Promise<void> {
+  const rows = await query<BackfillRow>(
+    `SELECT id, org_id, name, storage_key, created_by
+     FROM knowledge_bases ORDER BY storage_key ASC`,
+  );
+  // Exactly the referenced corpora: no row for the knowledge-less builder,
+  // none for the manual agent, none for the malformed null-knowledge
+  // snapshot, none for unreferenced corpora.
+  expect(rows.rows).toHaveLength(4);
+  const byKey = new Map(rows.rows.map((r) => [r.storage_key, r]));
+  expect(byKey.get("kb-kbseed-compa")).toMatchObject({
+    org_id: "kbseed-org1",
+    name: "Corpus Agent — Knowledge",
+    created_by: "kbseed-user-1",
+  });
+  expect(byKey.get("kb-kbseed-compb")).toMatchObject({
+    org_id: "kbseed-org1",
+    name: "Other Corpus Agent — Knowledge",
+    created_by: "kbseed-user-2",
+  });
+  // A null author backfills to a NULL created_by, not a dropped row.
+  expect(byKey.get("kb-kbseed-compe")).toMatchObject({
+    org_id: "kbseed-org2",
+    name: "Null Author Agent — Knowledge",
+    created_by: null,
+  });
+  // Two same-org builders sharing one corpus backfill to exactly ONE row.
+  // The seeded names/authors are swapped on purpose, so the min() name and
+  // min() author tie-breaks resolve from DIFFERENT source rows here.
+  expect(byKey.get("kb-kbseed-compf")).toMatchObject({
+    org_id: "kbseed-org1",
+    name: "Shared Corpus Agent A — Knowledge",
+    created_by: "kbseed-user-1",
+  });
+  // Ids are the server-side convention: 12 lowercase hex chars.
+  for (const row of rows.rows) {
+    expect(row.id).toMatch(/^[0-9a-f]{12}$/);
+  }
+  // Ids are distinct across rows (they are half the composite PK).
+  expect(new Set(rows.rows.map((r) => r.id)).size).toBe(4);
+  // Re-running the migration file inserts nothing new: every legacy key
+  // conflicts on the storage_key UNIQUE index and ON CONFLICT drops it.
+  const sql = await readFile(
+    join(process.cwd(), "lib", "db", "migrations", "0018_knowledge_bases.sql"),
+    "utf8",
+  );
+  await withTransaction((tx) => tx.query(sql));
+  const after = await query<{ count: number }>(
+    `SELECT count(*)::int AS count FROM knowledge_bases`,
+  );
+  expect(after.rows[0].count).toBe(4);
+}
+
+describe("0018 knowledge_bases backfill (pg-mem)", () => {
+  // A dedicated pg-mem instance with the AST-coverage audit off (the
+  // documented workaround): re-executing 0018's CREATE TABLE through the
+  // prepared-query path trips the audit on its column constraints, though
+  // the statement executes faithfully (the real-Postgres backfill twin
+  // below proves the same statements with zero emulator latitude). The
+  // file's other tests keep the strict default.
+  beforeEach(() => {
+    const fresh = newDb({ noAstCoverageCheck: true });
+    registerPgMemShims(fresh);
+    const { Pool } = fresh.adapters.createPg();
+    setTestDb(
+      Object.assign(new Pool(), { release: () => {} }) as unknown as PgClient,
+    );
+  });
+
+  it("backfills one row per DISTINCT referenced legacy corpus", async () => {
+    await runMigrations();
+    await seedLegacyAgents();
+    await rerunMigration0018();
+    await expectLegacyBackfillRows();
+  });
+});
+
+describe("0018 knowledge_bases backfill + constraints (real Postgres)", () => {
+  it("backfills one row per DISTINCT referenced legacy corpus", async (ctx) => {
+    const restore = await useRealPostgres();
+    if (!restore) {
+      ctx.skip(); // Docker-less local environment only; CI must never skip
+      return;
+    }
+    try {
+      await query(`DELETE FROM agents WHERE id LIKE 'kbseed-%'`);
+      await query(`DELETE FROM knowledge_bases`);
+      await seedLegacyAgents();
+      await rerunMigration0018();
+      await expectLegacyBackfillRows();
+    } finally {
+      await query(`DELETE FROM agents WHERE id LIKE 'kbseed-%'`);
+      await query(`DELETE FROM knowledge_bases`);
+      restore();
+    }
+  });
+
+  // pg-mem doesn't expose index metadata via the pg_catalog tables —
+  // constraint presence is only assertable on real Postgres.
+  it("creates the composite PK and the globally-unique storage_key index", async (ctx) => {
+    const restore = await useRealPostgres();
+    if (!restore) {
+      ctx.skip(); // Docker-less local environment only; CI must never skip
+      return;
+    }
+    try {
+      const pk = await query<{ attname: string }>(`
+        SELECT a.attname
+        FROM pg_index i
+        JOIN pg_class c ON c.oid = i.indrelid
+        JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = ANY(i.indkey)
+        WHERE c.relname = 'knowledge_bases'
+          AND c.relnamespace = 'public'::regnamespace
+          AND i.indisprimary
+        ORDER BY a.attnum
+      `);
+      // Mirrors agents (migration 0003): the same id can exist in
+      // different orgs; org scoping is part of the row identity.
+      expect(pk.rows.map((r) => r.attname)).toEqual(["id", "org_id"]);
+
+      const unique = await query<{ attname: string }>(`
+        SELECT a.attname
+        FROM pg_index i
+        JOIN pg_class c ON c.oid = i.indrelid
+        JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = ANY(i.indkey)
+        WHERE c.relname = 'knowledge_bases'
+          AND c.relnamespace = 'public'::regnamespace
+          AND i.indisunique
+          AND NOT i.indisprimary
+        ORDER BY a.attnum
+      `);
+      // The corpus namespace is service-wide (one shared AgentOS), so the
+      // unique index spans orgs — and it is what makes the backfill
+      // re-run safe.
+      expect(unique.rows.map((r) => r.attname)).toEqual(["storage_key"]);
     } finally {
       restore();
     }
