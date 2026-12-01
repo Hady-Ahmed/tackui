@@ -197,12 +197,40 @@ describe("DELETE /api/agents/[id]/knowledge/[contentId]", () => {
     const res = await deleteContent(agent.id, "c9");
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ ok: true });
+    // The corpus is addressed by its RESOLVED name — the config ref's
+    // knowledge.name (present on this fixture: kb-comp-1) — never the
+    // bare component id.
     expect(mockDeleteKnowledgeContent).toHaveBeenCalledWith({
-      componentId: "comp-1",
+      componentId: "kb-comp-1",
       contentId: "c9",
     });
     // Docs remain → the config ref stays.
     expect(mockUpdateConfig).not.toHaveBeenCalled();
+    // The detach's corpus-list read rides the SAME resolved address.
+    expect(mockFetchKnowledgeList).toHaveBeenCalledWith("kb-comp-1");
+  });
+
+  it("addresses the config ref's corpus name when it is not the derived one, and detaches on the same address", async () => {
+    // Post-#373 the ref's stored name is resolved verbatim at attach time;
+    // delete + detach must address THAT name (a future KB-row storage_key
+    // does not derive from the component id).
+    mockGetCurrentConfig.mockResolvedValue({
+      id: "comp-1",
+      name: "Fixture",
+      model: { id: "gpt-4o-mini", name: "OpenAIChat" },
+      instructions: ["base prompt"],
+      tools: [],
+      knowledge: { name: "kb-custom-corpus" },
+    });
+    mockFetchKnowledgeList.mockResolvedValue([]);
+    const res = await deleteContent(agent.id, "c1");
+    expect(res.status).toBe(200);
+    expect(mockDeleteKnowledgeContent).toHaveBeenCalledWith({
+      componentId: "kb-custom-corpus",
+      contentId: "c1",
+    });
+    expect(mockFetchKnowledgeList).toHaveBeenCalledWith("kb-custom-corpus");
+    expect(mockUpdateConfig).toHaveBeenCalledTimes(1);
   });
 
   it("maps a service failure to the same status", async () => {

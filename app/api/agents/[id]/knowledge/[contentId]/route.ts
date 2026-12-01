@@ -4,6 +4,11 @@
  * with the parent route). The service delete is idempotent (an unknown id
  * is still {ok: true}); after it succeeds, deleting the LAST doc runs the
  * detach lifecycle (the config's knowledge ref is dropped).
+ *
+ * The corpus is addressed by its RESOLVED name (resolveAgentCorpusName —
+ * the config ref's `knowledge.name`, else the agent's KB row via the KB
+ * store, else the by-construction legacy name) — never the bare component
+ * id; the detach's corpus-list read rides the SAME resolved address.
  */
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth/context";
@@ -12,7 +17,11 @@ import {
   agentosErrorResponse,
   deleteKnowledgeContent,
 } from "@/lib/agents/builder";
-import { maybeDetachKnowledge, resolveCuratedAgent } from "../lifecycle";
+import {
+  maybeDetachKnowledge,
+  resolveAgentCorpusName,
+  resolveCuratedAgent,
+} from "../lifecycle";
 
 export async function DELETE(
   _request: Request,
@@ -31,9 +40,13 @@ export async function DELETE(
   if ("error" in resolved) return resolved.error;
   const existing = resolved.agent;
 
+  // One resolution per request: the delete and the post-delete detach
+  // list must describe the same corpus.
+  const corpusName = await resolveAgentCorpusName(existing, user.orgId);
+
   try {
     await deleteKnowledgeContent({
-      componentId: existing.remoteAgentId!,
+      componentId: corpusName,
       contentId,
     });
   } catch (err) {
@@ -44,7 +57,7 @@ export async function DELETE(
   // whether the config's knowledge ref goes with it.
   let detachError: NextResponse | null;
   try {
-    detachError = await maybeDetachKnowledge(existing, user.orgId);
+    detachError = await maybeDetachKnowledge(existing, user.orgId, corpusName);
   } catch (err) {
     return agentosErrorResponse(err);
   }

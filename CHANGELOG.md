@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Added: a REST API for knowledge bases at `/api/kb` — and the old
+  agent knowledge routes now resolve corpora through the KB registry
+  (#374).** Any org member can create a KB (the creator owns it) and
+  read the list, a KB's detail (its documents plus which agents use
+  it), and its document list; the owner and org admins can rename,
+  delete, and curate documents (upload file/text/URL under the same
+  caps and gates as agent knowledge, embed with the uploader's own
+  key). Deleting a KB is refused with 409 while an agent still
+  references its corpus. The agent-addressed knowledge routes keep
+  working unchanged but address the corpus by its resolved registry
+  name instead of the bare agent id.
 - **Changed: the agent-builder attaches a builder agent's knowledge corpus
   by its config's stored name verbatim (#373).** The service no longer
   derives `kb-<component_id>` from the component id — knowledge base

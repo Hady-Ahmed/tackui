@@ -1255,6 +1255,42 @@ half shipped in #235; the builder UI's Knowledge section and the run-gate
   `app/api/knowledge/config/route.ts` (#282 — the same proxy minus the
   dynamic segment, for the create-mode preview, which has no agent id
   to address).
+  The corpus these routes address is RESOLVED, never the bare component
+  id (#374): `resolveAgentCorpusName` (in `lifecycle.ts`) uses the config
+  ref's `knowledge.name` — run truth, used verbatim per #373 — falling
+  back to the agent's KB row via the KB store (the migration's backfill
+  keyed legacy rows by the by-construction name), then to the
+  by-construction legacy name itself (the never-KB'd agent, whose first
+  upload creates the corpus here and attaches the ref). The detach's
+  post-delete corpus-list read rides the SAME resolved address (one
+  resolution per request).
+- **KB-addressed routes (`app/api/kb/`, #374)** — the KB registry
+  (migration 0018) becomes directly addressable: `GET/POST /api/kb`
+  (org list / create), `GET/PATCH/DELETE /api/kb/[id]` (detail = KB row
+  + corpus doc list + used-by count from the store's snapshot scan;
+  rename; delete), and the content twins `GET/POST
+  /api/kb/[id]/content` + `DELETE /api/kb/[id]/content/[contentId]` —
+  the agent-addressed curation surface's logic verbatim, addressed by
+  the KB row's `storage_key` (resolved by the store; routes never
+  derive it). Authz (the batch's pinned matrix): reads = any org
+  member; curate/rename/delete = the KB owner + org admins
+  (`canManageAgents`'s set — platform admins and org owners/admins);
+  403 for any other authenticated member; 404 for missing or
+  foreign-org rows (no existence oracle). KB DELETE is refused with 409
+  while any builder agent's config references the `storage_key` — the
+  corpus is run-truth for those agents; a later issue replaces this
+  guard with the all-or-nothing detach cascade. The content routes
+  carry the agent-addressed gates verbatim (content-length pre-parse
+  gate, 10 MB cap, format allowlist, exactly-one-of file/text/url,
+  https-only + `assertSafeUrl` for URL uploads, chunk params with
+  `overlap < size`, URL + chunk refused at the first gate) and the same
+  embedding-key contract — the ACTOR's saved key for the
+  capability-named provider (the curator executing the upload), riding
+  the multipart body only. They are pure corpus curation: NO
+  attach/detach runs behind them — pointing an agent's config at a KB
+  is a separate agent-edit operation (a later issue). Rate limits:
+  reads ride `agentRead`, content mutations `knowledgeMutate`, KB
+  create/rename/delete a dedicated `kbMutate` (20/min).
 - **The embedding key is the author's saved key for the provider the
   capability signal names, resolved server-side** — the route reads
   `GET /platform/knowledge/config` and resolves the key with the run gate's

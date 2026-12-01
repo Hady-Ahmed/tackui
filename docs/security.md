@@ -127,7 +127,14 @@ secret stores whose boundaries are worth stating explicitly:
   [agent-builder.md](./agent-builder.md#knowledge--the-service-half-233--the-run-time-attach-234));
   the upload path is the only other consumer. An author without the key
   cannot upload (a curation prerequisite — the key is demanded at
-  upload time, not hidden behind the run gate).
+  upload time, not hidden behind the run gate). The KB-addressed upload
+  routes (`POST /api/kb/[id]/content`, the KB-first-class batch) run the
+  same boundary with two deltas: the key is the ACTOR's saved key (an
+  org admin curating another member's KB spends their own key, not the
+  owner's), and the provider/field pair comes from the capability signal
+  via the same dep-key math the run gate uses (vendor/field, not a
+  hardcoded `openai` slot). Everything else — multipart-body-only
+  transport, never-logged, never-echoed — is identical.
 - **Connectors** (`lib/connectors/connector-store.ts`) — org-scoped MCP
   server registry. Writes are org-admin gated (`canManageAgents`); reads
   are member-accessible (rate-limited via the `agentRead` bucket) so the
@@ -197,10 +204,11 @@ so the guard's threat model (user-controlled URL reaching internal
 services) doesn't apply. The guard still applies to every route where
 the endpoint comes from the user (admin agent create/edit, the
 reachability probe, catalog templates, **`PUT /api/connectors`**, and
-**`POST /api/agents/[id]/knowledge`** — URL uploads hand the service a
-user-supplied URL to fetch from inside the deployment, the exact threat
-model; the guard runs before anything is forwarded, alongside the
-scheme/https checks).
+the knowledge URL-upload routes — **`POST /api/agents/[id]/knowledge`**
+and its KB-addressed twin **`POST /api/kb/[id]/content`** — URL uploads
+hand the service a user-supplied URL to fetch from inside the
+deployment, the exact threat model; the guard runs before anything is
+forwarded, alongside the scheme/https checks).
 
 **Knowledge URL ingest is guarded at fetch time, not just submit time
 (#251).** `assertSafeUrl` resolves DNS once, at route time — but the
@@ -398,6 +406,11 @@ Enforced in route handlers, post-auth, keyed by `user.id`. Limits (see
 | `/api/credentials` GET + `/api/connectors` GET | 60/min per user (shares `agentRead` bucket) | — |
 | `/api/credentials` PUT/DELETE | 20/min per user (`credentialMutate`) | — |
 | `/api/connectors` PUT/DELETE | 20/min per user (`connectorMutate`) | — |
+| `/api/agents/[id]/knowledge` GET + `/api/agents/[id]/knowledge/content*` GET | 60/min per user (shares `agentRead`) | — |
+| `/api/agents/[id]/knowledge` POST + `/api/agents/[id]/knowledge/content*` POST/DELETE | 20/min per user (`knowledgeMutate` — corpus ingest is expensive: multipart buffering plus an outbound embed call) | — |
+| `/api/kb` GET + `/api/kb/[id]` GET + `/api/kb/[id]/content*` GET | 60/min per user (shares `agentRead`) | — |
+| `/api/kb` POST + `/api/kb/[id]` PATCH/DELETE | 20/min per user (`kbMutate` — separate from `knowledgeMutate`, which prices corpus work; registry writes must not compete with uploads) | — |
+| `/api/kb/[id]/content` POST + `/api/kb/[id]/content/[contentId]` DELETE | 20/min per user (shares `knowledgeMutate` — same bucket as the agent-addressed knowledge routes they mirror) | — |
 | `/api/admin/platform/catalog` GET | 60/min per user (shares `agentRead`) — admin-only route | — |
 | `/api/admin/platform/catalog` PUT + `/api/admin/platform/test-model` POST | 30/min per user (`adminMutate`) — separate from `agentMutate`: admin configuration legitimately bursts (fix-and-resave loops, model testing) and must not compete with the member-facing mutation budget | — |
 | `/api/billing/checkout` POST + `/api/billing/portal` POST | 10/min per user (`billingMutate`) — each creates an outbound Stripe session | — |

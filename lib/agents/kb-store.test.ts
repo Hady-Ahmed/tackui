@@ -2,11 +2,13 @@ import { describe, it, expect, beforeEach } from "vitest";
 import {
   createKnowledgeBase,
   getKnowledgeBase,
+  getKnowledgeBaseByStorageKey,
   listKnowledgeBases,
   renameKnowledgeBase,
   deleteKnowledgeBase,
   listKbUsedBy,
   createKnowledgeBaseInputSchema,
+  createKnowledgeBaseBodySchema,
   renameKnowledgeBaseInputSchema,
   generateKbId,
   kbStorageKeyFor,
@@ -134,6 +136,30 @@ describe("renameKnowledgeBaseInputSchema", () => {
     expect(renameKnowledgeBaseInputSchema.safeParse({ name: "   " }).success).toBe(false);
     expect(renameKnowledgeBaseInputSchema.safeParse({ name: "x".repeat(101) }).success).toBe(false);
     expect(renameKnowledgeBaseInputSchema.safeParse({ name: "Renamed" }).success).toBe(true);
+  });
+});
+
+describe("createKnowledgeBaseBodySchema", () => {
+  it("accepts a name-only body (createdBy is server-stamped, not client-supplied)", () => {
+    const result = createKnowledgeBaseBodySchema.safeParse({ name: "Docs" });
+    expect(result.success).toBe(true);
+  });
+
+  it("strips client-forged id / orgId / storageKey / createdBy", () => {
+    const hostile: unknown = JSON.parse(
+      JSON.stringify({ name: "Docs", createdBy: "someone", id: "x", orgId: "y", storageKey: "kb-z" }),
+    );
+    const result = createKnowledgeBaseBodySchema.safeParse(hostile);
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.data).toEqual({ name: "Docs" });
+  });
+
+  it("rejects the same bad names the store input rejects", () => {
+    expect(createKnowledgeBaseBodySchema.safeParse({ name: "" }).success).toBe(false);
+    expect(createKnowledgeBaseBodySchema.safeParse({ name: "   " }).success).toBe(false);
+    expect(createKnowledgeBaseBodySchema.safeParse({ name: "x".repeat(101) }).success).toBe(false);
+    expect(createKnowledgeBaseBodySchema.safeParse({}).success).toBe(false);
   });
 });
 
@@ -270,6 +296,26 @@ describe("deleteKnowledgeBase", () => {
     const created = await createKnowledgeBase({ name: "Docs", createdBy: OWNER }, TEST_ORG);
     expect(await deleteKnowledgeBase(created.id, OTHER_ORG)).toBe(false);
     expect(await getKnowledgeBase(created.id, TEST_ORG)).not.toBeNull();
+  });
+});
+
+describe("getKnowledgeBaseByStorageKey", () => {
+  it("finds the row by its storage_key", async () => {
+    const created = await createKnowledgeBase({ name: "ByKey", createdBy: OWNER }, TEST_ORG);
+    const found = await getKnowledgeBaseByStorageKey(created.storageKey, TEST_ORG);
+    expect(found?.id).toBe(created.id);
+    expect(found?.name).toBe("ByKey");
+  });
+
+  it("is org-scoped — a foreign org's row does not resolve", async () => {
+    // storage_key is globally UNIQUE, but the lookup is org-scoped: the
+    // corpus namespace is service-wide while the registry row is not.
+    const created = await createKnowledgeBase({ name: "Mine", createdBy: OWNER }, TEST_ORG);
+    expect(await getKnowledgeBaseByStorageKey(created.storageKey, OTHER_ORG)).toBeNull();
+  });
+
+  it("returns null for an unknown storage key (a never-registered corpus)", async () => {
+    expect(await getKnowledgeBaseByStorageKey("kb-nothing", TEST_ORG)).toBeNull();
   });
 });
 
