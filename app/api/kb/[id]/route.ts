@@ -6,11 +6,13 @@
  *
  * Authz (the batch's pinned matrix): read = any org member; rename and
  * delete = KB owner + org admins (resolveCuratedKb); 404 for missing or
- * foreign-org rows (no existence oracle). Delete is refused with 409
- * while any builder agent's config references the storage_key — the
- * corpus is run-truth for those agents, so deleting it under them would
- * strand their refs. (A later issue replaces this guard with the
- * all-or-nothing detach cascade.)
+ * foreign-org rows (no existence oracle).
+ *
+ * DELETE is the all-or-nothing detach cascade (lib/agents/
+ * kb-attachment.ts): every builder agent whose config references the
+ * storage_key is detached first (any failed publish aborts the whole
+ * deletion), then the corpus is deleted service-side, then the row. The
+ * used-by scan and the cascade both read config refs (run truth).
  */
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth/context";
@@ -20,16 +22,19 @@ import {
   fetchKnowledgeList,
 } from "@/lib/agents/builder";
 import {
-  deleteKnowledgeBase,
-  listKbUsedBy,
   renameKnowledgeBase,
   renameKnowledgeBaseInputSchema,
 } from "@/lib/agents/kb-store";
+import {
+  cascadeDeleteKnowledgeBase,
+  listKbUsedBy,
+} from "@/lib/agents/kb-attachment";
 import { validationFailedResponse } from "@/lib/api/validation";
 import { resolveCuratedKb, resolveKb } from "../kb-authz";
 
 /** GET /api/kb/[id] — the KB row, its corpus's doc list, and the used-by
- *  count (issue 1's store scan over builder agent config snapshots). */
+ *  count (the ref-truth scan over knowledge-enabled builder agents'
+ *  config refs). */
 export async function GET(
   _request: Request,
   { params }: { params: Promise<{ id: string }> },
@@ -48,14 +53,22 @@ export async function GET(
   const kb = resolved.kb;
 
   // The doc list is a service read (an unknown/empty corpus is []); the
-  // used-by count is a local snapshot scan.
+  // used-by scan reads each knowledge-enabled agent's config (a service
+  // read too). Both map failures through the same shaping — the count
+  // must not understate usage, so an unreadable answer fails the request
+  // rather than reporting 0.
   let docs;
   try {
     docs = await fetchKnowledgeList(kb.storageKey);
   } catch (err) {
     return agentosErrorResponse(err);
   }
-  const usedBy = await listKbUsedBy(kb.storageKey, kb.orgId);
+  let usedBy;
+  try {
+    usedBy = await listKbUsedBy(kb.storageKey, kb.orgId);
+  } catch (err) {
+    return agentosErrorResponse(err);
+  }
 
   return NextResponse.json({
     kb,
@@ -106,8 +119,9 @@ export async function PATCH(
   return NextResponse.json(renamed);
 }
 
-/** DELETE /api/kb/[id] — refused with 409 while any builder agent's
- *  config references the KB's storage_key. */
+/** DELETE /api/kb/[id] — the all-or-nothing detach cascade: detach every
+ *  referencing builder agent (any failed publish aborts), then delete the
+ *  corpus service-side, then the row. */
 export async function DELETE(
   _request: Request,
   { params }: { params: Promise<{ id: string }> },
@@ -123,29 +137,13 @@ export async function DELETE(
   const { id } = await params;
   const resolved = await resolveCuratedKb(id, user.orgId, user);
   if ("error" in resolved) return resolved.error;
-  const kb = resolved.kb;
 
-  // A scan failure surfaces as a plain 500 (every store read in these
-  // routes behaves the same) — the destructive step below must not run
-  // on an unreadable used-by answer.
-  const usedBy = await listKbUsedBy(kb.storageKey, kb.orgId);
-  if (usedBy.length > 0) {
-    const n = usedBy.length;
-    return NextResponse.json(
-      {
-        error: `This knowledge base is in use by ${n} agent${n === 1 ? "" : "s"} — remove it from those agents before deleting it.`,
-      },
-      { status: 409 },
-    );
+  let error: NextResponse | null;
+  try {
+    error = await cascadeDeleteKnowledgeBase(resolved.kb);
+  } catch (err) {
+    return agentosErrorResponse(err);
   }
-
-  const deleted = await deleteKnowledgeBase(kb.id, user.orgId);
-  if (!deleted) {
-    // The 404 gate above already passed — a concurrently deleted row.
-    return NextResponse.json(
-      { error: "Knowledge base not found" },
-      { status: 404 },
-    );
-  }
+  if (error) return error;
   return NextResponse.json({ ok: true });
 }

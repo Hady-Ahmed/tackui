@@ -357,6 +357,15 @@ state. A content id that exists but belongs to another corpus is 404 (with
 corpus-unique ids this cannot arise through the list endpoint; deleting it
 anyway would strip a foreign corpus's vectors).
 
+### `DELETE /platform/knowledge/{component_id}` — remove a corpus
+
+Corpus-level delete (#375's KB-delete cascade is the caller). Idempotent:
+an unknown or empty corpus is still `{"ok": true}` — the delete IS the
+state. On a partial deletion failure the failed content rows are KEPT as
+retry anchors and the route answers 503 (a retry converges; nothing is
+silently half-deleted). The name is addressed verbatim — the service never
+derives or shape-validates it.
+
 ### Run-time attach (the dispatcher)
 
 A stored config references its corpus **by name**:

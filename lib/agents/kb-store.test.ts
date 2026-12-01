@@ -6,7 +6,6 @@ import {
   listKnowledgeBases,
   renameKnowledgeBase,
   deleteKnowledgeBase,
-  listKbUsedBy,
   createKnowledgeBaseInputSchema,
   createKnowledgeBaseBodySchema,
   renameKnowledgeBaseInputSchema,
@@ -14,8 +13,6 @@ import {
   kbStorageKeyFor,
 } from "./kb-store";
 import type { KbEntry } from "./kb-store";
-import { createAgent } from "./agent-store";
-import type { CreateBuilderAgentInput } from "./agent-store";
 import { runMigrations } from "@/lib/db/migrate";
 import { query } from "@/lib/db/pg";
 import { useRealPostgres } from "@/lib/db/test-postgres";
@@ -24,47 +21,11 @@ const TEST_ORG = "kb-test-org";
 const OTHER_ORG = "kb-other-org";
 const OWNER = "kb-user-1";
 
-// A well-formed builder requirements snapshot (what the builder save path
-// writes) with the knowledge contract attached — the local shape the
-// used-by scan keys off.
-const baseRequirements = {
-  model: {
-    provider: "openai",
-    id: "gpt-4o",
-    platformTier: true,
-    requiresKey: true,
-    depKey: "openai_api_key",
-    name: "OpenAIChat",
-  },
-  tools: [],
-  connectors: [],
-};
-
-function builderAgentInput(
-  overrides: Partial<CreateBuilderAgentInput> = {},
-): CreateBuilderAgentInput {
-  return {
-    name: "Used-By Agent",
-    description: "Seeded for the used-by scan",
-    endpoint: "http://platform.internal/agent",
-    authMode: "none",
-    origin: "builder",
-    authorUserId: OWNER,
-    remoteAgentId: "comp-aaa",
-    requirements: {
-      ...baseRequirements,
-      knowledge: { provider: "openai", model: "text-embedding-3-small" },
-    },
-    ...overrides,
-  };
-}
-
 beforeEach(async () => {
   // pg-mem is fresh per file (vitest isolate:true); the deletes are
   // belt-and-braces, mirroring agent-store.test.ts's cleanup discipline.
   await runMigrations();
   await query(`DELETE FROM knowledge_bases`);
-  await query(`DELETE FROM agents`);
 });
 
 describe("generateKbId / kbStorageKeyFor", () => {
@@ -319,85 +280,6 @@ describe("getKnowledgeBaseByStorageKey", () => {
   });
 });
 
-describe("listKbUsedBy", () => {
-  it("returns only the builder agents whose derived corpus name matches, org-scoped", async () => {
-    const attached = await createAgent(builderAgentInput(), TEST_ORG);
-    // Builder WITH knowledge, but a different corpus.
-    await createAgent(
-      builderAgentInput({ name: "Other Corpus", remoteAgentId: "comp-bbb" }),
-      TEST_ORG,
-    );
-    // Builder with the SAME component id but NO knowledge contract — the
-    // snapshot's knowledge field is present ⇔ the config references a
-    // corpus, so a ref-less builder does not use the KB.
-    await createAgent(
-      builderAgentInput({
-        name: "Ref-less Builder",
-        remoteAgentId: "comp-aaa",
-        requirements: { ...baseRequirements },
-      }),
-      TEST_ORG,
-    );
-    // Manual agent with the same component id + knowledge — legacy corpora
-    // only ever come from the builder; the config-ref shape is builder-only.
-    await createAgent(
-      builderAgentInput({ name: "Manual Agent", origin: "manual", remoteAgentId: "comp-aaa" }),
-      TEST_ORG,
-    );
-    // Another org's builder on the same component id — org-scoped scan.
-    await createAgent(
-      builderAgentInput({ name: "Foreign Org", remoteAgentId: "comp-aaa" }),
-      OTHER_ORG,
-    );
-
-    const used = await listKbUsedBy("kb-comp-aaa", TEST_ORG);
-    expect(used).toHaveLength(1);
-    expect(used[0]).toEqual({
-      id: attached.id,
-      name: "Used-By Agent",
-      remoteAgentId: "comp-aaa",
-    });
-
-    expect(await listKbUsedBy("kb-comp-aaa", OTHER_ORG)).toHaveLength(1);
-  });
-
-  it("counts every agent sharing the corpus (count = array length)", async () => {
-    await createAgent(builderAgentInput({ name: "First" }), TEST_ORG);
-    // Two builder agents on one corpus is impossible today (the name is
-    // derived from a unique component id) — but the delete cascade must
-    // cope with whatever the data says, so the scan reports both.
-    await createAgent(builderAgentInput({ name: "Second" }), TEST_ORG);
-    const used = await listKbUsedBy("kb-comp-aaa", TEST_ORG);
-    expect(used).toHaveLength(2);
-  });
-
-  it("matches the storage_key exactly — no prefix or suffix games", async () => {
-    await createAgent(builderAgentInput(), TEST_ORG);
-    expect(await listKbUsedBy("kb-comp-aa", TEST_ORG)).toEqual([]);
-    expect(await listKbUsedBy("kb-comp-aaaa", TEST_ORG)).toEqual([]);
-    expect(await listKbUsedBy("comp-aaa", TEST_ORG)).toEqual([]);
-    expect(await listKbUsedBy("kb-comp-aaa", TEST_ORG)).toHaveLength(1);
-  });
-
-  it("returns an empty list for an unknown storage key", async () => {
-    await createAgent(builderAgentInput(), TEST_ORG);
-    expect(await listKbUsedBy("kb-nothing", TEST_ORG)).toEqual([]);
-  });
-
-  it("ignores malformed snapshot knowledge values (null / scalar)", async () => {
-    const attached = await createAgent(builderAgentInput(), TEST_ORG);
-    // A malformed snapshot (knowledge: null — storable by the nullish
-    // revert path's shape, never a corpus ref) must not count as "using"
-    // the KB: the scan reads the knowledge CONTRACT's provider, not a bare
-    // key-existence test.
-    await query(
-      `UPDATE agents SET requirements = '{"knowledge": null}'::jsonb WHERE id = $1`,
-      [attached.id],
-    );
-    expect(await listKbUsedBy("kb-comp-aaa", TEST_ORG)).toEqual([]);
-  });
-});
-
 describe("kb-store (real Postgres)", () => {
   it("create / get / rename / delete round-trip through real Postgres", async (ctx) => {
     const restore = await useRealPostgres();
@@ -424,32 +306,6 @@ describe("kb-store (real Postgres)", () => {
       expect(await deleteKnowledgeBase(created.id, TEST_ORG)).toBe(true);
       expect(await getKnowledgeBase(created.id, TEST_ORG)).toBeNull();
     } finally {
-      await query(`DELETE FROM knowledge_bases`);
-      restore();
-    }
-  });
-
-  it("listKbUsedBy finds attached builder agents on real Postgres", async (ctx) => {
-    const restore = await useRealPostgres();
-    if (!restore) {
-      ctx.skip(); // Docker-less local environment only; CI must never skip
-      return;
-    }
-    try {
-      await query(`DELETE FROM agents`);
-      await query(`DELETE FROM knowledge_bases`);
-      const attached = await createAgent(builderAgentInput(), TEST_ORG);
-      await createAgent(
-        builderAgentInput({ name: "Manual Agent", origin: "manual" }),
-        TEST_ORG,
-      );
-
-      const used = await listKbUsedBy("kb-comp-aaa", TEST_ORG);
-      expect(used).toHaveLength(1);
-      expect(used[0].id).toBe(attached.id);
-      expect(used[0].remoteAgentId).toBe("comp-aaa");
-    } finally {
-      await query(`DELETE FROM agents`);
       await query(`DELETE FROM knowledge_bases`);
       restore();
     }

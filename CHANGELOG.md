@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: knowledge attachment is explicit, and deleting a knowledge
+  base detaches every agent in one all-or-nothing cascade (#375).**
+  Pointing a builder agent at a knowledge base is now its own author-only
+  operation (attach, switch, detach) instead of a side effect of adding
+  or removing documents — an empty attached knowledge base stays
+  attached, detaching never deletes documents, and uploads no longer
+  rewrite the agent's config. Deleting a knowledge base first detaches
+  every agent using it, then removes the corpus and the entry; any
+  failed step aborts the whole deletion.
 - **Added: a REST API for knowledge bases at `/api/kb` — and the old
   agent knowledge routes now resolve corpora through the KB registry
   (#374).** Any org member can create a KB (the creator owns it) and
@@ -11,8 +20,7 @@ All notable changes to this project will be documented in this file. The format 
   it), and its document list; the owner and org admins can rename,
   delete, and curate documents (upload file/text/URL under the same
   caps and gates as agent knowledge, embed with the uploader's own
-  key). Deleting a KB is refused with 409 while an agent still
-  references its corpus. The agent-addressed knowledge routes keep
+  key). The agent-addressed knowledge routes keep
   working unchanged but address the corpus by its resolved registry
   name instead of the bare agent id.
 - **Changed: the agent-builder attaches a builder agent's knowledge corpus

@@ -28,6 +28,7 @@ PLATFORM_ADMIN_REQUESTS = [
     ("GET", "/platform/knowledge/config", None),
     ("GET", "/platform/knowledge/{component_id}", None),
     ("POST", "/platform/knowledge/{component_id}/content", None),
+    ("DELETE", "/platform/knowledge/{component_id}", None),
     ("DELETE", "/platform/knowledge/{component_id}/content/{content_id}", None),
 ]
 

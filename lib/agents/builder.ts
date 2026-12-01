@@ -587,10 +587,35 @@ export async function deleteKnowledgeContent(input: {
 }
 
 /**
- * The corpus name a builder agent's knowledge ref carries:
- * `kb-<component_id>`. BOTH sides derive it from the component id —
- * tackui's attach here, the dispatcher's run-time attach there — so the
- * config's ref and the corpus agree by construction.
+ * DELETE /platform/knowledge/{name} — delete an ENTIRE corpus (every
+ * content row and its vectors). Idempotent service-side (an unknown/empty
+ * corpus is still {ok: true}); a 503 means rows were kept as retry
+ * anchors. The KB delete cascade's service-side step — corpus deletion
+ * happens ONLY here, never on a detach.
+ */
+export async function deleteKnowledgeCorpus(corpusName: string): Promise<void> {
+  const body = await agentosRequest<unknown>(
+    "DELETE",
+    `/platform/knowledge/${encodeURIComponent(corpusName)}`,
+  );
+  const parsed = z.object({ ok: z.boolean() }).safeParse(body);
+  if (!parsed.success) {
+    throw new AgentosError(
+      502,
+      "The agent builder is unavailable right now — please try again shortly.",
+    );
+  }
+}
+
+/**
+ * The LEGACY corpus name a builder agent's knowledge ref used to carry:
+ * `kb-<component_id>`. Both sides used to derive it from the component id;
+ * explicit attachment (kb-attachment.ts) writes the KB row's storage key
+ * verbatim instead. What still derives the name: the dispatcher's
+ * run-time attach fallback for pre-registry refs, and
+ * resolveAgentCorpusName's last-resort address for a never-KB'd agent —
+ * the agent whose first upload creates the corpus under exactly this
+ * name.
  */
 export function knowledgeCorpusName(componentId: string): string {
   return `kb-${componentId}`;
@@ -703,12 +728,13 @@ export function buildComponentConfig(
      */
     connectorIds: string[];
     /**
-     * The knowledge ref to carry in the config — present ⇔ the agent's
-     * corpus has ≥1 doc (the knowledge routes' attach/detach lifecycle
-     * owns this key; the builder create path passes nothing, since a
-     * fresh component has no corpus). A config-publishing PATCH must
+     * The knowledge ref to carry in the config — the agent's explicit
+     * knowledge attachment, read from the current config and passed
+     * through VERBATIM (never derived). A config-publishing PATCH must
      * carry the ref through, or every unrelated edit would silently
-     * detach the corpus.
+     * detach the corpus (or re-point it at a corpus the KB row doesn't
+     * name). The builder create path passes nothing — a fresh component
+     * has no attachment.
      */
     knowledgeRef?: { name: string };
   },
@@ -753,6 +779,21 @@ export function buildComponentConfig(
   };
 }
 
+/** The stored config's knowledge ref when well-formed (`{"knowledge":
+ *  {"name": ...}}`), else null. The ref is run truth — the dispatcher
+ *  consumes this shape — so every reader of the config (the used-by scan,
+ *  the attachment lifecycle, the builder PATCH's ref preservation) parses
+ *  it through this one function. */
+export function knowledgeRefOf(
+  config: Record<string, unknown>,
+): { name: string } | null {
+  const ref = config.knowledge;
+  if (ref === undefined || ref === null) return null;
+  if (typeof ref !== "object" || Array.isArray(ref)) return null;
+  const name = (ref as { name?: unknown }).name;
+  return typeof name === "string" && name ? { name } : null;
+}
+
 /** The local requirements snapshot persisted with the agent row. */
 export function buildRequirements(
   spec: {
@@ -761,11 +802,11 @@ export function buildRequirements(
     connectors: Array<{ id: string; name: string }>;
     /**
      * The knowledge contract attached in this same save — present ⇔ the
-     * config being published carries the knowledge ref. `{provider, model}`
-     * comes from the knowledge routes' capability-signal read (the upload
-     * route reads it once for key resolution and its attach consumes that
-     * same answer, #333), or from the snapshot's own copy when a builder
-     * PATCH preserves the ref through an unrelated edit.
+     * config being published carries the knowledge ref. `{provider,
+     * model}` comes from the attachment route's capability-signal read
+     * (ONE read per attach request — the same contract the earlier
+     * upload-driven attach froze), or from the snapshot's own copy when a
+     * builder PATCH preserves the ref through an unrelated edit.
      */
     knowledge?: { provider: string; model: string };
   },

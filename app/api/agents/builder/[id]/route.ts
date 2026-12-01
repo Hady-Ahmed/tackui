@@ -25,6 +25,7 @@ import {
   type AgentosModel,
   fetchAgentosModels,
   fetchBuilderTools,
+  fetchKnowledgeConfig,
   getAgentosComponent,
   getAgentosCurrentConfig,
   resolveBuilderModel,
@@ -32,7 +33,7 @@ import {
   updateAgentosConfig,
   deleteAgentosComponent,
   deriveRequirementsFromConfig,
-  knowledgeCorpusName,
+  knowledgeRefOf,
   AgentosError,
   BuilderValidationError,
 } from "@/lib/agents/builder";
@@ -128,6 +129,22 @@ export async function PATCH(
   let referencedConnectors: Array<{ id: string; url: string; name: string }> = [];
 
   if (configChanged) {
+    // The current config is read on EVERY config-publishing PATCH: the
+    // knowledge ref lives ONLY in the stored config (run truth — the
+    // local snapshot carries the embedding contract, never the corpus
+    // name) and must be carried through VERBATIM, or every unrelated
+    // edit would silently detach the corpus — or, worse since explicit
+    // attachment, re-point the agent at a corpus its KB row doesn't name
+    // (a derivation from the component id is wrong for KB-scoped storage
+    // keys). The instructions fallback below reuses this same read.
+    let currentConfig: Record<string, unknown> | undefined;
+    try {
+      currentConfig = await getAgentosCurrentConfig(existing.remoteAgentId);
+    } catch (err) {
+      return agentosErrorResponse(err);
+    }
+    const knowledgeRef = knowledgeRefOf(currentConfig ?? {});
+
     // Config changes re-derive platformTier from the catalog + tool
     // parameters from the registry (same trust posture as create).
     let models, platformTools;
@@ -143,14 +160,9 @@ export async function PATCH(
     // Model/tools/connectors replace wholesale when present; instructions
     // must come from the current config when not patched (it is not stored
     // locally — only the AgentOS component config holds it).
-    let resolvedInstructions: string;    if (patch.instructions === undefined) {
-      // The AgentOS must be reachable to read back the current instructions.
-      let currentConfig;
-      try {
-        currentConfig = await getAgentosCurrentConfig(existing.remoteAgentId);
-      } catch (err) {
-        return agentosErrorResponse(err);
-      }
+    let resolvedInstructions: string;
+    if (patch.instructions === undefined) {
+      // The read above already fetched the config — no second roundtrip.
       const currentEntries = currentConfig?.instructions;
       // An empty instructions array is as unusable as a missing one —
       // builder agents always carry a system prompt (min 1 char at create).
@@ -274,18 +286,28 @@ export async function PATCH(
       tools,
       connectors: connectorRefs,
     };
-    // Knowledge ref preservation: the stored config references the corpus
-    // while ≥1 doc exists (the knowledge routes' attach/detach lifecycle
-    // owns the key) — a config-publishing PATCH must carry it through, or
-    // every unrelated edit (a rename of instructions) would silently
-    // detach the corpus. The snapshot is the local projection of the
-    // attach state; the ref name derives from the component id, so both
-    // sides agree by construction. The {provider, model} contract rides
-    // the snapshot (captured from fetchKnowledgeConfig() at attach time).
-    const knowledge = existing.requirements?.knowledge;
-    const knowledgeRef = knowledge
-      ? { name: knowledgeCorpusName(existing.remoteAgentId) }
-      : undefined;
+    // Knowledge ref preservation: the ref read from the current config
+    // rides the published config verbatim, and the snapshot keeps its
+    // embedding contract exactly while the ref is present. The config is
+    // the authority: a ref it no longer carries means the snapshot's
+    // contract goes with it (one consistent detach). A ref carried without
+    // a local contract — the crash-window divergence (snapshot write
+    // landed, publish didn't) — keeps the ref (run truth) AND re-freezes
+    // the contract from the capability signal, so the run gate regains its
+    // key demand; the read fails the PATCH the same way the config read
+    // above it does (the publish it precedes needs the same service).
+    let knowledge = knowledgeRef ? existing.requirements?.knowledge : undefined;
+    if (knowledgeRef && !knowledge) {
+      let signal;
+      try {
+        signal = await fetchKnowledgeConfig();
+      } catch (err) {
+        return agentosErrorResponse(err);
+      }
+      if (signal.enabled) {
+        knowledge = { provider: signal.provider, model: signal.model };
+      }
+    }
     try {
       nextConfig = buildComponentConfig(
         existing.remoteAgentId,

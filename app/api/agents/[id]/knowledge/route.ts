@@ -8,6 +8,13 @@
  * A member runs the agent and retrieves the corpus through runs; only the
  * author curates it.
  *
+ * These routes CURATE the corpus only: uploads land in the corpus the
+ * agent's config references (the attached KB's storage key, resolved per
+ * request) and never publish a config — pointing the agent at a KB is the
+ * explicit attachment operation (the attachment route + kb-attachment.ts;
+ * until that runs, the author's uploads still land in the agent's resolved
+ * corpus and retrieval follows the config's existing ref).
+ *
  * tackui proxies the service's /platform/knowledge/* routes with its
  * service token, enforcing the cheap gates FIRST — clean 400s before
  * anything is forwarded (the service is the second gate, not the first):
@@ -44,7 +51,7 @@ import {
   prettifyProviderLabel,
   providerForDepKey,
 } from "@/lib/credentials/catalog";
-import { ensureKnowledgeAttached, resolveAgentCorpusName, resolveCuratedAgent } from "./lifecycle";
+import { resolveAgentCorpusName, resolveCuratedAgent } from "./lifecycle";
 import { logError } from "@/lib/log/error";
 
 /** Cheap request hygiene before anything is forwarded (the service
@@ -372,18 +379,9 @@ export async function POST(
     return agentosErrorResponse(err);
   }
 
-  // Attach phase — the knowledge routes are agent-mutation routes: the
-  // stored config references the corpus only while ≥1 doc exists. The
-  // attach consumes THIS request's capability read (key resolution's
-  // `knowledgeCfg`) — one signal read per upload, and the snapshot's
-  // contract can't disagree with the key the upload rode (#333).
-  let attachError: NextResponse | null;
-  try {
-    attachError = await ensureKnowledgeAttached(existing, user.orgId, knowledgeCfg);
-  } catch (err) {
-    return agentosErrorResponse(err);
-  }
-  if (attachError) return attachError;
-
+  // No attach phase — these routes curate the corpus; pointing the
+  // agent's config at a KB is the explicit attachment operation. Agents
+  // already referencing this corpus retrieve the new doc through their
+  // existing ref.
   return NextResponse.json(uploaded, { status: 202 });
 }

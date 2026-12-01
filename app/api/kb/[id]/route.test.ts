@@ -21,13 +21,27 @@ vi.mock("@/lib/ratelimit/middleware", () => ({
 }));
 
 // The detail route's service read is mocked; agentosErrorResponse stays
-// real via importOriginal (the 502 mapping is under test).
+// real via importOriginal (the 502 mapping is under test). The delete
+// cascade's publish machinery is mocked the same way — the config reads,
+// the CAS-guarded publish, the catalogs, and the corpus delete.
 const mockFetchKnowledgeList = vi.fn();
+const mockGetComponent = vi.fn();
+const mockGetCurrentConfig = vi.fn();
+const mockUpdateConfig = vi.fn();
+const mockFetchModels = vi.fn();
+const mockFetchToolFns = vi.fn();
+const mockDeleteCorpus = vi.fn();
 vi.mock("@/lib/agents/builder", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/agents/builder")>();
   return {
     ...actual,
     fetchKnowledgeList: (...a: unknown[]) => mockFetchKnowledgeList(...a),
+    getAgentosComponent: (...a: unknown[]) => mockGetComponent(...a),
+    getAgentosCurrentConfig: (...a: unknown[]) => mockGetCurrentConfig(...a),
+    updateAgentosConfig: (...a: unknown[]) => mockUpdateConfig(...a),
+    fetchAgentosModels: (...a: unknown[]) => mockFetchModels(...a),
+    fetchBuilderTools: (...a: unknown[]) => mockFetchToolFns(...a),
+    deleteKnowledgeCorpus: (...a: unknown[]) => mockDeleteCorpus(...a),
   };
 });
 
@@ -39,8 +53,9 @@ import {
   listKnowledgeBases,
   type KbEntry,
 } from "@/lib/agents/kb-store";
-import { createAgent } from "@/lib/agents/agent-store";
+import { createAgent, getAgent } from "@/lib/agents/agent-store";
 import { AgentosError } from "@/lib/agents/builder";
+import { KeyedLockUnavailableError } from "@/lib/db/keyed-lock";
 import { getSyntheticAdmin, type RequestUser } from "@/lib/auth/context";
 import { runMigrations } from "@/lib/db/migrate";
 import { query } from "@/lib/db/pg";
@@ -52,6 +67,10 @@ let member: RequestUser;
 let admin: RequestUser;
 let orgAdmin: RequestUser;
 let kb: KbEntry;
+
+const MODELS = [
+  { provider: "openai", id: "gpt-4o-mini", platform_tier: true, requires_key: true, dep_key: "openai_api_key", name: "OpenAIChat" },
+];
 
 const baseRequirements = {
   model: {
@@ -66,10 +85,11 @@ const baseRequirements = {
   connectors: [],
 };
 
-/** Seed a builder agent whose config snapshot references the KB's
- *  storage_key — the used-by scan's row. */
+/** Seed a builder agent whose CONFIG references the KB's storage_key —
+ *  the ref-truth scan's row (the config read is mocked per component).
+ *  The snapshot's knowledge contract rides along (attach writes both). */
 async function seedReferencingAgent(name: string) {
-  return createAgent(
+  const row = await createAgent(
     {
       name,
       description: "Seeded for the used-by scan",
@@ -77,9 +97,7 @@ async function seedReferencingAgent(name: string) {
       authMode: "none",
       origin: "builder",
       authorUserId: owner.id,
-      // The scan matches 'kb-' || remote_agent_id against the storage_key;
-      // a new KB's key is kb-<kb_id>, so the component id is the KB id.
-      remoteAgentId: kb.id,
+      remoteAgentId: `comp-${name.toLowerCase()}`,
       requirements: {
         ...baseRequirements,
         knowledge: { provider: "openai", model: "text-embedding-3-small" },
@@ -87,6 +105,21 @@ async function seedReferencingAgent(name: string) {
     },
     testOrg,
   );
+  const currentImpl = mockGetCurrentConfig.getMockImplementation();
+  mockGetCurrentConfig.mockImplementation(async (componentId: string) => {
+    if (componentId === row.remoteAgentId) {
+      return {
+        id: componentId,
+        name,
+        model: { id: "gpt-4o-mini", name: "OpenAIChat" },
+        instructions: ["base prompt"],
+        tools: [],
+        knowledge: { name: kb.storageKey },
+      };
+    }
+    return currentImpl ? currentImpl(componentId) : undefined;
+  });
+  return row;
 }
 
 async function seedMemberRow(userId: string, role: string) {
@@ -144,6 +177,25 @@ beforeEach(async () => {
   await seedMemberRow(member.id, "member");
 
   mockFetchKnowledgeList.mockResolvedValue([]);
+  mockGetComponent.mockResolvedValue({
+    id: "comp-x",
+    component_id: "comp-x",
+    component_type: "agent",
+    name: "Fixture",
+    current_version: 3,
+    deleted_at: null,
+  });
+  mockGetCurrentConfig.mockResolvedValue({
+    id: "comp-x",
+    name: "Fixture",
+    model: { id: "gpt-4o-mini", name: "OpenAIChat" },
+    instructions: ["base prompt"],
+    tools: [],
+  });
+  mockUpdateConfig.mockResolvedValue(undefined);
+  mockFetchModels.mockResolvedValue(MODELS);
+  mockFetchToolFns.mockResolvedValue([]);
+  mockDeleteCorpus.mockResolvedValue(undefined);
   kb = await createKnowledgeBase({ name: "Team Docs", createdBy: owner.id }, testOrg);
   mockGetCurrentUser.mockImplementation(async () => owner);
 });
@@ -190,14 +242,24 @@ describe("GET /api/kb/[id]", () => {
     expect(body.kb.id).toBe(kb.id);
     expect(body.kb.storageKey).toBe(kb.storageKey);
     expect(body.docs).toEqual(docs);
-    // The count comes from issue 1's store scan over config snapshots.
+    // The count is the ref-truth scan: the referencing agent's CONFIG
+    // names this KB's storage_key.
     expect(body.usedByCount).toBe(1);
     expect(mockFetchKnowledgeList).toHaveBeenCalledWith(kb.storageKey);
+    expect(mockGetCurrentConfig).toHaveBeenCalledWith("comp-reader");
   });
 
   it("counts zero for an unreferenced KB", async () => {
     const res = await getKb(kb.id);
     expect(((await res.json()) as { usedByCount: number }).usedByCount).toBe(0);
+  });
+
+  it("fails closed when a config read fails — the count must not understate usage", async () => {
+    await seedReferencingAgent("Reader");
+    mockGetCurrentConfig.mockRejectedValue(
+      new AgentosError(502, "The agent builder is unavailable right now — please try again shortly."),
+    );
+    expect((await getKb(kb.id)).status).toBe(502);
   });
 
   it("maps a service failure on the doc list to the same status", async () => {
@@ -314,15 +376,95 @@ describe("DELETE /api/kb/[id]", () => {
     expect(await getKnowledgeBase(kb.id, testOrg)).not.toBeNull();
   });
 
-  it("returns 409 while a builder agent's config references the storage_key — the row survives", async () => {
+  it("runs the all-or-nothing cascade: detaches every referencing agent, deletes the corpus, then the row", async () => {
+    const first = await seedReferencingAgent("First");
+    const second = await seedReferencingAgent("Second");
+    const res = await deleteKb(kb.id);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
+    expect(await getKnowledgeBase(kb.id, testOrg)).toBeNull();
+    // The corpus delete ran exactly once, addressed by the storage key.
+    expect(mockDeleteCorpus).toHaveBeenCalledTimes(1);
+    expect(mockDeleteCorpus).toHaveBeenCalledWith(kb.storageKey);
+    // Every referencing agent was detached: config published ref-less,
+    // snapshot contract dropped.
+    for (const row of [first, second]) {
+      const stored = await getAgent(row.id, testOrg);
+      expect("knowledge" in (stored?.requirements ?? {})).toBe(false);
+      const publish = mockUpdateConfig.mock.calls.find(
+        ([compId]) => compId === row.remoteAgentId,
+      ) as unknown as [string, Record<string, unknown>] | undefined;
+      expect(publish).toBeDefined();
+      expect("knowledge" in (publish![1] ?? {})).toBe(false);
+    }
+  });
+
+  it("aborts the WHOLE deletion when a detach publish fails — the row and corpus survive", async () => {
+    await seedReferencingAgent("First");
+    await seedReferencingAgent("Second");
+    // The second agent's publish fails after the first landed.
+    mockUpdateConfig.mockImplementation(async (componentId: string) => {
+      if (componentId === "comp-second") {
+        throw new AgentosError(503, "The agent builder is unavailable right now — please try again shortly.");
+      }
+    });
+    const res = await deleteKb(kb.id);
+    expect(res.status).toBe(503);
+    expect(await getKnowledgeBase(kb.id, testOrg)).not.toBeNull();
+    expect(mockDeleteCorpus).not.toHaveBeenCalled();
+  });
+
+  it("maps a concurrent agent-edit 409 to delete-flavored copy and aborts", async () => {
     await seedReferencingAgent("Reader");
+    mockUpdateConfig.mockRejectedValue(new AgentosError(409, "version conflict"));
     const res = await deleteKb(kb.id);
     expect(res.status).toBe(409);
     const body = (await res.json()) as { error: string };
-    expect(body.error).toContain("in use");
-    expect(body.error).toContain("1 agent");
-    // The refusal is a refusal — the row stays.
+    expect(body.error).toContain("was just updated");
+    expect(body.error).toContain("retry the deletion");
     expect(await getKnowledgeBase(kb.id, testOrg)).not.toBeNull();
+    expect(mockDeleteCorpus).not.toHaveBeenCalled();
+  });
+
+  it("aborts when the corpus delete fails — the row survives for the retry", async () => {
+    await seedReferencingAgent("Reader");
+    mockDeleteCorpus.mockRejectedValue(
+      new AgentosError(502, "The agent builder is unavailable right now — please try again shortly."),
+    );
+    const res = await deleteKb(kb.id);
+    expect(res.status).toBe(502);
+    expect(await getKnowledgeBase(kb.id, testOrg)).not.toBeNull();
+  });
+
+  it("maps an error escaping the scan (a config read rejecting) through the agentos mapping — the row survives", async () => {
+    await seedReferencingAgent("Reader");
+    // The scan's per-agent config read has no internal try inside the
+    // cascade — its rejection propagates to the route, whose catch maps
+    // it (AgentosError → its own status; the abort leaves row + corpus
+    // intact for the retry).
+    mockGetCurrentConfig.mockRejectedValue(
+      new AgentosError(503, "The agent builder is unavailable right now — please try again shortly."),
+    );
+    const res = await deleteKb(kb.id);
+    expect(res.status).toBe(503);
+    expect(await getKnowledgeBase(kb.id, testOrg)).not.toBeNull();
+    expect(mockDeleteCorpus).not.toHaveBeenCalled();
+  });
+
+  it("surfaces a bounded-wait lock failure as a 503 'please try again'", async () => {
+    const keyedLockMod = await import("@/lib/db/keyed-lock");
+    const spy = vi.spyOn(keyedLockMod, "withKeyedLock");
+    spy.mockRejectedValue(new KeyedLockUnavailableError("wait-timeout", "timed out"));
+    try {
+      const res = await deleteKb(kb.id);
+      expect(res.status).toBe(503);
+      const body = (await res.json()) as { error: string };
+      expect(body.error).toContain("please try again");
+      expect(await getKnowledgeBase(kb.id, testOrg)).not.toBeNull();
+      expect(mockDeleteCorpus).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("deletes an unreferenced KB for the owner", async () => {
