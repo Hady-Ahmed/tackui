@@ -19,7 +19,45 @@ import {
  * write-only (blank submit preserves the stored value), clearable
  * optional fields send explicit nulls, and "Test connection" reuses the
  * reachability probe.
+ *
+ * The reports queue (#415) sits above the templates table: the open
+ * reports of builder-origin listings (reporter, reason/note, listing
+ * link, date), each with "Takedown listing" (calls the SAME
+ * DELETE /api/agents/builder/[id]/publish endpoint the publish dialog's
+ * unpublish uses — the successful flip auto-resolves the listing's open
+ * reports server-side) and "Dismiss" (the explicit no-action close).
+ * Platform templates are operator-curated and never reportable, so the
+ * queue is builder-only by construction.
  */
+
+/** One row of the open moderation queue (GET /api/catalog/reports). */
+interface OpenReport {
+  id: string;
+  listingId: string;
+  listingName: string | null;
+  listingSlug: string | null;
+  sourceAgentId: string | null;
+  reporterName: string | null;
+  reason: string;
+  note: string | null;
+  createdAt: string;
+}
+
+/** The reason preset's label — the same set the report dialog renders. */
+function reasonLabel(reason: string): string {
+  switch (reason) {
+    case "spam":
+      return "Spam";
+    case "inappropriate":
+      return "Inappropriate content";
+    case "misleading":
+      return "Misleading";
+    case "other":
+      return "Other";
+    default:
+      return reason;
+  }
+}
 
 type FormState = {
   name: string;
@@ -104,6 +142,11 @@ export function CatalogAdmin() {
     useTestResults();
   const [formOpen, setFormOpen] = useState(false);
   const formRef = useRef<HTMLFormElement>(null);
+  // The open moderation queue (#415).
+  const [reports, setReports] = useState<OpenReport[]>([]);
+  const [reportsLoading, setReportsLoading] = useState(true);
+  const [reportError, setReportError] = useState<string | null>(null);
+  const [reportBusyId, setReportBusyId] = useState<string | null>(null);
 
   const fetchTemplates = useCallback(async () => {
     setLoading(true);
@@ -112,6 +155,28 @@ export function CatalogAdmin() {
     setLoading(false);
   }, []);
 
+  const fetchReports = useCallback(async () => {
+    setReportsLoading(true);
+    try {
+      const res = await fetch("/api/catalog/reports");
+      if (res.ok) {
+        setReports(await res.json());
+        setReportError(null);
+      } else {
+        setReportError("Couldn't load the reports.");
+      }
+    } catch {
+      setReportError("Couldn't reach the server — please try again.");
+    } finally {
+      setReportsLoading(false);
+    }
+  }, []);
+
+  const fetchReportsRef = useRef(fetchReports);
+  useEffect(() => {
+    fetchReportsRef.current = fetchReports;
+  }, [fetchReports]);
+
   const fetchRef = useRef(fetchTemplates);
   useEffect(() => {
     fetchRef.current = fetchTemplates;
@@ -119,6 +184,7 @@ export function CatalogAdmin() {
 
   useEffect(() => {
     fetchRef.current();
+    fetchReportsRef.current();
   }, []);
 
   // Bring the form into view when it opens or when the edit target
@@ -272,6 +338,72 @@ export function CatalogAdmin() {
     await fetchTemplates();
   };
 
+  // Takedown from a report row: the SAME DELETE
+  // /api/agents/builder/[id]/publish endpoint every takedown affordance
+  // uses (three authorities via canUnpublish; a platform admin passes
+  // the moderation branch). The successful flip auto-resolves the
+  // listing's open reports server-side ('taken_down') — one refetch
+  // shows the report leaving the queue. Confirm copy is the #414
+  // contract of record, authority-neutral.
+  const handleReportTakedown = async (report: OpenReport) => {
+    if (!report.sourceAgentId || reportBusyId) return;
+    if (
+      !confirm(
+        `Take down "${report.listingName ?? "this listing"}"? The listing leaves the catalog and new installs stop. Workspaces that installed it keep their copy — nothing is deleted — though their agents pause until the author republishes. Republishing turns it back on.`,
+      )
+    ) {
+      return;
+    }
+    setReportBusyId(report.id);
+    setReportError(null);
+    try {
+      const res = await fetch(
+        `/api/agents/builder/${report.sourceAgentId}/publish`,
+        { method: "DELETE" },
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setReportError(
+          extractErrorMessage(data, `Takedown failed (${res.status})`),
+        );
+        return;
+      }
+      await fetchReports();
+    } catch {
+      setReportError("Couldn't reach the server — please try again.");
+    } finally {
+      setReportBusyId(null);
+    }
+  };
+
+  // Dismiss: the explicit no-action close (PATCH, status 'dismissed').
+  // A 409 (another admin closed it first) surfaces as-is — the refetch
+  // then shows the queue without the row.
+  const handleReportDismiss = async (report: OpenReport) => {
+    if (reportBusyId) return;
+    setReportBusyId(report.id);
+    setReportError(null);
+    try {
+      const res = await fetch(`/api/catalog/reports/${report.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "dismissed" }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setReportError(
+          extractErrorMessage(data, `Dismiss failed (${res.status})`),
+        );
+        return;
+      }
+      await fetchReports();
+    } catch {
+      setReportError("Couldn't reach the server — please try again.");
+    } finally {
+      setReportBusyId(null);
+    }
+  };
+
   return (
     <section className="mb-10">
       <h2 className="mb-1 text-sm font-semibold uppercase tracking-wide text-zinc-400">
@@ -291,6 +423,99 @@ export function CatalogAdmin() {
           {error}
         </div>
       )}
+
+      {/* The open moderation queue (#415) — builder-origin listings only
+          by construction (platform templates aren't reportable). Rows
+          show reporter, reason + note, the listing, the filed date, and
+          the two actions; a successful takedown auto-resolves the
+          listing's open reports server-side, so one refetch shows the
+          row leave. */}
+      <div className="mb-8">
+        <h3 className="mb-2 text-sm font-semibold uppercase tracking-wide text-zinc-400">
+          Open reports ({reports.length})
+        </h3>
+        {reportError && (
+          <div className="mb-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
+            {reportError}
+          </div>
+        )}
+        {reportsLoading ? (
+          <p className="text-sm text-zinc-400">Loading reports...</p>
+        ) : reports.length === 0 ? (
+          <p className="text-sm text-zinc-400">No open reports.</p>
+        ) : (
+          <div className="overflow-x-auto rounded-xl border border-zinc-200 dark:border-zinc-800">
+            <table className="w-full text-left text-sm">
+              <thead className="bg-zinc-100 text-xs uppercase tracking-wide text-zinc-500 dark:bg-zinc-900 dark:text-zinc-400">
+                <tr>
+                  <th className="px-4 py-2">Reported by</th>
+                  <th className="px-4 py-2">Reason</th>
+                  <th className="px-4 py-2">Listing</th>
+                  <th className="px-4 py-2">Filed</th>
+                  <th className="px-4 py-2 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800">
+                {reports.map((report) => (
+                  <tr key={report.id} className="bg-white dark:bg-zinc-950">
+                    <td className="px-4 py-3 text-zinc-900 dark:text-zinc-50">
+                      {report.reporterName ?? "a workspace member"}
+                    </td>
+                    <td className="max-w-[260px] px-4 py-3 text-zinc-700 dark:text-zinc-300">
+                      <span className="font-medium">{reasonLabel(report.reason)}</span>
+                      {report.note && (
+                        <span className="mt-0.5 block text-xs text-zinc-500 dark:text-zinc-400">
+                          {report.note}
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-zinc-700 dark:text-zinc-300">
+                      {report.listingSlug ? (
+                        <a
+                          href={`/catalog#${report.listingSlug}`}
+                          className="text-blue-600 hover:underline dark:text-blue-400"
+                        >
+                          {report.listingName ?? report.listingSlug}
+                        </a>
+                      ) : (
+                        <span className="text-zinc-400">Unknown listing</span>
+                      )}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 text-xs text-zinc-500 dark:text-zinc-400">
+                      {new Date(report.createdAt).toLocaleString()}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 text-right">
+                      {report.sourceAgentId && (
+                        <button
+                          onClick={() => handleReportTakedown(report)}
+                          // One action in flight blocks BOTH buttons on
+                          // EVERY row (the handlers' `if (reportBusyId)
+                          // return` guard makes them no-ops) — the UI
+                          // never offers clicks that do nothing.
+                          disabled={reportBusyId !== null}
+                          className="mr-3 text-xs font-medium text-red-600 hover:underline disabled:opacity-50 dark:text-red-400"
+                          title="Unpublish the listing (reversible — the author can republish any time); resolves this report"
+                        >
+                          {reportBusyId === report.id
+                            ? "Working…"
+                            : "Takedown listing"}
+                        </button>
+                      )}
+                      <button
+                        onClick={() => handleReportDismiss(report)}
+                        disabled={reportBusyId !== null}
+                        className="text-xs font-medium text-zinc-600 hover:underline disabled:opacity-50 dark:text-zinc-400"
+                      >
+                        Dismiss
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
 
       <div className="mb-3 flex items-center justify-between gap-3">
         <h3 className="text-sm font-semibold uppercase tracking-wide text-zinc-400">

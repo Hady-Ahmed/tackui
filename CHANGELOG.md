@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Added: catalog moderation (#415).** Any member can report a
+  builder-origin catalog listing from its card (reason presets +
+  optional note). Reports land in a platform-admin open queue with
+  dismiss and "Takedown listing" actions; takedowns call the same
+  reversible unpublish the author and org admins already have, and a
+  takedown resolves its listing's open reports. Reports never reopen
+  on re-publish. Installed copies are never touched — they keep their
+  copy and pause until re-publication.
 - **Added: publish + catalog UI (#414).** Author-owned builder rows on
   /agents gain Publish…/Published/Unpublish opening a publish dialog —
   prefilled card copy, a "by \<you\> · \<org\>" preview, and a KB

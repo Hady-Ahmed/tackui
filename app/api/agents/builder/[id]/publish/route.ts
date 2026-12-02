@@ -287,7 +287,12 @@ export async function DELETE(
   }
 
   try {
-    const unpublished = await unpublishBuilderTemplate(id);
+    // The actor rides along for the report queue's bookkeeping (#415): a
+    // successful takedown auto-resolves the listing's open reports as
+    // 'taken_down', stamped with whoever flipped the switch.
+    const unpublished = await unpublishBuilderTemplate(id, {
+      actorUserId: user.id,
+    });
     if (!unpublished) {
       // The listing vanished between the read and the flip (nothing in
       // this codebase deletes listing rows, but stay honest) — same 404.

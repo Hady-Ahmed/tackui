@@ -533,7 +533,10 @@ export async function DELETE(
   // no way to correct it). Unpublishing an already-unpublished listing
   // is a no-op; no listing at all skips the write.
   try {
-    await unpublishBuilderTemplate(id);
+    // The deleting actor rides along for the report queue's bookkeeping
+    // (#415): the flip auto-resolves the listing's open reports as
+    // 'taken_down', stamped with whoever deleted the agent.
+    await unpublishBuilderTemplate(id, { actorUserId: user.id });
   } catch (err) {
     logError("[builder] listing auto-unpublish failed", err, {
       agentId: id,

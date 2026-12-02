@@ -8,6 +8,7 @@ import {
   toPublicBuilderListing,
   countTemplateInstalls,
   getBuilderListingKnowledgeState,
+  canUnpublish,
   BuilderSourceUnavailableError,
 } from "@/lib/catalog/template-store";
 import { agentosErrorResponse, AgentosError } from "@/lib/agents/builder";
@@ -63,10 +64,19 @@ export async function GET(
       return NextResponse.json({ error: "Template not found" }, { status: 404 });
     }
     try {
+      // The server-derived takedown bit (#415) — canUnpublish VERBATIM,
+      // computed once per request (the #384 canCurate pattern: one
+      // predicate, two consumers — the unpublish route's gate and this
+      // bit — no drift). Carried with the source AGENT id only when the
+      // viewer holds an authority; a non-authority gets neither field.
+      const canTakedown = await canUnpublish(template, user);
       const knowledge = await getBuilderListingKnowledgeState(template);
       return NextResponse.json({
         ...toPublicBuilderListing(template),
         knowledge,
+        ...(canTakedown && template.sourceAgentId
+          ? { canTakedown: true, sourceAgentId: template.sourceAgentId }
+          : {}),
       });
     } catch (err) {
       if (err instanceof BuilderSourceUnavailableError) {

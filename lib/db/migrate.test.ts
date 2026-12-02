@@ -27,9 +27,9 @@ afterEach(async () => {
 });
 
 describe("runMigrations", () => {
-  it("applies 0001–0019 migrations, creates all expected tables", async () => {
+  it("applies 0001–0020 migrations, creates all expected tables", async () => {
     const result = await runMigrations();
-    expect(result.applied).toEqual(["0001", "0002", "0003", "0004", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019"]);
+    expect(result.applied).toEqual(["0001", "0002", "0003", "0004", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019", "0020"]);
     expect(result.skipped).toEqual([]);
 
     const tables = await query<{ table_name: string }>(`
@@ -51,12 +51,13 @@ describe("runMigrations", () => {
     expect(names).toContain("credentials");
     expect(names).toContain("connectors");
     expect(names).toContain("knowledge_bases");
+    expect(names).toContain("catalog_reports");
   });
 
   it("records each applied migration in schema_migrations", async () => {
     await runMigrations();
     const applied = await listAppliedMigrations();
-    expect(applied).toHaveLength(18);
+    expect(applied).toHaveLength(19);
     expect(applied[0].id).toBe("0001");
     expect(applied[0].filename).toBe("0001_init.sql");
     expect(applied[1].id).toBe("0002");
@@ -91,6 +92,8 @@ describe("runMigrations", () => {
     expect(applied[16].filename).toBe("0018_knowledge_bases.sql");
     expect(applied[17].id).toBe("0019");
     expect(applied[17].filename).toBe("0019_builder_publish.sql");
+    expect(applied[18].id).toBe("0020");
+    expect(applied[18].filename).toBe("0020_catalog_reports.sql");
     // applied_at is returned as a Date by pg-mem and as an ISO string by real
     // pg (depending on driver parsing). Accept both.
     const appliedAt = applied[0].applied_at;
@@ -101,12 +104,12 @@ describe("runMigrations", () => {
   it("is idempotent — second run reports skipped, no new inserts", async () => {
     const first = await runMigrations();
     const second = await runMigrations();
-    expect(first.applied).toEqual(["0001", "0002", "0003", "0004", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019"]);
+    expect(first.applied).toEqual(["0001", "0002", "0003", "0004", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019", "0020"]);
     expect(second.applied).toEqual([]);
-    expect(second.skipped).toEqual(["0001", "0002", "0003", "0004", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019"]);
+    expect(second.skipped).toEqual(["0001", "0002", "0003", "0004", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019", "0020"]);
 
     const applied = await listAppliedMigrations();
-    expect(applied).toHaveLength(18);
+    expect(applied).toHaveLength(19);
   });
 
   it("creates the agents table with the documented columns", async () => {
@@ -249,6 +252,48 @@ describe("runMigrations", () => {
     );
     expect(legacyKb.rows[0].shareable_on_publish).toBe(false);
     await query(`DELETE FROM knowledge_bases WHERE id = 'legacy-kb'`);
+  });
+
+  it("creates catalog_reports with the documented columns (0020)", async () => {
+    await runMigrations();
+    const cols = await query<{ column_name: string; data_type: string; is_nullable: string }>(
+      `SELECT column_name, data_type, is_nullable
+       FROM information_schema.columns
+       WHERE table_name = 'catalog_reports'
+       ORDER BY ordinal_position`,
+    );
+    const byName = new Map(cols.rows.map((r) => [r.column_name, r]));
+    expect(byName.get("id")?.data_type).toBe("text");
+    expect(byName.get("status")?.data_type).toBe("text");
+    // (Nullability is pinned FUNCTIONALLY below, not via metadata —
+    // pg-mem's information_schema doesn't report is_nullable for plain
+    // nullable columns.)
+
+    // A fresh row lands open with its timestamps server-defaulted, and
+    // the nullable columns actually accept NULL (note / resolved_at /
+    // resolved_by — the dismissal bookkeeping starts unstamped).
+    await query(
+      `INSERT INTO catalog_reports (id, template_id, reporter_user_id, reason)
+       VALUES ('rpt-1', 'tpl-1', 'reporter-1', 'spam')`,
+    );
+    const row = await query<{
+      status: string;
+      note: string | null;
+      created_at: unknown;
+      resolved_at: string | null;
+      resolved_by: string | null;
+    }>(`SELECT status, note, created_at, resolved_at, resolved_by FROM catalog_reports WHERE id = 'rpt-1'`);
+    expect(row.rows[0].status).toBe("open");
+    expect(row.rows[0].note).toBeNull();
+    expect(row.rows[0].created_at).toBeTruthy();
+    expect(row.rows[0].resolved_at).toBeNull();
+    expect(row.rows[0].resolved_by).toBeNull();
+
+    // The NOT NULL columns refuse absence.
+    await expect(
+      query(`INSERT INTO catalog_reports (id, reporter_user_id, reason) VALUES ('rpt-2', 'r', 'spam')`),
+    ).rejects.toThrow();
+    await query(`DELETE FROM catalog_reports WHERE id = 'rpt-1'`);
   });
 });
 
