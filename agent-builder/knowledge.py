@@ -39,13 +39,14 @@ key-free prototype with a measured, documented reason (#233) — not now.
 import hashlib
 import os
 from dataclasses import dataclass
-from typing import Any, Dict, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from agno.db.base import BaseDb
 from agno.knowledge.content import Content
 from agno.knowledge.embedder.base import Embedder
 from agno.knowledge.knowledge import Knowledge
 from agno.utils.log import log_warning
+from agno.utils.string import generate_id
 from sqlalchemy.exc import IntegrityError, ProgrammingError
 
 try:  # the website extra is in pyproject; a stripped install refuses URL ingest
@@ -61,6 +62,15 @@ except ImportError:  # pragma: no cover
 # Lives in the `public` schema (our infrastructure) — NOT agno's default `ai`.
 KNOWLEDGE_TABLE = "builder_knowledge"
 KNOWLEDGE_SCHEMA = "public"
+
+# The contents rows' table — agno's own defaults (the service builds its
+# PostgresDb with no table/schema overrides): one row per uploaded document
+# (status/size/dates) beside the vector table above. ``copy_corpus`` moves
+# BOTH halves of a corpus, and its SQL column lists are pinned to this agno
+# version's table shapes — the service moves with its pinned agno, so an
+# agno bump must re-check both shapes here.
+KNOWLEDGE_CONTENTS_SCHEMA = "ai"
+KNOWLEDGE_CONTENTS_TABLE = "agno_knowledge"
 
 # The metadata key this service stamps onto every upload's Content so the
 # content hash is corpus-unique. See the module docstring and
@@ -638,6 +648,238 @@ def build_knowledge_for(
     config = parse_embedder_config()
     embedder = _provider_embedder(config.provider, config.model, api_key)
     return build_knowledge(component_id, db, embedder, db_url=db_url, name=name)
+
+
+class CorpusCopyStateError(ValueError):
+    """A corpus-copy precondition the store itself answers.
+
+    The route maps the two concrete states to 404 / 409 — they carry no
+    client-safe message of their own (the route names the corpus).
+    """
+
+
+class SourceCorpusMissing(CorpusCopyStateError):
+    """``copy_corpus``'s source addresses no rows in either store.
+
+    A corpus exists ONLY as the rows stamped with its name — a corpus with
+    none is indistinguishable from one that never existed, so "missing" and
+    "empty" are one state and this is the 404. The nearest representable
+    "empty corpus" copy is a source whose documents all failed to embed: its
+    contents rows exist, copy over with ``copied: 0``.
+    """
+
+
+class TargetCorpusExists(CorpusCopyStateError):
+    """``copy_corpus``'s target already addresses rows.
+
+    Raised on the pre-insert check and on the unique-violation a concurrent
+    copy of the SAME source into the same target lands as (the copied ids
+    are deterministic, so the loser's insert collides with the winner's
+    committed rows) — 409 both ways; the caller always picks a fresh name.
+    Two DIFFERENT sources copied concurrently into one target produce
+    disjoint ids, violate nothing, and both commit (the target becomes a
+    merge) — not caught by this error.
+    """
+
+
+def _table_exists(conn, schema: str, table: str) -> bool:
+    """Whether ``schema.table`` exists (the stores are lazy first-use creations)."""
+    row = conn.execute(
+        "SELECT 1 FROM information_schema.tables WHERE table_schema = %s AND table_name = %s",
+        (schema, table),
+    ).fetchone()
+    return row is not None
+
+
+def _corpus_exists(conn, corpus: str) -> bool:
+    """Whether any row in either store carries ``corpus`` as its corpus name.
+
+    The same scoping the module's own addressing uses: the contents db filters
+    by the ``linked_to`` COLUMN (agno's ``get_knowledge_contents``), the vector
+    table by the ``linked_to`` metadata key (agno's isolation filter is the
+    JSONB containment ``meta_data @> {"linked_to": name}``).
+    """
+    if _table_exists(conn, KNOWLEDGE_CONTENTS_SCHEMA, KNOWLEDGE_CONTENTS_TABLE):
+        row = conn.execute(
+            f"SELECT EXISTS (SELECT 1 FROM {KNOWLEDGE_CONTENTS_SCHEMA}.{KNOWLEDGE_CONTENTS_TABLE}"
+            " WHERE linked_to = %s)",
+            (corpus,),
+        ).fetchone()
+        if row[0]:
+            return True
+    if _table_exists(conn, KNOWLEDGE_SCHEMA, KNOWLEDGE_TABLE):
+        row = conn.execute(
+            f"SELECT EXISTS (SELECT 1 FROM {KNOWLEDGE_SCHEMA}.{KNOWLEDGE_TABLE}"
+            " WHERE meta_data @> jsonb_build_object('linked_to', %s::text))",
+            (corpus,),
+        ).fetchone()
+        if row[0]:
+            return True
+    return False
+
+
+def _copied_identity(old_contents_id: str, target: str) -> Tuple[str, str]:
+    """A copied row's fresh identity — ``(new contents id, new content hash)``.
+
+    The copy MUST take a fresh content hash, not the source's true one:
+    agno's upsert path deletes by content hash unfiltered by corpus, so a
+    hash-shared copy's vectors would be stripped by a source-side
+    re-upload — and a vectorless document has no stored hash to reuse at
+    all (the contents row keeps only the hashed id; upload bytes never
+    persist). So the copy derives a domain-separated digest of the source
+    row's id and the target name instead. The digest is unique per
+    (row, target) and deterministic across retries, and it threads BOTH
+    tables so the copied vector rows join their copied contents row exactly
+    the way an upload's do (contents id == ``generate_id(content_hash)``).
+    """
+    new_hash = hashlib.sha256(f"{old_contents_id}:{target}".encode()).hexdigest()
+    return generate_id(new_hash), new_hash
+
+
+def _copy_contents_rows(conn, source: str, target: str) -> List[Tuple[str, str, str]]:
+    """Copy the source corpus's contents rows into the target; return the id map.
+
+    Every column copies verbatim except ``linked_to`` (the target's) and the
+    ``corpus`` stamp in ``metadata`` (the target's — the same corpus-ownership
+    encoding the upload route stamps, and what makes the copied rows pass the
+    target's own delete-route foreign-corpus check). Returns one
+    ``(old_contents_id, new_contents_id, new_content_hash)`` tuple per copied
+    row — the vector copy joins on it.
+    """
+    rows = conn.execute(
+        f"SELECT id FROM {KNOWLEDGE_CONTENTS_SCHEMA}.{KNOWLEDGE_CONTENTS_TABLE} WHERE linked_to = %s",
+        (source,),
+    ).fetchall()
+    mapping = [(row[0], *_copied_identity(row[0], target)) for row in rows]
+    if not mapping:
+        return []
+    conn.execute(
+        f"""
+        INSERT INTO {KNOWLEDGE_CONTENTS_SCHEMA}.{KNOWLEDGE_CONTENTS_TABLE}
+            (id, name, description, metadata, type, size, linked_to, access_count,
+             status, status_message, created_at, updated_at, external_id, user_id)
+        SELECT m.new_id, k.name, k.description,
+               COALESCE(k.metadata, '{{}}'::jsonb) || jsonb_build_object('corpus', %s::text),
+               k.type, k.size, %s, k.access_count, k.status, k.status_message,
+               k.created_at, k.updated_at, k.external_id, k.user_id
+        FROM {KNOWLEDGE_CONTENTS_SCHEMA}.{KNOWLEDGE_CONTENTS_TABLE} k
+        JOIN unnest(%s::text[], %s::text[]) AS m(old_id, new_id) ON k.id = m.old_id
+        WHERE k.linked_to = %s
+        """,
+        (target, target, [m[0] for m in mapping], [m[1] for m in mapping], source),
+    )
+    return mapping
+
+
+def _copy_vector_rows(conn, source: str, target: str, mapping: List[Tuple[str, str, str]]) -> int:
+    """Copy the source corpus's vector rows into the target; return the row count.
+
+    Chunk text, embedding, usage, name, filters and timestamps copy verbatim
+    server-side (the embedding never round-trips through Python); ``linked_to``
+    flips to the target. ``content_hash``/``content_id`` take the copied
+    contents row's identity from the map — the join keys every later per-row
+    delete and the KB cascade resolve by. Vector rows whose ``content_id``
+    matches no copied contents row (source-side orphans) are not copied —
+    and their chunks WOULD still surface in the source's own search (agno's
+    isolation is the ``linked_to`` containment alone), so this is not a
+    byte-faithful snapshot of a pathological source. This service's own
+    write paths do not produce orphans.
+    """
+    if not mapping:
+        return 0
+    cursor = conn.execute(
+        f"""
+        INSERT INTO {KNOWLEDGE_SCHEMA}.{KNOWLEDGE_TABLE}
+            (id, name, meta_data, filters, content, embedding, usage,
+             content_hash, content_id, user_id, created_at, updated_at)
+        SELECT
+            md5(b.id || '_' || m.new_hash),
+            b.name,
+            b.meta_data || jsonb_build_object('linked_to', %s::text),
+            b.filters,
+            b.content,
+            b.embedding,
+            b.usage,
+            m.new_hash,
+            m.new_id,
+            b.user_id,
+            b.created_at,
+            b.updated_at
+        FROM {KNOWLEDGE_SCHEMA}.{KNOWLEDGE_TABLE} b
+        JOIN unnest(%s::text[], %s::text[], %s::text[]) AS m(old_id, new_id, new_hash)
+            ON b.content_id = m.old_id
+        WHERE b.meta_data @> jsonb_build_object('linked_to', %s::text)
+        """,
+        (
+            target,
+            [m[0] for m in mapping],
+            [m[1] for m in mapping],
+            [m[2] for m in mapping],
+            source,
+        ),
+    )
+    return cursor.rowcount
+
+
+def copy_corpus(source: str, target: str, *, db_url: str) -> int:
+    """Row-copy the ``source`` corpus into the ``target`` corpus — no re-embedding.
+
+    The install-time KB copy (catalog templates whose knowledge base is
+    shared): the installer gets a frozen corpus they own. Every contents row
+    and every vector chunk of ``source`` lands in ``target`` with a fresh
+    identity (see :func:`_copied_identity`) and the target's ``linked_to``/
+    ``corpus`` stamps — chunk text, embeddings, usage and dates verbatim, and
+    ZERO embedding calls: one embedder per deployment means every vector in
+    the shared table came from the same model, so a copy never re-embeds or
+    re-chunks.
+
+    ONE transaction: both inserts plus their precondition checks share a
+    connection and commit together — any failure rolls back and leaves no
+    partial target reachable. The copied ids are deterministic
+    (source-row-id + target digest), so a copy racing itself into the same
+    target resolves as a unique violation on the loser, raised as
+    :class:`TargetCorpusExists`.
+
+    Args:
+        source: The corpus to copy (addressed verbatim, as everywhere here).
+        target: The fresh corpus to create (must not exist; the caller always
+            picks a never-used name).
+        db_url: The Postgres DSN (the route resolves it via ``_db_url`` — the
+            same DSN the vector store and contents db live in).
+
+    Returns:
+        The number of vector rows copied (for logs/tests; nothing consumes it
+        critically).
+
+    Raises:
+        SourceCorpusMissing: The source addresses no rows (404 at the route).
+        TargetCorpusExists: The target already does — or raced into existence
+            mid-copy (409 at the route).
+        psycopg errors: Propagate untouched (the route degrades 503; the
+            transaction has already rolled back).
+    """
+    import psycopg
+
+    try:
+        # One connection, one transaction (psycopg commits on clean context
+        # exit, rolls back on the exception path) — one connection per copy,
+        # a rare management operation, not a per-run cost.
+        with psycopg.connect(db_url) as conn:
+            if not _corpus_exists(conn, source):
+                raise SourceCorpusMissing(f"corpus {source!r} addresses no rows")
+            if _corpus_exists(conn, target):
+                raise TargetCorpusExists(f"corpus {target!r} already addresses rows")
+            mapping = _copy_contents_rows(conn, source, target)
+            return _copy_vector_rows(conn, source, target, mapping)
+    except psycopg.errors.IntegrityError as e:
+        # A unique violation (23505) is the concurrent-copy race: the
+        # winner's rows committed, the loser's deterministic ids collide —
+        # the target exists either way, 409. Any other integrity failure is
+        # a data error, not a concurrent creation — re-raise it for the
+        # route's 503 instead of misreporting it as a collision.
+        if e.sqlstate == "23505":
+            raise TargetCorpusExists(f"corpus {target!r} was created concurrently") from e
+        raise
 
 
 # The probe's reason classification (client-safe: generic keys, no DSN, no

@@ -41,6 +41,12 @@ Routes:
   ``{ok: true}``); a 503 means some rows were kept as retry anchors. Detach
   never calls this — the corpus survives an agent's detach; only the KB's
   own deletion removes it.
+- ``POST /platform/knowledge/copy`` — row-copy one corpus into a fresh one
+  (install-time KB copies): every contents row and vector chunk of
+  ``source`` lands in ``target`` with a fresh ``linked_to``/corpus stamp,
+  chunks and embeddings verbatim, ZERO embedding calls, ONE transaction (any
+  failure leaves no partial target). 404 source missing, 409 target exists,
+  422 ``source == target``.
 
 A component id is just a string key here: these routes do NOT verify the
 component exists in the components catalog — tackui owns that truth and gates
@@ -57,6 +63,7 @@ from urllib.parse import urlparse
 
 import anyio
 from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Request, UploadFile
+from pydantic import BaseModel, Field
 from sqlalchemy.exc import OperationalError
 
 from agno.knowledge.content import Content, ContentStatus, FileData
@@ -101,6 +108,20 @@ ALLOWED_EXTENSIONS = (".pdf", ".csv", ".xlsx", ".xls", ".docx", ".pptx", ".json"
 # chunking (agno's URL readers never take the caller's numbers), so the
 # params could never apply — a 400 beats a silent ignore.
 DEFAULT_CHUNKER = "FixedSizeChunker"
+
+
+class CopyCorpusRequest(BaseModel):
+    """The corpus-copy body: the two corpus names, addressed verbatim (#373).
+
+    Bounded by MAX_NAME_CHARS — the same cap the upload route applies to the
+    display name that lands in these tables per row: corpus names ride the
+    same columns (``linked_to``, the metadata stamps), so an unbounded body
+    string would write an unbounded value into every copied row. A shape
+    bound, never a rewrite — the names attach verbatim.
+    """
+
+    source: str = Field(..., min_length=1, max_length=MAX_NAME_CHARS)
+    target: str = Field(..., min_length=1, max_length=MAX_NAME_CHARS)
 
 
 def _db_url(request: Request) -> str:
@@ -726,3 +747,43 @@ def attach_knowledge_routes(app: FastAPI) -> None:
                 detail="Delete failed — some content rows were kept; retry.",
             )
         return {"ok": True}
+
+    @app.post("/platform/knowledge/copy", name="platform_knowledge_copy")
+    def copy_knowledge_corpus(payload: CopyCorpusRequest, request: Request):
+        """Copy one corpus into a fresh one — the install-time KB row-copy.
+
+        SYNC def — blocking DB round-trips in one transaction (threadpool, the
+        same discipline as the delete routes). The store-side copy
+        (:func:`knowledge.copy_corpus`) moves every contents row and vector
+        chunk of ``source`` into ``target`` with a fresh ``linked_to``/corpus
+        stamp, chunks and embeddings verbatim, ZERO embedding calls — one
+        embedder per deployment means every stored vector came from the same
+        model. The caller (tackui's install flow) always picks a fresh
+        ``kb-<id>`` target, so a collision is a caller bug, not a retry case.
+
+        Raises:
+            HTTPException: 422 when ``source == target``; 404 when the source
+                addresses no rows (a corpus exists only as its rows — see
+                ``knowledge.SourceCorpusMissing``); 409 when the target
+                already does (or raced into existence mid-copy); 503 when the
+                store is unreachable or the copy failed otherwise — the
+                transaction has already rolled back, so a retry is safe.
+        """
+        import psycopg
+
+        if payload.source == payload.target:
+            raise HTTPException(status_code=422, detail="source and target must be different corpora.")
+        url = _db_url(request)
+        try:
+            copied = knowledge_store.copy_corpus(payload.source, payload.target, db_url=url)
+        except knowledge_store.SourceCorpusMissing:
+            raise HTTPException(status_code=404, detail=f"Source corpus '{payload.source}' not found.")
+        except knowledge_store.TargetCorpusExists:
+            raise HTTPException(status_code=409, detail=f"Target corpus '{payload.target}' already exists.")
+        except psycopg.OperationalError as e:
+            log_error(f"knowledge: corpus copy failed, store unreachable: {type(e).__name__}")
+            raise HTTPException(status_code=503, detail="knowledge storage is unreachable")
+        except Exception as e:
+            log_error(f"knowledge: corpus copy failed: {type(e).__name__}")
+            raise HTTPException(status_code=503, detail="Copy failed — nothing was written; retry.")
+        return {"target": payload.target, "copied": copied}

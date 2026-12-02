@@ -129,15 +129,19 @@ def test_user_token_is_403_on_every_knowledge_route(client):
     assert client.delete(
         "/platform/knowledge/some-component/content/whatever", headers=h
     ).status_code == 403
+    assert client.post(
+        "/platform/knowledge/copy", headers=h, json={"source": "a", "target": "b"}
+    ).status_code == 403
 
 
 def test_anonymous_is_401_on_every_knowledge_route(client):
-    """No token → 401 on all five routes (the middleware answers before any handler)."""
+    """No token → 401 on all six routes (the middleware answers before any handler)."""
     assert client.get("/platform/knowledge/config").status_code == 401
     assert client.get("/platform/knowledge/some-component").status_code == 401
     assert client.post("/platform/knowledge/some-component/content").status_code == 401
     assert client.delete("/platform/knowledge/some-component").status_code == 401
     assert client.delete("/platform/knowledge/some-component/content/whatever").status_code == 401
+    assert client.post("/platform/knowledge/copy", json={"source": "a", "target": "b"}).status_code == 401
 
 
 # -- upload validation --------------------------------------------------------
@@ -1191,3 +1195,332 @@ def test_chunk_params_take_effect_on_the_stored_chunks(client, offline_embedder,
     # chunk starts ``overlap`` chars before the previous one's end).
     for prev, nxt in zip(overlapped, overlapped[1:]):
         assert prev.content[-5:] == nxt.content[:5]
+
+
+# -- corpus copy (the install-time KB row-copy, no re-embedding) ----------------
+#
+# POST /platform/knowledge/copy moves a corpus's contents rows and vector
+# chunks into a fresh target. The observable is the STORE: rows are read back
+# raw (psycopg) and paired source↔target, so the "verbatim modulo linked_to"
+# contract is pinned against the real copied bytes — embeddings, chunk text,
+# usage, timestamps — not against a route echo. The copied corpus is also
+# exercised as a corpus: listed, searched (the fake embedder both stored and
+# queries the vectors, so retrieval is exact), and per-row-deleted — the
+# copied contents-row identity (the content_id join) is exactly what those
+# paths resolve through.
+
+COPY_SOURCE = "copy-source"
+COPY_TARGET = "copy-target"
+
+# Real-word vocabulary (the fake embedder's buckets key on words): the long
+# doc chunks into many vectors at chunk_size=20, so the copy moves a
+# multi-chunk document and the per-document identity join is load-bearing.
+BANANA_TEXT = "The banana harvest ripens in the orchard. The plantation fruit ferments slowly. " * 12
+ROCKET_TEXT = "The rocket engine launches at dawn."
+
+CONTENTS_COLUMNS = (
+    "id", "name", "description", "metadata", "type", "size", "linked_to",
+    "access_count", "status", "status_message", "created_at", "updated_at",
+    "external_id", "user_id",
+)
+VECTOR_COLUMNS = (
+    "id", "name", "meta_data", "filters", "content", "embedding", "usage",
+    "content_hash", "content_id", "user_id", "created_at", "updated_at",
+)
+
+
+def _copy_corpus(client, source=COPY_SOURCE, target=COPY_TARGET):
+    """POST the copy with standard admin auth."""
+    return client.post(
+        "/platform/knowledge/copy",
+        headers=admin_headers(),
+        json={"source": source, "target": target},
+    )
+
+
+def _raw_contents_rows(postgres_dsn, corpus):
+    """The corpus's raw contents rows (agno's ``ai.agno_knowledge``), by display name."""
+    import psycopg
+
+    with psycopg.connect(postgres_dsn) as conn:
+        rows = conn.execute(
+            "SELECT id, name, description, metadata, type, size, linked_to, access_count, "
+            "status, status_message, created_at, updated_at, external_id, user_id "
+            "FROM ai.agno_knowledge WHERE linked_to = %s ORDER BY name",
+            (corpus,),
+        ).fetchall()
+    return [dict(zip(CONTENTS_COLUMNS, row)) for row in rows]
+
+
+def _raw_vector_rows(postgres_dsn, corpus):
+    """The corpus's raw vector rows, embedding read back as text (comparable verbatim)."""
+    import psycopg
+
+    with psycopg.connect(postgres_dsn) as conn:
+        rows = conn.execute(
+            "SELECT id, name, meta_data, filters, content, embedding::text AS embedding, usage, "
+            "content_hash, content_id, user_id, created_at, updated_at "
+            "FROM public.builder_knowledge WHERE meta_data @> jsonb_build_object('linked_to', %s::text) "
+            "ORDER BY content",
+            (corpus,),
+        ).fetchall()
+    return [dict(zip(VECTOR_COLUMNS, row)) for row in rows]
+
+
+def _seed_source_corpus(client):
+    """One chunked document + one single-chunk document in the source corpus."""
+    assert (
+        _post_text(
+            client, component_id=COPY_SOURCE, text=BANANA_TEXT, name="Bananas", chunk_size=20, chunk_overlap=0
+        ).status_code
+        == 202
+    )
+    assert _post_text(client, component_id=COPY_SOURCE, text=ROCKET_TEXT, name="Rockets").status_code == 202
+
+
+def test_copy_round_trip_rows_match_modulo_linked_to(client, offline_embedder, postgres_dsn):
+    """The copy's whole contract against the store: every contents row and
+    vector chunk of the source has a target twin identical modulo the
+    ``linked_to``/``corpus`` stamps and the derived identity columns (id,
+    content_hash, content_id — the join keys, which a verbatim copy could
+    never keep: both tables are shared and the source's rows must survive)."""
+    _seed_source_corpus(client)
+    source_contents = _raw_contents_rows(postgres_dsn, COPY_SOURCE)
+    source_vectors = _raw_vector_rows(postgres_dsn, COPY_SOURCE)
+    assert len(source_contents) == 2
+    assert len(source_vectors) > 2, "the chunked document must contribute several vectors"
+
+    res = _copy_corpus(client)
+    assert res.status_code == 200
+    assert res.json() == {"target": COPY_TARGET, "copied": len(source_vectors)}
+
+    target_contents = _raw_contents_rows(postgres_dsn, COPY_TARGET)
+    target_vectors = _raw_vector_rows(postgres_dsn, COPY_TARGET)
+    assert len(target_contents) == len(source_contents)
+    assert len(target_vectors) == len(source_vectors)
+
+    target_by_name = {row["name"]: row for row in target_contents}
+    for src in source_contents:
+        twin = target_by_name[src["name"]]
+        for col in (
+            "description", "type", "size", "access_count", "status",
+            "status_message", "created_at", "updated_at", "external_id", "user_id",
+        ):
+            assert twin[col] == src[col], col
+        assert twin["linked_to"] == COPY_TARGET
+        # Metadata verbatim except the corpus stamp — the target's own
+        # ownership encoding (its delete route reads it to refuse foreign ids).
+        assert twin["metadata"] == {**src["metadata"], "corpus": COPY_TARGET}
+        assert twin["id"] != src["id"]
+
+    # Vector twins pair by (chunk text, chunk number) — the copy preserves
+    # both verbatim, so the sorted sequences align 1:1 (chunk texts repeat
+    # across this document's identical repetitions, so content alone is not
+    # a key). Everything verbatim except linked_to and the derived identity
+    # (id, content_hash, content_id — the join keys that make the target's
+    # own deletes work).
+    contents_id_by_name = {row["name"]: row["id"] for row in target_contents}
+    source_contents_by_id = {row["id"]: row for row in source_contents}
+    target_vectors.sort(key=lambda r: (r["content"], r["meta_data"].get("chunk", 0)))
+    source_vectors.sort(key=lambda r: (r["content"], r["meta_data"].get("chunk", 0)))
+    for src, twin in zip(source_vectors, target_vectors):
+        assert twin["content"] == src["content"]
+        for col in ("name", "embedding", "usage", "filters", "user_id", "created_at", "updated_at"):
+            assert twin[col] == src[col], col
+        # Chunk metadata verbatim except linked_to (the issue's row-copy contract).
+        assert twin["meta_data"] == {**src["meta_data"], "linked_to": COPY_TARGET}
+        assert twin["id"] != src["id"]
+        assert twin["content_hash"] != src["content_hash"]
+        # The copied chunk joins ITS corpus's contents row — the source's
+        # content_id would make the target's deletes strip the source's vectors.
+        source_doc_name = source_contents_by_id[src["content_id"]]["name"]
+        assert twin["content_id"] == contents_id_by_name[source_doc_name]
+
+    # The source is untouched.
+    assert len(_raw_contents_rows(postgres_dsn, COPY_SOURCE)) == len(source_contents)
+    assert len(_raw_vector_rows(postgres_dsn, COPY_SOURCE)) == len(source_vectors)
+
+
+def test_copied_corpus_is_functional_list_search_and_delete(client, offline_embedder, agno_db, postgres_dsn):
+    """The copy is a corpus the installer owns: it lists (the UI's rows),
+    retrieves (search hits the copied vectors), and its documents delete
+    through the target's own routes — while the source never bleeds."""
+    _seed_source_corpus(client)
+    assert _copy_corpus(client).status_code == 200
+
+    rows = client.get(f"/platform/knowledge/{COPY_TARGET}", headers=admin_headers()).json()
+    by_name = {r["name"]: r for r in rows}
+    assert set(by_name) == {"Bananas", "Rockets"}
+    assert all(r["status"] == ContentStatus.COMPLETED.value for r in rows)
+
+    # Retrieval: the fake embedder both stored and queries these vectors.
+    corpus = build_fake_knowledge(COPY_TARGET, agno_db, postgres_dsn)
+    hits = corpus.search("banana harvest orchard", max_results=5)
+    assert hits and "banana" in hits[0].content
+
+    # Deleting one copied document strips ITS copied vectors only — a stale
+    # content_id would have stripped the source's instead.
+    source_vector_count = len(_raw_vector_rows(postgres_dsn, COPY_SOURCE))
+    assert client.delete(
+        f"/platform/knowledge/{COPY_TARGET}/content/{by_name['Bananas']['id']}", headers=admin_headers()
+    ).status_code == 200
+    remaining = client.get(f"/platform/knowledge/{COPY_TARGET}", headers=admin_headers()).json()
+    assert [r["name"] for r in remaining] == ["Rockets"]
+    target_vectors = _raw_vector_rows(postgres_dsn, COPY_TARGET)
+    assert target_vectors and all("rocket" in row["content"] for row in target_vectors)
+    assert len(_raw_vector_rows(postgres_dsn, COPY_SOURCE)) == source_vector_count
+
+
+def test_copy_of_a_missing_source_is_404(client):
+    """A source with no rows anywhere is 404 — a corpus exists only as its
+    rows, so "missing" and "empty" are one state (the nearest legal empty
+    copy is the vectorless corpus below). Nothing is created on the refusal."""
+    res = _copy_corpus(client, source="never-a-corpus")
+    assert res.status_code == 404
+    assert "not found" in res.json()["detail"]
+    assert client.get(f"/platform/knowledge/{COPY_TARGET}", headers=admin_headers()).json() == []
+
+
+def test_copy_onto_an_existing_target_is_409(client, offline_embedder):
+    """The caller always picks a fresh ``kb-<id>`` name — a collision is a
+    caller bug, answered 409, and the existing target is untouched."""
+    assert _post_text(client, component_id=COPY_SOURCE, text=ROCKET_TEXT).status_code == 202
+    assert _post_text(client, component_id=COPY_TARGET, text=BANANA_TEXT).status_code == 202
+    res = _copy_corpus(client)
+    assert res.status_code == 409
+    assert "already exists" in res.json()["detail"]
+    rows = client.get(f"/platform/knowledge/{COPY_TARGET}", headers=admin_headers()).json()
+    assert [r["name"] for r in rows] == ["Pasted text"]
+
+
+def test_copy_with_source_equal_to_target_is_422(client):
+    """``source == target`` is refused before any store round-trip."""
+    res = _copy_corpus(client, source=COPY_SOURCE, target=COPY_SOURCE)
+    assert res.status_code == 422
+
+
+def test_copy_requires_source_and_target(client):
+    """Both names are required body fields — a missing one is FastAPI's
+    sanitized 422 (location/message/type, never the submitted value)."""
+    res = client.post("/platform/knowledge/copy", headers=admin_headers(), json={})
+    assert res.status_code == 422
+
+
+def test_copy_performs_no_embedding_calls(client, offline_embedder, postgres_dsn, monkeypatch):
+    """The copy is a pure row-move: ZERO embedding calls. Counted at the fake
+    embedder's own methods (the seam the suite's fakes ride — a construction
+    never embeds, an upload does): an upload advances the counters, the copy
+    must not."""
+    assert _post_text(client, component_id=COPY_SOURCE, text=ROCKET_TEXT).status_code == 202
+
+    calls = []
+
+    def wrap(method):
+        original = getattr(FakeEmbedder, method)
+
+        def wrapper(self, text):
+            calls.append(method)
+            return original(self, text)
+
+        return wrapper
+
+    for method in (
+        "get_embedding",
+        "get_embedding_and_usage",
+        "async_get_embedding",
+        "async_get_embedding_and_usage",
+    ):
+        monkeypatch.setattr(FakeEmbedder, method, wrap(method))
+
+    # Control: an upload embeds (the counters see the embedding path).
+    assert _post_text(client, component_id=COPY_SOURCE, text=BANANA_TEXT, name="Bananas").status_code == 202
+    assert calls, "the counter must see the upload's embeddings"
+    calls.clear()
+
+    res = _copy_corpus(client)
+    assert res.status_code == 200
+    assert res.json()["copied"] >= 1
+    assert calls == []
+
+
+def test_copy_failure_rolls_back_atomically(client, offline_embedder, postgres_dsn, monkeypatch):
+    """A mid-copy failure leaves NO partial target: the contents rows the copy
+    already wrote roll back together with the failed vector insert (ONE
+    transaction — nothing reachable, and a retry starts clean). The injection
+    seam is the store's own vector-copy helper, the second insert of the
+    transaction."""
+    _seed_source_corpus(client)
+    source_vector_count = len(_raw_vector_rows(postgres_dsn, COPY_SOURCE))
+
+    def boom(conn, source, target, mapping):
+        raise RuntimeError("injected mid-copy failure")
+
+    monkeypatch.setattr(knowledge_store, "_copy_vector_rows", boom)
+    res = _copy_corpus(client)
+    assert res.status_code == 503
+    assert "nothing was written" in res.json()["detail"]
+
+    # The target is absent everywhere: no contents rows, no vectors, empty list.
+    assert _raw_contents_rows(postgres_dsn, COPY_TARGET) == []
+    assert _raw_vector_rows(postgres_dsn, COPY_TARGET) == []
+    assert client.get(f"/platform/knowledge/{COPY_TARGET}", headers=admin_headers()).json() == []
+    # The source is intact.
+    assert len(_raw_vector_rows(postgres_dsn, COPY_SOURCE)) == source_vector_count
+
+
+def test_copy_unique_violation_surfaces_409(client, offline_embedder, postgres_dsn, monkeypatch):
+    """A unique violation (23505) inside the transaction is the concurrent-
+    creation race — the deterministic ids collided with a winner's committed
+    rows the pre-insert check could not see — and answers 409 like the
+    pre-insert check does, with the transaction rolled back."""
+    import psycopg
+
+    _seed_source_corpus(client)
+
+    def race(conn, source, target, mapping):
+        raise psycopg.errors.UniqueViolation("injected 23505")
+
+    monkeypatch.setattr(knowledge_store, "_copy_vector_rows", race)
+    res = _copy_corpus(client)
+    assert res.status_code == 409
+    assert _raw_contents_rows(postgres_dsn, COPY_TARGET) == []
+    assert _raw_vector_rows(postgres_dsn, COPY_TARGET) == []
+
+
+def test_copy_other_integrity_failure_surfaces_503(client, offline_embedder, postgres_dsn, monkeypatch):
+    """A non-23505 integrity failure is a data error, not a concurrent
+    creation — it must NOT be misreported as a 409 collision; it propagates
+    to the route's honest 503 with the transaction rolled back."""
+    import psycopg
+
+    _seed_source_corpus(client)
+
+    def bad_fk(conn, source, target, mapping):
+        raise psycopg.errors.ForeignKeyViolation("injected 23503")
+
+    monkeypatch.setattr(knowledge_store, "_copy_vector_rows", bad_fk)
+    res = _copy_corpus(client)
+    assert res.status_code == 503
+    assert "nothing was written" in res.json()["detail"]
+    assert _raw_contents_rows(postgres_dsn, COPY_TARGET) == []
+    assert _raw_vector_rows(postgres_dsn, COPY_TARGET) == []
+
+
+def test_copy_of_a_vectorless_corpus_is_a_zero_row_copy(client, postgres_dsn, monkeypatch):
+    """The representable "empty corpus" copy: the source's document exists as
+    a contents row but never embedded (a failed upload's row is agno's retry
+    anchor — kept). The copy moves the row (the target lists the failed chip)
+    and reports ``copied: 0`` — no vectors exist to copy."""
+    monkeypatch.setattr(knowledge_store, "_provider_embedder", lambda p, m, k: RejectingEmbedder())
+    assert _post_text(client, component_id=COPY_SOURCE, text=ROCKET_TEXT).status_code == 202
+    rows = client.get(f"/platform/knowledge/{COPY_SOURCE}", headers=admin_headers()).json()
+    assert rows and rows[0]["status"] == "failed"
+
+    res = _copy_corpus(client)
+    assert res.status_code == 200
+    assert res.json() == {"target": COPY_TARGET, "copied": 0}
+
+    target_rows = client.get(f"/platform/knowledge/{COPY_TARGET}", headers=admin_headers()).json()
+    assert [r["name"] for r in target_rows] == [rows[0]["name"]]
+    assert target_rows[0]["status"] == "failed"
+    assert _raw_vector_rows(postgres_dsn, COPY_TARGET) == []

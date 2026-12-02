@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Added: the AgentOS service can row-copy a knowledge corpus (#413).**
+  `POST /platform/knowledge/copy` duplicates an existing corpus's
+  documents and embeddings under a new name in one transaction — no
+  re-embedding, no re-chunking — the service half of the install-time
+  knowledge copies the builder publish batch needs. Missing source 404,
+  existing target 409, `source == target` 422, failures leave nothing
+  behind.
 - **Added: builder agents can be published to the catalog (#416).** The
   author publishes their builder agent as a listing that live-tracks
   their edits; installing it (when the install flow ships) grants an
