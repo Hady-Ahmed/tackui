@@ -1297,7 +1297,10 @@ def test_copy_round_trip_rows_match_modulo_linked_to(client, offline_embedder, p
 
     res = _copy_corpus(client)
     assert res.status_code == 200
-    assert res.json() == {"target": COPY_TARGET, "copied": len(source_vectors)}
+    # The clean-source pin (#420): a source whose rows are all service-shaped
+    # carries no orphans, so the reported drop is 0 — the common case the
+    # pathological-source test below contrasts against.
+    assert res.json() == {"target": COPY_TARGET, "copied": len(source_vectors), "dropped": 0}
 
     target_contents = _raw_contents_rows(postgres_dsn, COPY_TARGET)
     target_vectors = _raw_vector_rows(postgres_dsn, COPY_TARGET)
@@ -1523,7 +1526,7 @@ def test_copy_of_a_vectorless_corpus_is_a_zero_row_copy(client, postgres_dsn, mo
 
     res = _copy_corpus(client)
     assert res.status_code == 200
-    assert res.json() == {"target": COPY_TARGET, "copied": 0}
+    assert res.json() == {"target": COPY_TARGET, "copied": 0, "dropped": 0}
 
     target_rows = client.get(f"/platform/knowledge/{COPY_TARGET}", headers=admin_headers()).json()
     assert [r["name"] for r in target_rows] == [rows[0]["name"]]
@@ -1706,9 +1709,10 @@ def test_copy_racing_a_different_source_into_one_target_never_merges(client, off
     winners = [v for v in outcomes.values() if not isinstance(v, knowledge_store.TargetCorpusExists)]
     # Both pre-lock target checks provably saw the target ABSENT, so pre-fix code
     # committed both — the outcome set is the fix's signature, not the
-    # scheduler's: one int (the winner's copied count), one TargetCorpusExists.
+    # scheduler's: one CopyCorpusResult (the winner's copied/dropped counts),
+    # one TargetCorpusExists.
     assert len(winners) == 1 and len(losers) == 1, outcomes
-    assert isinstance(winners[0], int)
+    assert isinstance(winners[0], knowledge_store.CopyCorpusResult)
 
     # The target is exactly the winner's copy — not the sum of both.
     winner = next(s for s in sources if not isinstance(outcomes[s], knowledge_store.TargetCorpusExists))
@@ -2320,3 +2324,222 @@ def test_mid_copy_source_delete_cannot_ghost_the_copy(client, offline_embedder, 
     # The source honestly lost the document (the delete was real); the copy
     # is the snapshot it promised the installer.
     assert [r["name"] for r in _raw_contents_rows(postgres_dsn, COPY_SOURCE)] == ["Rockets"]
+
+
+# -- the orphan-vector drop is observable (#420) ---------------------------------
+#
+# The vector copy's join skips source-side ORPHAN vector rows — chunks carrying
+# the source's ``linked_to`` containment whose ``content_id`` matches no
+# contents row of the source. The operator decision keeps the drop
+# (synthesizing contents rows would fabricate name/status metadata the source
+# never had — ghost entries in the installer's doc list; aborting would convert
+# a cosmetic anomaly into a failed install) but makes it OBSERVABLE: the
+# response reports ``dropped``, computed inside the copy's REPEATABLE READ
+# transaction as the source's containment-scoped vector-row count minus the
+# rows the join copied. The arithmetic is exact under the real mechanics
+# because count and join share ONE predicate and ONE snapshot: the join is
+# functional (the id map's old ids are the contents table's primary key, so at
+# most one match per row) and the contents copy takes EVERY contents row of
+# the source from the same snapshot, so a copied-row gap cannot exist.
+# Breakage-pinned: forcing the report to 0 fails the orphan test's
+# exact-response assert — and only it (a clean source's dropped is
+# legitimately 0, so the round-trip/vectorless exact-dict pins cannot catch
+# that breakage). Dropping the FIELD entirely fails the orphan test AND the
+# two clean-source exact-dict asserts (the key vanishes from every response).
+# A join that loses its containment predicate leaks the foreign-corpus fixture
+# row (its content_id collides with a source contents id) into the target and
+# fails the copied-count assert.
+
+
+def _fake_vector_literal(text: str) -> str:
+    """The fake embedder's vector for ``text`` as a pgvector string literal.
+
+    pgvector's text input format is ``[v1,v2,...]``; the injected orphan rows
+    get the SAME embedding an upload of ``text`` would have stored, so agno's
+    search retrieves them exactly like a real chunk (the pathological-source
+    fact the orphan test pins).
+    """
+    return "[" + ",".join(repr(value) for value in FakeEmbedder().get_embedding(text)) + "]"
+
+
+def _inject_vector_row(postgres_dsn, *, row_id, corpus, content, content_id, name="Orphan chunk"):
+    """Insert one raw vector row directly — the orphan fixtures' seam.
+
+    The service's own write paths never produce an orphan (uploads create the
+    contents row first; deletes keep it as the retry anchor), so the
+    pathological state is built by hand: a row shaped exactly like an agno
+    chunk (the fake embedder's own vector for ``content``, so the source's own
+    search retrieves it) carrying ``corpus``'s ``linked_to`` containment but a
+    ``content_id`` the caller chooses — matching nothing, or matching a
+    FOREIGN corpus's contents row. The connection is context-managed (committed
+    and closed on exit).
+    """
+    import psycopg
+
+    with psycopg.connect(postgres_dsn) as conn:
+        conn.execute(
+            """
+            INSERT INTO public.builder_knowledge
+                (id, name, meta_data, filters, content, embedding, usage,
+                 content_hash, content_id, user_id, created_at, updated_at)
+            VALUES (%s, %s, jsonb_build_object('linked_to', %s::text), NULL,
+                    %s, %s::vector, NULL, %s, %s, NULL, now(), now())
+            """,
+            (
+                row_id,
+                name,
+                corpus,
+                content,
+                _fake_vector_literal(content),
+                f"{row_id}-hash",
+                content_id,
+            ),
+        )
+
+
+def test_copy_of_a_pathological_source_skips_orphans_and_reports_dropped(
+    client, offline_embedder, agno_db, postgres_dsn
+):
+    """The orphan policy (#420): a pathological source's orphan vector rows
+    are SKIPPED by the copy and REPORTED in ``dropped`` — while the source
+    itself keeps them, retrievable from its own search (agno's isolation is
+    the ``linked_to`` containment alone, so an orphan IS reachable at run
+    time — pinned here so the semantics cannot silently flip). The fixture
+    uploads a service-shaped source, then injects orphans directly via SQL:
+    one whose ``content_id`` matches nothing, one whose ``content_id`` matches
+    a DIFFERENT corpus's contents row (the join must scope by the containment
+    predicate — a content-id collision with a foreign corpus's row is still an
+    orphan of THIS one), and one foreign-corpus row whose ``content_id``
+    collides with a SOURCE contents id (the containment predicate must keep it
+    out of the target — and out of both counts, which scope by the same
+    predicate). Pinned: the response counts are exact (``copied`` = the
+    non-orphan rows, ``dropped`` = the injected orphans), the target has no
+    trace of the orphans (row-level, list-level, and by search — with a
+    control proving the target's search machinery itself works), the source is
+    intact, and a second copy from the same source reports the same
+    ``dropped`` (idempotent observation)."""
+    _seed_source_corpus(client)
+    real_vectors = _raw_vector_rows(postgres_dsn, COPY_SOURCE)
+    bananas_id = next(
+        r["id"] for r in _raw_contents_rows(postgres_dsn, COPY_SOURCE) if r["name"] == "Bananas"
+    )
+
+    # A second corpus whose contents-row id the second orphan's content_id
+    # collides with (the cross-corpus orphan flavor).
+    OTHER = "copy-other-corpus"
+    assert _post_text(client, component_id=OTHER, text=NEBULA_TEXT, name="Nebula").status_code == 202
+    other_contents_id = _raw_contents_rows(postgres_dsn, OTHER)[0]["id"]
+
+    quasar_text = "The quasar pulse echoes across the silence."
+    mosaic_text = "The mosaic pattern repeats without end."
+    _inject_vector_row(
+        postgres_dsn,
+        row_id="orphan-quasar-row",
+        corpus=COPY_SOURCE,
+        content=quasar_text,
+        content_id="no-such-contents-row",
+    )
+    _inject_vector_row(
+        postgres_dsn,
+        row_id="orphan-mosaic-row",
+        corpus=COPY_SOURCE,
+        content=mosaic_text,
+        content_id=other_contents_id,
+    )
+    # The leak probe: a FOREIGN corpus's vector row whose content_id collides
+    # with a SOURCE contents id — what a containment-less join would copy.
+    _inject_vector_row(
+        postgres_dsn,
+        row_id="foreign-leak-probe-row",
+        corpus=OTHER,
+        content="The foreign leak probe writes itself.",
+        content_id=bananas_id,
+        name="Leak probe chunk",
+    )
+
+    # The pathological state is real: the source's own scope carries the two
+    # orphans (the leak probe is outside it), and the source's own search
+    # retrieves them — the issue's verified fact (an orphan chunk IS returned
+    # by the source corpus's own search, including the dispatcher's run-time
+    # retrieval).
+    source_rows = _raw_vector_rows(postgres_dsn, COPY_SOURCE)
+    assert len(source_rows) == len(real_vectors) + 2
+    assert {r["id"] for r in source_rows} >= {"orphan-quasar-row", "orphan-mosaic-row"}
+    source_corpus = build_fake_knowledge(COPY_SOURCE, agno_db, postgres_dsn)
+    quasar_hits = source_corpus.search("quasar pulse echoes", max_results=3)
+    assert quasar_hits and "quasar" in quasar_hits[0].content
+    mosaic_hits = source_corpus.search("mosaic pattern repeats", max_results=3)
+    assert mosaic_hits and "mosaic" in mosaic_hits[0].content
+
+    res = _copy_corpus(client)
+    assert res.status_code == 200
+    # Exact counts: copied = the non-orphan rows; dropped = the injected
+    # orphans. The leak probe belongs to the OTHER corpus's containment scope
+    # and appears in neither count.
+    assert res.json() == {"target": COPY_TARGET, "copied": len(real_vectors), "dropped": 2}
+
+    # No trace of the orphans in the target — row-level, list-level, search.
+    target_vectors = _raw_vector_rows(postgres_dsn, COPY_TARGET)
+    target_contents_ids = {r["id"] for r in _raw_contents_rows(postgres_dsn, COPY_TARGET)}
+    assert len(target_vectors) == len(real_vectors)
+    for row in target_vectors:
+        assert row["content_id"] in target_contents_ids, row["content"]
+        assert "quasar" not in row["content"] and "mosaic" not in row["content"]
+    target_list = client.get(f"/platform/knowledge/{COPY_TARGET}", headers=admin_headers()).json()
+    assert sorted(r["name"] for r in target_list) == ["Bananas", "Rockets"]
+    target_corpus = build_fake_knowledge(COPY_TARGET, agno_db, postgres_dsn)
+    assert all("quasar" not in h.content for h in target_corpus.search("quasar pulse echoes", max_results=5))
+    # Control: the target's search machinery itself works — the copied corpus
+    # still retrieves, so the orphan-absence above is not a broken-search
+    # artifact.
+    control_hits = target_corpus.search("banana harvest orchard", max_results=5)
+    assert control_hits and "banana" in control_hits[0].content
+
+    # The source is INTACT — the drop is a property of the copy, not a
+    # mutation of the source — and the issue's core fact holds at the exact
+    # observation moment: post-copy, the source's own search STILL retrieves
+    # its orphans.
+    assert len(_raw_vector_rows(postgres_dsn, COPY_SOURCE)) == len(real_vectors) + 2
+    assert "quasar" in source_corpus.search("quasar pulse echoes", max_results=3)[0].content
+
+    # A SECOND copy from the same pathological source reports the same
+    # observation — the drop is a property of the source, idempotent.
+    SECOND_TARGET = COPY_TARGET + "-2"
+    res2 = _copy_corpus(client, target=SECOND_TARGET)
+    assert res2.status_code == 200
+    assert res2.json() == {"target": SECOND_TARGET, "copied": len(real_vectors), "dropped": 2}
+    assert len(_raw_vector_rows(postgres_dsn, SECOND_TARGET)) == len(real_vectors)
+    assert all(
+        "foreign leak probe" not in r["content"] for r in _raw_vector_rows(postgres_dsn, SECOND_TARGET)
+    )
+
+
+def test_copy_of_an_all_orphan_source_copies_nothing_and_reports_the_full_count(
+    client, offline_embedder, agno_db, postgres_dsn
+):
+    """The empty-map branch of the dropped arithmetic (#420 review): a source
+    that exists ONLY as orphan vector rows (no contents rows at all — the
+    service's own write paths cannot produce this, but existence is any row in
+    either store, so the copy proceeds) copies NOTHING and reports its FULL
+    vector count as ``dropped`` — the count must not be skipped when the id
+    map is empty."""
+    ALL_ORPHAN_SOURCE = COPY_SOURCE + "-all-orphan"
+    _inject_vector_row(
+        postgres_dsn,
+        row_id="all-orphan-a",
+        corpus=ALL_ORPHAN_SOURCE,
+        content="An orphan without a contents row.",
+        content_id="no-such-contents-a",
+    )
+    _inject_vector_row(
+        postgres_dsn,
+        row_id="all-orphan-b",
+        corpus=ALL_ORPHAN_SOURCE,
+        content="A second orphan without a contents row.",
+        content_id="no-such-contents-b",
+    )
+    res = _copy_corpus(client, source=ALL_ORPHAN_SOURCE)
+    assert res.status_code == 200
+    assert res.json() == {"target": COPY_TARGET, "copied": 0, "dropped": 2}
+    assert _raw_vector_rows(postgres_dsn, COPY_TARGET) == []
+    assert len(_raw_vector_rows(postgres_dsn, ALL_ORPHAN_SOURCE)) == 2

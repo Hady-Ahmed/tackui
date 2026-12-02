@@ -45,8 +45,10 @@ Routes:
   (install-time KB copies): every contents row and vector chunk of
   ``source`` lands in ``target`` with a fresh ``linked_to``/corpus stamp,
   chunks and embeddings verbatim, ZERO embedding calls, ONE transaction (any
-  failure leaves no partial target). 404 source missing, 409 target exists,
-  422 ``source == target``.
+  failure leaves no partial target). Source-side orphan vector rows (chunks
+  with no contents row to join) are skipped and REPORTED as ``dropped`` in
+  the ``{"target", "copied", "dropped"}`` response (#420). 404 source
+  missing, 409 target exists, 422 ``source == target``.
 
 A component id is just a string key here: these routes do NOT verify the
 component exists in the components catalog — tackui owns that truth and gates
@@ -781,6 +783,18 @@ def attach_knowledge_routes(app: FastAPI) -> None:
         model. The caller (tackui's install flow) always picks a fresh
         ``kb-<id>`` target, so a collision is a caller bug, not a retry case.
 
+        The response is ``{"target", "copied", "dropped"}``: ``copied`` is the
+        count of vector rows moved, ``dropped`` the count of source-side
+        ORPHAN vector rows the copy skipped — chunks carrying the source's
+        ``linked_to`` containment whose ``content_id`` matches no contents
+        row (this service's own write paths never produce them, but a
+        pathological source's orphans still surface in its own search, since
+        agno's isolation is the containment alone). The drop is kept, never
+        synthesized (no fabricated contents rows — that would surface ghost
+        entries in the installer's doc list) and never aborted (a cosmetic
+        anomaly must not fail an install); the caller may log ``dropped > 0``
+        as an anomaly signal.
+
         Raises:
             HTTPException: 422 when ``source == target``; 404 when the source
                 addresses no rows (a corpus exists only as its rows — see
@@ -799,7 +813,7 @@ def attach_knowledge_routes(app: FastAPI) -> None:
             raise HTTPException(status_code=422, detail="source and target must be different corpora.")
         url = _db_url(request)
         try:
-            copied = knowledge_store.copy_corpus(payload.source, payload.target, db_url=url)
+            result = knowledge_store.copy_corpus(payload.source, payload.target, db_url=url)
         except knowledge_store.SourceCorpusMissing:
             raise HTTPException(status_code=404, detail=f"Source corpus '{payload.source}' not found.")
         except knowledge_store.TargetCorpusExists:
@@ -816,4 +830,4 @@ def attach_knowledge_routes(app: FastAPI) -> None:
         except Exception as e:
             log_error(f"knowledge: corpus copy failed: {type(e).__name__}")
             raise HTTPException(status_code=503, detail="Copy failed — nothing was written; retry.")
-        return {"target": payload.target, "copied": copied}
+        return {"target": payload.target, "copied": result.copied, "dropped": result.dropped}

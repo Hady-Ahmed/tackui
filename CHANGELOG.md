@@ -40,7 +40,8 @@ All notable changes to this project will be documented in this file. The format 
   `source == target` 422, failures leave nothing behind. Concurrent
   writers into one target serialize on an advisory lock (copies and
   uploads alike) instead of silently merging, and a wedged holder fails
-  the copy with a retryable 503 after a bounded wait.
+  the copy with a retryable 503 after a bounded wait. A pathological
+  source's orphan vector rows are skipped and reported (`dropped`).
 - **Added: builder agents can be published to the catalog (#416).** The
   author publishes their builder agent as a listing that live-tracks
   their edits; installing it (when the install flow ships) grants an
