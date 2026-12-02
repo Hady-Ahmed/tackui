@@ -14,6 +14,7 @@ substituted at the provider-dispatch seam (``knowledge._provider_embedder``) —
 no network (#233). Everything else about the construction is the real
 ``build_knowledge_for`` (env parse, shared table, isolation flag).
 """
+import threading
 import time
 
 import pytest
@@ -1217,6 +1218,9 @@ COPY_TARGET = "copy-target"
 # multi-chunk document and the per-document identity join is load-bearing.
 BANANA_TEXT = "The banana harvest ripens in the orchard. The plantation fruit ferments slowly. " * 12
 ROCKET_TEXT = "The rocket engine launches at dawn."
+# A third vocabulary for the second source in the concurrent-copy tests (the
+# fake embedder's buckets key on words — the two sources must stay distinct).
+NEBULA_TEXT = "The nebula glows across the void."
 
 CONTENTS_COLUMNS = (
     "id", "name", "description", "metadata", "type", "size", "linked_to",
@@ -1524,3 +1528,174 @@ def test_copy_of_a_vectorless_corpus_is_a_zero_row_copy(client, postgres_dsn, mo
     assert [r["name"] for r in target_rows] == [rows[0]["name"]]
     assert target_rows[0]["status"] == "failed"
     assert _raw_vector_rows(postgres_dsn, COPY_TARGET) == []
+
+
+def test_copy_blocked_on_the_target_lock_resolves_409(client, offline_embedder, postgres_dsn):
+    """The concurrent different-source race, closed by the target's advisory
+    lock (#419): a second connection holds ``pg_advisory_xact_lock`` on the
+    target (the winner mid-copy), the copy BLOCKS — proven via pg_locks, not
+    hoped — and when the winner commits its target row (releasing the lock
+    atomically), the copy re-checks under the lock, finds the target, and
+    answers 409 with nothing written beyond the winner's row. The REAL
+    mechanism, both halves: the blocking and the re-check."""
+    import psycopg
+
+    _seed_source_corpus(client)
+
+    # The winner's open transaction: the advisory lock on the target, held.
+    # NOT a ``with`` — a clean context exit would commit and release.
+    winner = psycopg.connect(postgres_dsn)
+    try:
+        winner.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (COPY_TARGET,))
+
+        result = {}
+
+        def loser():
+            result["res"] = _copy_corpus(client)
+
+        thread = threading.Thread(target=loser)
+        thread.start()
+        # Deterministic block-proof: poll pg_locks for an UN-GRANTED advisory
+        # lock — the copy's lock request, queued — instead of hoping a sleep
+        # was long enough. The loop ends early if the copy finishes without
+        # ever showing a waiter, which is exactly the failure the assert
+        # below names (the lock was not taken).
+        with psycopg.connect(postgres_dsn, autocommit=True) as poll:
+            deadline = time.monotonic() + 30
+            waiters = 0
+            while time.monotonic() < deadline:
+                (waiters,) = poll.execute(
+                    "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
+                ).fetchone()
+                if waiters or not thread.is_alive():
+                    break
+                time.sleep(0.05)
+        assert waiters, "the copy never blocked on the target's advisory lock"
+
+        # The winner writes its target row INSIDE the locked transaction and
+        # commits — the row lands and the lock releases atomically, the real
+        # race's shape. The row is shaped from the source's own (what the
+        # copy itself would have written); only its existence matters here.
+        winner.execute(
+            """
+            INSERT INTO ai.agno_knowledge
+                (id, name, description, metadata, type, size, linked_to,
+                 access_count, status, status_message, created_at, updated_at,
+                 external_id, user_id)
+            SELECT 'concurrent-winner-row', name, description,
+                   COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('corpus', %s::text),
+                   type, size, %s, access_count, status, status_message,
+                   created_at, updated_at, external_id, user_id
+            FROM ai.agno_knowledge WHERE linked_to = %s LIMIT 1
+            """,
+            (COPY_TARGET, COPY_TARGET, COPY_SOURCE),
+        )
+        winner.commit()
+
+        thread.join(timeout=30)
+        assert not thread.is_alive(), "the copy never finished after the lock released"
+    finally:
+        # Release whatever remains (the rollback is the release path when the
+        # commit never ran) — a failing assert must not wedge the suite's
+        # session-scoped container.
+        winner.rollback()
+        winner.close()
+
+    res = result["res"]
+    assert res.status_code == 409
+    assert "already exists" in res.json()["detail"]
+    # The loser wrote NOTHING: the target holds exactly the winner's row.
+    contents = _raw_contents_rows(postgres_dsn, COPY_TARGET)
+    assert [row["id"] for row in contents] == ["concurrent-winner-row"]
+    assert _raw_vector_rows(postgres_dsn, COPY_TARGET) == []
+    # The loser's source is intact (its transaction rolled back pre-inserts).
+    assert len(_raw_contents_rows(postgres_dsn, COPY_SOURCE)) == 2
+
+
+def test_copy_racing_a_different_source_into_one_target_never_merges(client, offline_embedder, postgres_dsn, monkeypatch):
+    """The issue's headline scenario end to end (#419): two DIFFERENT sources
+    copied concurrently into one target — two REAL ``copy_corpus``
+    transactions on two connections. Deterministic by choreography, not by
+    scheduling luck: two events pin the window the pre-fix bug lived in —
+    B's pre-insert check evaluates first (sets ``b_prechecked``), A's
+    pre-insert check waits for it and then evaluates (both provably see the
+    target ABSENT), and only then may B's contents insert run (it waits for
+    ``a_prechecked``). Pre-fix, both writers therefore always reached their
+    inserts with disjoint ids and both committed — the silent merge this
+    test fails on. Post-fix, the advisory lock serializes them: exactly one
+    wins, the loser re-checks under the lock and raises
+    ``TargetCorpusExists``, and the target is ONE winner's copy."""
+    real_exists = knowledge_store._corpus_exists
+    real_contents = knowledge_store._copy_contents_rows
+    SECOND_SOURCE = "copy-source-2"
+
+    _seed_source_corpus(client)
+    assert (
+        _post_text(client, component_id=SECOND_SOURCE, text=NEBULA_TEXT, name="Nebula").status_code
+        == 202
+    )
+
+    b_prechecked = threading.Event()
+    a_prechecked = threading.Event()
+    roles = {}  # id(conn) -> "a" | "b" — registered at each copy's source check
+    target_calls = {}  # id(conn) -> target-check count (1st = the pre-insert check)
+
+    def exists(conn, corpus):
+        """Route each copy's checks: coordinate only the two PRE-insert
+        checks (a conn's FIRST target check); the source checks and the
+        under-lock re-checks run plain. Returns the REAL exists verdict —
+        same polarity as ``_corpus_exists`` (True = the corpus has rows)."""
+        if corpus == COPY_SOURCE:
+            roles.setdefault(id(conn), "a")
+        elif corpus == SECOND_SOURCE:
+            roles.setdefault(id(conn), "b")
+        if corpus == COPY_TARGET and target_calls.setdefault(id(conn), 0) == 0:
+            target_calls[id(conn)] = 1
+            if roles.get(id(conn)) == "a":
+                assert b_prechecked.wait(timeout=10), "B never ran its pre-insert check"
+                exists_verdict = real_exists(conn, corpus)
+                a_prechecked.set()
+                return exists_verdict
+            exists_verdict = real_exists(conn, corpus)
+            b_prechecked.set()
+            return exists_verdict
+        return real_exists(conn, corpus)
+
+    def contents(conn, source, target, *_):
+        if source == SECOND_SOURCE:
+            assert a_prechecked.wait(timeout=10), "A never ran its pre-insert check"
+        return real_contents(conn, source, target, *_)
+
+    monkeypatch.setattr(knowledge_store, "_corpus_exists", exists)
+    monkeypatch.setattr(knowledge_store, "_copy_contents_rows", contents)
+
+    outcomes = {}
+
+    def run(source):
+        try:
+            outcomes[source] = knowledge_store.copy_corpus(source, COPY_TARGET, db_url=postgres_dsn)
+        except knowledge_store.TargetCorpusExists as e:
+            outcomes[source] = e
+
+    sources = (COPY_SOURCE, SECOND_SOURCE)
+    threads = [threading.Thread(target=run, args=(s,), daemon=True) for s in sources]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+    assert all(not t.is_alive() for t in threads), "a copy never finished"
+
+    losers = [v for v in outcomes.values() if isinstance(v, knowledge_store.TargetCorpusExists)]
+    winners = [v for v in outcomes.values() if not isinstance(v, knowledge_store.TargetCorpusExists)]
+    # Both pre-insert checks provably saw the target ABSENT, so pre-fix code
+    # committed both — the outcome set is the fix's signature, not the
+    # scheduler's: one int (the winner's copied count), one TargetCorpusExists.
+    assert len(winners) == 1 and len(losers) == 1, outcomes
+    assert isinstance(winners[0], int)
+
+    # The target is exactly the winner's copy — not the sum of both.
+    winner = next(s for s in sources if not isinstance(outcomes[s], knowledge_store.TargetCorpusExists))
+    assert sorted(r["name"] for r in _raw_contents_rows(postgres_dsn, COPY_TARGET)) == sorted(
+        r["name"] for r in _raw_contents_rows(postgres_dsn, winner)
+    )
+    assert len(_raw_vector_rows(postgres_dsn, COPY_TARGET)) == len(_raw_vector_rows(postgres_dsn, winner))
