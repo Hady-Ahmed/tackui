@@ -202,6 +202,8 @@ interface AgentosComponentResponse {
   deleted_at: number | null;
 }
 
+export type { AgentosComponentResponse };
+
 /** Pull the human-readable validation text out of an AgentOS error body.
     FastAPI answers {"detail": "..."}; accept a plain string too. Returns
     undefined when nothing usable is present (empty body, non-JSON). */
@@ -605,6 +607,41 @@ export async function deleteKnowledgeCorpus(corpusName: string): Promise<void> {
       "The agent builder is unavailable right now — please try again shortly.",
     );
   }
+}
+
+/**
+ * POST /platform/knowledge/copy — row-copy one corpus into a FRESH one:
+ * the builder-origin install flow's KB-copy step (#412). `source` and
+ * `target` are corpus names (storage keys) addressed verbatim; the
+ * service copies every contents row + vector chunk in ONE transaction
+ * (zero embedding calls — vectors were embedded by the deployment's one
+ * embedder) and answers `{"target", "copied"}`. Statuses the CALLER
+ * decides on (this client only shapes transport/schema failures):
+ * 404 = the source corpus has no rows (a corpus exists only as its rows —
+ * the nearest legal copy of an empty corpus; the install treats it as a
+ * zero-row copy and proceeds); 409 = the target already exists — a caller
+ * bug (the target must be a fresh `kb-<id>` name), never a retry; 422 =
+ * source == target.
+ */
+export async function copyKnowledgeCorpus(
+  source: string,
+  target: string,
+): Promise<{ target: string; copied: number }> {
+  const body = await agentosRequest<unknown>(
+    "POST",
+    "/platform/knowledge/copy",
+    { source, target },
+  );
+  const parsed = z
+    .object({ target: z.string().min(1), copied: z.number() })
+    .safeParse(body);
+  if (!parsed.success) {
+    throw new AgentosError(
+      502,
+      "The agent builder is unavailable right now — please try again shortly.",
+    );
+  }
+  return parsed.data;
 }
 
 /* ---------------------------------------------------------------------- */

@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Added: builder-origin catalog listings install as owned copies
+  (#412).** The install endpoint branches on the listing's origin: it
+  snapshots the author's agent into a fresh installer-owned component
+  at install moment — never a managed reference, never re-synced. A
+  repeat call answers "already installed"; a lost race unwinds to
+  exactly one copy; mid-flight failures compensate away. Knowledge
+  resolves at install time: copy a shareable source corpus, install an
+  empty same-named KB when it isn't, or install without; the ref
+  always points at the installer's corpus. `GET /api/catalog/[id]`
+  previews the live knowledge state.
 - **Added: the AgentOS service can row-copy a knowledge corpus (#413).**
   `POST /platform/knowledge/copy` duplicates an existing corpus's
   documents and embeddings under a new name in one transaction — no
@@ -18,9 +28,9 @@ All notable changes to this project will be documented in this file. The format 
   (author, platform admin, or authoring-org admins); deleting the
   source agent unpublishes its listing. Knowledge bases gain a
   "shareable on publish" flag (KB owner or org admins) deciding whether
-  installers get the documents. Catalog lists and platform
-  install/admin routes refuse builder rows until the install flow
-  ships; the migration is additive.
+  installers get the documents. Catalog lists stay platform-only —
+  builder rows install from their listing as owned copies; the
+  migration is additive.
 - **Fixed: the builder form's knowledge section no longer flashes the previous
   knowledge base's document list under the newly attached one (#390).** When a
   switch or detach landed but its follow-up attachment read failed, a
