@@ -366,6 +366,30 @@ retry anchors and the route answers 503 (a retry converges; nothing is
 silently half-deleted). The name is addressed verbatim — the service never
 derives or shape-validates it.
 
+### `POST /platform/knowledge/copy` — copy a corpus (install-time KB copies)
+
+Row-copy of one corpus into a FRESH one: `{"source", "target"}` — every
+contents row and every vector chunk of `source` lands in `target` with a
+fresh `linked_to` and corpus stamp; chunk text, embeddings, usage, filters
+and timestamps copy verbatim, and there are ZERO embedding calls (one
+embedder per deployment means every vector in the shared table came from
+the same model — a copy never re-embeds or re-chunks). Both stores' rows
+are written in ONE transaction: any failure rolls back and leaves no
+partial target. `source == target` is 422; a missing source is 404 (a
+corpus exists only as its rows — the nearest legal "empty" copy is a
+corpus whose documents all failed to embed, which copies its rows with
+`copied: 0`); an existing target is 409 (the caller always picks a fresh
+`kb-<id>` name per copy — a copy racing ITSELF into the same target
+resolves as the same 409 since its ids are deterministic, but two
+different sources copied concurrently into one target both commit and
+merge). The response is
+`{"target", "copied"}` — the count of vector rows moved, for logs/tests.
+The copy is a snapshot: a byte-identical re-upload into the copy re-embeds
+instead of deduping against the copied rows (the copy takes fresh content
+hashes — reusing the source's true hash would break isolation, since
+agno's hash deletes are unfiltered by corpus), and deletions in the source
+never propagate.
+
 ### Run-time attach (the dispatcher)
 
 A stored config references its corpus **by name**:
@@ -489,8 +513,8 @@ page (or the `/platform/catalog` API directly).
 | `catalog.py` | Postgres catalog store (psycopg, JSONB attrs): enabled rows + revision counter |
 | `catalog_state.py` | Live registry built from rows; revision-checked rebuild; entry grammar |
 | `admin_api.py` | Admin CRUD + model test endpoints |
-| `knowledge.py` | Knowledge store: embedder config parse, per-corpus construction, capability probe |
-| `knowledge_api.py` | `/platform/knowledge/*` routes (upload/list/delete/config) |
+| `knowledge.py` | Knowledge store: embedder config parse, per-corpus construction, capability probe, corpus copy |
+| `knowledge_api.py` | `/platform/knowledge/*` routes (upload/list/delete/config/copy) |
 | `models.py` | Generic per-run-key mixin + wrapper-class factory |
 | `dispatcher.py` | Stored-component runs; per-run keyed-toolkit + knowledge-attach delivery |
 | `credentials.py` | Per-run credential resolution (runner key wins, env falls back) |

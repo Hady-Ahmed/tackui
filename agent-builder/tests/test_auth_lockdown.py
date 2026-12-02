@@ -30,6 +30,7 @@ PLATFORM_ADMIN_REQUESTS = [
     ("POST", "/platform/knowledge/{component_id}/content", None),
     ("DELETE", "/platform/knowledge/{component_id}", None),
     ("DELETE", "/platform/knowledge/{component_id}/content/{content_id}", None),
+    ("POST", "/platform/knowledge/copy", {"source": "some-corpus", "target": "kb-fresh"}),
 ]
 
 
