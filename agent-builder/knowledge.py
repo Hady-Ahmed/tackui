@@ -672,13 +672,15 @@ class SourceCorpusMissing(CorpusCopyStateError):
 class TargetCorpusExists(CorpusCopyStateError):
     """``copy_corpus``'s target already addresses rows.
 
-    Raised on the pre-insert check and on the unique-violation a concurrent
-    copy of the SAME source into the same target lands as (the copied ids
-    are deterministic, so the loser's insert collides with the winner's
-    committed rows) — 409 both ways; the caller always picks a fresh name.
-    Two DIFFERENT sources copied concurrently into one target produce
-    disjoint ids, violate nothing, and both commit (the target becomes a
-    merge) — not caught by this error.
+    Raised three ways — 409 at the route each time; the caller always picks
+    a fresh name. The pre-insert check answers the sequential case. The
+    under-lock re-check (#419) answers the concurrent one: copies into one
+    target serialize on the target's advisory transaction lock, so whichever
+    writer blocks re-checks after the winner commits and rolls back clean —
+    DIFFERENT sources included (the both-commit silent merge this error
+    previously could not catch). The unique-violation backstop remains as
+    defense in depth for a same-source race whose writer reached the inserts
+    anyway (the deterministic copied ids collide with the winner's rows).
     """
 
 
@@ -835,10 +837,21 @@ def copy_corpus(source: str, target: str, *, db_url: str) -> int:
 
     ONE transaction: both inserts plus their precondition checks share a
     connection and commit together — any failure rolls back and leaves no
-    partial target reachable. The copied ids are deterministic
-    (source-row-id + target digest), so a copy racing itself into the same
-    target resolves as a unique violation on the loser, raised as
-    :class:`TargetCorpusExists`.
+    partial target reachable. Existence is decided under an ADVISORY
+    TRANSACTION LOCK on the target name (#419): the lock serializes
+    concurrent copies into one target, and whichever writer blocks re-checks
+    under the lock after the winner commits, rolling back clean — so two
+    DIFFERENT sources copied concurrently into one target can no longer both
+    commit a silent merge. The copied ids are deterministic (source-row-id +
+    target digest), so a same-source race whose writer somehow reached the
+    inserts anyway would collide as a unique violation on the loser — the
+    backstop below still raises it as :class:`TargetCorpusExists` (post-lock
+    this is defense in depth: the lock resolves the race before the inserts).
+    A copy racing a plain UPLOAD into the same name stays outside the lock —
+    uploads do not take it — and resolves 409 only when the upload's rows
+    are already committed at check time; the silent-merge window for that
+    pairing remains (unreachable through the install flow, which always
+    picks a fresh ``kb-<id>`` name).
 
     Args:
         source: The corpus to copy (addressed verbatim, as everywhere here).
@@ -863,12 +876,38 @@ def copy_corpus(source: str, target: str, *, db_url: str) -> int:
     try:
         # One connection, one transaction (psycopg commits on clean context
         # exit, rolls back on the exception path) — one connection per copy,
-        # a rare management operation, not a per-run cost.
+        # a rare management operation, not a per-run cost. The advisory lock
+        # below is therefore scoped exactly right: taken on THIS connection
+        # inside THIS transaction (the same one the inserts run in), held
+        # until the context exit's commit/rollback — pg_advisory_xact_lock
+        # is transaction-scoped, released automatically, no leak.
         with psycopg.connect(db_url) as conn:
             if not _corpus_exists(conn, source):
                 raise SourceCorpusMissing(f"corpus {source!r} addresses no rows")
             if _corpus_exists(conn, target):
                 raise TargetCorpusExists(f"corpus {target!r} already addresses rows")
+            # The different-source concurrency closure (#419): an advisory
+            # xact lock on the TARGET name. The deterministic-id backstop
+            # only resolves a concurrent copy that derives the SAME ids (the
+            # same source); two different sources — or any two writers whose
+            # ids are disjoint — violate nothing and would both commit a
+            # silent merge of the target. The lock serializes them: the
+            # second writer blocks on this statement until the first
+            # commits/rolls back, and the re-check under the lock then sees
+            # the winner's rows (READ COMMITTED, psycopg's default — the
+            # re-check statement takes a fresh snapshot after the wait) and
+            # exits as TargetCorpusExists with nothing written. Placement:
+            # AFTER the two checks above (the sequential 404/409 fast paths
+            # answer before any lock round-trip), immediately before the
+            # inserts (the window it closes). The key is hashtext(target) —
+            # a text-keyed bigint lock whose namespace this service shares
+            # with nothing (no other pg_advisory_* callers), and the
+            # re-check, not the key's uniqueness, is what decides existence:
+            # even a hash collision with some future lock could only cost a
+            # wait, never a wrong answer.
+            conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (target,))
+            if _corpus_exists(conn, target):
+                raise TargetCorpusExists(f"corpus {target!r} was created concurrently")
             mapping = _copy_contents_rows(conn, source, target)
             return _copy_vector_rows(conn, source, target, mapping)
     except psycopg.errors.IntegrityError as e:
@@ -876,7 +915,10 @@ def copy_corpus(source: str, target: str, *, db_url: str) -> int:
         # winner's rows committed, the loser's deterministic ids collide —
         # the target exists either way, 409. Any other integrity failure is
         # a data error, not a concurrent creation — re-raise it for the
-        # route's 503 instead of misreporting it as a collision.
+        # route's 503 instead of misreporting it as a collision. Post-lock
+        # (#419) same-target copies resolve at the re-check before the
+        # inserts, so this backstop is defense in depth for a writer that
+        # never took the lock.
         if e.sqlstate == "23505":
             raise TargetCorpusExists(f"corpus {target!r} was created concurrently") from e
         raise

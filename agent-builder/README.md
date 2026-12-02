@@ -379,10 +379,13 @@ partial target. `source == target` is 422; a missing source is 404 (a
 corpus exists only as its rows — the nearest legal "empty" copy is a
 corpus whose documents all failed to embed, which copies its rows with
 `copied: 0`); an existing target is 409 (the caller always picks a fresh
-`kb-<id>` name per copy — a copy racing ITSELF into the same target
-resolves as the same 409 since its ids are deterministic, but two
-different sources copied concurrently into one target both commit and
-merge). The response is
+`kb-<id>` name per copy). Concurrent copies into one target serialize on
+an advisory transaction lock on the target name: whichever copy blocks
+re-checks existence under the lock after the winner commits and answers
+the same 409 with nothing written — different sources included, so there
+is no silent merge. A copy racing a plain upload into the same name is
+outside the lock (uploads don't take it) and resolves 409 only when the
+upload's rows are already committed at check time. The response is
 `{"target", "copied"}` — the count of vector rows moved, for logs/tests.
 The copy is a snapshot: a byte-identical re-upload into the copy re-embeds
 instead of deduping against the copied rows (the copy takes fresh content
