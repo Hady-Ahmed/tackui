@@ -16,6 +16,7 @@ no network (#233). Everything else about the construction is the real
 """
 import threading
 import time
+from contextlib import contextmanager
 
 import pytest
 
@@ -1475,8 +1476,8 @@ def test_copy_failure_rolls_back_atomically(client, offline_embedder, postgres_d
 def test_copy_unique_violation_surfaces_409(client, offline_embedder, postgres_dsn, monkeypatch):
     """A unique violation (23505) inside the transaction is the concurrent-
     creation race — the deterministic ids collided with a winner's committed
-    rows the pre-insert check could not see — and answers 409 like the
-    pre-insert check does, with the transaction rolled back."""
+    rows the pre-lock fast-path check could not see — and answers 409 like
+    that check does, with the transaction rolled back."""
     import psycopg
 
     _seed_source_corpus(client)
@@ -1532,12 +1533,22 @@ def test_copy_of_a_vectorless_corpus_is_a_zero_row_copy(client, postgres_dsn, mo
 
 def test_copy_blocked_on_the_target_lock_resolves_409(client, offline_embedder, postgres_dsn):
     """The concurrent different-source race, closed by the target's advisory
-    lock (#419): a second connection holds ``pg_advisory_xact_lock`` on the
-    target (the winner mid-copy), the copy BLOCKS — proven via pg_locks, not
-    hoped — and when the winner commits its target row (releasing the lock
-    atomically), the copy re-checks under the lock, finds the target, and
-    answers 409 with nothing written beyond the winner's row. The REAL
-    mechanism, both halves: the blocking and the re-check."""
+    lock (#419, mechanism re-pinned): a second connection holds
+    ``pg_advisory_xact_lock`` on the target (the winner mid-copy — a
+    transaction-scoped form, which conflicts with the copy's SESSION-level
+    exclusive lock on the same hashtext key), the copy BLOCKS — proven via
+    pg_locks, not hoped — and when the winner commits its target row
+    (releasing the lock atomically), the copy re-checks as its
+    transaction's FIRST read — the REPEATABLE READ snapshot is born there,
+    post-grant, because the lock was granted before the transaction began —
+    finds the target, and answers 409 with nothing written beyond the
+    winner's row. The REAL mechanism, both halves: the blocking and the
+    re-check. This is also the ordering proof for the re-pinned mechanism
+    (#426 item 3): under the falsified in-transaction lock shape the
+    advisory-lock statement itself would freeze the RR snapshot BEFORE the
+    grant, the re-check would miss the winner's committed row, the copy
+    would sail into its inserts, and both writers' rows would commit — the
+    silent merge the target-rows assert below pins against."""
     import psycopg
 
     _seed_source_corpus(client)
@@ -1615,16 +1626,21 @@ def test_copy_blocked_on_the_target_lock_resolves_409(client, offline_embedder, 
 def test_copy_racing_a_different_source_into_one_target_never_merges(client, offline_embedder, postgres_dsn, monkeypatch):
     """The issue's headline scenario end to end (#419): two DIFFERENT sources
     copied concurrently into one target — two REAL ``copy_corpus``
-    transactions on two connections. Deterministic by choreography, not by
-    scheduling luck: two events pin the window the pre-fix bug lived in —
-    B's pre-insert check evaluates first (sets ``b_prechecked``), A's
-    pre-insert check waits for it and then evaluates (both provably see the
+    connections. Deterministic by choreography, not by scheduling luck: two
+    events pin the window the pre-fix bug lived in — B's pre-lock
+    target check evaluates first (sets ``b_prechecked``), A's pre-lock
+    target check waits for it and then evaluates (both provably see the
     target ABSENT), and only then may B's contents insert run (it waits for
     ``a_prechecked``). Pre-fix, both writers therefore always reached their
     inserts with disjoint ids and both committed — the silent merge this
     test fails on. Post-fix, the advisory lock serializes them: exactly one
     wins, the loser re-checks under the lock and raises
-    ``TargetCorpusExists``, and the target is ONE winner's copy."""
+    ``TargetCorpusExists``, and the target is ONE winner's copy. The
+    coordinated checks are the copy's PRE-LOCK fast paths (the re-pinned
+    mechanism runs them in autocommit before the lock; they are the checks
+    that answer the sequential case), keyed on each connection's FIRST
+    target check — the under-lock re-check is the second and runs plain,
+    which is what lets the loser observe the winner's rows."""
     real_exists = knowledge_store._corpus_exists
     real_contents = knowledge_store._copy_contents_rows
     SECOND_SOURCE = "copy-source-2"
@@ -1638,13 +1654,14 @@ def test_copy_racing_a_different_source_into_one_target_never_merges(client, off
     b_prechecked = threading.Event()
     a_prechecked = threading.Event()
     roles = {}  # id(conn) -> "a" | "b" — registered at each copy's source check
-    target_calls = {}  # id(conn) -> target-check count (1st = the pre-insert check)
+    target_calls = {}  # id(conn) -> target-check count (1st = the pre-lock fast-path check)
 
     def exists(conn, corpus):
-        """Route each copy's checks: coordinate only the two PRE-insert
-        checks (a conn's FIRST target check); the source checks and the
-        under-lock re-checks run plain. Returns the REAL exists verdict —
-        same polarity as ``_corpus_exists`` (True = the corpus has rows)."""
+        """Route each copy's checks: coordinate only the two PRE-lock
+        fast-path target checks (a conn's FIRST target check); the source
+        checks and the under-lock re-checks run plain. Returns the REAL
+        exists verdict — same polarity as ``_corpus_exists`` (True = the
+        corpus has rows)."""
         if corpus == COPY_SOURCE:
             roles.setdefault(id(conn), "a")
         elif corpus == SECOND_SOURCE:
@@ -1652,7 +1669,7 @@ def test_copy_racing_a_different_source_into_one_target_never_merges(client, off
         if corpus == COPY_TARGET and target_calls.setdefault(id(conn), 0) == 0:
             target_calls[id(conn)] = 1
             if roles.get(id(conn)) == "a":
-                assert b_prechecked.wait(timeout=10), "B never ran its pre-insert check"
+                assert b_prechecked.wait(timeout=10), "B never ran its pre-lock target check"
                 exists_verdict = real_exists(conn, corpus)
                 a_prechecked.set()
                 return exists_verdict
@@ -1663,7 +1680,7 @@ def test_copy_racing_a_different_source_into_one_target_never_merges(client, off
 
     def contents(conn, source, target, *_):
         if source == SECOND_SOURCE:
-            assert a_prechecked.wait(timeout=10), "A never ran its pre-insert check"
+            assert a_prechecked.wait(timeout=10), "A never ran its pre-lock target check"
         return real_contents(conn, source, target, *_)
 
     monkeypatch.setattr(knowledge_store, "_corpus_exists", exists)
@@ -1687,7 +1704,7 @@ def test_copy_racing_a_different_source_into_one_target_never_merges(client, off
 
     losers = [v for v in outcomes.values() if isinstance(v, knowledge_store.TargetCorpusExists)]
     winners = [v for v in outcomes.values() if not isinstance(v, knowledge_store.TargetCorpusExists)]
-    # Both pre-insert checks provably saw the target ABSENT, so pre-fix code
+    # Both pre-lock target checks provably saw the target ABSENT, so pre-fix code
     # committed both — the outcome set is the fix's signature, not the
     # scheduler's: one int (the winner's copied count), one TargetCorpusExists.
     assert len(winners) == 1 and len(losers) == 1, outcomes
@@ -1699,3 +1716,607 @@ def test_copy_racing_a_different_source_into_one_target_never_merges(client, off
         r["name"] for r in _raw_contents_rows(postgres_dsn, winner)
     )
     assert len(_raw_vector_rows(postgres_dsn, COPY_TARGET)) == len(_raw_vector_rows(postgres_dsn, winner))
+
+
+# -- the upload side of the corpus write lock (#426 item 1) ---------------------
+#
+# #419 left one residual on the copy route: an UPLOAD (the add-documents
+# path) took no lock, so an upload committing between the copy's under-lock
+# re-check and its inserts still merged into the target silently. The fix
+# gives uploads the lock's session-level shared twin
+# (``knowledge.corpus_write_lock``), held across the upload's whole
+# processing window — the shape the code forces, since the route performs
+# no inserts itself (agno's ``process_content`` owns the actual
+# transactions) and the copy's re-check needs the upload's write PHASE to
+# be atomic to it, not a shared transaction. Breakage-pinned both ways:
+# stashing the upload's lock (no-op context) makes the first test below
+# fail at its block-proof (the copy provably never queues), and dropping
+# the wiring makes the second fail with an empty recording.
+
+UPLOAD_ROW_ID = "concurrent-upload-row"
+
+
+def test_copy_racing_an_upload_into_one_target_never_merges(client, offline_embedder, postgres_dsn):
+    """The copy-vs-upload race, closed by the upload's corpus write lock
+    (#426 item 1): the upload holds ``corpus_write_lock`` on the target
+    while it writes, the copy BLOCKS — proven via pg_locks, not hoped — and
+    when the upload commits its row and releases, the copy's under-lock
+    re-check sees the row and answers ``TargetCorpusExists`` with nothing
+    written beyond the upload's row. Pre-fix (upload takes no lock), the
+    copy never blocks at all — the block-proof below cannot observe a
+    waiter, and with the proof's choreography removed the copy sails
+    through its checks and inserts while the upload is still pending: the
+    both-commit silent merge, caught by the target-rows assert. The copy's
+    lock is its session-level exclusive (the upload's session-shared twin
+    excludes it both directions on the same hashtext key — one advisory tag
+    namespace across session and transaction scopes)."""
+    import psycopg
+
+    _seed_source_corpus(client)
+
+    lock_held = threading.Event()
+    copy_blocking = threading.Event()  # the main thread may now prove the wait
+
+    def upload_side():
+        """The upload's write phase, exactly as the background task runs it:
+        the real lock around the (simulated) processing that commits the
+        contents row."""
+        with knowledge_store.corpus_write_lock(COPY_TARGET, db_url=postgres_dsn):
+            lock_held.set()
+            # The write lands INSIDE the lock span — the shape the copy's
+            # re-check must not be able to straddle.
+            assert copy_blocking.wait(timeout=10), "the copy never reached its lock wait"
+            with psycopg.connect(postgres_dsn) as w:
+                w.execute(
+                    """
+                    INSERT INTO ai.agno_knowledge
+                        (id, name, description, metadata, type, size, linked_to,
+                         access_count, status, status_message, created_at, updated_at,
+                         external_id, user_id)
+                    SELECT %s, name, description,
+                           COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('corpus', %s::text),
+                           type, size, %s, access_count, status, status_message,
+                           created_at, updated_at, external_id, user_id
+                    FROM ai.agno_knowledge WHERE linked_to = %s LIMIT 1
+                    """,
+                    (UPLOAD_ROW_ID, COPY_TARGET, COPY_TARGET, COPY_SOURCE),
+                )
+                w.commit()
+
+    result = {}
+
+    def copy_side():
+        try:
+            result["res"] = knowledge_store.copy_corpus(COPY_SOURCE, COPY_TARGET, db_url=postgres_dsn)
+        except knowledge_store.TargetCorpusExists as e:
+            result["res"] = e
+
+    upload_thread = threading.Thread(target=upload_side, daemon=True)
+    upload_thread.start()
+    assert lock_held.wait(timeout=10), "the upload never acquired the corpus write lock"
+
+    copy_thread = threading.Thread(target=copy_side, daemon=True)
+    copy_thread.start()
+    # Deterministic block-proof: poll pg_locks for an UN-GRANTED advisory
+    # lock — the copy's session-exclusive request, queued behind the
+    # upload's session-shared lock (the same hashtext key; the conflict this
+    # fix relies on). The loop ends early if the copy finishes without ever
+    # showing a waiter — exactly the stashed-lock failure the assert names.
+    with psycopg.connect(postgres_dsn, autocommit=True) as poll:
+        deadline = time.monotonic() + 30
+        waiters = 0
+        while time.monotonic() < deadline:
+            (waiters,) = poll.execute(
+                "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
+            ).fetchone()
+            if waiters or not copy_thread.is_alive():
+                break
+            time.sleep(0.05)
+    try:
+        assert waiters, "the copy never blocked on the upload's corpus write lock"
+    finally:
+        # Whatever the outcome above, the upload side must finish — a failing
+        # assert must not strand the choreography thread against the suite's
+        # session-scoped container.
+        copy_blocking.set()
+
+    upload_thread.join(timeout=30)
+    assert not upload_thread.is_alive(), "the upload never released the corpus write lock"
+    copy_thread.join(timeout=30)
+    assert not copy_thread.is_alive(), "the copy never finished after the upload released"
+
+    res = result["res"]
+    assert isinstance(res, knowledge_store.TargetCorpusExists), res
+    # The loser wrote NOTHING: the target holds exactly the upload's row.
+    contents = _raw_contents_rows(postgres_dsn, COPY_TARGET)
+    assert [row["id"] for row in contents] == [UPLOAD_ROW_ID]
+    assert _raw_vector_rows(postgres_dsn, COPY_TARGET) == []
+    # The copy's source is intact (its transaction rolled back pre-inserts).
+    assert len(_raw_contents_rows(postgres_dsn, COPY_SOURCE)) == 2
+
+
+def test_upload_processing_holds_the_corpus_write_lock(client, offline_embedder, monkeypatch):
+    """The wiring pin (#426 item 1): the upload's background task enters
+    ``corpus_write_lock`` around agno's ``process_content`` — with the
+    corpus's OWN name (the string the copy's target lock keys on) and the
+    resolved DSN — and processing provably runs INSIDE the span. The real
+    helper is wrapped, not replaced: the lock round-trips to the store, so
+    a wiring drop or a bad DSN fails here, not just a missing recording."""
+    entered = []
+    state = {"held": False, "processing_saw_held": None}
+    real_write_lock = knowledge_store.corpus_write_lock
+
+    @contextmanager
+    def recording_lock(corpus, *, db_url):
+        with real_write_lock(corpus, db_url=db_url):
+            entered.append(corpus)
+            state["held"] = True
+            try:
+                yield
+            finally:
+                state["held"] = False
+
+    monkeypatch.setattr(knowledge_store, "corpus_write_lock", recording_lock)
+
+    async def recording_process_content(knowledge, content, chunker=None, chunk_size=None, chunk_overlap=None):
+        state["processing_saw_held"] = state["held"]
+
+    monkeypatch.setattr(knowledge_api, "process_content", recording_process_content)
+
+    res = _post_text(client, component_id="lock-wiring", text="The rye harvest ripens.")
+    assert res.status_code == 202
+    assert entered == ["lock-wiring"]
+    assert state["processing_saw_held"] is True, "processing ran outside the corpus write lock"
+
+
+def test_concurrent_uploads_share_the_corpus_write_lock(postgres_dsn):
+    """The lock's MODE pin (#426 item 1): ``corpus_write_lock`` is a SESSION
+    SHARED advisory lock, so two same-corpus uploads hold it SIMULTANEOUSLY —
+    per #413's pinned append semantics their rows are disjoint and must coexist,
+    and serializing them (an exclusive lock) would stall each upload through
+    the other's whole embedding window for zero correctness gain. The other
+    exclusion direction is pinned too: an EXCLUSIVE acquirer (the copy's
+    session-level exclusive shape — the hand-rolled acquirer here uses the
+    transaction-scoped form, which sits in the SAME advisory tag namespace on
+    the same hashtext key, so this pins both that shared excludes exclusive in
+    every scope and that the copy's lock and the upload's lock still collide)
+    is NOT granted while a shared holder is live — that is the copy-vs-upload
+    serialization the whole design relies on — and is granted exactly once the
+    shared holders release. Mechanism, not timing: with both holders provably
+    live, pg_locks shows two GRANTED advisory locks on the same
+    ``hashtext(corpus)`` key; the block-proof poll shows the exclusive waiter
+    un-granted. A shared→exclusive swap fails FAST
+    at the second acquisition's hold-wait (exclusive excludes exclusive, so the
+    second thread never acquires and the 10s-bounded wait fires) and again at
+    the two-granted assert; a stashed/lost lock fails the two-granted assert,
+    and a re-keyed lock fails it too (the granted objids no longer match the
+    key) — or, if only the COPY's key drifted, the un-granted-waiter assert
+    catches it (the exclusive acquirer would be granted immediately)."""
+    import psycopg
+
+    SHARED_LOCK_CORPUS = "concurrent-shared-uploads"
+
+    first_held = threading.Event()
+    second_held = threading.Event()
+    proceed = threading.Event()  # both provably held; the holders may release
+
+    def holder(acquired):
+        with knowledge_store.corpus_write_lock(SHARED_LOCK_CORPUS, db_url=postgres_dsn):
+            acquired.set()
+            assert proceed.wait(timeout=30), "the coexistence proof never finished"
+
+    first = threading.Thread(target=holder, args=(first_held,), daemon=True)
+    second = threading.Thread(target=holder, args=(second_held,), daemon=True)
+    try:
+        first.start()
+        second.start()
+        # Both acquisitions granted SIMULTANEOUSLY — the swap-catcher: with an
+        # exclusive lock the second thread queues behind the first indefinitely
+        # (this acquisition has no bounded wait by design), so this 10s-bounded
+        # hold-wait fires within seconds instead of the regression hanging.
+        assert first_held.wait(timeout=10) and second_held.wait(timeout=10), (
+            "the two same-corpus uploads did not both hold the corpus write lock"
+        )
+        # The mechanism, read off pg_locks from a third connection: exactly two
+        # GRANTED advisory locks, both on the same ``hashtext(corpus)`` key.
+        # The suite is serial, so no key filtering beyond locktype/granted —
+        # the same idiom as the block-proof queries below.
+        with psycopg.connect(postgres_dsn, autocommit=True) as poll:
+            (key,) = poll.execute("SELECT hashtext(%s)", (SHARED_LOCK_CORPUS,)).fetchone()
+            objids = [
+                row[0]
+                for row in poll.execute(
+                    "SELECT objid FROM pg_locks WHERE locktype = 'advisory' AND granted"
+                ).fetchall()
+            ]
+        assert sorted(objids) == [key, key], (
+            f"the concurrent uploads do not hold the advisory lock on key {key} "
+            f"simultaneously; pg_locks granted advisory objids: {objids}"
+        )
+
+        # The negative control — an EXCLUSIVE acquirer, hand-rolled in the
+        # transaction-scoped form on its own transaction (NOT autocommit:
+        # the xact lock lives in it), queued behind the live shared
+        # holders — the same advisory namespace and conflict matrix the
+        # copy's session-level exclusive rides. (The blocking
+        # ``pg_advisory_xact_lock``
+        # returns void — the grant is proven by the execute returning plus the
+        # pg_locks polls, not by a fetchable result.)
+        xc = psycopg.connect(postgres_dsn)
+        try:
+            def exclusive_acquirer():
+                xc.execute(
+                    "SELECT pg_advisory_xact_lock(hashtext(%s))", (SHARED_LOCK_CORPUS,)
+                ).fetchone()
+
+            xact_thread = threading.Thread(target=exclusive_acquirer, daemon=True)
+            xact_thread.start()
+            # Deterministic block-proof (the copy tests' idiom): poll pg_locks
+            # for the UN-GRANTED exclusive waiter. If it is granted anyway, the
+            # upload lock is not on this key — exactly the re-key failure the
+            # assert names.
+            with psycopg.connect(postgres_dsn, autocommit=True) as poll:
+                deadline = time.monotonic() + 30
+                waiters = 0
+                while time.monotonic() < deadline:
+                    (waiters,) = poll.execute(
+                        "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
+                    ).fetchone()
+                    if waiters or not xact_thread.is_alive():
+                        break
+                    time.sleep(0.05)
+            assert waiters, (
+                "the exclusive acquirer was not queued behind the shared holders "
+                "(granted immediately — the upload lock is not on the copy's key)"
+            )
+
+            # Both shared holders release; the queued exclusive then proceeds.
+            proceed.set()
+            first.join(timeout=30)
+            second.join(timeout=30)
+            assert not first.is_alive() and not second.is_alive(), (
+                "a shared holder never released the corpus write lock"
+            )
+            with psycopg.connect(postgres_dsn, autocommit=True) as poll:
+                deadline = time.monotonic() + 30
+                granted_ids = []
+                while time.monotonic() < deadline:
+                    granted_ids = [
+                        row[0]
+                        for row in poll.execute(
+                            "SELECT objid FROM pg_locks WHERE locktype = 'advisory' AND granted"
+                        ).fetchall()
+                    ]
+                    if granted_ids or not xact_thread.is_alive():
+                        break
+                    time.sleep(0.05)
+            assert granted_ids == [key], (
+                f"the exclusive acquirer was never granted after the shared holders "
+                f"released; pg_locks granted advisory objids: {granted_ids}"
+            )
+            xact_thread.join(timeout=10)
+            assert not xact_thread.is_alive(), "the exclusive acquirer never finished"
+        finally:
+            # The rollback is the release path (the xact lock lives in the open
+            # transaction) — a failing assert must not wedge the suite's
+            # session-scoped container.
+            xc.rollback()
+            xc.close()
+    finally:
+        # Release the choreography on ANY failure path — a failing assert must
+        # not strand the holder threads against the suite's session-scoped
+        # container (the racing test's finally idiom).
+        proceed.set()
+        first.join(timeout=5)
+        second.join(timeout=5)
+
+
+# -- the bounded advisory wait (#426 item 2) ------------------------------------
+#
+# Breakage-pinned both ways: enlarging ``CORPUS_LOCK_TIMEOUT`` past any
+# observation window (the mechanism reduced to the pre-#426 unbounded wait)
+# makes the test below fail at its "the copy hung past the bounded lock
+# wait" assert; unmapping the 503 (letting ``LockNotAvailable`` reach the
+# route's ``OperationalError`` branch) fails the exact-detail assert.
+
+
+def test_copy_lock_wait_timeout_is_a_retryable_503(client, offline_embedder, postgres_dsn, monkeypatch):
+    """A wedged holder cannot hang the copy (#426 item 2): the advisory
+    target lock's wait is bounded by ``lock_timeout`` (``CORPUS_LOCK_TIMEOUT``,
+    set SESSION-level on the copy's dedicated connection — the copy's lock is
+    a session lock granted on an autocommit connection, where the per-
+    transaction ``set_config`` form is a no-op), and expiry answers a
+    RETRYABLE 503 — the
+    disposition the TS keyed-lock gives bounded-wait contention, not 409 —
+    with nothing written. The bound is interpolated into the ``SET`` from the
+    module constant read at call time, so this monkeypatch drives it through
+    the interpolation seam. The block is proven via pg_locks before the
+    bound is allowed to fire; the exact detail is pinned so the mapping
+    cannot silently degrade into the generic 503 (or the unreachable
+    branch LockNotAvailable subclasses)."""
+    import psycopg
+
+    # The chosen value is itself part of the contract: mirror the TS
+    # keyed-lock's 30s bounded-wait default (normal contention never trips
+    # it; a wedged holder fails a copy in bounded time).
+    assert knowledge_store.CORPUS_LOCK_TIMEOUT == "30s"
+    _seed_source_corpus(client)
+    # The trip value: long enough that the pg_locks poll provably observes
+    # the wait first, short enough that the test fails fast.
+    monkeypatch.setattr(knowledge_store, "CORPUS_LOCK_TIMEOUT", "1s")
+
+    # The wedged holder: an open transaction on the target's advisory lock,
+    # never released until the test's cleanup.
+    blocker = psycopg.connect(postgres_dsn)
+    try:
+        blocker.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (COPY_TARGET,))
+
+        result = {}
+
+        def loser():
+            result["res"] = _copy_corpus(client)
+
+        thread = threading.Thread(target=loser)
+        thread.start()
+        with psycopg.connect(postgres_dsn, autocommit=True) as poll:
+            deadline = time.monotonic() + 30
+            waiters = 0
+            while time.monotonic() < deadline:
+                (waiters,) = poll.execute(
+                    "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
+                ).fetchone()
+                if waiters or not thread.is_alive():
+                    break
+                time.sleep(0.05)
+        assert waiters, "the copy never blocked on the target's advisory lock"
+
+        # The bound must FIRE, not hang: the thread finishes on its own,
+        # well inside the join window (the trip value is 1s).
+        thread.join(timeout=30)
+        assert not thread.is_alive(), "the copy hung past the bounded lock wait"
+    finally:
+        # Release whatever remains — a failing assert must not wedge the
+        # suite's session-scoped container (or strand the copy's wait).
+        blocker.rollback()
+        blocker.close()
+
+    res = result["res"]
+    assert res.status_code == 503
+    assert res.json()["detail"] == (
+        "Copy timed out waiting for the corpus's write lock — nothing was written; retry."
+    )
+    # Nothing was written anywhere: the target is absent in both stores.
+    assert _raw_contents_rows(postgres_dsn, COPY_TARGET) == []
+    assert _raw_vector_rows(postgres_dsn, COPY_TARGET) == []
+    # The source is intact (the copy's transaction rolled back at the trip).
+    assert len(_raw_contents_rows(postgres_dsn, COPY_SOURCE)) == 2
+
+
+# -- the enforced REPEATABLE READ (#426 item 3, re-pinned) ----------------------
+#
+# Breakage-pinned both ways: stashing the enforcement (``COPY_TXN_ISOLATION``
+# → ``None``, psycopg emits a plain ``BEGIN`` and the DSN's preset applies)
+# makes the test below fail at its capture assert — the isolation it reads
+# off the copy's own transaction reads ``read committed`` (the DSN's preset)
+# instead of the enforced ``repeatable read``. (Under this DSN the race
+# outcome itself stays correct — READ COMMITTED's per-statement snapshots
+# keep the re-check truthful, which was the old mechanism's reliance — so
+# the capture is what pins the enforcement here; the frozen-snapshot
+# property the enforcement now buys is pinned by the mid-copy-delete test
+# below.)
+
+
+def test_copy_enforces_repeatable_read_against_a_read_committed_dsn(client, offline_embedder, postgres_dsn, monkeypatch):
+    """The isolation enforcement (#426 item 3, re-pinned), against the exact
+    misconfiguration shape it exists for: a DSN presetting a transaction
+    isolation of its own (``default_transaction_isolation=read committed``).
+    The copy's transaction must run REPEATABLE READ anyway — the
+    driver-level ``BEGIN ISOLATION LEVEL REPEATABLE READ`` overrides the
+    preset — and that level is what the re-pinned mechanism is built on:
+    the exclusive session lock is granted BEFORE the transaction begins, so
+    the RR snapshot is born at the transaction's first read (the under-lock
+    re-check) and sees the lock holder's just-committed rows. The pinned
+    race: the copy blocks on the target's advisory lock, the blocker then
+    commits a row into the target and releases — the re-check observes the
+    row and answers ``TargetCorpusExists`` (nothing written beyond the
+    blocker's row). The transaction's ACTUAL isolation is read off the
+    copy's own connection at its first in-transaction statement (the
+    re-check — the pre-lock checks are autocommit fast paths now and would
+    only show the session default), so a silently-ignored setting fails the
+    capture assert even before the outcome asserts run."""
+    import psycopg
+    from psycopg.conninfo import conninfo_to_dict, make_conninfo
+
+    # The operator-misconfiguration shape: libpq's `options` carries server
+    # settings at connect time; the value's space is backslash-escaped
+    # because libpq splits the options string on unescaped spaces.
+    parts = {k: v for k, v in conninfo_to_dict(postgres_dsn).items() if v is not None}
+    rc_dsn = make_conninfo("", **parts, options=r"-c default_transaction_isolation=read\ committed")
+    # The premise is proven, not assumed: the preset really applies.
+    with psycopg.connect(rc_dsn) as probe:
+        assert probe.execute("SHOW default_transaction_isolation").fetchone()[0] == "read committed"
+
+    _seed_source_corpus(client)
+
+    captured = {}
+    real_exists = knowledge_store._corpus_exists
+    target_checks = {}  # id(conn) -> target-check count (2nd = the under-lock re-check)
+
+    def exists(conn, corpus):
+        """Capture the copy transaction's ACTUAL isolation at its first
+        IN-TRANSACTION statement — the under-lock re-check (the copy's
+        second target check). The two pre-lock checks run in autocommit
+        before the transaction begins, where ``SHOW transaction_isolation``
+        would only report the session (DSN) default."""
+        if corpus == COPY_TARGET:
+            n = target_checks.setdefault(id(conn), 0) + 1
+            target_checks[id(conn)] = n
+            if n == 2 and "iso" not in captured:
+                captured["iso"] = conn.execute("SHOW transaction_isolation").fetchone()[0]
+        return real_exists(conn, corpus)
+
+    monkeypatch.setattr(knowledge_store, "_corpus_exists", exists)
+
+    WRITER_ROW_ID = "concurrent-writer-row"
+    blocker = psycopg.connect(postgres_dsn)
+    try:
+        blocker.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (COPY_TARGET,))
+
+        result = {}
+
+        def loser():
+            try:
+                result["res"] = knowledge_store.copy_corpus(COPY_SOURCE, COPY_TARGET, db_url=rc_dsn)
+            except knowledge_store.TargetCorpusExists as e:
+                result["res"] = e
+
+        thread = threading.Thread(target=loser, daemon=True)
+        thread.start()
+        with psycopg.connect(postgres_dsn, autocommit=True) as poll:
+            deadline = time.monotonic() + 30
+            waiters = 0
+            while time.monotonic() < deadline:
+                (waiters,) = poll.execute(
+                    "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
+                ).fetchone()
+                if waiters or not thread.is_alive():
+                    break
+                time.sleep(0.05)
+        assert waiters, "the copy never blocked on the target's advisory lock"
+
+        # While the copy waits: the concurrent writer commits its target
+        # row and releases the lock atomically — the commit the re-check
+        # must observe (its RR snapshot is born after the grant, at this
+        # very statement).
+        blocker.execute(
+            """
+            INSERT INTO ai.agno_knowledge
+                (id, name, description, metadata, type, size, linked_to,
+                 access_count, status, status_message, created_at, updated_at,
+                 external_id, user_id)
+            SELECT %s, name, description,
+                   COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('corpus', %s::text),
+                   type, size, %s, access_count, status, status_message,
+                   created_at, updated_at, external_id, user_id
+            FROM ai.agno_knowledge WHERE linked_to = %s LIMIT 1
+            """,
+            (WRITER_ROW_ID, COPY_TARGET, COPY_TARGET, COPY_SOURCE),
+        )
+        blocker.commit()
+
+        thread.join(timeout=30)
+        assert not thread.is_alive(), "the copy never finished after the lock released"
+    finally:
+        blocker.rollback()
+        blocker.close()
+
+    # The enforcement, read off the copy's own transaction: REPEATABLE READ
+    # despite the RC preset — the level the lock-first ordering relies on.
+    assert captured["iso"] == "repeatable read", captured
+    res = result["res"]
+    assert isinstance(res, knowledge_store.TargetCorpusExists), res
+    # The loser wrote NOTHING: the target holds exactly the writer's row —
+    # the merge a stale snapshot would have committed is absent.
+    contents = _raw_contents_rows(postgres_dsn, COPY_TARGET)
+    assert [row["id"] for row in contents] == [WRITER_ROW_ID]
+    assert _raw_vector_rows(postgres_dsn, COPY_TARGET) == []
+    # The copy's source is intact (its transaction rolled back pre-inserts).
+    assert len(_raw_contents_rows(postgres_dsn, COPY_SOURCE)) == 2
+
+
+# -- the frozen snapshot (the re-pinned #426 item 3's copy-body guarantee) ------
+#
+# Breakage-pinned both ways: stashing the enforcement (``COPY_TXN_ISOLATION``
+# → ``None`` → plain ``BEGIN`` → the container's READ COMMITTED default) makes
+# the test below fail at its copied-count assert — under READ COMMITTED every
+# statement takes a fresh snapshot, the vector-copy statement's snapshot
+# post-dates the mid-copy delete, and the deleted rows drop out of the copy:
+# the target keeps the Bananas contents twin with ZERO vectors behind it (a
+# listed document that never retrieves — content-without-vectors; the contents
+# insert preceded the delete in this choreography, so the orphan direction
+# cannot arise here). The session-lock stash (an in-transaction advisory lock)
+# is caught by the rival-commit test above instead: this test's choreography
+# has no lock wait, so the snapshot's birth time shifts but stays ahead of the
+# delete, and the frozen-snapshot property holds under it either way.
+
+
+def test_mid_copy_source_delete_cannot_ghost_the_copy(client, offline_embedder, postgres_dsn, monkeypatch):
+    """The frozen snapshot (the re-pinned #426 item 3): a source row deleted
+    while the copy is IN FLIGHT — after the transaction's snapshot is born,
+    before the vector insert — cannot strand the copy. The choreography
+    monkeypatches the store's contents-copy helper and, after it returns (its
+    id-map read AND its contents insert both already ran inside the copy's
+    REPEATABLE READ transaction), deletes the Bananas document — contents row
+    and its vectors, a real document delete's shape — on a second connection.
+    The copy must reflect the SNAPSHOT INSTANT: the Bananas rows were in the
+    snapshot, so the target gets the full document (contents twin + every
+    vector) — the concurrent delete does not propagate into the copy and
+    cannot ghost it (a listed document whose search returns nothing). Three
+    invariants are pinned: the copied count is the snapshot's full vector
+    count, every target vector row joins an existing target contents row (no
+    orphans — the identity join the target's own deletes and the KB cascade
+    resolve through), and the Bananas twin carries every vector the snapshot
+    gave it. Under the old per-statement READ COMMITTED shape the vector-copy
+    statement's fresh snapshot post-dates the delete and the Bananas vectors
+    silently drop out. Honesty note: a delete landing BEFORE the snapshot is
+    born (pre-lock, or between grant and first read) is correctly OMITTED by
+    the copy — this choreography pins the window where the snapshot matters
+    (delete after the re-check/id-map read)."""
+    import psycopg
+
+    _seed_source_corpus(client)
+    source_contents = _raw_contents_rows(postgres_dsn, COPY_SOURCE)
+    source_vectors = _raw_vector_rows(postgres_dsn, COPY_SOURCE)
+    bananas_id = next(r["id"] for r in source_contents if r["name"] == "Bananas")
+    bananas_vector_count = len([r for r in source_vectors if r["content_id"] == bananas_id])
+    assert bananas_vector_count > 1, "the chunked document must have several vectors"
+
+    deleted = threading.Event()
+    real_contents = knowledge_store._copy_contents_rows
+
+    def contents_then_delete(conn, source, target, *_):
+        mapping = real_contents(conn, source, target, *_)
+        # The delete lands AFTER the snapshot is born — the id-map read and
+        # the contents insert above both ran inside the copy's transaction —
+        # and BEFORE the vector insert: exactly the window the frozen
+        # snapshot pins.
+        with psycopg.connect(postgres_dsn) as killer:
+            killer.execute(
+                "DELETE FROM public.builder_knowledge "
+                "WHERE meta_data @> jsonb_build_object('linked_to', %s::text) AND content_id = %s",
+                (COPY_SOURCE, bananas_id),
+            )
+            killer.execute("DELETE FROM ai.agno_knowledge WHERE id = %s", (bananas_id,))
+            killer.commit()
+        deleted.set()
+        return mapping
+
+    monkeypatch.setattr(knowledge_store, "_copy_contents_rows", contents_then_delete)
+
+    res = _copy_corpus(client)
+    assert deleted.is_set(), "the delete never landed mid-copy"
+    assert res.status_code == 200
+    # The snapshot instant's full count: every source vector row the
+    # snapshot saw copied — the mid-copy delete dropped none of them.
+    assert res.json()["copied"] == len(source_vectors)
+
+    target_contents = _raw_contents_rows(postgres_dsn, COPY_TARGET)
+    target_vectors = _raw_vector_rows(postgres_dsn, COPY_TARGET)
+    # Both documents copied — the deleted-mid-copy one included (it was in
+    # the snapshot).
+    assert sorted(r["name"] for r in target_contents) == ["Bananas", "Rockets"]
+    # No ghosts and no orphans: every target vector row joins an existing
+    # target contents row (the join the target's per-document deletes and
+    # the KB cascade resolve through).
+    contents_ids = {r["id"] for r in target_contents}
+    assert target_vectors and all(r["content_id"] in contents_ids for r in target_vectors)
+    # Per-document parity with the snapshot: the Bananas twin carries every
+    # vector the snapshot gave it — the ghost a fresh per-statement snapshot
+    # would produce (a listed document with zero vectors behind it) is
+    # absent.
+    bananas_twin_id = next(r["id"] for r in target_contents if r["name"] == "Bananas")
+    assert len([r for r in target_vectors if r["content_id"] == bananas_twin_id]) == bananas_vector_count
+
+    # The source honestly lost the document (the delete was real); the copy
+    # is the snapshot it promised the installer.
+    assert [r["name"] for r in _raw_contents_rows(postgres_dsn, COPY_SOURCE)] == ["Rockets"]

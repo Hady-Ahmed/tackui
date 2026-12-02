@@ -330,8 +330,17 @@ def _process_content_in_background(
     chunker: Optional[str],
     chunk_size: Optional[int],
     chunk_overlap: Optional[int],
+    db_url: str,
 ) -> None:
-    """Run agno's stock ``process_content`` OFF the service's event loop.
+    """Run agno's stock ``process_content`` OFF the service's event loop — under the corpus write lock.
+
+    The corpus write lock (:func:`knowledge.corpus_write_lock`) spans the
+    WHOLE processing window: taken before agno's ingest starts, released
+    only after it returns (every write committed). A concurrent corpus copy
+    blocks on it — its under-lock re-check then sees this upload's rows and
+    answers 409 instead of silently merging into them (#426 item 1; see the
+    helper's docstring for why the lock is session-level and shared, given
+    that agno owns the actual transactions here).
 
     agno's readers differ in loop discipline (docx/pptx parse in
     ``asyncio.to_thread``; the PDF reader parses synchronously), so running
@@ -348,10 +357,13 @@ def _process_content_in_background(
         chunker: The chunking strategy name, or ``None`` (agno's own defaults).
         chunk_size: The client's chunk size, or ``None``.
         chunk_overlap: The client's chunk overlap, or ``None``.
+        db_url: The vector store's Postgres DSN — the lock connection's
+            (the same DSN the processing's stores live in).
     """
-    asyncio.run(
-        process_content(knowledge, content, chunker=chunker, chunk_size=chunk_size, chunk_overlap=chunk_overlap)
-    )
+    with knowledge_store.corpus_write_lock(knowledge.name, db_url=db_url):
+        asyncio.run(
+            process_content(knowledge, content, chunker=chunker, chunk_size=chunk_size, chunk_overlap=chunk_overlap)
+        )
 
 
 def attach_knowledge_routes(app: FastAPI) -> None:
@@ -416,7 +428,14 @@ def attach_knowledge_routes(app: FastAPI) -> None:
         The embedding key is the CREATOR's (BYOK, per call): required for every
         ingest, never persisted, never logged — nothing in this module logs a
         form value or request body. Processing runs as a background task
-        (agno's stock shape) and holds the key only for the embedding calls.
+        (agno's stock shape) and holds the key only for the embedding calls;
+        the task also holds the corpus WRITE LOCK (shared session-level —
+        :func:`knowledge.corpus_write_lock`) across the whole processing
+        window, so a concurrent corpus copy serializes against this upload's
+        writes and cannot silently merge with them (#426 item 1). Writes to
+        exactly ONE corpus per request: the path's ``component_id`` is the
+        only corpus this route ever touches (a request naming several sources
+        is a 400 above), so there is no lock-ordering concern.
 
         Raises:
             HTTPException: 400 for a missing/misshapen request (no source,
@@ -687,6 +706,7 @@ def attach_knowledge_routes(app: FastAPI) -> None:
             chunker,
             chunk_size,
             chunk_overlap,
+            _db_url(request),
         )
         return {
             "id": content.id,
@@ -766,8 +786,12 @@ def attach_knowledge_routes(app: FastAPI) -> None:
                 addresses no rows (a corpus exists only as its rows — see
                 ``knowledge.SourceCorpusMissing``); 409 when the target
                 already does (or raced into existence mid-copy); 503 when the
-                store is unreachable or the copy failed otherwise — the
-                transaction has already rolled back, so a retry is safe.
+                store is unreachable, when the bounded wait for the target's
+                advisory write lock expired under contention (a retryable
+                transient — ``knowledge.CorpusLockWaitTimeout``, the same
+                disposition the TS keyed-lock gives bounded-wait contention),
+                or the copy failed otherwise — the transaction has already
+                rolled back, so a retry is safe.
         """
         import psycopg
 
@@ -780,6 +804,12 @@ def attach_knowledge_routes(app: FastAPI) -> None:
             raise HTTPException(status_code=404, detail=f"Source corpus '{payload.source}' not found.")
         except knowledge_store.TargetCorpusExists:
             raise HTTPException(status_code=409, detail=f"Target corpus '{payload.target}' already exists.")
+        except knowledge_store.CorpusLockWaitTimeout as e:
+            log_error(f"knowledge: corpus copy lock wait timed out: {type(e).__name__}")
+            raise HTTPException(
+                status_code=503,
+                detail="Copy timed out waiting for the corpus's write lock — nothing was written; retry.",
+            )
         except psycopg.OperationalError as e:
             log_error(f"knowledge: corpus copy failed, store unreachable: {type(e).__name__}")
             raise HTTPException(status_code=503, detail="knowledge storage is unreachable")
