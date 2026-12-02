@@ -414,6 +414,113 @@ describe("BuilderForm — the zero-diff save (edit mode)", () => {
 });
 
 /* ---------------------------------------------------------------------- */
+/* The catalog-error banner (the disabled builder) — when the lifted        */
+/* models/tools catalogs fail, the form renders a banner whose Retry        */
+/* re-runs the page's loaders (the `retryCatalogs` prop). The three sibling */
+/* Retry pins (#401/#405/#408) were each copied from this banner's          */
+/* `retryingCatalog` flag — the template itself was never pinned; the       */
+/* banner's copy cases live in builder-config.test.ts.                      */
+/* ------------------------------------------------------------------------ */
+
+describe("BuilderForm — the catalog-error banner (the disabled builder)", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it("the catalog Retry disables while its re-fetch is in flight — a double-click fires no duplicate retry (#411)", async () => {
+    // The attachment/capability/deployment banners' Retry pins (#401/#405/
+    // #408) were each copied from THIS banner's `retryingCatalog` flag —
+    // the template was the one retry surface never pinned. While the
+    // re-fetch is held the button renders disabled reading "Retrying…",
+    // a second click during the hold fires nothing, and once it settles
+    // the button re-enables — pinned on the failing arm, the only arm
+    // that leaves the banner rendered (a landed re-fetch lifts the banner
+    // and unmounts it).
+    //
+    // Unlike the knowledge banners (form-owned fetches stubbed at fetch),
+    // this banner is page-owned: `retryCatalogs` is a PROP, the mount's
+    // failure arrives as error props, and success/failure land as re-set
+    // props — the stub resolves (the page's loaders swallow fetch failures
+    // into state), the failing arm keeps the error props set, and the
+    // landed re-fetch rerenders with the loaded catalogs.
+    const CATALOG_ERROR = "Models catalog returned 503";
+    const retryHeld: Array<() => void> = [];
+    const retryGates: Array<() => Promise<void>> = [
+      // The Retry's re-fetch — held in flight until the test releases it.
+      () => new Promise<void>((resolve) => retryHeld.push(resolve)),
+    ];
+    const retryCatalogs = vi.fn(async () => {
+      const gate = retryGates.shift();
+      if (gate) await gate();
+    });
+    // Knowledge quiet: the capability answers disabled (no section banner
+    // competing for the "Retry" role) and the agent is unattached.
+    stubKnowledgeFetch({
+      capability: { enabled: false, provider: "openai", model: "x" },
+      attached: () => null,
+    });
+    const view = render(
+      <BuilderForm
+        {...editProps({
+          models: null,
+          modelsError: CATALOG_ERROR,
+          retryCatalogs,
+        })}
+      />,
+    );
+    await screen.findByText(CATALOG_ERROR);
+    const idle = screen.getByRole("button", {
+      name: "Retry",
+    }) as HTMLButtonElement;
+    expect(idle.disabled).toBe(false);
+    // Retry — the re-fetch goes in flight: the button flips to the
+    // disabled "Retrying…" posture.
+    fireEvent.click(idle);
+    const retrying = screen.getByRole("button", {
+      name: "Retrying…",
+    }) as HTMLButtonElement;
+    expect(retrying.disabled).toBe(true);
+    expect(retryCatalogs).toHaveBeenCalledTimes(1);
+    // The double-click: the disabled button fires no second re-fetch.
+    fireEvent.click(retrying);
+    expect(retryCatalogs).toHaveBeenCalledTimes(1);
+    // The held re-fetch settles with the error props still set (the
+    // page's loaders re-set them on failure) — the banner stays up and
+    // the button re-enables with its label restored.
+    await act(async () => {
+      retryHeld.splice(0).forEach((release) => release());
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+    });
+    const reEnabled = screen.getByRole("button", {
+      name: "Retry",
+    }) as HTMLButtonElement;
+    expect(reEnabled.disabled).toBe(false);
+    expect(screen.getByText(CATALOG_ERROR)).toBeTruthy();
+    // A further Retry's re-fetch LANDS: the flag re-arms (the held button
+    // wasn't wedged) and the page's loaders deliver the loaded catalogs —
+    // the banner lifts.
+    fireEvent.click(reEnabled);
+    expect(
+      (screen.getByRole("button", { name: "Retrying…" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    expect(retryCatalogs).toHaveBeenCalledTimes(2);
+    view.rerender(
+      <BuilderForm
+        {...editProps({
+          models: MODELS,
+          tools: [],
+          modelsError: null,
+          retryCatalogs,
+        })}
+      />,
+    );
+    await waitFor(() => expect(screen.queryByText(CATALOG_ERROR)).toBeNull());
+  });
+});
+
+/* ---------------------------------------------------------------------- */
 /* Knowledge section (#236 → picker + live view) — capability gating,       */
 /* attachment lifecycle, live-view curation, polling, badge. The pure-logic */
 /* cases live in builder-config.test.ts; this file covers what a pure       */
