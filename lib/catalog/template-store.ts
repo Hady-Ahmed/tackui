@@ -2,7 +2,37 @@ import { query, withTransaction } from "@/lib/db/pg";
 import { withKeyedLock } from "@/lib/db/keyed-lock";
 import { decryptSecret, encryptSecret } from "@/lib/crypto/encrypt";
 import { logError } from "@/lib/log/error";
-import { generateAgentId, getAgent, toPublicAgent } from "@/lib/agents/agent-store";
+import {
+  deleteAgent,
+  generateAgentId,
+  getAgent,
+  requirementsSchema,
+  toPublicAgent,
+} from "@/lib/agents/agent-store";
+import {
+  AgentosError,
+  AGENTOS_USER_SCOPE,
+  copyKnowledgeCorpus,
+  createAgentosComponent,
+  deleteAgentosComponent,
+  deleteKnowledgeCorpus,
+  fetchKnowledgeConfig,
+  fetchKnowledgeList,
+  getAgentosComponent,
+  getAgentosCurrentConfig,
+  knowledgeRefOf,
+  type AgentosComponentResponse,
+  type KnowledgeConfig,
+} from "@/lib/agents/builder";
+import {
+  createKnowledgeBase,
+  deleteKnowledgeBase,
+  generateKbId,
+  getKnowledgeBaseByStorageKeyCrossOrg,
+  kbStorageKeyFor,
+  type KbEntry,
+} from "@/lib/agents/kb-store";
+import { builderEndpoint } from "@/lib/config/agentos";
 import { z } from "zod";
 import type {
   AgentTemplate,
@@ -11,7 +41,11 @@ import type {
   TemplateAuthMode,
   TemplateOrigin,
 } from "./catalog.config";
-import type { AgentEntry, PublicAgent } from "@/lib/agents/agents.config";
+import type {
+  AgentEntry,
+  AgentRequirements,
+  PublicAgent,
+} from "@/lib/agents/agents.config";
 import type { RequestUser } from "@/lib/auth/request-context";
 
 const templateAuthModeSchema = z.enum(["none", "jwt"]);
@@ -1180,4 +1214,498 @@ export function toPublicBuilderListing(
     createdAt: listing.createdAt,
     updatedAt: listing.updatedAt,
   };
+}
+
+/* ------------------------------------------------------------------------ */
+/* Builder-origin installs (#412 — the owned-copy install flow)              */
+/*                                                                          */
+/* Installing a builder-origin listing creates an OWNED COPY in the          */
+/* installer's org — never a managed reference — snapshotted from the        */
+/* author's agent AS IT EXISTS AT INSTALL MOMENT (live-tracking: config      */
+/* and corpus under one rule). There is NO re-install concept: installed     */
+/* copies are permanently frozen; a call that finds an existing install      */
+/* answers "already installed" without touching the agent row.               */
+/* ------------------------------------------------------------------------ */
+
+/**
+ * Thrown when a listing's SOURCE is gone or unusable at install/preview
+ * time: the author's agents row is deleted (the delete flow's
+ * auto-unpublish normally lands first — this is the crash window), the
+ * AgentOS component is soft-deleted, the stored config is unreadable, or
+ * the requirements snapshot is missing (the publish gate's invariant). The
+ * routes map it to 400 "no longer available" — the listing is active but
+ * nothing installable stands behind it, and a retry cannot heal it.
+ */
+export class BuilderSourceUnavailableError extends Error {
+  constructor(readonly listingId: string) {
+    super("This listing is no longer available.");
+    this.name = "BuilderSourceUnavailableError";
+  }
+}
+
+/** The three KB states an install resolves to, evaluated AT INSTALL TIME
+ *  (the source KB's `shareable_on_publish` flag is read then, never frozen
+ *  at publish):
+ *  - "copied" — source KB exists AND is shareable: its corpus is row-copied
+ *    into a fresh installer-owned KB, then attached.
+ *  - "empty"  — source KB exists, flag false: an EMPTY installer-owned KB
+ *    (same name + ownership) is created and attached — the company-policies
+ *    use case. The installed agent DECLARES knowledge (the run gate demands
+ *    the embedding key); retrieval returns nothing until docs land.
+ *  - "none"   — no knowledge at all: the config carries no ref, or the
+ *    resolved source KB row is gone (the cascade kept the author's snapshot
+ *    consistent), or knowledge is disabled on the deployment (accepted
+ *    degradation — attach would be refused anyway). Silent: no KB row, no
+ *    contract, nothing shared. */
+export type BuilderInstallKbState = "copied" | "empty" | "none";
+
+export interface BuilderInstallResult {
+  agent: AgentEntry;
+  /** true when a NEW agent row was created; false = the org already holds
+   *  an install (the honest "already installed" answer — nothing touched). */
+  installed: boolean;
+  /** Always false — builder installs are never re-synced (owned copies are
+   *  frozen). Present for response parity with the platform install. */
+  updated: boolean;
+  /** The KB row this call created in the INSTALLER's org (flavors
+   *  copied/empty). null for flavor "none" — and on the no-op path, which
+   *  reports nothing about the pre-existing install's KB. */
+  kb: KbEntry | null;
+  /** The KB state this install resolved to ("none" on the no-op path). */
+  kbState: BuilderInstallKbState;
+}
+
+/** What `readBuilderSourceSnapshot` reads — everything the install (and
+ *  the installer card's KB preview) needs from the author's side, in ONE
+ *  place so the two consumers can't drift. */
+interface BuilderSourceSnapshot {
+  /** The author's local agents row (the requirements snapshot source). */
+  source: AgentEntry;
+  /** The author's AgentOS component (existence + deleted_at gate). */
+  component: AgentosComponentResponse;
+  /** The author's CURRENT stored config — the snapshot base. */
+  config: Record<string, unknown>;
+  /** The config's knowledge ref, well-formed (`knowledgeRefOf`), or null. */
+  ref: { name: string } | null;
+}
+
+/**
+ * Read the listing's source: the author's agents row (resolved through the
+ * AUTHOR's org — `authorOrgId` is the listing's own attribution, not the
+ * caller's), the live component, and the current config. Every failure is
+ * `BuilderSourceUnavailableError` (a local row/state problem) or the raw
+ * AgentosError (a service problem — the routes map it to 502/503); both
+ * arrive BEFORE any write in every caller.
+ */
+async function readBuilderSourceSnapshot(
+  listing: AgentTemplate,
+): Promise<BuilderSourceSnapshot> {
+  if (!listing.sourceAgentId || !listing.authorOrgId) {
+    throw new BuilderSourceUnavailableError(listing.id);
+  }
+  const source = await getAgent(listing.sourceAgentId, listing.authorOrgId);
+  if (!source || source.origin !== "builder" || !source.remoteAgentId) {
+    throw new BuilderSourceUnavailableError(listing.id);
+  }
+  // The publish gate requires a requirements snapshot; installing without
+  // one would create an ungated copy (the run gate's contract would be
+  // missing) — refuse with the same unavailable error.
+  if (!source.requirements) {
+    throw new BuilderSourceUnavailableError(listing.id);
+  }
+  const component = await getAgentosComponent(source.remoteAgentId);
+  if (component.deleted_at) {
+    throw new BuilderSourceUnavailableError(listing.id);
+  }
+  const config = await getAgentosCurrentConfig(source.remoteAgentId);
+  if (!config) {
+    throw new BuilderSourceUnavailableError(listing.id);
+  }
+  return { source, component, config, ref: knowledgeRefOf(config) };
+}
+
+/** The requirements snapshot minus its knowledge field — the "none"
+ *  flavor's diff (exact, since a contract without a config ref would
+ *  falsely demand the embedding key). Rest, not a hand-listed shape: a
+ *  future AgentRequirements field must survive, not be silently dropped
+ *  with knowledge. */
+function withoutKnowledgeField(
+  requirements: AgentRequirements,
+): AgentRequirements {
+  const rest: AgentRequirements = { ...requirements };
+  delete rest.knowledge;
+  return rest;
+}
+
+/**
+ * The installed copy's requirements snapshot: the source agent's own
+ * snapshot (it describes exactly the config that was just read — the
+ * builder PATCH re-derives it on every config publish) ± the knowledge
+ * contract. Flavors copied/empty OVERRIDE whatever contract the source
+ * snapshot carried with the install's own capability-signal read (the
+ * current deployment embedder — standard attach behavior); flavor "none"
+ * strips the field (the config's ref is being stripped with it). Validated
+ * at the write boundary with the same schema every read applies — a
+ * snapshot that wouldn't parse must fail the install loudly, never write
+ * an ungated row.
+ */
+function installRequirementsSnapshot(
+  base: AgentRequirements,
+  kbState: BuilderInstallKbState,
+  contract: { provider: string; model: string } | undefined,
+): AgentRequirements {
+  const next: AgentRequirements =
+    kbState === "none" ? withoutKnowledgeField(base) : { ...base, knowledge: contract! };
+  const parsed = requirementsSchema.safeParse(next);
+  if (!parsed.success) {
+    throw new Error(
+      "The source agent's requirements snapshot is inconsistent — install refused.",
+    );
+  }
+  return parsed.data as AgentRequirements;
+}
+
+/**
+ * Install a builder-origin listing as an OWNED COPY into `orgId`
+ * (installer `installerUserId` — they own the copy, so the author-only
+ * edit gate just works). Snapshots the source agent's CURRENT component
+ * config; resolves the three KB states at install moment.
+ *
+ * Ordering (compensation posture — every write after the first is guarded):
+ *
+ * 1. No-op check — the org already holds an install → answer it untouched
+ *    (there is no re-sync; a stale client's re-call reports state).
+ * 2. READS (no writes): the source snapshot, then — only when the config
+ *    references a corpus — the capability signal (a disabled/unsupported
+ *    signal degrades to flavor "none"; a TRANSPORT failure propagates as
+ *    AgentosError) and the source KB row (globally-unique storage-key
+ *    lookup into the author's org).
+ * 3. The agent-row INSERT lands BEFORE any KB work, so a lost install race
+ *    (the `agents_org_template_uniq` 23505) unwinds NOTHING: the loser
+ *    re-reads the winner and answers the no-op. A winner that stays
+ *    invisible to two lookups surfaces as the typed conflict (409).
+ * 4. KB work + the AgentOS component, under one compensating guard: corpus
+ *    copy first (the copy completes BEFORE the KB row/attach persist — a
+ *    copy 404 is a zero-row source corpus, i.e. an empty copy; a copy 409
+ *    is a caller bug and fails the install), then the KB row, then the
+ *    component create. ANY failure compensates in reverse (best-effort
+ *    platform orphan delete, corpus delete, KB row, agent row) and
+ *    rethrows — a failed install must leave no half-copied corpus and no
+ *    agent with a ref to a missing corpus.
+ *
+ * Plan/count gates are the caller's job (checkTemplateInstall +
+ * checkAgentCountLimit), same split as installTemplate.
+ */
+export async function installBuilderTemplate(
+  listing: AgentTemplate,
+  orgId: string,
+  installerUserId: string,
+): Promise<BuilderInstallResult> {
+  const noop = (agent: AgentEntry): BuilderInstallResult => ({
+    agent,
+    installed: false,
+    updated: false,
+    kb: null,
+    kbState: "none",
+  });
+
+  const existingId = await findInstalledAgentId(listing.id, orgId);
+  if (existingId) {
+    const existing = await getAgent(existingId, orgId);
+    if (existing) return noop(existing);
+    // The row vanished between the lookup and the read — fall through to
+    // the fresh-install path (the org deleted their copy; a brand-new
+    // install at this moment is the documented re-install-after-delete
+    // edge, snapshotted at the new moment).
+  }
+
+  // ---- READS (nothing written yet) ----
+  const snapshot = await readBuilderSourceSnapshot(listing);
+  const { ref } = snapshot;
+
+  // The capability signal is read ONLY when the config references a corpus
+  // — flavor "none" never pays the read. Disabled/unsupported degrades to
+  // "none" (the accepted degradation: attach would be refused anyway); a
+  // transport failure propagates (AgentosError → 502/503).
+  let knowledgeCfg: KnowledgeConfig | undefined;
+  if (ref) {
+    knowledgeCfg = await fetchKnowledgeConfig();
+  }
+  const knowledgeEnabled = ref !== null && knowledgeCfg?.enabled === true;
+
+  let sourceKb: KbEntry | null = null;
+  if (knowledgeEnabled && ref) {
+    sourceKb = await getKnowledgeBaseByStorageKeyCrossOrg(ref.name);
+  }
+  const kbState: BuilderInstallKbState =
+    !knowledgeEnabled || !sourceKb
+      ? "none"
+      : sourceKb.shareableOnPublish
+        ? "copied"
+        : "empty";
+  const contract =
+    kbState === "none"
+      ? undefined
+      : { provider: knowledgeCfg!.provider, model: knowledgeCfg!.model };
+
+  // ---- The agent row (before any KB work — see the ordering note) ----
+  const id = generateAgentId();
+  const remoteAgentId = generateAgentId();
+  const endpoint = builderEndpoint(remoteAgentId);
+  if (!endpoint) {
+    // Unreachable in practice (the service reads above require
+    // AGENTOS_ENABLED) — but a half-configured env must never produce a
+    // broken row.
+    throw new AgentosError(
+      503,
+      "The agent builder isn't enabled on this deployment.",
+    );
+  }
+  const nextRequirements = installRequirementsSnapshot(
+    snapshot.source.requirements!,
+    kbState,
+    contract,
+  );
+  try {
+    await query(
+      `INSERT INTO agents
+         (id, name, description, endpoint, org_id, auth_mode, jwt_scopes,
+          origin, author_user_id, remote_agent_id, requirements,
+          source_template_id, installed_template_updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+      [
+        id,
+        // The row's display copy is the LISTING's card copy — what the
+        // installer browsed and clicked (author-authored listing metadata,
+        // distinct from the author's agent's own name/description).
+        listing.name,
+        listing.description,
+        endpoint,
+        orgId,
+        "jwt",
+        AGENTOS_USER_SCOPE,
+        "builder",
+        installerUserId,
+        remoteAgentId,
+        JSON.stringify(nextRequirements),
+        listing.id,
+        new Date(listing.updatedAt),
+      ],
+    );
+  } catch (err) {
+    if (!isUniqueViolation(err)) throw err;
+    // Lost the install race (0015's agents_org_template_uniq). Nothing has
+    // been created beyond the failed INSERT — no corpus copy, no KB row —
+    // so the builder-origin fallback is the no-op answer: report the
+    // winner's row untouched.
+    const winnerId =
+      (await findInstalledAgentId(listing.id, orgId)) ??
+      (await findInstalledAgentId(listing.id, orgId));
+    if (!winnerId) throw new TemplateInstallConflictError(listing.id);
+    const winner = await getAgent(winnerId, orgId);
+    if (!winner) throw new TemplateInstallVanishedError(listing.id);
+    return noop(winner);
+  }
+
+  // ---- KB work + component create, under one compensating guard ----
+  let kb: KbEntry | null = null;
+  let corpusTarget: string | null = null;
+  try {
+    if (kbState !== "none") {
+      const freshKbId = generateKbId();
+      const targetKey = kbStorageKeyFor(freshKbId);
+      if (kbState === "copied") {
+        try {
+          await copyKnowledgeCorpus(ref!.name, targetKey);
+          corpusTarget = targetKey;
+        } catch (err) {
+          // A corpus exists only as its rows (the service's contract): a
+          // 404 source is a zero-row corpus — the nearest legal copy of an
+          // empty one. The KB row + attach proceed; the copy starts empty.
+          if (err instanceof AgentosError && err.status === 404) {
+            corpusTarget = targetKey;
+          } else {
+            // The copy may have committed service-side and lost its
+            // response (the same request-lost class the component create
+            // compensates for): the target name is fresh and the service
+            // delete is idempotent — compensate before unwinding.
+            await deleteKnowledgeCorpus(targetKey).catch((cErr) => {
+              logError("[catalog] compensating corpus delete failed", cErr, {
+                targetKey,
+              });
+            });
+            throw err;
+          }
+        }
+      }
+      // The installer's KB row: the SOURCE KB's display name (the
+      // provenance's "Copied from <name>" rides the name itself), owned by
+      // the installer, shareable=false — new KBs share nothing until their
+      // owner flips the flag.
+      kb = await createKnowledgeBase(
+        { name: sourceKb!.name, createdBy: installerUserId },
+        orgId,
+        { id: freshKbId },
+      );
+    }
+
+    // The snapshotted config, re-stamped for the new component: `id` and
+    // `name` are the component identity (the row's name = the listing's);
+    // everything else carries through verbatim. The knowledge ref is
+    // REWRITTEN to the installer's fresh storage key (publishing the
+    // author's key verbatim would point the copy at the AUTHOR's corpus —
+    // a cross-org leak) or STRIPPED for flavor "none".
+    const config: Record<string, unknown> = {
+      ...snapshot.config,
+      id: remoteAgentId,
+      name: listing.name,
+    };
+    if (kbState === "none") {
+      delete config.knowledge;
+    } else {
+      config.knowledge = { name: kb!.storageKey };
+    }
+    try {
+      await createAgentosComponent({
+        componentId: remoteAgentId,
+        name: listing.name,
+        description: listing.description,
+        config,
+      });
+    } catch (err) {
+      // Best-effort platform-side orphan delete (create-route pattern: a
+      // POST that succeeded server-side but whose response timed out leaves
+      // a component with no local trace).
+      await deleteAgentosComponent(remoteAgentId).catch((delErr) => {
+        logError("[catalog] compensating platform delete failed", delErr, {
+          remoteAgentId,
+        });
+      });
+      throw err;
+    }
+  } catch (err) {
+    // Compensate everything this call created, then rethrow — the route
+    // maps AgentosError to 502/503 and everything else to the catch-all.
+    if (corpusTarget) {
+      await deleteKnowledgeCorpus(corpusTarget).catch((cErr) => {
+        logError("[catalog] compensating corpus delete failed", cErr, {
+          corpusTarget,
+        });
+      });
+    }
+    if (kb) {
+      await deleteKnowledgeBase(kb.id, orgId).catch((kErr) => {
+        logError("[catalog] compensating KB row delete failed", kErr, {
+          kbId: kb!.id,
+          orgId,
+        });
+      });
+    }
+    await deleteAgent(id, orgId).catch((aErr) => {
+      logError("[catalog] compensating agent row delete failed", aErr, {
+        agentId: id,
+        orgId,
+      });
+    });
+    throw err;
+  }
+
+  // The just-created row is unprotected after commit — its org can delete
+  // it before this final read (same vanish window as the platform path).
+  // The KB artifacts this call created would orphan with it: compensate
+  // them, then surface the same typed 409 the platform path uses (a retry
+  // takes the fresh-install path).
+  const agent = await getAgent(id, orgId);
+  if (!agent) {
+    // The component was created (the code is past its create call): the
+    // vanished row leaves it orphaned platform-side — best-effort delete
+    // (create-failure pattern).
+    await deleteAgentosComponent(remoteAgentId).catch((delErr) => {
+      logError("[catalog] compensating platform delete failed", delErr, {
+        remoteAgentId,
+      });
+    });
+    if (corpusTarget) {
+      await deleteKnowledgeCorpus(corpusTarget).catch((cErr) => {
+        logError("[catalog] compensating corpus delete failed", cErr, {
+          corpusTarget,
+        });
+      });
+    }
+    if (kb) {
+      await deleteKnowledgeBase(kb.id, orgId).catch((kErr) => {
+        logError("[catalog] compensating KB row delete failed", kErr, {
+          kbId: kb!.id,
+          orgId,
+        });
+      });
+    }
+    throw new TemplateInstallVanishedError(listing.id);
+  }
+  return { agent, installed: true, updated: false, kb, kbState };
+}
+
+/**
+ * The installer card's KB preview (GET /api/catalog/[id] for builder
+ * listings) — the three states as they would resolve AT INSTALL TIME,
+ * evaluated live: the source config's ref, the deployment's capability
+ * signal, the source KB row's `shareable_on_publish` flag (read now —
+ * flips reach future cards and future installs alike). Read-only: nothing
+ * here writes.
+ *
+ * - copied: the source KB's name + its corpus's document count (what a
+ *   copy would carry) + the embedding-key requirement.
+ * - empty: the source KB's name + the embedding-key requirement — the
+ *   install will create an EMPTY KB under the same name.
+ * - none: nothing exposed — no KB row, no requirement (the UI issue
+ *   renders the absence).
+ *
+ * `requiresEmbeddingKey` carries the contract the install will freeze (the
+ * capability signal's provider/model — the requirements contract's
+ * presence IS the requirement, the same rule the builder uses).
+ */
+export interface BuilderListingKnowledgePreview {
+  state: BuilderInstallKbState;
+  /** The source KB's display name — the installer's copy carries it
+   *  (copied/empty). */
+  name?: string;
+  /** The source corpus's document count — what a copy would carry
+   *  (copied only; an empty slot copies nothing and shows no count). */
+  docCount?: number;
+  /** The embedding-key demand (copied/empty). */
+  requiresEmbeddingKey?: boolean;
+  provider?: string;
+  model?: string;
+}
+
+export async function getBuilderListingKnowledgeState(
+  listing: AgentTemplate,
+): Promise<BuilderListingKnowledgePreview> {
+  const snapshot = await readBuilderSourceSnapshot(listing);
+  if (!snapshot.ref) {
+    return { state: "none" };
+  }
+  const knowledgeCfg = await fetchKnowledgeConfig();
+  if (!knowledgeCfg.enabled) {
+    // The accepted degradation, previewed honestly: the install would
+    // proceed without knowledge.
+    return { state: "none" };
+  }
+  const sourceKb = await getKnowledgeBaseByStorageKeyCrossOrg(snapshot.ref.name);
+  if (!sourceKb) {
+    // The cascade deleted the source KB — the install would silently
+    // install without knowledge; the card shows nothing.
+    return { state: "none" };
+  }
+  const base = {
+    name: sourceKb.name,
+    requiresEmbeddingKey: true,
+    provider: knowledgeCfg.provider,
+    model: knowledgeCfg.model,
+  };
+  if (!sourceKb.shareableOnPublish) {
+    return { state: "empty", ...base };
+  }
+  const docs = await fetchKnowledgeList(snapshot.ref.name);
+  return { state: "copied", ...base, docCount: docs.length };
 }

@@ -21,24 +21,25 @@ install MEANS:
   AUTHOR (publish core, #416; the author-side contract lives in
   [agent-builder.md](./agent-builder.md) → "Publishing to the
   catalog"). The listing **live-tracks the author's agent** and never
-  copies its config — the owned-copy install flow (snapshot at install,
-  never re-synced) ships with the install batch. Rationale: builder
-  runs are 100% BYOK (a live reference would execute the author's
-  config with other orgs' credentials), installers must be able to
-  customize (attach their own knowledge base, tweak instructions), and
-  the author deleting their agent must not break installs.
+  copies its config — installs are owned copies (snapshot at install,
+  never re-synced; see "Builder-origin installs" below). Rationale:
+  builder runs are 100% BYOK (a live reference would execute the
+  author's config with other orgs' credentials), installers must be
+  able to customize (attach their own knowledge base, tweak
+  instructions), and the author deleting their agent must not break
+  installs.
 
 The catalog **list** surfaces (`GET /api/catalog`, the admin `?all=1`
 list) are platform-only — `listTemplates()` filters `origin =
 'platform'` by default — so a published builder listing cannot look
 installable through the managed-plugin path. By-id access
-(`getTemplate`, `getTemplateBySlug`) is origin-agnostic, and the
-platform routes refuse builder rows: `POST /api/catalog/[id]/install`
-400s (a live-reference install would read the builder row's `''`
-endpoint placeholder), and the admin PATCH/DELETE 400 with code
-`BUILDER_MANAGED` (the lifecycle below, not the platform's, governs
-these rows). The defensive guards stay even after the owned-copy
-install flow ships.
+(`getTemplate`, `getTemplateBySlug`) is origin-agnostic. The install
+route **branches on the listing's origin**: platform rows install as
+managed references ("Install semantics" below), builder rows as owned
+copies ("Builder-origin installs" below). The admin PATCH/DELETE keep
+refusing builder rows with code `BUILDER_MANAGED` — builder listings
+are managed by their author through the publish routes, so the
+platform lifecycle below governs only platform rows.
 
 ## Model (platform templates — managed-plugin)
 
@@ -118,7 +119,10 @@ install flow ships.
 `POST /api/catalog/[id]/install` gated by `canManageAgents` (installing
 changes the org's agent list) → `checkTemplateInstall` (plan gate) →
 `checkAgentCountLimit` (**skipped on re-install** — no new row) →
-`installTemplate()`:
+`installTemplate()`. The route branches on `template.origin`: builder-origin
+listings take the owned-copy flow instead — see
+[Builder-origin installs](#builder-origin-installs-owned-copies-412) below
+(the platform path below is unchanged).
 
 - **First install** creates the agent row → `201 { installed: true }`.
 - **Re-install** refreshes the row's config snapshot from the template
@@ -163,6 +167,116 @@ clamped `<p>`, the client adds the toggle), so a 2000-char description
 can't stretch cards into giant uneven rows. The `/admin` template form
 surfaces the zod limits in-field (`maxLength` + live `n/200` and
 `n/2000` counters in the hints).
+
+## Builder-origin installs (owned copies, #412)
+
+Installing a builder-origin listing through the same
+`POST /api/catalog/[id]/install` endpoint creates an **owned copy** in the
+installer's org — never a managed reference. The copy is a real
+`origin = 'builder'` agent row owned by the installer (`author_user_id` =
+installer, so the author-only edit gate just works), pointing at a FRESH
+AgentOS component created from the source agent's config **as it exists at
+install moment**. There is no re-sync channel: installed copies are
+permanently frozen snapshots. `installBuilderTemplate()` in
+`lib/catalog/template-store.ts` is a sibling of `installTemplate()` — the
+platform path is byte-identical.
+
+- **Gates** (same order as the platform path): `canManageAgents` →
+  `checkTemplateInstall` (builder listings carry no `requiredPlan`, so the
+  gate passes — free in v1, BYOK) → `checkAgentCountLimit`, **skipped when
+  the org already holds an install** (no new row either way). The shared
+  `agentMutate` rate-limit bucket applies to both branches.
+- **No re-install concept** — if the org already holds an install, the
+  call answers `200 { installed: false, updated: false, kb: null }` without
+  touching the agent row (stale client, double-click, API caller all get
+  the honest "already installed" answer; the card shows "✓ Added to
+  workspace" and stays that way). If the installer DELETES their copy, the
+  next install is a brand-new install snapshotted at the new moment.
+- **Ordering & race** — all reads first (source agent row via the
+  listing's `author_org_id`, live AgentOS component with `deleted_at`
+  gate, current stored config, capability signal + source KB row when the
+  config references a corpus), then the agent-row INSERT, then KB work +
+  component create under one compensating guard. The INSERT lands BEFORE
+  any KB work, so a lost install race (the 0015 `agents_org_template_uniq`
+  23505) unwinds nothing: the loser re-reads the winner and answers the
+  no-op — the org ends with exactly one row and zero stray KB artifacts.
+  A winner invisible to two lookups → 409 (`TemplateInstallConflictError`);
+  the just-created row vanishing mid-call → compensating deletes then 409
+  (`TemplateInstallVanishedError`).
+- **Compensation** — any failure after the INSERT deletes, in reverse:
+  best-effort platform orphan delete (component create failure), corpus
+  copy, installer KB row, agent row. A failed install leaves no
+  half-copied corpus and no agent with a ref to a missing corpus.
+- **The three KB states** — resolved AT INSTALL TIME by reading the source
+  KB's `shareable_on_publish` flag then (never frozen at publish):
+  - **copied** — source KB exists and is shareable: the service's
+    `POST /platform/knowledge/copy` row-copies the corpus into a fresh
+    installer-owned KB (copy completes BEFORE the KB row/attach persist; a
+    copy 404 is a zero-row source corpus and installs as an empty copy),
+    then the KB row is created (name = the source KB's name — that IS the
+    provenance anchor; owned by the installer; `shareable_on_publish`
+    false) and attached.
+  - **empty** — source KB exists, flag false: an EMPTY installer-owned KB
+    under the same name is created and attached — no corpus copy, no
+    service call. The installed agent DECLARES knowledge (the run gate
+    demands the embedding key) but retrieval returns nothing until the
+    installer's own docs land.
+  - **none** — no knowledge: the config carries no ref, or the source KB
+    row is gone (the delete cascade kept the author's snapshot
+    consistent), or the deployment's knowledge capability is
+    disabled/unsupported (accepted degradation — attach would be refused
+    anyway). Silent: no KB row, no contract, no messaging. A capability
+    TRANSPORT failure is not degradation — it propagates as
+    `AgentosError` → 502/503.
+- **Config snapshot** — the source component's stored config carried
+  through verbatim, re-stamped with the new component id and name (the
+  LISTING's card copy — what the installer clicked). The knowledge ref is
+  rewritten to the installer's fresh storage key (publishing the author's
+  key verbatim would point the copy at the AUTHOR's corpus — a cross-org
+  leak) or stripped for the none state.
+- **Requirements snapshot** — the source agent's own snapshot carries
+  through (it describes exactly the config just read; it is NOT
+  re-derived), with the knowledge contract overridden from the install's
+  own capability read (copied/empty) or stripped (none). Validated with
+  `requirementsSchema` at the write boundary — a snapshot that wouldn't
+  parse fails the install loudly, never writes an ungated row. The run
+  gate therefore demands the same deps on the copy as on the source.
+- **Connectors do not transfer** — the snapshot carries the source
+  agent's connector ids verbatim, but the run gate resolves connectors
+  by id against the INSTALLING org: an installed copy of a
+  connector-using agent answers 402 until the installer's org admin
+  adds their own connector and the installer re-saves the copy selecting
+  it (the builder PATCH replaces the connector list wholesale, and a
+  re-created connector gets a new id). BYOK keys do not transfer — the
+  installer supplies their own for every dependency.
+- **Response** — `201 { agent, installed: true, updated: false, kb,
+  kbState, template }` (`200` on the already-installed answer; `kb` is the
+  created `KbEntry` or null; `kbState` ∈ `copied | empty | none`). Errors:
+  400 "no longer available" when the listing is active but its source is
+  gone/unusable (author's agent row deleted in the crash window before
+  auto-unpublish, soft-deleted component, unreadable config, missing
+  requirements snapshot), 409 for the two transient conflicts, 502/503
+  via `agentosErrorResponse` for service failures.
+- **Installer card (`GET /api/catalog/[id]`, builder branch)** — any
+  signed-in member may read an ACTIVE builder listing (the platform
+  branch stays admin-only). The response is `toPublicBuilderListing` plus
+  a live `knowledge` preview resolving the three states exactly as the
+  install will: `copied` (source KB name + doc count + the embedding-key
+  requirement), `empty` (name + requirement — no count), or `none`
+  (nothing exposed). Inactive listings answer 404 to members; a
+  source-gone listing answers 400; service failures map through
+  `agentosErrorResponse`.
+- **Provenance is read-time derived** — no migration: the KB name itself
+  is the copied-from anchor; "by \<author\>" derives from the listing's
+  `author_user_id` and "\<date\>" from the installed KB row's
+  `created_at`. Rendering those strings is the UI batch's job (out of
+  scope here).
+- **Curator-state linkage is automatic** — `annotateAgentTemplateState`
+  stamps live listing card copy + run-gate state onto any row with a
+  `source_template_id`, so builder-installed copies get it too: an
+  UNPUBLISHED listing makes installed copies 402 `AGENT_UNPUBLISHED`
+  (#416's kill switch), re-publishing restores them, and the installed
+  rows' names track the listing's card copy.
 
 ## Monetization gates (SaaS-only — short-circuit on `!SAAS_MODE`)
 
@@ -333,6 +447,6 @@ SaaS-only:
   builder listing copies the source corpus into the installer's org
   (#412), so published listings make per-org vector-storage consumption
   real. No storage cap exists today; one must land BEFORE SaaS-mode
-  publishing is promoted publicly (deferred with the install batch —
+  publishing is promoted publicly (deferred alongside the install flow —
   self-host and solo mode are unaffected: publishing itself stores
   nothing, the corpus copy happens at install time).

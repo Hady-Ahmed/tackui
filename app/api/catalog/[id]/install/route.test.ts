@@ -1,5 +1,39 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
+// AGENTOS env must be set before lib/config/agentos is evaluated (the
+// builder-origin install builds the copy's endpoint from it).
+vi.hoisted(() => {
+  process.env.AGENTOS_BASE_URL = "http://agentos.test";
+  process.env.AGENTOS_JWT_SECRET = "b".repeat(64);
+});
+
+// The builder-origin install's service seam is mocked; the DB runs real
+// against pg-mem. Passthrough keeps AgentosError/agentosErrorResponse real.
+const builderMocks = vi.hoisted(() => ({
+  getComponent: vi.fn(),
+  getCurrentConfig: vi.fn(),
+  fetchKnowledgeConfig: vi.fn(),
+  fetchKnowledgeList: vi.fn(),
+  createComponent: vi.fn(),
+  deleteComponent: vi.fn(),
+  copyCorpus: vi.fn(),
+  deleteCorpus: vi.fn(),
+}));
+vi.mock("@/lib/agents/builder", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/agents/builder")>();
+  return {
+    ...actual,
+    getAgentosComponent: (...a: unknown[]) => builderMocks.getComponent(...a),
+    getAgentosCurrentConfig: (...a: unknown[]) => builderMocks.getCurrentConfig(...a),
+    fetchKnowledgeConfig: (...a: unknown[]) => builderMocks.fetchKnowledgeConfig(...a),
+    fetchKnowledgeList: (...a: unknown[]) => builderMocks.fetchKnowledgeList(...a),
+    createAgentosComponent: (...a: unknown[]) => builderMocks.createComponent(...a),
+    deleteAgentosComponent: (...a: unknown[]) => builderMocks.deleteComponent(...a),
+    copyKnowledgeCorpus: (...a: unknown[]) => builderMocks.copyCorpus(...a),
+    deleteKnowledgeCorpus: (...a: unknown[]) => builderMocks.deleteCorpus(...a),
+  };
+});
+
 // Mock the auth context — the install route gates on canManageAgents.
 const mockGetCurrentUser = vi.fn();
 const mockCanManageAgents = vi.fn();
@@ -20,11 +54,14 @@ vi.mock("@/lib/plans/enforcement", () => ({
   checkAgentCountLimit: vi.fn().mockResolvedValue(null),
 }));
 
-// Passthrough wrapper so ONE test can force installTemplate to reject
-// with the typed conflict error (a lost install race whose fallback can't
-// see the winner's row) — the route must map THAT to a 409, not the
-// catch-all 500. Every other export forwards untouched.
+// Passthrough wrappers so tests can force the install stores to reject
+// with typed errors (a lost install race whose fallback can't see the
+// winner's row) — the route must map THOSE to a 409, not the catch-all
+// 500. Every other export forwards untouched.
 const installOverride = vi.hoisted(() => ({
+  impl: null as null | (() => Promise<never>),
+}));
+const builderInstallOverride = vi.hoisted(() => ({
   impl: null as null | (() => Promise<never>),
 }));
 vi.mock("@/lib/catalog/template-store", async (importOriginal) => {
@@ -35,6 +72,10 @@ vi.mock("@/lib/catalog/template-store", async (importOriginal) => {
       installOverride.impl
         ? installOverride.impl()
         : actual.installTemplate(...args),
+    installBuilderTemplate: (...args: Parameters<typeof actual.installBuilderTemplate>) =>
+      builderInstallOverride.impl
+        ? builderInstallOverride.impl()
+        : actual.installBuilderTemplate(...args),
   };
 });
 
@@ -45,14 +86,17 @@ import {
   getTemplate,
   listTemplates,
   deleteTemplate,
+  publishBuilderTemplate,
   TemplateInstallConflictError,
   TemplateInstallVanishedError,
 } from "@/lib/catalog/template-store";
+import { AgentosError } from "@/lib/agents/builder";
 import {
   listAgents,
   deleteAgent,
   getAgent,
   resolveAgentSecret,
+  createAgent,
 } from "@/lib/agents/agent-store";
 import { runMigrations } from "@/lib/db/migrate";
 import { checkTemplateInstall, checkAgentCountLimit } from "@/lib/plans/enforcement";
@@ -78,14 +122,21 @@ const validInput = {
   isActive: true,
 };
 
+// The builder tests' author-side org (the installer is managerUser's org-1).
+const AUTHOR_ORG = "author-org";
+
 async function cleanup() {
   for (const a of await listAgents("org-1", { bypassOrgScope: true })) {
     await deleteAgent(a.id, "org-1", { bypassOrgScope: true });
   }
+  for (const a of await listAgents(AUTHOR_ORG, { bypassOrgScope: true })) {
+    await deleteAgent(a.id, AUTHOR_ORG, { bypassOrgScope: true });
+  }
   for (const t of await listTemplates({ activeOnly: false })) await deleteTemplate(t.id);
   // listTemplates is platform-only by default — builder-origin listings
-  // (created by the builder-guard test) are wiped directly.
+  // (created by the builder tests) are wiped directly.
   await query(`DELETE FROM agent_templates WHERE origin = 'builder'`);
+  await query(`DELETE FROM knowledge_bases`);
 }
 
 function ctx(id: string) {
@@ -95,12 +146,16 @@ function ctx(id: string) {
 beforeEach(async () => {
   vi.clearAllMocks();
   installOverride.impl = null;
+  builderInstallOverride.impl = null;
   await runMigrations();
   await cleanup();
   mockGetCurrentUser.mockImplementation(async () => managerUser());
   mockCanManageAgents.mockResolvedValue(true);
-  vi.mocked(checkTemplateInstall).mockResolvedValue(null);
-  vi.mocked(checkAgentCountLimit).mockResolvedValue(null);
+  // mockReset (not just clear): a skipped gate path can leave a queued
+  // mockResolvedValueOnce unconsumed — the queue must not leak across
+  // tests.
+  vi.mocked(checkTemplateInstall).mockReset().mockResolvedValue(null);
+  vi.mocked(checkAgentCountLimit).mockReset().mockResolvedValue(null);
 });
 
 describe("POST /api/catalog/[id]/install", () => {
@@ -171,24 +226,6 @@ describe("POST /api/catalog/[id]/install", () => {
     const tpl = await createTemplate({ ...validInput, isActive: false });
     const res = await POST(new Request("http://localhost/x", { method: "POST" }), ctx(tpl.id));
     expect(res.status).toBe(400);
-  });
-
-  it("refuses builder-origin listings — the platform path never installs them (#416)", async () => {
-    // The owned-copy install flow ships with its own batch; until then a
-    // hand-held listing id must not enter the managed-plugin path (it
-    // would create a live-reference row from the '' endpoint placeholder).
-    const { publishBuilderTemplate } = await import("@/lib/catalog/template-store");
-    const listing = await publishBuilderTemplate({
-      sourceAgentId: "builder-agent-1",
-      authorUserId: "author-1",
-      authorOrgId: "org-1",
-      card: { name: "Builder Listing", tagline: "t", description: "d" },
-    });
-    const res = await POST(new Request("http://localhost/x", { method: "POST" }), ctx(listing.listing.id));
-    expect(res.status).toBe(400);
-    const data = await res.json();
-    expect(data.error).toContain("Builder-origin");
-    expect(await listAgents("org-1")).toHaveLength(0);
   });
 
   it("returns 403 for members without agent-management rights", async () => {
@@ -313,5 +350,205 @@ describe("POST /api/catalog/[id]/install rate limit", () => {
     // rejected by auth before the limiter is ever consulted (a null id
     // would either crash or mint a spoofable bucket, never a 500).
     expect(vi.mocked(checkUserLimit)).not.toHaveBeenCalled();
+  });
+});
+
+/* ------------------------------------------------------------------------ */
+/* Builder-origin listings (#412 — owned-copy installs)                      */
+/*                                                                          */
+/* The service seam is mocked (builderMocks); the DB runs real against      */
+/* pg-mem. The store logic itself is pinned in template-store.test.ts —     */
+/* these tests pin the ROUTE surface: gates, status codes, response shape.  */
+/* ------------------------------------------------------------------------ */
+
+describe("POST /api/catalog/[id]/install — builder-origin listings", () => {
+  const sourceRequirements = {
+    model: {
+      provider: "openai",
+      id: "gpt-4o-mini",
+      platformTier: true,
+      requiresKey: true,
+      depKey: "openai_api_key",
+      name: "OpenAIChat",
+    },
+    tools: [],
+    connectors: [],
+  };
+
+  /** The author's agent + component/config fixtures + the listing. */
+  async function seedListing(): Promise<string> {
+    const agent = await createAgent(
+      {
+        name: "Source Agent",
+        description: "The author's agent",
+        endpoint: "http://agentos.test/agui/comp-src-1",
+        authMode: "jwt",
+        origin: "builder",
+        authorUserId: "author-1",
+        remoteAgentId: "comp-src-1",
+        requirements: sourceRequirements,
+      },
+      AUTHOR_ORG,
+    );
+    builderMocks.getComponent.mockResolvedValue({
+      component_id: "comp-src-1",
+      component_type: "agent",
+      name: "Source Agent",
+      description: "The author's agent",
+      current_version: 3,
+      deleted_at: null,
+    });
+    builderMocks.getCurrentConfig.mockResolvedValue({
+      id: "comp-src-1",
+      name: "Source Agent",
+      model: { id: "gpt-4o-mini", name: "OpenAIChat" },
+      instructions: ["Be helpful."],
+    });
+    builderMocks.createComponent.mockResolvedValue({
+      component_id: "comp-new-1",
+      component_type: "agent",
+      name: "Weather Pro",
+      description: "Forecasts by city",
+      current_version: 1,
+      deleted_at: null,
+    });
+    const { listing } = await publishBuilderTemplate({
+      sourceAgentId: agent.id,
+      authorUserId: "author-1",
+      authorOrgId: AUTHOR_ORG,
+      card: { name: "Weather Pro", tagline: "Live forecasts", description: "Forecasts by city" },
+    });
+    return listing.id;
+  }
+
+  it("installs an owned copy (201) with the builder response shape", async () => {
+    const listingId = await seedListing();
+    const res = await POST(new Request("http://localhost/x", { method: "POST" }), ctx(listingId));
+    expect(res.status).toBe(201);
+    const data = await res.json();
+    expect(data.installed).toBe(true);
+    expect(data.updated).toBe(false);
+    expect(data.kb).toBeNull();
+    expect(data.kbState).toBe("none");
+    expect(data.agent.name).toBe("Weather Pro");
+    expect(data.agent.sourceTemplateId).toBe(listingId);
+    // The endpoint is platform infrastructure — the public shape strips it.
+    expect("endpoint" in data.agent ? data.agent.endpoint : undefined).toBeUndefined();
+    expect("jwtSecret" in data.agent).toBe(false);
+    expect(data.template.slug).toBe("weather-pro");
+    expect(data.template.origin).toBe("builder");
+    // The installed agent is a real org agent in the INSTALLER's org.
+    const agents = await listAgents("org-1");
+    expect(agents).toHaveLength(1);
+    expect(agents[0].sourceTemplateId).toBe(listingId);
+    expect(agents[0].authorUserId).toBe("owner-1");
+  });
+
+  it("answers already-installed WITHOUT re-syncing (200, no new component)", async () => {
+    const listingId = await seedListing();
+    const first = await POST(new Request("http://localhost/x", { method: "POST" }), ctx(listingId));
+    const originalId = (await first.json()).agent.id;
+    expect(builderMocks.createComponent).toHaveBeenCalledTimes(1);
+
+    const second = await POST(new Request("http://localhost/x", { method: "POST" }), ctx(listingId));
+    expect(second.status).toBe(200);
+    const data = await second.json();
+    expect(data.installed).toBe(false);
+    expect(data.updated).toBe(false);
+    expect(data.agent.id).toBe(originalId);
+    expect(data.kb).toBeNull();
+    // No re-sync exists — nothing ran against the service again.
+    expect(builderMocks.createComponent).toHaveBeenCalledTimes(1);
+    expect(await listAgents("org-1")).toHaveLength(1);
+  });
+
+  it("skips the agent-count cap when the org already holds the install", async () => {
+    const listingId = await seedListing();
+    await POST(new Request("http://localhost/x", { method: "POST" }), ctx(listingId));
+    vi.mocked(checkAgentCountLimit).mockResolvedValueOnce(
+      NextResponse.json({ error: "cap", code: "PLAN_AGENT_LIMIT" }, { status: 402 }),
+    );
+    const res = await POST(new Request("http://localhost/x", { method: "POST" }), ctx(listingId));
+    // The already-installed answer succeeds even though the mocked cap
+    // "would" reject — no new row either way.
+    expect(res.status).toBe(200);
+    // The cap fired exactly once — on the FIRST (new-install) POST.
+    expect(vi.mocked(checkAgentCountLimit)).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns 403 for members without agent-management rights (no copy is made)", async () => {
+    const listingId = await seedListing();
+    mockGetCurrentUser.mockImplementation(async () => memberUser());
+    mockCanManageAgents.mockResolvedValue(false);
+    const res = await POST(new Request("http://localhost/x", { method: "POST" }), ctx(listingId));
+    expect(res.status).toBe(403);
+    expect(await listAgents("org-1")).toHaveLength(0);
+  });
+
+  it("maps a source-gone listing to 400 — active card, nothing behind it", async () => {
+    const listingId = await seedListing();
+    // The author's agent row vanished (the delete flow auto-unpublishes
+    // first; this is the crash window where the listing is still active).
+    await query(`DELETE FROM agents WHERE remote_agent_id = 'comp-src-1'`);
+    const res = await POST(new Request("http://localhost/x", { method: "POST" }), ctx(listingId));
+    expect(res.status).toBe(400);
+    const data = await res.json();
+    expect(data.error).toContain("no longer available");
+    expect(await listAgents("org-1")).toHaveLength(0);
+  });
+
+  it("maps the typed conflict (lost race, invisible winner) to 409", async () => {
+    const listingId = await seedListing();
+    builderInstallOverride.impl = () =>
+      Promise.reject(new TemplateInstallConflictError(listingId));
+    try {
+      const res = await POST(new Request("http://localhost/x", { method: "POST" }), ctx(listingId));
+      expect(res.status).toBe(409);
+      expect((await res.json()).error).toContain("try again");
+    } finally {
+      builderInstallOverride.impl = null;
+    }
+    expect(await listAgents("org-1")).toHaveLength(0);
+  });
+
+  it("maps AgentosError through agentosErrorResponse (502 stays 502)", async () => {
+    const listingId = await seedListing();
+    builderInstallOverride.impl = () =>
+      Promise.reject(new AgentosError(502, "The agent builder is unavailable right now — please try again shortly."));
+    try {
+      const res = await POST(new Request("http://localhost/x", { method: "POST" }), ctx(listingId));
+      expect(res.status).toBe(502);
+      expect((await res.json()).error).toContain("try again shortly");
+    } finally {
+      builderInstallOverride.impl = null;
+    }
+    expect(await listAgents("org-1")).toHaveLength(0);
+  });
+
+  it("maps unexpected store failures to the catch-all 500", async () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const listingId = await seedListing();
+    builderInstallOverride.impl = () => Promise.reject(new Error("boom"));
+    try {
+      const res = await POST(new Request("http://localhost/x", { method: "POST" }), ctx(listingId));
+      expect(res.status).toBe(500);
+      expect((await res.json()).error).toContain("try again");
+    } finally {
+      builderInstallOverride.impl = null;
+      errSpy.mockRestore();
+    }
+  });
+
+  it("still applies the plan gate before a builder install", async () => {
+    vi.mocked(checkTemplateInstall).mockResolvedValueOnce(
+      NextResponse.json(
+        { error: "Requires pro", code: "PLAN_AGENT_LOCKED" },
+        { status: 402 },
+      ),
+    );
+    const listingId = await seedListing();
+    const res = await POST(new Request("http://localhost/x", { method: "POST" }), ctx(listingId));
+    expect(res.status).toBe(402);
+    expect(await listAgents("org-1")).toHaveLength(0);
   });
 });

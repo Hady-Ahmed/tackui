@@ -1,5 +1,32 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
+// The builder-origin detail's service seam is mocked; the DB runs real
+// against pg-mem. Passthrough keeps AgentosError/agentosErrorResponse real.
+const builderMocks = vi.hoisted(() => ({
+  getComponent: vi.fn(),
+  getCurrentConfig: vi.fn(),
+  fetchKnowledgeConfig: vi.fn(),
+  fetchKnowledgeList: vi.fn(),
+  createComponent: vi.fn(),
+  deleteComponent: vi.fn(),
+  copyCorpus: vi.fn(),
+  deleteCorpus: vi.fn(),
+}));
+vi.mock("@/lib/agents/builder", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/agents/builder")>();
+  return {
+    ...actual,
+    getAgentosComponent: (...a: unknown[]) => builderMocks.getComponent(...a),
+    getAgentosCurrentConfig: (...a: unknown[]) => builderMocks.getCurrentConfig(...a),
+    fetchKnowledgeConfig: (...a: unknown[]) => builderMocks.fetchKnowledgeConfig(...a),
+    fetchKnowledgeList: (...a: unknown[]) => builderMocks.fetchKnowledgeList(...a),
+    createAgentosComponent: (...a: unknown[]) => builderMocks.createComponent(...a),
+    deleteAgentosComponent: (...a: unknown[]) => builderMocks.deleteComponent(...a),
+    copyKnowledgeCorpus: (...a: unknown[]) => builderMocks.copyCorpus(...a),
+    deleteKnowledgeCorpus: (...a: unknown[]) => builderMocks.deleteCorpus(...a),
+  };
+});
+
 // Mock the auth context (platform-admin gate + rate limiter bypass).
 const mockGetCurrentUser = vi.fn();
 vi.mock("@/lib/auth/context", () => ({
@@ -38,7 +65,11 @@ import {
   listTemplates,
   deleteTemplate,
   installTemplate,
+  publishBuilderTemplate,
 } from "@/lib/catalog/template-store";
+import { AgentosError } from "@/lib/agents/builder";
+import { createAgent } from "@/lib/agents/agent-store";
+import { createKnowledgeBase } from "@/lib/agents/kb-store";
 import { KeyedLockUnavailableError } from "@/lib/db/keyed-lock";
 import { runMigrations } from "@/lib/db/migrate";
 import { assertSafeUrl, UnsafeUrlError } from "@/lib/net/safe-fetch";
@@ -67,6 +98,7 @@ async function cleanup() {
   // (created by the admin-guard tests) are wiped directly.
   await query(`DELETE FROM agent_templates WHERE origin = 'builder'`);
   await query(`DELETE FROM agents`);
+  await query(`DELETE FROM knowledge_bases`);
 }
 
 // Small subset of pg access for cleanup (template-store owns the rest).
@@ -343,3 +375,166 @@ describe("DELETE /api/catalog/[id]", () => {
 // updateTemplate is exercised above indirectly; direct import keeps the
 // linter honest about the store surface used.
 void updateTemplate;
+
+/* ------------------------------------------------------------------------ */
+/* GET — builder-origin listings (#412, the installer card)                  */
+/*                                                                          */
+/* Any signed-in member may read an ACTIVE builder listing; the response    */
+/* carries the three-state knowledge preview evaluated live against the     */
+/* author's source (service seam mocked, DB real). Inactive listings 404    */
+/* to members — they are not publicly visible anymore.                      */
+/* ------------------------------------------------------------------------ */
+
+describe("GET /api/catalog/[id] — builder-origin listings", () => {
+  const AUTHOR_ORG = "author-org";
+  const CONTRACT = { provider: "openai", model: "text-embedding-3-small" };
+
+  /** The author's agent + fixtures + the listing. Returns the listing id. */
+  async function seedListing(opts: {
+    withKnowledge?: boolean;
+    kb?: { shareable: boolean };
+    capability?: { enabled: boolean; provider: string; model: string };
+    docs?: unknown[];
+  } = {}) {
+    const withKnowledge = opts.withKnowledge ?? false;
+    const agent = await createAgent(
+      {
+        name: "Source Agent",
+        description: "The author's agent",
+        endpoint: "http://agentos.test/agui/comp-src-1",
+        authMode: "jwt",
+        origin: "builder",
+        authorUserId: "author-1",
+        remoteAgentId: "comp-src-1",
+        requirements: {
+          model: {
+            provider: "openai",
+            id: "gpt-4o-mini",
+            platformTier: true,
+            requiresKey: true,
+            depKey: "openai_api_key",
+            name: "OpenAIChat",
+          },
+          tools: [],
+          connectors: [],
+          ...(withKnowledge ? { knowledge: CONTRACT } : {}),
+        },
+      },
+      AUTHOR_ORG,
+    );
+    builderMocks.getComponent.mockResolvedValue({
+      component_id: "comp-src-1",
+      component_type: "agent",
+      name: "Source Agent",
+      description: "The author's agent",
+      current_version: 3,
+      deleted_at: null,
+    });
+    let ref: string | undefined;
+    if (opts.kb) {
+      const kb = await createKnowledgeBase(
+        { name: "Company Policies", createdBy: "author-1", shareableOnPublish: opts.kb.shareable },
+        AUTHOR_ORG,
+      );
+      ref = kb.storageKey;
+    }
+    builderMocks.getCurrentConfig.mockResolvedValue({
+      id: "comp-src-1",
+      name: "Source Agent",
+      model: { id: "gpt-4o-mini", name: "OpenAIChat" },
+      instructions: ["Be helpful."],
+      ...(ref ? { knowledge: { name: ref } } : {}),
+    });
+    builderMocks.fetchKnowledgeConfig.mockResolvedValue(
+      opts.capability ?? { enabled: true, ...CONTRACT },
+    );
+    builderMocks.fetchKnowledgeList.mockResolvedValue(opts.docs ?? []);
+    const { listing } = await publishBuilderTemplate({
+      sourceAgentId: agent.id,
+      authorUserId: "author-1",
+      authorOrgId: AUTHOR_ORG,
+      card: { name: "Weather Pro", tagline: "Live forecasts", description: "Forecasts by city" },
+    });
+    return listing.id;
+  }
+
+  it("is member-readable: card copy + the copied-knowledge preview with the doc count", async () => {
+    mockGetCurrentUser.mockImplementation(async () => memberUser());
+    const listingId = await seedListing({
+      withKnowledge: true,
+      kb: { shareable: true },
+      docs: [{ id: "d1" }, { id: "d2" }],
+    });
+
+    const res = await GET(new Request("http://localhost/api/catalog/x"), ctx(listingId));
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    expect(data.name).toBe("Weather Pro");
+    expect(data.slug).toBe("weather-pro");
+    expect(data.description).toBe("Forecasts by city");
+    expect(data.origin).toBe("builder");
+    expect(data.knowledge).toEqual({
+      state: "copied",
+      name: "Company Policies",
+      docCount: 2,
+      requiresEmbeddingKey: true,
+      provider: "openai",
+      model: "text-embedding-3-small",
+    });
+    // No admin-only fields leak onto the installer card.
+    expect("jwtSecret" in data).toBe(false);
+    expect("installCount" in data).toBe(false);
+  });
+
+  it("previews the none state without touching the capability signal (no ref in config)", async () => {
+    mockGetCurrentUser.mockImplementation(async () => memberUser());
+    const listingId = await seedListing({ withKnowledge: false });
+
+    const res = await GET(new Request("http://localhost/api/catalog/x"), ctx(listingId));
+    expect(res.status).toBe(200);
+    expect((await res.json()).knowledge).toEqual({ state: "none" });
+    expect(builderMocks.fetchKnowledgeConfig).not.toHaveBeenCalled();
+  });
+
+  it("returns 404 to members for an INACTIVE listing (unpublished = not publicly visible)", async () => {
+    mockGetCurrentUser.mockImplementation(async () => memberUser());
+    const listingId = await seedListing({ withKnowledge: false });
+    await query(`UPDATE agent_templates SET is_active = FALSE WHERE id = $1`, [listingId]);
+
+    const res = await GET(new Request("http://localhost/api/catalog/x"), ctx(listingId));
+    expect(res.status).toBe(404);
+  });
+
+  it("maps a source-gone listing to 400 — active card, nothing behind it", async () => {
+    mockGetCurrentUser.mockImplementation(async () => memberUser());
+    const listingId = await seedListing({ withKnowledge: false });
+    await query(`DELETE FROM agents WHERE remote_agent_id = 'comp-src-1'`);
+
+    const res = await GET(new Request("http://localhost/api/catalog/x"), ctx(listingId));
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toContain("no longer available");
+  });
+
+  it("maps AgentosError from the service read through agentosErrorResponse", async () => {
+    mockGetCurrentUser.mockImplementation(async () => memberUser());
+    const listingId = await seedListing({ withKnowledge: true });
+    builderMocks.getCurrentConfig.mockRejectedValue(
+      new AgentosError(503, "The agent builder is temporarily unavailable."),
+    );
+
+    const res = await GET(new Request("http://localhost/api/catalog/x"), ctx(listingId));
+    expect(res.status).toBe(503);
+    expect((await res.json()).error).toContain("temporarily unavailable");
+  });
+
+  it("still 403s a member on a PLATFORM template (the admin-only branch is unchanged)", async () => {
+    mockGetCurrentUser.mockImplementation(async () => memberUser());
+    const tpl = await createTemplate(validInput);
+    const res = await GET(new Request("http://localhost/api/catalog/x"), ctx(tpl.id));
+    expect(res.status).toBe(403);
+  });
+});
+
+// The builder service mocks above are shared with the PATCH/DELETE suites'
+// passthrough wrapper; arm nothing here — unused mocks stay inert.
+void builderMocks;

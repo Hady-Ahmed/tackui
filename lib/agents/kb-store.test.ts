@@ -3,6 +3,7 @@ import {
   createKnowledgeBase,
   getKnowledgeBase,
   getKnowledgeBaseByStorageKey,
+  getKnowledgeBaseByStorageKeyCrossOrg,
   listKnowledgeBases,
   renameKnowledgeBase,
   deleteKnowledgeBase,
@@ -141,6 +142,40 @@ describe("createKnowledgeBase", () => {
     const loaded = await getKnowledgeBase(created.id, TEST_ORG);
     expect(loaded).not.toBeNull();
     expect(loaded?.storageKey).toBe(created.storageKey);
+  });
+
+  it("lands the row with a pre-allocated opts.id, deriving its storage_key from it", async () => {
+    const id = generateKbId();
+    const created = await createKnowledgeBase(
+      { name: "Pre-allocated Docs", createdBy: OWNER },
+      TEST_ORG,
+      { id },
+    );
+    expect(created.id).toBe(id);
+    expect(created.storageKey).toBe(kbStorageKeyFor(id));
+    // The pre-allocated id is what the org-scoped read resolves.
+    const loaded = await getKnowledgeBase(id, TEST_ORG);
+    expect(loaded?.name).toBe("Pre-allocated Docs");
+  });
+
+  it("throws loudly on a malformed opts.id (a programming error — the only legit source is generateKbId)", async () => {
+    await expect(
+      createKnowledgeBase(
+        { name: "Bad Docs", createdBy: OWNER },
+        TEST_ORG,
+        { id: "not-a-kb-id" },
+      ),
+    ).rejects.toThrow(/12-char lowercase hex/);
+    // Uppercase hex is off-convention too.
+    await expect(
+      createKnowledgeBase(
+        { name: "Bad Docs", createdBy: OWNER },
+        TEST_ORG,
+        { id: "ABC123DEF456" },
+      ),
+    ).rejects.toThrow(/12-char lowercase hex/);
+    // The rejection is pre-write: nothing was created.
+    expect(await listKnowledgeBases(TEST_ORG)).toHaveLength(0);
   });
 
   it("trims the name", async () => {
@@ -323,6 +358,24 @@ describe("getKnowledgeBaseByStorageKey", () => {
 
   it("returns null for an unknown storage key (a never-registered corpus)", async () => {
     expect(await getKnowledgeBaseByStorageKey("kb-nothing", TEST_ORG)).toBeNull();
+  });
+});
+
+describe("getKnowledgeBaseByStorageKeyCrossOrg", () => {
+  it("resolves the row across orgs — the builder install's source-KB lookup", async () => {
+    // The listing's config names a corpus whose KB row lives in the
+    // AUTHOR's org (unknown to the installer); storage_key is globally
+    // UNIQUE, so the lookup is safe by construction and returns exactly
+    // the row the ref means.
+    const created = await createKnowledgeBase({ name: "Shared", createdBy: OWNER }, TEST_ORG);
+    const found = await getKnowledgeBaseByStorageKeyCrossOrg(created.storageKey);
+    expect(found?.id).toBe(created.id);
+    expect(found?.orgId).toBe(TEST_ORG);
+    expect(found?.shareableOnPublish).toBe(false);
+  });
+
+  it("returns null when the source KB row is gone (the delete cascade)", async () => {
+    expect(await getKnowledgeBaseByStorageKeyCrossOrg("kb-gone000000")).toBeNull();
   });
 });
 

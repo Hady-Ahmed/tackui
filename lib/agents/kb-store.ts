@@ -143,13 +143,29 @@ export function kbStorageKeyFor(kbId: string): string {
  * astronomically unlikely at 48 bits, or a legacy backfilled name)
  * surfaces as the driver's 23505: a loud error, not a retry path (same
  * stance as agent id collisions).
+ *
+ * `opts.id` pre-allocates the id: the builder-origin install flow (#412)
+ * generates the id BEFORE the service-side corpus copy so the copy can
+ * target the storage key (`kb-<id>`) the row will carry — the row then
+ * lands with that exact id (which must match the `generateKbId` convention
+ * — 12-char lowercase hex — or creation throws loudly: a programming
+ * error, not client input). Every other caller omits it.
  */
 export async function createKnowledgeBase(
   input: CreateKnowledgeBaseInput,
   orgId: string,
+  opts?: { id?: string },
 ): Promise<KbEntry> {
   const parsed = createKnowledgeBaseInputSchema.parse(input);
-  const id = generateKbId();
+  if (opts?.id !== undefined && !/^[0-9a-f]{12}$/.test(opts.id)) {
+    // A programming error, not client input: the only legit source of
+    // opts.id is generateKbId() — garbage here would mint a nonsense
+    // storage_key (the corpus identity the service resolves), so fail loud.
+    throw new Error(
+      `createKnowledgeBase: opts.id must match the generateKbId convention (12-char lowercase hex), got "${opts.id}"`,
+    );
+  }
+  const id = opts?.id ?? generateKbId();
   const result = await query<KbRow>(
     `INSERT INTO knowledge_bases (id, org_id, name, storage_key, created_by, shareable_on_publish)
      VALUES ($1, $2, $3, $4, $5, $6)
@@ -242,6 +258,31 @@ export async function getKnowledgeBaseByStorageKey(
     `SELECT ${KB_SELECT_COLUMNS}
      FROM knowledge_bases WHERE storage_key = $1 AND org_id = $2`,
     [storageKey, orgId],
+  );
+  return result.rows[0] ? rowToEntry(result.rows[0]) : null;
+}
+
+/**
+ * Get a KB by its storage_key across ALL orgs — the builder-origin
+ * install flow's source-KB resolution (#412). The listing's source agent
+ * config names a corpus whose KB row lives in the AUTHOR's org (unknown
+ * to the installer), and storage_key is globally UNIQUE (the shared
+ * multi-tenant corpus namespace) — so the cross-org lookup is safe by
+ * construction: it cannot over-match, and what it returns IS the row the
+ * config ref means. The row read here is the author-side flag read AT
+ * INSTALL TIME (`shareableOnPublish` governs the three-state resolution);
+ * no other consumer may use this function — every KB-addressed route
+ * stays org-scoped via `getKnowledgeBaseByStorageKey`. Null = the config
+ * ref's corpus has no KB row (the delete cascade removed it, or it never
+ * had one) — the install's "nothing" state.
+ */
+export async function getKnowledgeBaseByStorageKeyCrossOrg(
+  storageKey: string,
+): Promise<KbEntry | null> {
+  const result = await query<KbRow>(
+    `SELECT ${KB_SELECT_COLUMNS}
+     FROM knowledge_bases WHERE storage_key = $1`,
+    [storageKey],
   );
   return result.rows[0] ? rowToEntry(result.rows[0]) : null;
 }

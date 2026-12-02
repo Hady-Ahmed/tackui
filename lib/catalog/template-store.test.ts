@@ -1,4 +1,40 @@
 import { describe, it, expect, beforeEach, beforeAll, afterAll, vi } from "vitest";
+
+// AGENTOS env must be set before lib/config/agentos (imported by
+// lib/catalog/template-store for builderEndpoint) is evaluated.
+vi.hoisted(() => {
+  process.env.AGENTOS_BASE_URL = "http://agentos.test";
+  process.env.AGENTOS_JWT_SECRET = "b".repeat(64);
+});
+
+// The builder-origin install flow's service seam is mocked; every DB
+// write runs REAL against pg-mem. The passthrough keeps the pure helpers
+// (knowledgeRefOf, AGENTOS_USER_SCOPE, AgentosError) real.
+const builderMocks = vi.hoisted(() => ({
+  getComponent: vi.fn(),
+  getCurrentConfig: vi.fn(),
+  fetchKnowledgeConfig: vi.fn(),
+  fetchKnowledgeList: vi.fn(),
+  createComponent: vi.fn(),
+  deleteComponent: vi.fn(),
+  copyCorpus: vi.fn(),
+  deleteCorpus: vi.fn(),
+}));
+vi.mock("@/lib/agents/builder", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/agents/builder")>();
+  return {
+    ...actual,
+    getAgentosComponent: (...a: unknown[]) => builderMocks.getComponent(...a),
+    getAgentosCurrentConfig: (...a: unknown[]) => builderMocks.getCurrentConfig(...a),
+    fetchKnowledgeConfig: (...a: unknown[]) => builderMocks.fetchKnowledgeConfig(...a),
+    fetchKnowledgeList: (...a: unknown[]) => builderMocks.fetchKnowledgeList(...a),
+    createAgentosComponent: (...a: unknown[]) => builderMocks.createComponent(...a),
+    deleteAgentosComponent: (...a: unknown[]) => builderMocks.deleteComponent(...a),
+    copyKnowledgeCorpus: (...a: unknown[]) => builderMocks.copyCorpus(...a),
+    deleteKnowledgeCorpus: (...a: unknown[]) => builderMocks.deleteCorpus(...a),
+  };
+});
+
 import {
   listTemplates,
   getTemplate,
@@ -22,8 +58,20 @@ import {
   getBuilderTemplateBySourceAgentId,
   canUnpublish,
   toPublicBuilderListing,
+  installBuilderTemplate,
+  getBuilderListingKnowledgeState,
+  BuilderSourceUnavailableError,
 } from "./template-store";
 import { toPublicAgent, resolveAgentSecret } from "@/lib/agents/agent-store";
+import type { AgentEntry, AgentRequirements } from "@/lib/agents/agents.config";
+import {
+  createKnowledgeBase,
+  getKnowledgeBase,
+  listKnowledgeBases,
+  renameKnowledgeBase,
+  type KbEntry,
+} from "@/lib/agents/kb-store";
+import { AgentosError } from "@/lib/agents/builder";
 import type { CreateTemplateInput } from "./template-store";
 import { TemplateInstallConflictError, TemplateInstallVanishedError } from "./template-store";
 import type { AgentTemplate } from "./catalog.config";
@@ -130,6 +178,7 @@ async function cleanup() {
     await deleteAgent(a.id, TEST_ORG, { bypassOrgScope: true });
   }
   await query(`DELETE FROM agent_templates`);
+  await query(`DELETE FROM knowledge_bases`);
   await query(`DELETE FROM agent_runs`);
   await query(`DELETE FROM thread_metadata`);
 }
@@ -142,6 +191,12 @@ beforeEach(async () => {
   pgCounters.withTransaction = 0;
   pgScript.queryScript = null;
   pgScript.txFailure = null;
+  for (const fn of Object.values(builderMocks)) {
+    fn.mockReset();
+    // Sensible default so an unexpected service call fails loudly instead
+    // of returning undefined mid-test; each test overrides what it needs.
+    fn.mockRejectedValue(new AgentosError(502, "no service fixture"));
+  }
 });
 
 describe("createTemplateBodySchema", () => {
@@ -1671,5 +1726,757 @@ describe("canUnpublish (three-authority predicate)", () => {
     // an unrelated org still can't, and a forged author id in the user
     // slot doesn't grant anything the predicate didn't already check.
     expect(await canUnpublish(listing, user({ id: "someone-else-entirely" }))).toBe(false);
+  });
+});
+
+/* ------------------------------------------------------------------------ */
+/* Builder-origin installs (#412 — owned-copy installs)                      */
+/*                                                                          */
+/* The service seam is mocked (builderMocks); every DB write — the agent    */
+/* row, the installer's KB row — runs REAL against pg-mem.                  */
+/* ------------------------------------------------------------------------ */
+
+describe("installBuilderTemplate (owned-copy installs)", () => {
+  const INSTALLER = "installer-user-1";
+  const AUTHOR = "author-user-1";
+  const KB_OWNER = "kb-owner-9";
+  const CONTRACT = { provider: "openai", model: "text-embedding-3-small" };
+
+  const sourceRequirements = (withKnowledge: boolean): AgentRequirements => ({
+    model: {
+      provider: "openai",
+      id: "gpt-4o-mini",
+      platformTier: true,
+      requiresKey: true,
+      depKey: "openai_api_key",
+      name: "OpenAIChat",
+    },
+    tools: [
+      {
+        name: "tavily_search",
+        requiresKey: "tavily_api_key",
+        provider: "tavily",
+        platformFallback: false,
+        credentials: [{ depKey: "tavily_api_key", label: "Tavily API Key" }],
+      },
+    ],
+    connectors: [{ id: "conn-1", name: "Team MCP" }],
+    ...(withKnowledge ? { knowledge: { provider: "openai", model: "text-embedding-3-old" } } : {}),
+  });
+
+  /** The author's stored config — the snapshot base. `knowledgeRef` names
+   *  the source KB's storage key when the agent is attached. */
+  const sourceConfig = (knowledgeRef?: string): Record<string, unknown> => ({
+    id: "comp-src-1",
+    name: "Source Agent",
+    model: { id: "gpt-4o-mini", name: "OpenAIChat" },
+    instructions: ["Be helpful."],
+    add_history_to_context: true,
+    num_history_runs: 10,
+    tools: [{ name: "tavily_search", parameters: { type: "object" } }],
+    connectors: ["conn-1"],
+    ...(knowledgeRef ? { knowledge: { name: knowledgeRef } } : {}),
+  });
+
+  const componentFixture = (overrides: Record<string, unknown> = {}) => ({
+    id: "comp-src-1",
+    component_id: "comp-src-1",
+    component_type: "agent",
+    name: "Source Agent",
+    current_version: 3,
+    deleted_at: null,
+    ...overrides,
+  });
+
+  let sourceAgent: AgentEntry;
+
+  /** Seed the author's agent row + the component/config fixtures + the
+   *  capability signal. Returns the component fixture. */
+  async function seedSource(opts: {
+    withKnowledge?: boolean;
+    configKnowledgeRef?: string;
+    requirements?: AgentRequirements | null;
+    component?: Record<string, unknown>;
+    capability?: { enabled: boolean; provider: string; model: string };
+  } = {}) {
+    const withKnowledge = opts.withKnowledge ?? false;
+    const requirements =
+      opts.requirements !== undefined ? opts.requirements : sourceRequirements(withKnowledge);
+    sourceAgent = await createAgent(
+      {
+        name: "Source Agent",
+        description: "The author's agent",
+        endpoint: "http://agentos.test/agui/comp-src-1",
+        authMode: "jwt",
+        origin: "builder",
+        authorUserId: AUTHOR,
+        remoteAgentId: "comp-src-1",
+        ...(requirements ? { requirements } : {}),
+      },
+      TEST_ORG,
+    );
+    builderMocks.getComponent.mockResolvedValue(
+      componentFixture(opts.component ?? {}),
+    );
+    builderMocks.getCurrentConfig.mockResolvedValue(
+      sourceConfig(opts.configKnowledgeRef),
+    );
+    builderMocks.createComponent.mockResolvedValue(componentFixture());
+    builderMocks.deleteComponent.mockResolvedValue(undefined);
+    builderMocks.deleteCorpus.mockResolvedValue(undefined);
+    builderMocks.copyCorpus.mockResolvedValue({ target: "kb-copy-target", copied: 4 });
+    builderMocks.fetchKnowledgeList.mockResolvedValue([]);
+    if (opts.capability !== undefined) {
+      builderMocks.fetchKnowledgeConfig.mockResolvedValue(opts.capability);
+    } else {
+      builderMocks.fetchKnowledgeConfig.mockResolvedValue({
+        enabled: true,
+        ...CONTRACT,
+      });
+    }
+    return sourceAgent;
+  }
+
+  async function seedListing(): Promise<AgentTemplate> {
+    const { listing } = await publishBuilderTemplate({
+      sourceAgentId: sourceAgent.id,
+      authorUserId: AUTHOR,
+      authorOrgId: TEST_ORG,
+      card: { name: "Weather Pro", tagline: "Live forecasts", description: "Forecasts by city" },
+    });
+    return listing;
+  }
+
+  /** Seed the AUTHOR-side KB (it lives in the author's org — the config
+   *  ref names its storage key, so the config fixture is re-armed here). */
+  async function seedKb(opts: { shareable: boolean }): Promise<KbEntry> {
+    const kb = await createKnowledgeBase(
+      { name: "Company Policies", createdBy: KB_OWNER, shareableOnPublish: opts.shareable },
+      TEST_ORG,
+    );
+    builderMocks.getCurrentConfig.mockResolvedValue(sourceConfig(kb.storageKey));
+    return kb;
+  }
+
+  /** The config the install published to the new component. */
+  function createdComponentCall(): {
+    componentId: string;
+    name: string;
+    description: string;
+    config: Record<string, unknown>;
+  } {
+    expect(builderMocks.createComponent).toHaveBeenCalledTimes(1);
+    return builderMocks.createComponent.mock.calls[0][0] as {
+      componentId: string;
+      name: string;
+      description: string;
+      config: Record<string, unknown>;
+    };
+  }
+
+  it("installs an owned copy: origin builder, the INSTALLER owns it, source_template_id = listing", async () => {
+    await seedSource({ withKnowledge: false });
+    const listing = await seedListing();
+
+    const result = await installBuilderTemplate(listing, OTHER_ORG, INSTALLER);
+
+    expect(result.installed).toBe(true);
+    expect(result.updated).toBe(false);
+    expect(result.kb).toBeNull();
+    expect(result.kbState).toBe("none");
+    expect(result.agent.origin).toBe("builder");
+    expect(result.agent.authorUserId).toBe(INSTALLER);
+    expect(result.agent.sourceTemplateId).toBe(listing.id);
+    expect(result.agent.authMode).toBe("jwt");
+    expect(result.agent.jwtScopes).toEqual(["app:user"]);
+    // The endpoint is platform infrastructure, built from the new
+    // component id.
+    expect(result.agent.endpoint).toBe(
+      `http://agentos.test/agui/${result.agent.remoteAgentId}`,
+    );
+    // The display copy is the LISTING's card copy, not the author agent's.
+    expect(result.agent.name).toBe("Weather Pro");
+    expect(result.agent.description).toBe("Forecasts by city");
+    // Scoped to the installing org.
+    expect(await listAgents(TEST_ORG)).toHaveLength(1); // the author's own
+    expect(await listAgents(OTHER_ORG)).toHaveLength(1);
+
+    // The local row's remote id is the component the install created.
+    const call = createdComponentCall();
+    expect(call.componentId).toBe(result.agent.remoteAgentId);
+    expect(call.name).toBe("Weather Pro");
+    expect(call.description).toBe("Forecasts by city");
+    // No KB work happened for a config without a ref — not even the
+    // capability-signal read.
+    expect(builderMocks.fetchKnowledgeConfig).not.toHaveBeenCalled();
+    expect(builderMocks.copyCorpus).not.toHaveBeenCalled();
+  });
+
+  it("snapshots the config verbatim and REWRITES the knowledge ref to the installer's fresh KB (copy flavor)", async () => {
+    await seedSource({ withKnowledge: true });
+    await seedKb({ shareable: true });
+    const listing = await seedListing();
+
+    const result = await installBuilderTemplate(listing, OTHER_ORG, INSTALLER);
+
+    expect(result.kbState).toBe("copied");
+    expect(result.kb).not.toBeNull();
+    const kbRow = result.kb!;
+    // The installer's KB row: the SOURCE KB's name (the provenance anchor),
+    // owned by the installer, in the INSTALLER's org, shareable=false (new
+    // KBs share nothing until their owner flips the flag).
+    expect(kbRow.name).toBe("Company Policies");
+    expect(kbRow.createdBy).toBe(INSTALLER);
+    expect(kbRow.orgId).toBe(OTHER_ORG);
+    expect(kbRow.shareableOnPublish).toBe(false);
+    // The row round-trips through the org-scoped read.
+    const storedKb = await getKnowledgeBase(kbRow.id, OTHER_ORG);
+    expect(storedKb?.name).toBe("Company Policies");
+
+    // Exactly one corpus copy: source = the author's storage key, target =
+    // the fresh installer-owned key the new row carries.
+    expect(builderMocks.copyCorpus).toHaveBeenCalledTimes(1);
+    const [copySource, copyTarget] = builderMocks.copyCorpus.mock.calls[0] as [string, string];
+    const sourceKb = await listKnowledgeBases(TEST_ORG);
+    expect(copySource).toBe(sourceKb[0].storageKey);
+    expect(copyTarget).toBe(kbRow.storageKey);
+    expect(copyTarget).toMatch(/^kb-[0-9a-f]{12}$/);
+
+    // The published config: everything carries through verbatim except the
+    // re-stamped identity fields and the REWRITTEN knowledge ref —
+    // publishing the author's key verbatim would point the copy at the
+    // AUTHOR's corpus (a cross-org leak).
+    const call = createdComponentCall();
+    expect(call.config.model).toEqual({ id: "gpt-4o-mini", name: "OpenAIChat" });
+    expect(call.config.instructions).toEqual(["Be helpful."]);
+    expect(call.config.tools).toEqual([{ name: "tavily_search", parameters: { type: "object" } }]);
+    expect(call.config.connectors).toEqual(["conn-1"]);
+    expect(call.config.add_history_to_context).toBe(true);
+    expect(call.config.num_history_runs).toBe(10);
+    expect(call.config.id).toBe(result.agent.remoteAgentId);
+    expect(call.config.name).toBe("Weather Pro");
+    expect(call.config.knowledge).toEqual({ name: kbRow.storageKey });
+
+    // The installed row's snapshot declares the knowledge contract frozen
+    // from the install's OWN capability read — the current deployment
+    // embedder, overriding whatever the source snapshot carried.
+    expect(result.agent.requirements?.knowledge).toEqual(CONTRACT);
+    // The rest of the snapshot carries through (the run gate's contract).
+    expect(result.agent.requirements?.model).toEqual(sourceRequirements(true).model);
+    expect(result.agent.requirements?.tools).toEqual(sourceRequirements(true).tools);
+    expect(result.agent.requirements?.connectors).toEqual(sourceRequirements(true).connectors);
+  });
+
+  it("empty slot — a non-shareable source KB installs an EMPTY KB: no corpus copy, ref rewritten, contract frozen", async () => {
+    await seedSource({ withKnowledge: true });
+    await seedKb({ shareable: false });
+    const listing = await seedListing();
+
+    const result = await installBuilderTemplate(listing, OTHER_ORG, INSTALLER);
+
+    expect(result.kbState).toBe("empty");
+    expect(result.kb).not.toBeNull();
+    expect(result.kb!.name).toBe("Company Policies");
+    expect(result.kb!.createdBy).toBe(INSTALLER);
+    // No corpus copy — the source KB shares nothing.
+    expect(builderMocks.copyCorpus).not.toHaveBeenCalled();
+    // The ref still points at the INSTALLER's fresh (empty) KB, and the
+    // run gate's embedding-key demand is present.
+    const call = createdComponentCall();
+    expect(call.config.knowledge).toEqual({ name: result.kb!.storageKey });
+    expect(result.agent.requirements?.knowledge).toEqual(CONTRACT);
+    // Only the installer's copy exists — the author's KB row is untouched.
+    expect(await listKnowledgeBases(OTHER_ORG)).toHaveLength(1);
+    expect(await listKnowledgeBases(TEST_ORG)).toHaveLength(1);
+  });
+
+  it("flavor none — the source KB deleted (the cascade kept the author consistent): installs WITHOUT knowledge, silently", async () => {
+    // The config still carries the ref, the capability is enabled, but the
+    // KB row is gone — the "nothing" state. No KB row, no contract, no
+    // messaging: to the installer it was never shared.
+    await seedSource({ withKnowledge: true, configKnowledgeRef: "kb-gone000000" });
+    const listing = await seedListing();
+
+    const result = await installBuilderTemplate(listing, OTHER_ORG, INSTALLER);
+
+    expect(result.kbState).toBe("none");
+    expect(result.kb).toBeNull();
+    expect(builderMocks.copyCorpus).not.toHaveBeenCalled();
+    const call = createdComponentCall();
+    expect("knowledge" in call.config).toBe(false);
+    expect(result.agent.requirements?.knowledge).toBeUndefined();
+    expect(await listKnowledgeBases(OTHER_ORG)).toHaveLength(0);
+  });
+
+  it("flavor none — a knowledge-disabled deployment degrades regardless of the flag (accepted)", async () => {
+    await seedSource({
+      withKnowledge: true,
+      capability: { enabled: false, provider: "", model: "" },
+    });
+    await seedKb({ shareable: true });
+    const listing = await seedListing();
+
+    const result = await installBuilderTemplate(listing, OTHER_ORG, INSTALLER);
+
+    // Attach would be refused on this deployment anyway — the install
+    // proceeds as the without-knowledge flavor, silently.
+    expect(result.kbState).toBe("none");
+    expect(result.kb).toBeNull();
+    expect(builderMocks.copyCorpus).not.toHaveBeenCalled();
+    expect("knowledge" in createdComponentCall().config).toBe(false);
+    expect(result.agent.requirements?.knowledge).toBeUndefined();
+  });
+
+  it("re-install answers the no-op WITHOUT touching the agent row (no re-sync exists)", async () => {
+    await seedSource({ withKnowledge: false });
+    const listing = await seedListing();
+    const first = await installBuilderTemplate(listing, OTHER_ORG, INSTALLER);
+    expect(builderMocks.createComponent).toHaveBeenCalledTimes(1);
+
+    const second = await installBuilderTemplate(listing, OTHER_ORG, INSTALLER);
+
+    expect(second.installed).toBe(false);
+    expect(second.updated).toBe(false);
+    expect(second.agent.id).toBe(first.agent.id);
+    expect(second.kb).toBeNull();
+    // Nothing ran: no second component, no KB work, still one row.
+    expect(builderMocks.createComponent).toHaveBeenCalledTimes(1);
+    expect(builderMocks.copyCorpus).not.toHaveBeenCalled();
+    expect(await listAgents(OTHER_ORG)).toHaveLength(1);
+  });
+
+  it("re-install after deleting the copy is a brand-new install snapshotted at the new moment (fresh row, KB state re-resolved)", async () => {
+    await seedSource({ withKnowledge: true });
+    const sourceKb = await seedKb({ shareable: true });
+    const listing = await seedListing();
+
+    const first = await installBuilderTemplate(listing, OTHER_ORG, INSTALLER);
+    expect(first.installed).toBe(true);
+    expect(first.kbState).toBe("copied");
+
+    // The installer deletes their copy — the next install must be a
+    // brand-new one, never an update of the deleted row.
+    await deleteAgent(first.agent.id, OTHER_ORG);
+
+    // The author flips the source KB's shareability between the two
+    // installs: the fresh install re-runs the three-state resolution AT
+    // THE NEW MOMENT, so the flavor follows the flag's new value.
+    await renameKnowledgeBase(sourceKb.id, { shareableOnPublish: false }, TEST_ORG);
+
+    const second = await installBuilderTemplate(listing, OTHER_ORG, INSTALLER);
+
+    // 201-shaped: a fresh install onto a NEW agent row.
+    expect(second.installed).toBe(true);
+    expect(second.updated).toBe(false);
+    expect(second.agent.id).not.toBe(first.agent.id);
+    // The KB resolution ran again — the flip makes it an EMPTY copy (no
+    // corpus copy), and the fresh KB row is a new one, not the first's.
+    expect(second.kbState).toBe("empty");
+    expect(second.kb).not.toBeNull();
+    expect(second.kb!.id).not.toBe(first.kb!.id);
+    expect(builderMocks.copyCorpus).toHaveBeenCalledTimes(1); // the first install's only
+    expect(builderMocks.createComponent).toHaveBeenCalledTimes(2);
+    // Exactly one row exists at the end — the brand-new one.
+    const rows = await listAgents(OTHER_ORG);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].id).toBe(second.agent.id);
+  });
+
+  it("the install race ends with exactly ONE row and the loser creates NO KB artifacts", async () => {
+    await seedSource({ withKnowledge: true });
+    await seedKb({ shareable: true });
+    const listing = await seedListing();
+    const winner = await installBuilderTemplate(listing, OTHER_ORG, INSTALLER);
+    expect(builderMocks.copyCorpus).toHaveBeenCalledTimes(1);
+
+    // Replay the race against the committed winner: every lookup misses
+    // twice then hits (mirroring the platform path's tests), every INSERT
+    // raises the unique violation. The loser's INSERT fires BEFORE any KB
+    // work, so it must unwind nothing and copy nothing.
+    let lookups = 0;
+    pgScript.queryScript = (text) => {
+      if (text.startsWith("INSERT INTO agents")) {
+        throw Object.assign(
+          new Error('duplicate key value violates unique constraint "agents_org_template_uniq"'),
+          { code: "23505" },
+        );
+      }
+      if (text.includes("source_template_id = $2")) {
+        lookups += 1;
+        return lookups < 3 ? { rows: [] } : { rows: [{ id: winner.agent.id }] };
+      }
+      return undefined;
+    };
+    try {
+      const loser = await installBuilderTemplate(listing, OTHER_ORG, INSTALLER);
+      expect(lookups).toBe(3);
+      expect(loser.installed).toBe(false);
+      expect(loser.agent.id).toBe(winner.agent.id);
+    } finally {
+      pgScript.queryScript = null;
+    }
+
+    // Exactly one row, one KB row, one corpus copy — the winner's.
+    expect(await listAgents(OTHER_ORG)).toHaveLength(1);
+    expect(await listKnowledgeBases(OTHER_ORG)).toHaveLength(1);
+    expect(builderMocks.copyCorpus).toHaveBeenCalledTimes(1);
+  });
+
+  it("loses-race fallback: a winner invisible to BOTH lookups surfaces as the typed conflict, not the raw 23505", async () => {
+    await seedSource({ withKnowledge: false });
+    const listing = await seedListing();
+    pgScript.queryScript = (text) => {
+      if (text.startsWith("INSERT INTO agents")) {
+        throw Object.assign(new Error("dup"), { code: "23505" });
+      }
+      if (text.includes("source_template_id = $2")) return { rows: [] };
+      return undefined;
+    };
+    try {
+      await expect(installBuilderTemplate(listing, OTHER_ORG, INSTALLER)).rejects.toBeInstanceOf(
+        TemplateInstallConflictError,
+      );
+    } finally {
+      pgScript.queryScript = null;
+    }
+    // No half-installed row, no KB artifacts.
+    expect(await listAgents(OTHER_ORG)).toHaveLength(0);
+    expect(await listKnowledgeBases(OTHER_ORG)).toHaveLength(0);
+  });
+
+  it("compensation: a thrown corpus copy compensates its fresh target, then leaves NO agent row, NO KB row, and no component", async () => {
+    await seedSource({ withKnowledge: true });
+    await seedKb({ shareable: true });
+    const listing = await seedListing();
+    builderMocks.copyCorpus.mockRejectedValue(new AgentosError(502, "copy down"));
+
+    await expect(installBuilderTemplate(listing, OTHER_ORG, INSTALLER)).rejects.toBeInstanceOf(
+      AgentosError,
+    );
+
+    // The copy may have committed service-side and lost its response (the
+    // same request-lost class the component create compensates for) — the
+    // fresh target is compensated before the unwind, and the install still
+    // fails with the surfaced error.
+    const copyTarget = builderMocks.copyCorpus.mock.calls[0][1] as string;
+    expect(copyTarget).toMatch(/^kb-[0-9a-f]{12}$/);
+    expect(builderMocks.deleteCorpus).toHaveBeenCalledTimes(1);
+    expect(builderMocks.deleteCorpus).toHaveBeenCalledWith(copyTarget);
+    // Nothing persists — the install failed whole.
+    expect(await listAgents(OTHER_ORG)).toHaveLength(0);
+    expect(await listKnowledgeBases(OTHER_ORG)).toHaveLength(0);
+    expect(builderMocks.createComponent).not.toHaveBeenCalled();
+  });
+
+  it("compensation: a failed component create after a successful copy removes the corpus, the KB row, and the agent row", async () => {
+    await seedSource({ withKnowledge: true });
+    await seedKb({ shareable: true });
+    const listing = await seedListing();
+    builderMocks.copyCorpus.mockResolvedValue({ target: "kb-fresh", copied: 5 });
+    builderMocks.createComponent.mockRejectedValue(new AgentosError(502, "platform down"));
+
+    await expect(installBuilderTemplate(listing, OTHER_ORG, INSTALLER)).rejects.toBeInstanceOf(
+      AgentosError,
+    );
+
+    // The half-copied corpus is unreachable AND deleted; the KB row and the
+    // agent row are gone; the best-effort platform orphan delete ran.
+    const copyTarget = builderMocks.copyCorpus.mock.calls[0][1] as string;
+    expect(builderMocks.deleteCorpus).toHaveBeenCalledWith(copyTarget);
+    expect(copyTarget).toMatch(/^kb-[0-9a-f]{12}$/);
+    const createdCall = builderMocks.createComponent.mock.calls[0][0] as {
+      componentId: string;
+    };
+    expect(builderMocks.deleteComponent).toHaveBeenCalledWith(createdCall.componentId);
+    expect(await listAgents(OTHER_ORG)).toHaveLength(0);
+    expect(await listKnowledgeBases(OTHER_ORG)).toHaveLength(0);
+  });
+
+  it("a copy 404 (zero-row source corpus) is an EMPTY copy: the install proceeds with the KB attached", async () => {
+    await seedSource({ withKnowledge: true });
+    await seedKb({ shareable: true });
+    const listing = await seedListing();
+    // A corpus exists only as its rows — a shareable KB with no rows ever
+    // uploaded answers 404 on copy; the nearest legal copy is empty.
+    builderMocks.copyCorpus.mockRejectedValue(new AgentosError(404, "missing source"));
+
+    const result = await installBuilderTemplate(listing, OTHER_ORG, INSTALLER);
+
+    expect(result.installed).toBe(true);
+    expect(result.kbState).toBe("copied");
+    expect(result.kb).not.toBeNull();
+    expect(createdComponentCall().config.knowledge).toEqual({ name: result.kb!.storageKey });
+    expect(result.agent.requirements?.knowledge).toEqual(CONTRACT);
+    // A 404 is an empty corpus, not a failed copy — no compensating
+    // corpus delete fires for it.
+    expect(builderMocks.deleteCorpus).not.toHaveBeenCalled();
+  });
+
+  it("vanish: the just-created row vanishing before the final read compensates the corpus, the KB row, and the component", async () => {
+    await seedSource({ withKnowledge: true });
+    await seedKb({ shareable: true });
+    const listing = await seedListing();
+
+    // Mirror the platform vanish tests: the fresh row is unprotected after
+    // the INSERT's commit, so its org can delete it before the final read.
+    // Two SELECTs share getAgent's shape and are disambiguated by order —
+    // read 1 is the source snapshot's author-row read (must see the row),
+    // read 2 is the final read of the just-created row (the row is gone).
+    let agentReads = 0;
+    pgScript.queryScript = (text) => {
+      if (text.includes("id = $1 AND org_id = $2") && text.includes("FROM agents")) {
+        agentReads += 1;
+        return agentReads === 2 ? { rows: [] } : undefined;
+      }
+      return undefined;
+    };
+    try {
+      await expect(
+        installBuilderTemplate(listing, OTHER_ORG, INSTALLER),
+      ).rejects.toBeInstanceOf(TemplateInstallVanishedError);
+    } finally {
+      pgScript.queryScript = null;
+    }
+
+    // The half-installed state is compensated: the copied corpus, the
+    // installer's KB row, and the platform-side component the vanished row
+    // would orphan (create-failure pattern).
+    const copyTarget = builderMocks.copyCorpus.mock.calls[0][1] as string;
+    expect(builderMocks.deleteCorpus).toHaveBeenCalledTimes(1);
+    expect(builderMocks.deleteCorpus).toHaveBeenCalledWith(copyTarget);
+    expect(await listKnowledgeBases(OTHER_ORG)).toHaveLength(0);
+    const createdCall = builderMocks.createComponent.mock.calls[0][0] as {
+      componentId: string;
+    };
+    expect(builderMocks.deleteComponent).toHaveBeenCalledTimes(1);
+    expect(builderMocks.deleteComponent).toHaveBeenCalledWith(createdCall.componentId);
+    // The INSERT landed for real (post-commit vanish) — a retry finds the
+    // row and answers the no-op.
+    expect(await listAgents(OTHER_ORG)).toHaveLength(1);
+  });
+
+  it("source unavailable: the author's deleted agent row refuses the install with nothing created", async () => {
+    const agent = await seedSource({ withKnowledge: false });
+    const listing = await seedListing();
+    // The delete flow auto-unpublishes BEFORE deleting — this is the crash
+    // window where the listing is still active behind a dead source.
+    await deleteAgent(agent.id, TEST_ORG);
+
+    await expect(installBuilderTemplate(listing, OTHER_ORG, INSTALLER)).rejects.toBeInstanceOf(
+      BuilderSourceUnavailableError,
+    );
+    expect(await listAgents(OTHER_ORG)).toHaveLength(0);
+    expect(builderMocks.createComponent).not.toHaveBeenCalled();
+  });
+
+  it("source unavailable: a soft-deleted component refuses the install", async () => {
+    await seedSource({ withKnowledge: false, component: { deleted_at: 1700000000 } });
+    const listing = await seedListing();
+
+    await expect(installBuilderTemplate(listing, OTHER_ORG, INSTALLER)).rejects.toBeInstanceOf(
+      BuilderSourceUnavailableError,
+    );
+    expect(await listAgents(OTHER_ORG)).toHaveLength(0);
+  });
+
+  it("source unavailable: a missing requirements snapshot refuses the install (an ungated copy must never be writable)", async () => {
+    await seedSource({ requirements: null });
+    const listing = await seedListing();
+
+    await expect(installBuilderTemplate(listing, OTHER_ORG, INSTALLER)).rejects.toBeInstanceOf(
+      BuilderSourceUnavailableError,
+    );
+    expect(await listAgents(OTHER_ORG)).toHaveLength(0);
+  });
+
+  it("same-org install: the author's org installing gets its own copy (uniform rule)", async () => {
+    await seedSource({ withKnowledge: true });
+    await seedKb({ shareable: true });
+    const listing = await seedListing();
+
+    const result = await installBuilderTemplate(listing, TEST_ORG, INSTALLER);
+
+    expect(result.installed).toBe(true);
+    expect(result.kbState).toBe("copied");
+    // The installer's KB row is a DIFFERENT row from the source KB — both
+    // live in the same org now (own copy, own corpus).
+    const kbs = await listKnowledgeBases(TEST_ORG);
+    expect(kbs).toHaveLength(2);
+    expect(kbs.map((k) => k.id)).toContain(result.kb!.id);
+    expect(result.kb!.id).not.toBe(kbs.find((k) => k.createdBy === KB_OWNER)!.id);
+  });
+
+  it("the shareable flag is read AT INSTALL TIME — a flip between preview and install changes the outcome", async () => {
+    await seedSource({ withKnowledge: true });
+    const kb = await seedKb({ shareable: true });
+    const listing = await seedListing();
+
+    const before = await getBuilderListingKnowledgeState(listing);
+    expect(before.state).toBe("copied");
+
+    // The owner flips the flag after the card was rendered.
+    await renameKnowledgeBase(kb.id, { shareableOnPublish: false }, TEST_ORG);
+
+    const result = await installBuilderTemplate(listing, OTHER_ORG, INSTALLER);
+    expect(result.kbState).toBe("empty");
+  });
+});
+
+describe("getBuilderListingKnowledgeState (the installer card's KB preview)", () => {
+  const AUTHOR = "author-user-1";
+  const KB_OWNER = "kb-owner-9";
+  const CONTRACT = { provider: "openai", model: "text-embedding-3-small" };
+
+  const sourceRequirements = (withKnowledge: boolean): AgentRequirements => ({
+    model: {
+      provider: "openai",
+      id: "gpt-4o-mini",
+      platformTier: true,
+      requiresKey: true,
+      depKey: "openai_api_key",
+      name: "OpenAIChat",
+    },
+    tools: [],
+    connectors: [],
+    ...(withKnowledge ? { knowledge: CONTRACT } : {}),
+  });
+
+  const sourceConfig = (knowledgeRef?: string): Record<string, unknown> => ({
+    id: "comp-src-1",
+    name: "Source Agent",
+    model: { id: "gpt-4o-mini", name: "OpenAIChat" },
+    instructions: ["Be helpful."],
+    add_history_to_context: true,
+    num_history_runs: 10,
+    ...(knowledgeRef ? { knowledge: { name: knowledgeRef } } : {}),
+  });
+
+  async function seed(opts: {
+    withKnowledge?: boolean;
+    kb?: { shareable: boolean };
+    capability?: { enabled: boolean; provider: string; model: string };
+    docs?: unknown[];
+  } = {}) {
+    const withKnowledge = opts.withKnowledge ?? false;
+    const agent = await createAgent(
+      {
+        name: "Source Agent",
+        description: "d",
+        endpoint: "http://agentos.test/agui/comp-src-1",
+        authMode: "jwt",
+        origin: "builder",
+        authorUserId: AUTHOR,
+        remoteAgentId: "comp-src-1",
+        requirements: sourceRequirements(withKnowledge),
+      },
+      TEST_ORG,
+    );
+    builderMocks.getComponent.mockResolvedValue({
+      id: "comp-src-1",
+      component_id: "comp-src-1",
+      component_type: "agent",
+      name: "Source Agent",
+      current_version: 3,
+      deleted_at: null,
+    });
+    let ref: string | undefined;
+    if (opts.kb) {
+      const kb = await createKnowledgeBase(
+        { name: "Company Policies", createdBy: KB_OWNER, shareableOnPublish: opts.kb.shareable },
+        OTHER_ORG,
+      );
+      ref = kb.storageKey;
+    }
+    builderMocks.getCurrentConfig.mockResolvedValue(sourceConfig(ref));
+    builderMocks.fetchKnowledgeConfig.mockResolvedValue(
+      opts.capability ?? { enabled: true, ...CONTRACT },
+    );
+    builderMocks.fetchKnowledgeList.mockResolvedValue(opts.docs ?? []);
+    const { listing } = await publishBuilderTemplate({
+      sourceAgentId: agent.id,
+      authorUserId: AUTHOR,
+      authorOrgId: TEST_ORG,
+      card: { name: "Weather Pro", tagline: "t", description: "d" },
+    });
+    return listing;
+  }
+
+  it("copied: the source KB's name + doc count + the embedding-key requirement", async () => {
+    const listing = await seed({
+      withKnowledge: true,
+      kb: { shareable: true },
+      docs: [{ id: "d1" }, { id: "d2" }, { id: "d3" }],
+    });
+
+    const preview = await getBuilderListingKnowledgeState(listing);
+
+    expect(preview).toEqual({
+      state: "copied",
+      name: "Company Policies",
+      docCount: 3,
+      requiresEmbeddingKey: true,
+      provider: "openai",
+      model: "text-embedding-3-small",
+    });
+    // The doc count reads the SOURCE corpus (what a copy would carry).
+    expect(builderMocks.fetchKnowledgeList).toHaveBeenCalledWith(
+      (await listKnowledgeBases(OTHER_ORG))[0].storageKey,
+    );
+  });
+
+  it("empty: the source KB's name + the requirement, NO doc count (nothing would be copied)", async () => {
+    const listing = await seed({ withKnowledge: true, kb: { shareable: false } });
+
+    const preview = await getBuilderListingKnowledgeState(listing);
+
+    expect(preview).toEqual({
+      state: "empty",
+      name: "Company Policies",
+      requiresEmbeddingKey: true,
+      provider: "openai",
+      model: "text-embedding-3-small",
+    });
+    expect(builderMocks.fetchKnowledgeList).not.toHaveBeenCalled();
+  });
+
+  it("none: no ref in the config never reads the capability signal or a KB", async () => {
+    const listing = await seed({ withKnowledge: false });
+
+    const preview = await getBuilderListingKnowledgeState(listing);
+
+    expect(preview).toEqual({ state: "none" });
+    expect(builderMocks.fetchKnowledgeConfig).not.toHaveBeenCalled();
+    expect(builderMocks.fetchKnowledgeList).not.toHaveBeenCalled();
+  });
+
+  it("none: the source KB deleted (cascade) — the card shows nothing, silently", async () => {
+    // The config carries a ref whose KB row is gone.
+    const listing = await seed({ withKnowledge: true });
+    builderMocks.getCurrentConfig.mockResolvedValue(sourceConfig("kb-gone000000"));
+
+    const preview = await getBuilderListingKnowledgeState(listing);
+
+    expect(preview).toEqual({ state: "none" });
+  });
+
+  it("none: a knowledge-disabled deployment previews the accepted degradation", async () => {
+    const listing = await seed({
+      withKnowledge: true,
+      kb: { shareable: true },
+      capability: { enabled: false, provider: "", model: "" },
+    });
+
+    const preview = await getBuilderListingKnowledgeState(listing);
+
+    expect(preview).toEqual({ state: "none" });
+  });
+
+  it("source unavailable: the author's deleted agent row surfaces the typed error", async () => {
+    const listing = await seed({ withKnowledge: false });
+    await query(`DELETE FROM agents WHERE id = $1`, [listing.sourceAgentId]);
+
+    await expect(getBuilderListingKnowledgeState(listing)).rejects.toBeInstanceOf(
+      BuilderSourceUnavailableError,
+    );
   });
 });

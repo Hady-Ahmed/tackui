@@ -5,8 +5,12 @@ import {
   deleteTemplate,
   updateTemplateBodySchema,
   toPublicTemplate,
+  toPublicBuilderListing,
   countTemplateInstalls,
+  getBuilderListingKnowledgeState,
+  BuilderSourceUnavailableError,
 } from "@/lib/catalog/template-store";
+import { agentosErrorResponse, AgentosError } from "@/lib/agents/builder";
 import { getCurrentUser } from "@/lib/auth/context";
 import { assertSafeUrl, UnsafeUrlError } from "@/lib/net/safe-fetch";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
@@ -20,9 +24,22 @@ function isPlatformAdmin(role: string): boolean {
 }
 
 /**
- * GET /api/catalog/[id] — template detail + install count (platform
- * admin only). The count powers the delete confirmation's "N workspaces
- * have this installed" blast-radius warning.
+ * GET /api/catalog/[id] — template detail.
+ *
+ * PLATFORM templates: platform admin only, + the install count (the
+ * delete confirmation's "N workspaces have this installed" blast-radius
+ * warning).
+ *
+ * BUILDER-origin listings: any signed-in member — the installer card's
+ * surface. The response is the listing's public card copy plus the
+ * three-state knowledge preview evaluated live (the source config's ref →
+ * the deployment's capability signal → the source KB's shareable flag, the
+ * same resolution the install will run): `copied` (name + doc count + the
+ * embedding-key requirement), `empty` (name + the requirement — the
+ * install creates an empty KB), or `none` (nothing exposed). An
+ * INACTIVE listing answers 404 to members (it is not publicly visible
+ * anymore); a listing whose source is gone answers 400 "no longer
+ * available".
  */
 export async function GET(
   _request: Request,
@@ -32,17 +49,47 @@ export async function GET(
   if (!user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
-  if (!isPlatformAdmin(user.role)) {
-    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-  }
-  const limited = checkUserLimit(user.id, "agentRead");
-  if (limited) return limited;
 
   const { id } = await params;
   const template = await getTemplate(id);
   if (!template) {
     return NextResponse.json({ error: "Template not found" }, { status: 404 });
   }
+
+  if (template.origin === "builder") {
+    const limited = checkUserLimit(user.id, "agentRead");
+    if (limited) return limited;
+    if (!template.isActive) {
+      return NextResponse.json({ error: "Template not found" }, { status: 404 });
+    }
+    try {
+      const knowledge = await getBuilderListingKnowledgeState(template);
+      return NextResponse.json({
+        ...toPublicBuilderListing(template),
+        knowledge,
+      });
+    } catch (err) {
+      if (err instanceof BuilderSourceUnavailableError) {
+        return NextResponse.json({ error: err.message }, { status: 400 });
+      }
+      if (err instanceof AgentosError) {
+        return agentosErrorResponse(err);
+      }
+      logError("[catalog] builder listing detail failed", err, {
+        templateId: id,
+      });
+      return NextResponse.json(
+        { error: "Couldn't load the listing — please try again." },
+        { status: 500 },
+      );
+    }
+  }
+
+  if (!isPlatformAdmin(user.role)) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
+  const limited = checkUserLimit(user.id, "agentRead");
+  if (limited) return limited;
   const installCount = await countTemplateInstalls(id);
   return NextResponse.json({ ...toPublicTemplate(template), installCount });
 }
