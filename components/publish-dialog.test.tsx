@@ -1,0 +1,391 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type { PublicAgent } from "@/lib/agents/agents.config";
+import type { PublicBuilderListing } from "@/lib/catalog/template-store";
+import { PublishDialog } from "./publish-dialog";
+
+/**
+ * Component-level wiring of the publish dialog (#414): the KB section's
+ * three renderings (author==owner inline toggle with optimistic flip +
+ * revert, author≠owner read-only owner line, no-KB no-section), the
+ * publish form's prefill and POST, the 409 already-published landing on
+ * the published pane, and the unpublish confirm's copy + DELETE flow.
+ *
+ * The session/org hooks are mocked at the module boundary (the dialog is
+ * a client component; the page owns the real hooks); fetch is stubbed
+ * per route. RTL cleanup runs in afterEach (vitest's `globals: false`
+ * disables auto-cleanup). Follows the repo's component-test template
+ * (components/builder/builder-form.test.tsx).
+ */
+
+vi.mock("@/lib/auth/auth-client", () => ({
+  authClient: {
+    useSession: () => ({
+      data: { user: { id: "user-1", name: "Ada Lovelace", email: "ada@test.dev" } },
+      isPending: false,
+    }),
+  },
+}));
+
+vi.mock("@/lib/billing/use-orgs", () => ({
+  useOrgs: () => ({
+    orgs: [
+      {
+        id: "org-1",
+        name: "Tack UI",
+        slug: "tack-ui",
+        role: "owner",
+        plan: "pro",
+        seats: null,
+        memberCount: 3,
+      },
+    ],
+    activeOrgId: "org-1",
+    canCreateOrg: false,
+    seats: null,
+    memberCount: 3,
+    refresh: () => {},
+  }),
+}));
+
+const AGENT: PublicAgent = {
+  id: "agent-1",
+  name: "Weather Bot",
+  description: "Forecasts by city",
+  orgId: "org-1",
+  authMode: "none",
+  hasJwtSecret: false,
+  jwtSecretStatus: "none",
+  origin: "builder",
+  authorUserId: "user-1",
+};
+
+const LISTING: PublicBuilderListing = {
+  id: "tpl-1",
+  slug: "weather-bot",
+  name: "Weather Bot",
+  tagline: "Live forecasts",
+  description: "Forecasts by city",
+  origin: "builder",
+  isActive: true,
+  createdAt: "2026-01-01T00:00:00.000Z",
+  updatedAt: "2026-01-01T00:00:00.000Z",
+};
+
+const KB_MINE = {
+  id: "kb-1",
+  orgId: "org-1",
+  name: "Handbook",
+  storageKey: "kb-kb1",
+  createdBy: "user-1",
+  shareableOnPublish: false,
+  createdAt: "2026-01-01T00:00:00.000Z",
+  updatedAt: "2026-01-01T00:00:00.000Z",
+};
+
+const KB_OTHERS = { ...KB_MINE, id: "kb-2", createdBy: "user-2", name: "Wiki" };
+
+type Route = { status: number; body: unknown };
+
+type StubOptions = {
+  /** GET publish-state answer: `{listing}` (null = never published). */
+  publishState?: Route;
+  /** GET attachment answer: `{kb, canCurate, kbOwnerName}`. */
+  attachment?: Route;
+  /** POST publish result. */
+  publishResult?: Route;
+  /** PATCH /api/kb/[id] result (the shareable toggle). */
+  patchResult?: Route;
+  /** DELETE (unpublish) result. */
+  unpublishResult?: Route;
+};
+
+function stubFetch(options: StubOptions) {
+  const calls = {
+    patchBodies: [] as Array<{ id: string; body: unknown }>,
+    publishPosts: [] as unknown[],
+    unpublishDeletes: 0,
+  };
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input instanceof Request ? input.url : input);
+    const method = init?.method ?? "GET";
+    const json = (body: unknown, status = 200) => ({
+      ok: status >= 200 && status < 300,
+      status,
+      json: async () => body,
+    });
+    if (url === `/api/agents/builder/${AGENT.id}/publish` && method === "GET") {
+      return json(options.publishState?.body ?? { listing: null }, options.publishState?.status ?? 200);
+    }
+    if (url === `/api/agents/${AGENT.id}/knowledge/attachment` && method === "GET") {
+      return json(
+        options.attachment?.body ?? { kb: null, canCurate: false, kbOwnerName: null },
+        options.attachment?.status ?? 200,
+      );
+    }
+    if (url === `/api/agents/builder/${AGENT.id}/publish` && method === "POST") {
+      calls.publishPosts.push(init?.body ? JSON.parse(String(init.body)) : null);
+      const r = options.publishResult;
+      if (!r) return json({ error: "unexpected publish POST in this test" }, 500);
+      return json(r.body, r.status);
+    }
+    const kbRoute = url.match(/^\/api\/kb\/([^/]+)$/);
+    if (kbRoute && method === "PATCH") {
+      calls.patchBodies.push({ id: kbRoute[1]!, body: init?.body ? JSON.parse(String(init.body)) : null });
+      const r = options.patchResult;
+      if (!r) return json({ error: "unexpected kb PATCH in this test" }, 500);
+      return json(r.body, r.status);
+    }
+    if (url === `/api/agents/builder/${AGENT.id}/publish` && method === "DELETE") {
+      calls.unpublishDeletes += 1;
+      const r = options.unpublishResult;
+      if (!r) return json({ error: "unexpected unpublish DELETE in this test" }, 500);
+      return json(r.body, r.status);
+    }
+    return json({ error: `unrouted fetch: ${method} ${url}` }, 500);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  return { fetchMock, calls };
+}
+
+type DialogProps = Parameters<typeof PublishDialog>[0];
+
+function renderDialog(overrides: Partial<DialogProps> = {}) {
+  const onStateChange = vi.fn();
+  const onClose = vi.fn();
+  const onUnauthorized = vi.fn();
+  const renderResult = render(
+    <PublishDialog
+      agent={AGENT}
+      initialView="publish"
+      currentUserId="user-1"
+      onClose={onClose}
+      onStateChange={onStateChange}
+      onUnauthorized={onUnauthorized}
+      {...overrides}
+    />,
+  );
+  return { renderResult, onStateChange, onClose, onUnauthorized };
+}
+
+describe("PublishDialog — the KB section (#414)", () => {
+  beforeEach(() => {
+    stubFetch({});
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it("author==owner: the inline toggle renders, flips optimistically, and reverts on failure", async () => {
+    const { fetchMock, calls } = stubFetch({
+      publishState: { status: 200, body: { listing: null } },
+      attachment: {
+        status: 200,
+        body: { kb: KB_MINE, canCurate: true, kbOwnerName: "Ada Lovelace" },
+      },
+      patchResult: { status: 500, body: { error: "Rate limit exceeded. Try again in 5 seconds." } },
+    });
+    renderDialog();
+
+    // The toggle renders (the KB section exists) and starts OFF.
+    const toggle = await screen.findByRole("switch", { name: /shareable on publish/i });
+    expect((toggle as HTMLInputElement).checked).toBe(false);
+    // The one-line explanation of what installers get is there too.
+    expect(screen.getByText(/installers get a copy of these documents/i)).toBeTruthy();
+
+    // Optimistic flip: the checkbox flips BEFORE the PATCH resolves...
+    fireEvent.click(toggle);
+    expect((toggle as HTMLInputElement).checked).toBe(true);
+
+    // ...the PATCH carries the new value...
+    await waitFor(() => expect(calls.patchBodies).toHaveLength(1));
+    expect(calls.patchBodies[0]).toEqual({ id: "kb-1", body: { shareableOnPublish: true } });
+
+    // ...and the failure reverts it, surfacing the retryable error.
+    await waitFor(() => expect((toggle as HTMLInputElement).checked).toBe(false));
+    await screen.findByText(/rate limit exceeded/i);
+    expect(fetchMock).toHaveBeenCalledTimes(3); // publish state + attachment + PATCH
+  });
+
+  it("author≠owner: a read-only line naming the owner — no toggle, no client-side derivation", async () => {
+    stubFetch({
+      publishState: { status: 200, body: { listing: null } },
+      attachment: {
+        status: 200,
+        body: { kb: KB_OTHERS, canCurate: false, kbOwnerName: "Grace Hopper" },
+      },
+    });
+    renderDialog();
+
+    // The read-only owner line names the owner (server-derived name).
+    await screen.findByText(/owned by grace hopper/i);
+    // No switch control anywhere — the toggle is the owner's control.
+    expect(screen.queryByRole("switch")).toBeNull();
+  });
+
+  it("no KB attached: no KB section at all", async () => {
+    stubFetch({
+      publishState: { status: 200, body: { listing: null } },
+      attachment: { status: 200, body: { kb: null, canCurate: false, kbOwnerName: null } },
+    });
+    renderDialog();
+
+    await screen.findByText("Publish to the catalog");
+    expect(screen.queryByText(/shareable on publish/i)).toBeNull();
+    expect(screen.queryByText(/knowledge base/i)).toBeNull();
+  });
+
+  it("legacy no-owner KB: the read-only line falls back to the honest collective", async () => {
+    const { ...legacy } = KB_MINE;
+    stubFetch({
+      publishState: { status: 200, body: { listing: null } },
+      attachment: {
+        status: 200,
+        body: { kb: { ...legacy, createdBy: undefined }, canCurate: false, kbOwnerName: null },
+      },
+    });
+    renderDialog();
+    await screen.findByText(/owned by org admins/i);
+    expect(screen.queryByRole("switch")).toBeNull();
+  });
+});
+
+describe("PublishDialog — the publish flow", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it("prefills from the agent, shows the attribution preview, and POSTs the card", async () => {
+    const { calls } = stubFetch({
+      publishState: { status: 200, body: { listing: null } },
+      attachment: { status: 200, body: { kb: null, canCurate: false, kbOwnerName: null } },
+      publishResult: { status: 201, body: LISTING },
+    });
+    const { onStateChange, onClose, renderResult } = renderDialog();
+
+    await screen.findByText("Publish to the catalog");
+    // Prefill: the agent's own copy (never published — no listing).
+    expect((screen.getByLabelText(/name/i) as HTMLInputElement).value).toBe("Weather Bot");
+    expect(
+      (screen.getByLabelText(/description/i) as HTMLTextAreaElement).value,
+    ).toBe("Forecasts by city");
+    // The attribution preview: the session user + active org.
+    expect(screen.getByText("by Ada Lovelace · Tack UI")).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText(/tagline/i), {
+      target: { value: "Live forecasts" },
+    });
+    // fireEvent.submit — the deterministic form-submission trigger (a
+    // submit-button click's implicit submission is flaky under jsdom).
+    fireEvent.submit(
+      renderResult.container.querySelector("form") as HTMLFormElement,
+    );
+
+    await waitFor(() => expect(calls.publishPosts).toHaveLength(1));
+    expect(calls.publishPosts[0]).toMatchObject({
+      name: "Weather Bot",
+      tagline: "Live forecasts",
+      description: "Forecasts by city",
+    });
+    await waitFor(() => expect(onStateChange).toHaveBeenCalledWith(LISTING));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+  });
+
+  it("409 already published: lands on the published pane with the error and the View listing link", async () => {
+    stubFetch({
+      publishState: { status: 200, body: { listing: null } },
+      attachment: { status: 200, body: { kb: null, canCurate: false, kbOwnerName: null } },
+      publishResult: {
+        status: 409,
+        body: {
+          error: 'This agent is already published at /catalog#weather-bot ("Weather Bot").',
+          listing: LISTING,
+        },
+      },
+    });
+    const { onStateChange, onClose, renderResult } = renderDialog();
+
+    await screen.findByText("Publish to the catalog");
+    fireEvent.submit(
+      renderResult.container.querySelector("form") as HTMLFormElement,
+    );
+
+    // The published pane (with the View listing link), the error text,
+    // and NO spurious onStateChange (the 409 changed nothing).
+    await screen.findByRole("heading", { name: "Published" });
+    await screen.findByText(/already published/i);
+    const view = screen.getByText("View listing").closest("a");
+    expect(view?.getAttribute("href")).toBe("/catalog#weather-bot");
+    expect(onStateChange).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    // The published pane offers the Unpublish control.
+    expect(screen.getByRole("button", { name: /unpublish/i })).toBeTruthy();
+  });
+
+  it("429 rate-limited publish POST: the rate-limit copy surfaces retryably in the form", async () => {
+    stubFetch({
+      publishState: { status: 200, body: { listing: null } },
+      attachment: { status: 200, body: { kb: null, canCurate: false, kbOwnerName: null } },
+      publishResult: {
+        status: 429,
+        body: { error: "Rate limit exceeded. Try again in 5 seconds." },
+      },
+    });
+    const { onStateChange, onClose, renderResult } = renderDialog();
+
+    await screen.findByText("Publish to the catalog");
+    fireEvent.submit(
+      renderResult.container.querySelector("form") as HTMLFormElement,
+    );
+
+    // The rate-limit body renders in the dialog — a retryable surface,
+    // not a dead-end: the form stays open for another attempt with the
+    // submit control re-enabled, and nothing changed state.
+    await screen.findByText(/rate limit exceeded/i);
+    expect(onStateChange).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(
+        (screen.getByRole("button", { name: /publish/i }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(false),
+    );
+  });
+
+  it("published state opens at the published pane; Unpublish confirm copy is truthful; DELETE lands on the republish form", async () => {
+    const UNPUBLISHED = { ...LISTING, isActive: false };
+    const { calls } = stubFetch({
+      publishState: { status: 200, body: { listing: LISTING } },
+      attachment: { status: 200, body: { kb: null, canCurate: false, kbOwnerName: null } },
+      unpublishResult: { status: 200, body: { ok: true, listing: UNPUBLISHED } },
+    });
+    const { onStateChange } = renderDialog();
+
+    // Opens at the published pane (initialView "publish" + active listing).
+    await screen.findByText("Published");
+    expect(screen.getByText(/\/catalog#weather-bot/)).toBeTruthy();
+
+    // Unpublish → the confirm pane, with the truthful copy (installed
+    // copies keep their copy; nothing is deleted; their agents pause
+    // until republish; republishing turns it back on).
+    fireEvent.click(screen.getByRole("button", { name: /unpublish/i }));
+    await screen.findByRole("heading", { name: /unpublish.+weather bot/i });
+    expect(screen.getByText(/workspaces that installed your agent keep their copy/i)).toBeTruthy();
+    expect(screen.getByText(/nothing is deleted/i)).toBeTruthy();
+    // The decision-relevant fact the old copy omitted: the pause (runs
+    // 402 until republish — never a promise they keep working).
+    expect(screen.getByText(/their agents pause until you republish/i)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /^unpublish$/i }));
+    await waitFor(() => expect(calls.unpublishDeletes).toBe(1));
+    // The row updates from the response; the dialog moves to the
+    // re-publish form (prefilled from the stored card copy).
+    await waitFor(() => expect(onStateChange).toHaveBeenCalledWith(UNPUBLISHED));
+    await screen.findByText("Publish to the catalog");
+    expect((screen.getByLabelText(/name/i) as HTMLInputElement).value).toBe("Weather Bot");
+  });
+});

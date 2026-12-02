@@ -71,6 +71,15 @@ interface KbRow {
   /** The member who created/owns the KB. Absent on legacy backfilled
    *  rows — admin-curated only. */
   createdBy?: string;
+  /**
+   * Owner-controlled shareability for the publish flow (#414): when on,
+   * catalog installs of a builder agent using this KB carry a COPY of
+   * its documents; when off (the default — new KBs share nothing), the
+   * install creates an empty KB. Flippable here by the owner + org
+   * admins (the same predicate the PATCH route enforces); the publish
+   * dialog's inline toggle edits the SAME column.
+   */
+  shareableOnPublish: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -122,8 +131,12 @@ export function KnowledgeManager({
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameName, setRenameName] = useState("");
   const [renaming, setRenaming] = useState(false);
-  /** Row-level action errors (rename) — rendered under the list. */
+  /** Row-level action errors (rename, shareable toggle) — rendered under
+   *  the list. */
   const [actionError, setActionError] = useState<string | null>(null);
+  /** The KB whose shareable toggle is mid-PATCH (one at a time — a second
+   *  flip of the same row during flight would race the revert). */
+  const [shareableBusyId, setShareableBusyId] = useState<string | null>(null);
   /** The KB whose curation panel is open (null = closed). */
   const [openKbId, setOpenKbId] = useState<string | null>(null);
   /** The KB whose delete-confirm dialog is open. */
@@ -335,6 +348,68 @@ export function KnowledgeManager({
       setActionError("Couldn't reach the server — please try again.");
     } finally {
       setRenaming(false);
+    }
+  };
+
+  /**
+   * The row's shareable-on-publish toggle (#414) — owner + org admins
+   * only (canCurate, the same predicate the PATCH route's
+   * resolveCuratedKb enforces). Optimistic: the row flips immediately,
+   * reverted on ANY failure (the toggle is a promise the server hasn't
+   * accepted yet until the 200 lands). 403/404 after a stale render —
+   * revoked role, cascade-deleted row — heal via the list re-fetch
+   * (same as the rename handler).
+   */
+  const toggleShareable = async (kb: KbRow) => {
+    if (shareableBusyId) return;
+    const next = !kb.shareableOnPublish;
+    setShareableBusyId(kb.id);
+    setActionError(null);
+    setKbs((prev) =>
+      prev
+        ? prev.map((k) =>
+            k.id === kb.id ? { ...k, shareableOnPublish: next } : k,
+          )
+        : prev,
+    );
+    const revert = () =>
+      setKbs((prev) =>
+        prev
+          ? prev.map((k) =>
+              k.id === kb.id
+                ? { ...k, shareableOnPublish: kb.shareableOnPublish }
+                : k,
+            )
+          : prev,
+      );
+    try {
+      const res = await fetch(`/api/kb/${kb.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ shareableOnPublish: next }),
+      });
+      if (res.status === 401) {
+        revert();
+        onUnauthorized();
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        revert();
+        setActionError(
+          extractErrorMessage(
+            data,
+            `Couldn't update the shareable setting (${res.status})`,
+          ),
+        );
+        if (res.status === 403 || res.status === 404) void fetchKbs();
+        return;
+      }
+    } catch {
+      revert();
+      setActionError("Couldn't reach the server — please try again.");
+    } finally {
+      setShareableBusyId(null);
     }
   };
 
@@ -566,6 +641,12 @@ export function KnowledgeManager({
                         onRetry={() => retryCounts(kb)}
                       />
                     </span>
+                    <ShareableCell
+                      kb={kb}
+                      curatable={curatable}
+                      busy={shareableBusyId === kb.id}
+                      onToggle={() => void toggleShareable(kb)}
+                    />
                     <button
                       type="button"
                       onClick={() => setOpenKbId(openKbId === kb.id ? null : kb.id)}
@@ -626,6 +707,64 @@ function ownerLabel(kb: KbRow, currentUserId: string | null): string {
   return kb.createdBy === currentUserId
     ? "Owned by you"
     : "Owned by another member";
+}
+
+/**
+ * The row's "Shareable on publish" cell (#414). Curatable viewers (the
+ * KB's owner + org admins — canCurate, the PATCH route's own gate) get
+ * the toggle; everyone else gets the read-only state (the fact is
+ * public to the org — what an install would carry — the CONTROL isn't).
+ * Default off: every KB shares nothing until its owner says so.
+ */
+function ShareableCell({
+  kb,
+  curatable,
+  busy,
+  onToggle,
+}: {
+  kb: KbRow;
+  curatable: boolean;
+  busy: boolean;
+  onToggle: () => void;
+}) {
+  if (!curatable) {
+    return (
+      <span
+        className="text-xs text-zinc-500 dark:text-zinc-400"
+        title="Only the knowledge base's owner or org admins can change this."
+      >
+        <span className="mx-1.5">·</span>
+        Shareable on publish: {kb.shareableOnPublish ? "On" : "Off"}
+      </span>
+    );
+  }
+  // The explanation is a VISIBLE hint line — tooltip-only text is
+  // invisible on touch — carrying the same copy the publish dialog's
+  // inline toggle shows (the two surfaces stay one fact). The switch
+  // references it via aria-describedby; the id is per-row (kb.id is the
+  // row's PK, unique in the list).
+  const hintId = `shareable-hint-${kb.id}`;
+  return (
+    <span className="flex flex-col items-start gap-0.5">
+      <label className="flex items-center gap-1.5 text-xs text-zinc-500 dark:text-zinc-400">
+        <input
+          type="checkbox"
+          role="switch"
+          checked={kb.shareableOnPublish}
+          disabled={busy}
+          onChange={onToggle}
+          aria-label={`Shareable on publish — ${kb.name}`}
+          aria-describedby={hintId}
+          className="h-3.5 w-3.5 shrink-0 rounded border-zinc-300 text-blue-600 disabled:opacity-50 dark:border-zinc-600"
+        />
+        Shareable on publish
+      </label>
+      <span id={hintId} className="text-[11px] text-zinc-500 dark:text-zinc-400">
+        On: installers get a copy of these documents. Off: installers get
+        an empty knowledge base to fill with their own.
+      </span>
+    </span>
+  );
 }
 
 /** One count cell — "…" while loading, the rendered value when read,

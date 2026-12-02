@@ -1,5 +1,13 @@
 /**
- * Builder publish routes — POST + DELETE /api/agents/builder/[id]/publish.
+ * Builder publish routes — GET / POST / DELETE on
+ * /api/agents/builder/[id]/publish.
+ *
+ * GET is the author's publish STATE (#414): `{ listing: <public listing
+ * | null> }` — the read that lets the author's surface (/agents) render
+ * the publish/unpublish affordance per listing state without a listing-id
+ * handle ever reaching the author's UI (the route is addressed by the
+ * AGENT id, the publish subresource). Author-only like POST: a non-author
+ * learns nothing about the listing (same no-existence-oracle posture).
  *
  * Publish (POST) creates the builder-origin catalog listing that
  * live-tracks this agent (migration 0019). Gate: THE AUTHOR ONLY —
@@ -14,8 +22,8 @@
  * author_org_id (governance — the org's name is on the listing). It sets
  * the catalog's existing unpublished-status machinery (is_active = FALSE —
  * installed copies 402 AGENT_UNPUBLISHED until re-published, history stays
- * viewable) and never touches installed copies (owned copies are frozen
- * and keep running). The author re-publishes via POST.
+ * viewable) and never touches installed copies (the rows are never
+ * tombstoned). The author re-publishes via POST.
  *
  * The route is addressed by the AGENT id (the publish subresource of the
  * builder agent), not by listing id: the author-side surface is the agent,
@@ -52,6 +60,58 @@ import { getCurrentUser } from "@/lib/auth/context";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import { logError } from "@/lib/log/error";
 import { validationFailedResponse } from "@/lib/api/validation";
+
+/**
+ * GET — the author's publish state: `{ listing: <PublicBuilderListing|null> }`.
+ * Null = the agent has never been published; an unpublished-but-existing
+ * listing reports `isActive: false` (the re-publish case — the row still
+ * holds the author's card copy). The cheap one-query read behind the
+ * /agents rows' publish/unpublish affordance (#414); rides `agentRead`
+ * like the section's other state reads.
+ */
+export async function GET(
+  _request: Request,
+  { params }: { params: Promise<{ id: string }> },
+) {
+  const user = await getCurrentUser();
+  if (!user) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  const limited = checkUserLimit(user.id, "agentRead");
+  if (limited) return limited;
+
+  const { id } = await params;
+  const existing = await getAgent(id, user.orgId);
+  if (!existing) {
+    return NextResponse.json({ error: "Agent not found" }, { status: 404 });
+  }
+  // Author-only state; non-builder agents are not addressable here at all
+  // (same 404/403 posture as POST — a non-author learns nothing).
+  if (existing.origin !== "builder" || !existing.remoteAgentId) {
+    return NextResponse.json({ error: "Agent not found" }, { status: 404 });
+  }
+  if (existing.authorUserId !== user.id) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
+
+  let listing;
+  try {
+    listing = await getBuilderTemplateBySourceAgentId(id);
+  } catch (err) {
+    logError("[builder] publish state read failed", err, {
+      agentId: id,
+      orgId: user.orgId,
+    });
+    return NextResponse.json(
+      { error: "Couldn't load the publish state — please try again." },
+      { status: 500 },
+    );
+  }
+  return NextResponse.json({
+    listing: listing ? toPublicBuilderListing(listing) : null,
+  });
+}
 
 export async function POST(
   request: Request,
@@ -206,7 +266,19 @@ export async function DELETE(
   // The listing is the resource; the authorities are evaluated on it. No
   // listing and failed-authority answer IDENTICALLY (404, no existence
   // oracle): an unrelated actor learns nothing about the listing.
-  const listing = await getBuilderTemplateBySourceAgentId(id);
+  let listing;
+  try {
+    listing = await getBuilderTemplateBySourceAgentId(id);
+  } catch (err) {
+    logError("[builder] publish state read failed", err, {
+      agentId: id,
+      orgId: user.orgId,
+    });
+    return NextResponse.json(
+      { error: "Couldn't load the publish state — please try again." },
+      { status: 500 },
+    );
+  }
   if (!listing || !(await canUnpublish(listing, user))) {
     return NextResponse.json(
       { error: "This agent has no published listing." },

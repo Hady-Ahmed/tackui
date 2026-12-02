@@ -210,7 +210,8 @@ export async function DELETE(
     // Builder-origin listings can't be platform-deleted: the platform
     // delete tombstones installed copies ("Removed by the publisher" —
     // managed-plugin semantics), which is wrong for builder installs
-    // (owned copies are frozen and keep running). Builder listing
+    // (their rows are never tombstoned, though runs 402 while the
+    // listing is unpublished). Builder listing
     // lifecycle is unpublish (reversible, three authorities) + the
     // auto-unpublish on the author deleting their agent; irreversible
     // removal is moderation territory (#415).

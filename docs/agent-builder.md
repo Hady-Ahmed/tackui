@@ -579,7 +579,8 @@ promoted publicly (deferred with the install batch; see
 The reversible kill switch: `is_active = FALSE` — the exact machinery
 the catalog run gate reads (installed copies 402 `AGENT_UNPUBLISHED`
 until re-published, history stays viewable, installed copies untouched
-— owned copies are frozen and keep running). Addressed by the AGENT id
+— the rows are never tombstoned, but their runs pause until
+re-publication). Addressed by the AGENT id
 (not a listing id): the route resolves the listing globally by
 `source_agent_id` — NOT through `getAgent(id, user.orgId)` — because a
 platform admin's active org doesn't contain the author's agent, and the

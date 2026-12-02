@@ -2,13 +2,18 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PublicAgent } from "@/lib/agents/agents.config";
-import type { PublicAgentTemplate } from "@/lib/catalog/catalog.config";
+import {
+  attributionLine,
+  type CatalogSurfaceEntry,
+} from "@/lib/catalog/catalog.config";
+import type { BuilderListingKnowledgePreview } from "@/lib/catalog/template-store";
 import { planSatisfies, type PlanId } from "@/lib/billing/plans";
 import { useCanManageAgents } from "@/lib/auth/use-can-manage-agents";
 import { useBilling } from "@/lib/billing/use-billing";
 import { UpgradeDialog } from "@/components/upgrade-dialog";
 import { BackToChat } from "@/components/back-to-chat";
 import { ExpandableText } from "@/components/expandable-text";
+import { extractErrorMessage, prettySlug } from "@/components/builder/builder-config";
 
 /**
  * In-app agent catalog — one-click install of curated templates into the
@@ -19,12 +24,23 @@ import { ExpandableText } from "@/components/expandable-text";
  * Installing changes the org's agent list, so the install button shows
  * for org owners/admins (canManage) — same gate as manual agent
  * creation. Everyone else can browse.
+ *
+ * The list is the catalog SURFACE (#414): active platform templates
+ * (managed-plugin model) followed by active builder listings (owned-copy
+ * model). The two render differently because they ARE different deals —
+ * a platform card installs a managed plugin the curator keeps updating;
+ * a builder card installs a snapshot the workspace owns, running with
+ * the workspace's own keys. Builder cards carry the author·org
+ * attribution and a lazily-fetched, live-evaluated knowledge preview
+ * (the three install states, same resolution the install runs); the
+ * fetch is per-card (like the KB page's counts) because the preview is
+ * a service read, not a stored column.
  */
 
 export default function CatalogPage() {
   const { canManage, loading: canManageLoading } = useCanManageAgents();
   const { billing } = useBilling();
-  const [templates, setTemplates] = useState<PublicAgentTemplate[]>([]);
+  const [entries, setEntries] = useState<CatalogSurfaceEntry[]>([]);
   const [agents, setAgents] = useState<PublicAgent[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -49,7 +65,7 @@ export default function CatalogPage() {
       fetch("/api/catalog"),
       fetch("/api/agents"),
     ]);
-    if (tplRes.ok) setTemplates(await tplRes.json());
+    if (tplRes.ok) setEntries(await tplRes.json());
     if (agentRes.ok) setAgents(await agentRes.json());
     setLoading(false);
   }, []);
@@ -65,12 +81,12 @@ export default function CatalogPage() {
     loadRef.current();
   }, []);
 
-  const install = async (template: PublicAgentTemplate) => {
-    setBusyId(template.id);
+  const install = async (entry: CatalogSurfaceEntry) => {
+    setBusyId(entry.id);
     setError(null);
     setMessage(null);
     try {
-      const res = await fetch(`/api/catalog/${template.id}/install`, {
+      const res = await fetch(`/api/catalog/${entry.id}/install`, {
         method: "POST",
       });
       const data = await res.json().catch(() => ({}));
@@ -88,10 +104,15 @@ export default function CatalogPage() {
         }
         return;
       }
+      // Key off `installed` — the builder branch's already-installed
+      // answer is a no-op (installed: false) and owned copies are never
+      // re-synced, so "up to date" would be a false promise there.
       setMessage(
         data.installed
-          ? `${template.name} was added to your workspace.`
-          : `${template.name} is up to date.`,
+          ? `${entry.name} was added to your workspace.`
+          : entry.origin === "builder"
+            ? `Your workspace already has its own copy of ${entry.name}.`
+            : `${entry.name} is up to date.`,
       );
       await load();
     } catch {
@@ -136,23 +157,23 @@ export default function CatalogPage() {
           </div>
         )}
 
-        {templates.length === 0 ? (
+        {entries.length === 0 ? (
           <p className="text-sm text-zinc-400">
             The catalog is empty — no agents have been published yet.
           </p>
         ) : (
           <div className="grid gap-4 sm:grid-cols-2">
-            {templates.map((template) => (
+            {entries.map((entry) => (
               <CatalogCard
-                key={template.id}
-                template={template}
-                installed={agents.find((a) => a.sourceTemplateId === template.id)}
+                key={entry.id}
+                entry={entry}
+                installed={agents.find((a) => a.sourceTemplateId === entry.id)}
                 orgPlan={orgPlan}
                 isSaas={isSaas}
                 atCap={atCap}
                 canManage={canManage === true}
-                busy={busyId === template.id}
-                onInstall={() => install(template)}
+                busy={busyId === entry.id}
+                onInstall={() => install(entry)}
                 onUpgrade={() => setUpgradeOpen(true)}
               />
             ))}
@@ -166,7 +187,7 @@ export default function CatalogPage() {
 }
 
 function CatalogCard({
-  template,
+  entry,
   installed,
   orgPlan,
   isSaas,
@@ -176,7 +197,7 @@ function CatalogCard({
   onInstall,
   onUpgrade,
 }: {
-  template: PublicAgentTemplate;
+  entry: CatalogSurfaceEntry;
   installed: PublicAgent | undefined;
   orgPlan: PlanId;
   isSaas: boolean;
@@ -186,42 +207,56 @@ function CatalogCard({
   onInstall: () => void;
   onUpgrade: () => void;
 }) {
+  const isBuilder = entry.origin === "builder";
+  // Plan gating is a platform-model concept (builder listings are BYOK
+  // and free in v1) — the gate only evaluates on platform cards.
   const locked =
+    !isBuilder &&
     isSaas &&
-    !!template.requiredPlan &&
-    !planSatisfies(orgPlan, template.requiredPlan);
+    !!entry.requiredPlan &&
+    !planSatisfies(orgPlan, entry.requiredPlan);
   // Usage limits never appear on cards — the card describes the agent;
   // the limit surfaces in the run 402 (countdown + free-tier-only
   // plan-upgrade clause) and on the pricing page, never in the browsing
   // UI. Plan-gated cards state their gate instead (installability
   // info, not a usage limit).
+  const ctaLabel = isBuilder ? "Install your own copy" : "Add to workspace";
 
   return (
     <div className="flex flex-col rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-950">
       <div className="flex items-start justify-between gap-3">
         <div className="flex min-w-0 items-start gap-3">
-          {template.icon ? (
+          {entry.icon ? (
             <span className="text-2xl leading-none" aria-hidden="true">
-              {template.icon}
+              {entry.icon}
             </span>
           ) : (
             <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-blue-100 text-sm font-medium text-blue-700 dark:bg-blue-950 dark:text-blue-300">
-              {template.name.charAt(0).toUpperCase()}
+              {entry.name.charAt(0).toUpperCase()}
             </span>
           )}
           <div className="min-w-0">
             <h3 className="font-medium text-zinc-900 dark:text-zinc-50">
-              {template.name}
+              {entry.name}
             </h3>
-            {template.category && (
-              <p className="mt-0.5 text-xs text-zinc-400">{template.category}</p>
+            {isBuilder ? (
+              // The builder card's byline: who published it, and from
+              // which workspace. Server-derived display names; null
+              // falls back to the honest collective (never a raw id).
+              <p className="mt-0.5 text-xs text-zinc-400">
+                {attributionLine(entry.authorName, entry.authorOrgName)}
+              </p>
+            ) : (
+              entry.category && (
+                <p className="mt-0.5 text-xs text-zinc-400">{entry.category}</p>
+              )
             )}
           </div>
         </div>
-        {template.requiredPlan && (
+        {!isBuilder && entry.requiredPlan && (
           <span className="shrink-0 rounded-full bg-blue-600 px-2 py-0.5 text-[11px] font-medium text-white">
             {locked ? "🔒 " : ""}
-            {template.requiredPlan === "pro" ? "Pro" : "Team"}
+            {entry.requiredPlan === "pro" ? "Pro" : "Team"}
           </span>
         )}
       </div>
@@ -229,16 +264,16 @@ function CatalogCard({
       {/* Cards clamp long copy (tagline 2 / description 4 lines) so one
           verbose template can't blow the grid into giant uneven rows —
           the Show more/less toggle only renders on actual overflow. */}
-      {template.tagline && (
+      {entry.tagline && (
         <ExpandableText
-          text={template.tagline}
+          text={entry.tagline}
           lines={2}
           className="mt-3 text-sm font-medium text-zinc-700 dark:text-zinc-300"
         />
       )}
-      {template.description && (
+      {entry.description && (
         <ExpandableText
-          text={template.description}
+          text={entry.description}
           lines={4}
           // pre-line: literal line breaks typed in the admin form render
           // as breaks (HTML collapses newlines in a plain <p> otherwise).
@@ -246,22 +281,30 @@ function CatalogCard({
         />
       )}
 
+      {/* Builder cards: the three-state knowledge preview + the
+          owned-copy framing — what installing actually creates. */}
+      {isBuilder && (
+        <BuilderKnowledgePreview listingId={entry.id} />
+      )}
+
       <div className="mt-auto pt-4">
-        {locked ? (
+        {!isBuilder && locked ? (
           <button
             onClick={onUpgrade}
             disabled={!isSaas}
             className="w-full rounded-lg border border-blue-300 px-4 py-2 text-sm font-medium text-blue-700 transition-colors hover:bg-blue-50 dark:border-blue-800 dark:text-blue-300 dark:hover:bg-blue-950"
           >
-            Upgrade to {template.requiredPlan === "team" ? "Team" : "Pro"} to
+            Upgrade to {entry.requiredPlan === "team" ? "Team" : "Pro"} to
             unlock
           </button>
         ) : installed ? (
-          // Live propagation: template edits reach installed agents
-          // automatically — there's no user-facing update action.
+          // Live propagation for platform installs (template edits reach
+          // installed agents automatically — there's no user-facing
+          // update action); builder installs are snapshots, so the check
+          // line says "your copy", never "up to date".
           <div className="flex w-full items-center justify-center gap-2 rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-500 dark:border-zinc-800">
             <span className="text-green-600 dark:text-green-400">✓</span>
-            Added to workspace
+            {isBuilder ? "Your copy is installed" : "Added to workspace"}
           </div>
         ) : canManage ? (
           atCap ? (
@@ -280,7 +323,7 @@ function CatalogCard({
               disabled={busy}
               className="w-full rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-50 active:scale-[0.99]"
             >
-              {busy ? "Adding..." : "Add to workspace"}
+              {busy ? (isBuilder ? "Installing..." : "Adding...") : ctaLabel}
             </button>
           )
         ) : (
@@ -289,6 +332,144 @@ function CatalogCard({
           </p>
         )}
       </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------------ */
+/* The builder card's knowledge preview (#414)                              */
+/* ------------------------------------------------------------------------ */
+
+/** The per-card preview's fetch state — tri-state plus the 400 "source
+ *  gone" flavor (a listing whose source agent vanished renders NO
+ *  knowledge line: there's nothing left to preview, and inventing one
+ *  would lie). Fail-closed: a malformed/failed read is an error with a
+ *  retry, never a silent "no knowledge". */
+type KbPreviewFetch =
+  | { kind: "loading" }
+  | { kind: "gone" }
+  | { kind: "error"; error: string }
+  | { kind: "ready"; knowledge: BuilderListingKnowledgePreview };
+
+const KB_PREVIEW_MALFORMED =
+  "Couldn't read the knowledge-base info — try again shortly.";
+
+function BuilderKnowledgePreview({ listingId }: { listingId: string }) {
+  const [fetchState, setFetchState] = useState<KbPreviewFetch>({ kind: "loading" });
+
+  const load = useCallback(async () => {
+    setFetchState({ kind: "loading" });
+    try {
+      const res = await fetch(`/api/catalog/${listingId}`);
+      const data = await res.json().catch(() => ({}));
+      // The detail route answers 400 "no longer available" when the
+      // listing's source is gone — the card shows no knowledge line.
+      if (res.status === 400) {
+        setFetchState({ kind: "gone" });
+        return;
+      }
+      if (!res.ok) {
+        setFetchState({
+          kind: "error",
+          error: extractErrorMessage(
+            data,
+            `Couldn't load the knowledge-base info (${res.status})`,
+          ),
+        });
+        return;
+      }
+      const knowledge = (data as { knowledge?: BuilderListingKnowledgePreview }).knowledge;
+      if (
+        knowledge &&
+        (knowledge.state === "copied" ||
+          knowledge.state === "empty" ||
+          knowledge.state === "none")
+      ) {
+        setFetchState({ kind: "ready", knowledge });
+        return;
+      }
+      setFetchState({ kind: "error", error: KB_PREVIEW_MALFORMED });
+    } catch {
+      setFetchState({
+        kind: "error",
+        error: "Couldn't reach the server — please try again.",
+      });
+    }
+  }, [listingId]);
+
+  // Ref indirection satisfies react-hooks/set-state-in-effect (the
+  // loader sets state after its fetch resolves — the same pattern as the
+  // page's initial load).
+  const loadRef = useRef(load);
+  useEffect(() => {
+    loadRef.current = load;
+  }, [load]);
+  useEffect(() => {
+    void loadRef.current();
+  }, []);
+
+  if (fetchState.kind === "loading") {
+    // Nothing while the live read lands — a "checking…" flicker on every
+    // card buys nothing.
+    return null;
+  }
+  if (fetchState.kind === "gone") return null;
+  if (fetchState.kind === "error") {
+    return (
+      <div className="mt-3">
+        <p className="text-[11px] text-red-600 dark:text-red-400">
+          {fetchState.error}
+        </p>
+        <button
+          type="button"
+          onClick={() => void loadRef.current()}
+          className="mt-0.5 text-[11px] font-medium text-blue-600 hover:underline dark:text-blue-400"
+        >
+          Retry
+        </button>
+      </div>
+    );
+  }
+
+  const { knowledge } = fetchState;
+  // "none" → NOTHING. No "no knowledge base attached" line, and never
+  // the install-failure phrase ("no longer available" is the 400's
+  // message for a dead SOURCE, not a knowledge state) — absence of
+  // knowledge is not a caveat worth a card line.
+  if (knowledge.state === "none") return null;
+
+  const providerLabel = knowledge.requiresEmbeddingKey
+    ? prettySlug(knowledge.provider ?? "")
+    : null;
+  return (
+    <div className="mt-3 rounded-lg border border-zinc-200 px-3 py-2 dark:border-zinc-800">
+      <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+        {knowledge.state === "copied" ? (
+          <>
+            Includes a copy of the knowledge base{" "}
+            <span className="font-medium text-zinc-700 dark:text-zinc-300">
+              &ldquo;{knowledge.name}&rdquo;
+            </span>
+            {typeof knowledge.docCount === "number"
+              ? ` (${knowledge.docCount} document${knowledge.docCount === 1 ? "" : "s"})`
+              : ""}
+            .
+          </>
+        ) : (
+          <>
+            Includes an empty knowledge base{" "}
+            <span className="font-medium text-zinc-700 dark:text-zinc-300">
+              &ldquo;{knowledge.name}&rdquo;
+            </span>{" "}
+            for your own documents.
+          </>
+        )}
+      </p>
+      {providerLabel && (
+        <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+          Runs with your own {providerLabel} key.
+        </p>
+      )}
     </div>
   );
 }

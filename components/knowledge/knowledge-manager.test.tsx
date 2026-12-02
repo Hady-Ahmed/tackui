@@ -44,6 +44,7 @@ type KbFixture = {
   name: string;
   storageKey: string;
   createdBy?: string;
+  shareableOnPublish?: boolean;
   createdAt: string;
   updatedAt: string;
 };
@@ -53,6 +54,7 @@ const OWN: KbFixture = {
   name: "Handbook",
   storageKey: "kb-own0000001",
   createdBy: "user-1",
+  shareableOnPublish: false,
   createdAt: "2026-01-01T00:00:00.000Z",
   updatedAt: "2026-01-01T00:00:00.000Z",
 };
@@ -62,6 +64,7 @@ const OTHER: KbFixture = {
   name: "Wiki",
   storageKey: "kb-other00001",
   createdBy: "user-2",
+  shareableOnPublish: true,
   createdAt: "2026-01-02T00:00:00.000Z",
   updatedAt: "2026-01-02T00:00:00.000Z",
 };
@@ -89,6 +92,8 @@ type StubOptions = {
   docsByKb?: Record<string, KnowledgeDocRow[]>;
   createResult?: Route;
   renameResults?: Record<string, Route>;
+  /** The shareable-on-publish toggle's PATCH results (#414). */
+  shareableResults?: Record<string, Route>;
   deleteResults?: Record<string, Route>;
   uploadResults?: Route[];
   contentDeleteResults?: Route[];
@@ -143,7 +148,10 @@ function stubKbFetch(options: StubOptions) {
       }
       if (method === "PATCH") {
         calls.renameBodies.push({ id, body: init?.body ? JSON.parse(String(init.body)) : null });
-        const r = options.renameResults?.[id];
+        // The shareable toggle rides the same PATCH route; its results
+        // are configured separately (renameResults stays the rename
+        // tests' knob).
+        const r = options.shareableResults?.[id] ?? options.renameResults?.[id];
         if (!r) return json({ error: "unexpected rename in this test" }, 500);
         return json(r.body, r.status);
       }
@@ -686,5 +694,103 @@ describe("KnowledgeManager — the curation panel", () => {
     stubKbFetch({ listStatus: 401, listBody: { error: "Unauthorized" } });
     renderManager({ onUnauthorized });
     await waitFor(() => expect(onUnauthorized).toHaveBeenCalled());
+  });
+});
+
+describe("KnowledgeManager — the shareable-on-publish toggle (#414)", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it("the owner flips optimistically, PATCHes the new value, and reverts on failure", async () => {
+    const { calls } = stubKbFetch({
+      kbs: () => [OWN],
+      shareableResults: {
+        "kb-own": { status: 500, body: { error: "Rate limit exceeded. Try again in 5 seconds." } },
+      },
+    });
+    renderManager({ currentUserId: "user-1", canManage: false });
+
+    // The owner gets the toggle (a switch, not read-only text).
+    const toggle = await screen.findByRole("switch", {
+      name: /shareable on publish — handbook/i,
+    });
+    expect((toggle as HTMLInputElement).checked).toBe(false);
+    // The explanation is visible text (not tooltip-only — invisible on
+    // touch) and wired to the switch via aria-describedby.
+    expect(screen.getByText(/installers get a copy of these documents/i)).toBeTruthy();
+    expect(toggle.getAttribute("aria-describedby")).toBe("shareable-hint-kb-own");
+
+    // The flip is optimistic: the checkbox flips BEFORE the PATCH lands.
+    fireEvent.click(toggle);
+    expect((toggle as HTMLInputElement).checked).toBe(true);
+
+    // The PATCH carries only the shareable field.
+    await waitFor(() => expect(calls.renameBodies).toHaveLength(1));
+    expect(calls.renameBodies[0]).toEqual({
+      id: "kb-own",
+      body: { shareableOnPublish: true },
+    });
+
+    // The failure reverts the flip and surfaces the retryable error.
+    await waitFor(() => expect((toggle as HTMLInputElement).checked).toBe(false));
+    await screen.findByText(/rate limit exceeded/i);
+  });
+
+  it("an org admin can flip a KB they don't own — the PATCH succeeds and the row keeps the new state", async () => {
+    const { calls } = stubKbFetch({
+      kbs: () => [OTHER],
+      shareableResults: {
+        "kb-other": { status: 200, body: { ...OTHER, shareableOnPublish: false } },
+      },
+    });
+    renderManager({ currentUserId: "user-1", canManage: true });
+
+    const toggle = await screen.findByRole("switch", {
+      name: /shareable on publish — wiki/i,
+    });
+    expect((toggle as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(toggle);
+    await waitFor(() => expect(calls.renameBodies).toHaveLength(1));
+    expect(calls.renameBodies[0]).toEqual({
+      id: "kb-other",
+      body: { shareableOnPublish: false },
+    });
+    // No revert: the optimistic state stands (the PATCH succeeded).
+    await waitFor(() =>
+      expect((screen.getByRole("switch") as HTMLInputElement).checked).toBe(false),
+    );
+    expect(screen.queryByText(/rate limit/i)).toBeNull();
+  });
+
+  it("a plain member (not the owner, no admin role) sees the read-only state — no control", async () => {
+    stubKbFetch({ kbs: () => [OTHER] });
+    renderManager({ currentUserId: "user-1", canManage: false });
+
+    await screen.findByText("Wiki");
+    expect(screen.getByText("Shareable on publish: On")).toBeTruthy();
+    expect(screen.queryByRole("switch")).toBeNull();
+  });
+
+  it("a 403 after a stale render reverts the flip and re-fetches the list to heal", async () => {
+    const { calls } = stubKbFetch({
+      kbs: () => [OTHER],
+      shareableResults: {
+        "kb-other": { status: 403, body: { error: "Forbidden" } },
+      },
+    });
+    renderManager({ currentUserId: "user-1", canManage: true });
+
+    const toggle = await screen.findByRole("switch", {
+      name: /shareable on publish — wiki/i,
+    });
+    fireEvent.click(toggle);
+    await waitFor(() => expect(calls.renameBodies).toHaveLength(1));
+    // Revert...
+    await waitFor(() => expect((toggle as HTMLInputElement).checked).toBe(true));
+    // ...error surfaced, and the list re-fetched (the heal).
+    await screen.findByText(/forbidden/i);
+    await waitFor(() => expect(calls.listGets).toBe(2));
   });
 });
