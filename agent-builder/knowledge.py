@@ -38,8 +38,15 @@ key-free prototype with a measured, documented reason (#233) — not now.
 """
 import hashlib
 import os
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Tuple
+
+# The isolation enum for the copy transaction's enforced level (``COPY_TXN_ISOLATION``
+# below). The package import is deliberately narrow — the module's other psycopg
+# uses stay function-local — because this constant must exist at module load to be
+# a monkeypatchable seam.
+from psycopg import IsolationLevel
 
 from agno.db.base import BaseDb
 from agno.knowledge.content import Content
@@ -650,6 +657,64 @@ def build_knowledge_for(
     return build_knowledge(component_id, db, embedder, db_url=db_url, name=name)
 
 
+# The bounded wait (#426 item 2) for the copy's advisory target lock, applied
+# session-level on the copy's dedicated connection via ``SET lock_timeout`` —
+# the copy's lock is a session lock granted on an autocommit connection, where
+# ``set_config(..., is_local := true)`` is a NO-OP (the local setting reverts
+# at the implicit transaction's immediate commit, before any wait it should
+# bound), and ``SET`` cannot take bind parameters, so the trusted module
+# constant is interpolated with ``psycopg.sql`` (``sql.Literal``). The
+# connection lives exactly one copy call and closes in ``finally``, so a
+# session-level setting outlives the copy only as long as the connection does.
+# Value: 30s, mirroring the TS keyed-lock's 30s bounded-wait default
+# (``KeyedLockUnavailableError`` → the same 503-retryable disposition the route
+# maps below) — short enough that a wedged holder fails a copy fast, long
+# enough that normal contention never trips it: a copy's transaction is short
+# (two bulk INSERT..SELECTs between the checks), and the upload side holds the
+# lock only for its embedding/processing window, so legitimate queuing stays
+# well under a single timeout. Not env-configured: an operator tuning this
+# means editing one constant next to the statement that consumes it.
+CORPUS_LOCK_TIMEOUT = "30s"
+
+# The transaction isolation the copy is ENFORCED to (#426 item 3, mechanism
+# re-pinned after the orchestrator probe falsified the in-transaction lock
+# shape), set via ``conn.set_isolation_level`` before the copy's transaction
+# begins — psycopg then emits ``BEGIN ISOLATION LEVEL REPEATABLE READ``, which
+# OVERRIDES an operator-supplied ``default_transaction_isolation`` DSN preset
+# for this transaction. A first-statement fix is NOT workable: pg16 refuses an
+# isolation change once a query or DML has run (SQLSTATE 25001), and the
+# in-transaction statement forms each take a snapshot first —
+# ``SELECT set_config('transaction_isolation', ...)`` 25001s on its own
+# SELECT — so only a bare ``SET LOCAL`` as the literal first statement would
+# be honored, and any statement ordered before it silently defeats it. The
+# connect-kwarg variant is equally unavailable: psycopg rejects
+# ``connect(..., isolation_level=...)`` as an invalid connection option. The
+# driver-level BEGIN is order-independent and strictly more robust, so
+# enforcement lives there.
+#
+# WHY REPEATABLE READ — and why it is now the correct level rather than the
+# enemy it was under the #425 in-transaction-lock shape: enforcement alone
+# never made the under-lock re-check truthful. Under RR a transaction's
+# snapshot is born at its FIRST read, and the probe (pgvector:pg16, psycopg,
+# table truncated per case; a rival commits one row after the candidate's
+# pre-statements) established that any snapshot-requiring statement —
+# including the advisory-lock SELECT itself — freezes the snapshot at
+# statement start, BEFORE an awaited grant. An in-transaction lock therefore
+# can never let the re-check see the holder's commit: the snapshot pre-dates
+# the grant, the holder's rows are invisible, and the copy merges silently.
+# The re-pinned mechanism makes the ORDERING carry the correctness: the
+# exclusive session lock is granted on the autocommit connection (whose
+# statements take no lasting snapshot) BEFORE the transaction begins, so the
+# transaction's first read — the under-lock re-check — is where the RR
+# snapshot is born, post-grant, seeing the holder's just-committed rows. The
+# frozen snapshot is then the copy body's guarantee: the id map and both
+# INSERT..SELECTs read one instant, so a concurrent source deletion cannot
+# strand the copy between statements. Module-level so the tests can break the
+# enforcement (patch to ``None`` → psycopg emits a plain ``BEGIN`` and the
+# session default applies) and watch the pinned behaviors fail.
+COPY_TXN_ISOLATION = IsolationLevel.REPEATABLE_READ
+
+
 class CorpusCopyStateError(ValueError):
     """A corpus-copy precondition the store itself answers.
 
@@ -673,14 +738,31 @@ class TargetCorpusExists(CorpusCopyStateError):
     """``copy_corpus``'s target already addresses rows.
 
     Raised three ways — 409 at the route each time; the caller always picks
-    a fresh name. The pre-insert check answers the sequential case. The
-    under-lock re-check (#419) answers the concurrent one: copies into one
-    target serialize on the target's advisory transaction lock, so whichever
-    writer blocks re-checks after the winner commits and rolls back clean —
+    a fresh name. The pre-lock fast-path check answers the sequential case.
+    The under-lock re-check (#419) answers the concurrent one: copies into
+    one target serialize on the target's advisory SESSION lock (granted
+    before the copy's transaction begins), so whichever writer blocks
+    re-checks after the winner commits and rolls back clean —
     DIFFERENT sources included (the both-commit silent merge this error
-    previously could not catch). The unique-violation backstop remains as
-    defense in depth for a same-source race whose writer reached the inserts
-    anyway (the deterministic copied ids collide with the winner's rows).
+    previously could not catch). The re-check is truthful because it is the
+    copy transaction's first read: the REPEATABLE READ snapshot is born
+    there, post-grant, and sees the winner's rows. The unique-violation
+    backstop remains as defense in depth for a same-source race whose
+    writer reached the inserts anyway (the deterministic copied ids collide
+    with the winner's rows).
+    """
+
+
+class CorpusLockWaitTimeout(Exception):
+    """The copy's bounded wait for the target's advisory lock expired (#426 item 2).
+
+    Transient contention, NOT a corpus-state answer (hence outside
+    :class:`CorpusCopyStateError`): the holder was still mid-transaction when
+    ``lock_timeout`` fired, so the copy rolled back with nothing written and
+    may simply be retried. The route maps this to 503 with a retryable
+    detail — the same disposition the TS keyed-lock gives its bounded-wait
+    contention — never 409 (a caller whose target truly exists gets the
+    deterministic :class:`TargetCorpusExists` instead).
     """
 
 
@@ -835,23 +917,92 @@ def copy_corpus(source: str, target: str, *, db_url: str) -> int:
     the shared table came from the same model, so a copy never re-embeds or
     re-chunks.
 
-    ONE transaction: both inserts plus their precondition checks share a
-    connection and commit together — any failure rolls back and leaves no
-    partial target reachable. Existence is decided under an ADVISORY
-    TRANSACTION LOCK on the target name (#419): the lock serializes
-    concurrent copies into one target, and whichever writer blocks re-checks
-    under the lock after the winner commits, rolling back clean — so two
-    DIFFERENT sources copied concurrently into one target can no longer both
-    commit a silent merge. The copied ids are deterministic (source-row-id +
-    target digest), so a same-source race whose writer somehow reached the
-    inserts anyway would collide as a unique violation on the loser — the
-    backstop below still raises it as :class:`TargetCorpusExists` (post-lock
-    this is defense in depth: the lock resolves the race before the inserts).
-    A copy racing a plain UPLOAD into the same name stays outside the lock —
-    uploads do not take it — and resolves 409 only when the upload's rows
-    are already committed at check time; the silent-merge window for that
-    pairing remains (unreachable through the install flow, which always
-    picks a fresh ``kb-<id>`` name).
+    ONE transaction covers the copy body: both inserts and the under-lock
+    re-check share the connection and commit together — any failure rolls
+    back and leaves no partial target reachable. The transaction is ENFORCED
+    REPEATABLE READ (#426 item 3, mechanism re-pinned after the orchestrator
+    probe falsified the first shape): ``conn.set_isolation_level`` before
+    the transaction begins makes psycopg emit ``BEGIN ISOLATION LEVEL
+    REPEATABLE READ``, overriding an operator-supplied
+    ``default_transaction_isolation`` DSN preset. (A first-statement
+    ``SET LOCAL transaction_isolation`` is not a workable enforcement: pg16
+    refuses an isolation change once a query or DML has run, and the
+    in-transaction statement forms each take a snapshot first —
+    ``SELECT set_config(...)`` 25001s on its own SELECT — leaving only a
+    bare ``SET LOCAL`` as the literal first statement, which any statement
+    ordered before it would silently defeat. The driver-level BEGIN is
+    order-independent.)
+
+    CONCURRENCY — the lock is a SESSION-LEVEL EXCLUSIVE advisory lock on the
+    target name, granted BEFORE the transaction begins (#419, mechanism
+    re-pinned). The order is load-bearing and is why REPEATABLE READ is the
+    enforced level rather than the enemy it was under the in-transaction
+    lock: under RR a transaction's snapshot is born at its FIRST read, and
+    the probe (pgvector:pg16, psycopg; table truncated per case; a rival
+    commits one row after the candidate's pre-statements) established that
+    any snapshot-requiring statement — including the advisory-lock SELECT
+    itself — freezes the snapshot at statement start, BEFORE an awaited
+    grant. An in-transaction lock could therefore never let the re-check
+    see the holder's commit: the snapshot would pre-date the grant, the
+    holder's rows would be invisible, and the copy would merge silently
+    (the #425 hole). Granting the lock on the autocommit connection first —
+    whose statements take no lasting snapshot — and only then beginning the
+    transaction makes the re-check the transaction's first read: the RR
+    snapshot is born there, POST-GRANT, so it sees the previous holder's
+    just-committed rows and answers :class:`TargetCorpusExists` truthfully
+    ("was created concurrently" — genuinely accurate now, since the pre-lock
+    fast path already answered the sequential case). The same frozen
+    snapshot is the copy body's guarantee: the id map and both
+    INSERT..SELECTs read ONE instant, so a source row deleted mid-copy
+    cannot strand the copy between statements — every row the snapshot saw
+    copies, consistently, or nothing does. The lock serializes concurrent
+    copies into one target, mutual exclusion against the upload path's
+    session-level shared twin (:func:`corpus_write_lock`) on the same
+    ``hashtext`` key included — one advisory tag namespace across session
+    and transaction scopes, so session-exclusive, transaction-exclusive and
+    shared shapes all conflict on it as their modes dictate. The copied ids
+    are deterministic (source-row-id + target digest), so a same-source
+    race whose writer somehow reached the inserts anyway would collide as a
+    unique violation on the loser — the backstop below still raises it as
+    :class:`TargetCorpusExists` (post-lock this is defense in depth: the
+    lock resolves the race before the inserts).
+
+    EVERY writer to a corpus name serializes on that same lock (#426 item 1):
+    the upload path takes the lock's session-level shared twin
+    (:func:`corpus_write_lock`) across its whole processing window, so a copy
+    racing an upload blocks until the upload's rows are committed and the
+    re-check answers :class:`TargetCorpusExists` — the copy-vs-upload
+    silent-merge window is closed the same way copy-vs-copy was.
+
+    The sequential 404/409 fast paths run BEFORE any lock round-trip
+    (#418's zero-lock-round-trip discipline): the source-exists check
+    answers :class:`SourceCorpusMissing` and the target-exists check
+    :class:`TargetCorpusExists` in autocommit on this same connection, so
+    the sequential cases never wait on a lock. They are fast paths only —
+    the authoritative target check is the under-lock re-check above, and
+    404-before-409 precedence is unchanged.
+
+    The lock wait is BOUNDED (#426 item 2): ``SET lock_timeout`` applies
+    :data:`CORPUS_LOCK_TIMEOUT` to this dedicated connection — the
+    advisory-lock wait and any in-transaction lock wait the inserts
+    encounter alike — so a wedged holder fails the copy with
+    :class:`CorpusLockWaitTimeout` (the route maps it to a retryable 503)
+    instead of hanging the request. The setting is session-level on
+    purpose: ``set_config(..., is_local := true)`` is a NO-OP on the
+    autocommit connection the lock is granted on (the local setting reverts
+    at the implicit transaction's immediate commit — #426's own docstring
+    documented that trap), and this connection lives exactly one copy call,
+    closed in ``finally`` — the setting cannot leak to any other user.
+
+    Release is explicit and ordered: the transaction commits, THEN
+    ``pg_advisory_unlock`` releases the session lock (best-effort — an
+    unlock failure never masks the copy result, mirroring
+    :func:`corpus_write_lock`'s swallow hygiene; a session lock also dies
+    with its connection, so a close without a clean unlock still releases),
+    and ``conn.close()`` runs in ``finally`` on every path — an exception
+    inside the transaction rolls it back first (``conn.transaction()``
+    owns the BEGIN/COMMIT/ROLLBACK), then unwinds through the same
+    best-effort unlock and close.
 
     Args:
         source: The corpus to copy (addressed verbatim, as everywhere here).
@@ -868,48 +1019,84 @@ def copy_corpus(source: str, target: str, *, db_url: str) -> int:
         SourceCorpusMissing: The source addresses no rows (404 at the route).
         TargetCorpusExists: The target already does — or raced into existence
             mid-copy (409 at the route).
+        CorpusLockWaitTimeout: The bounded advisory-lock wait expired (503
+            retryable at the route).
         psycopg errors: Propagate untouched (the route degrades 503; the
             transaction has already rolled back).
     """
     import psycopg
+    from psycopg import sql
 
+    conn = psycopg.connect(db_url, autocommit=True)
+    lock_held = False
     try:
-        # One connection, one transaction (psycopg commits on clean context
-        # exit, rolls back on the exception path) — one connection per copy,
-        # a rare management operation, not a per-run cost. The advisory lock
-        # below is therefore scoped exactly right: taken on THIS connection
-        # inside THIS transaction (the same one the inserts run in), held
-        # until the context exit's commit/rollback — pg_advisory_xact_lock
-        # is transaction-scoped, released automatically, no leak.
-        with psycopg.connect(db_url) as conn:
-            if not _corpus_exists(conn, source):
-                raise SourceCorpusMissing(f"corpus {source!r} addresses no rows")
-            if _corpus_exists(conn, target):
-                raise TargetCorpusExists(f"corpus {target!r} already addresses rows")
-            # The different-source concurrency closure (#419): an advisory
-            # xact lock on the TARGET name. The deterministic-id backstop
-            # only resolves a concurrent copy that derives the SAME ids (the
-            # same source); two different sources — or any two writers whose
-            # ids are disjoint — violate nothing and would both commit a
-            # silent merge of the target. The lock serializes them: the
-            # second writer blocks on this statement until the first
-            # commits/rolls back, and the re-check under the lock then sees
-            # the winner's rows (READ COMMITTED, psycopg's default — the
-            # re-check statement takes a fresh snapshot after the wait) and
-            # exits as TargetCorpusExists with nothing written. Placement:
-            # AFTER the two checks above (the sequential 404/409 fast paths
-            # answer before any lock round-trip), immediately before the
-            # inserts (the window it closes). The key is hashtext(target) —
-            # a text-keyed bigint lock whose namespace this service shares
-            # with nothing (no other pg_advisory_* callers), and the
-            # re-check, not the key's uniqueness, is what decides existence:
-            # even a hash collision with some future lock could only cost a
-            # wait, never a wrong answer.
-            conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (target,))
+        # Sequential fast paths, PRE-LOCK, in autocommit on this dedicated
+        # connection (#418's zero-lock-round-trip discipline preserved): the
+        # source check answers 404 and the target check 409 with no lock
+        # round-trip at all, 404-before-409. Autocommit statements take no
+        # lasting snapshot, so nothing here constrains the transaction's
+        # REPEATABLE READ snapshot below. Fast paths only — the under-lock
+        # re-check remains the authoritative target check.
+        if not _corpus_exists(conn, source):
+            raise SourceCorpusMissing(f"corpus {source!r} addresses no rows")
+        if _corpus_exists(conn, target):
+            raise TargetCorpusExists(f"corpus {target!r} already addresses rows")
+        # Bounded wait (#426 item 2), SESSION-level: ``SET`` is a utility
+        # statement — it takes no snapshot and cannot take bind parameters,
+        # so the trusted module constant is interpolated with ``sql.Literal``
+        # (monkeypatchable: the constant is read at call time). Session-level
+        # on purpose: ``set_config(..., is_local := true)`` is a NO-OP on an
+        # autocommit connection, and this setting must reach the advisory
+        # wait below AND any in-transaction lock wait (a wedged holder fails
+        # the copy fast instead of hanging the request).
+        conn.execute(sql.SQL("SET lock_timeout = {}").format(sql.Literal(CORPUS_LOCK_TIMEOUT)))
+        # The session-EXCLUSIVE advisory lock on the TARGET name (#419,
+        # mechanism re-pinned): granted BEFORE the transaction begins, so the
+        # RR snapshot it precedes is born post-grant (see COPY_TXN_ISOLATION
+        # for the probe evidence and copy_corpus's docstring for the order's
+        # load-bearing role). Blocks until granted; lock_timeout bounds the
+        # wait. The key is hashtext(target) — a text-keyed int4 lock (one
+        # advisory tag namespace shared with corpus_write_lock's session
+        # SHARED twin and every transaction-scoped form on the same key, so
+        # the modes conflict exactly as their shapes dictate), and the
+        # re-check, not the key's uniqueness, is what decides existence:
+        # even a hash collision with some future lock could only cost a
+        # wait, never a wrong answer.
+        conn.execute("SELECT pg_advisory_lock(hashtext(%s))", (target,))
+        lock_held = True
+        # ENFORCED isolation (REPEATABLE READ), set BEFORE the transaction
+        # begins — set_isolation_level refuses an in-progress transaction
+        # (a loud psycopg ProgrammingError, so the enforcement cannot be
+        # silently skipped by a misplaced refactor), and no transaction is
+        # in progress here: the connection is autocommit and the statements
+        # above each committed on execution. psycopg's BEGIN then carries
+        # the level explicitly, overriding the session/DSN default for this
+        # transaction. See COPY_TXN_ISOLATION for why the value is RR and
+        # why the lock-first order is what makes the re-check truthful.
+        if COPY_TXN_ISOLATION is not None:
+            conn.set_isolation_level(COPY_TXN_ISOLATION)
+        # ONE transaction for the copy body: ``conn.transaction()`` on the
+        # autocommit connection opens the explicit transaction (its BEGIN
+        # carries the enforced isolation level), commits on clean exit and
+        # rolls back on any exception — and the connection itself stays in
+        # autocommit mode, so the unlock below runs outside any transaction.
+        with conn.transaction():
+            # The transaction's FIRST read (including the information-schema
+            # probe inside _corpus_exists) — the REPEATABLE READ snapshot is
+            # born HERE, post-grant, so this re-check sees the previous
+            # lock holder's just-committed rows and exits as
+            # TargetCorpusExists with nothing written. Genuinely
+            # "created concurrently": the pre-lock fast path above already
+            # answered the sequential case. Every later statement (the id
+            # map, both INSERT..SELECTs) reads the same frozen snapshot — a
+            # source row deleted mid-copy cannot strand the copy.
             if _corpus_exists(conn, target):
                 raise TargetCorpusExists(f"corpus {target!r} was created concurrently")
             mapping = _copy_contents_rows(conn, source, target)
-            return _copy_vector_rows(conn, source, target, mapping)
+            copied = _copy_vector_rows(conn, source, target, mapping)
+        # The transaction committed; the return value rides past the
+        # release below.
+        return copied
     except psycopg.errors.IntegrityError as e:
         # A unique violation (23505) is the concurrent-copy race: the
         # winner's rows committed, the loser's deterministic ids collide —
@@ -922,6 +1109,136 @@ def copy_corpus(source: str, target: str, *, db_url: str) -> int:
         if e.sqlstate == "23505":
             raise TargetCorpusExists(f"corpus {target!r} was created concurrently") from e
         raise
+    except psycopg.errors.LockNotAvailable as e:
+        # The bounded wait expired (#426 item 2): the holder was still
+        # holding when CORPUS_LOCK_TIMEOUT fired — the session-lock wait
+        # itself, or an in-transaction lock wait it also arms — transient
+        # contention, a clean retry case, translated OFF psycopg's error
+        # hierarchy so the route's OperationalError branch (which
+        # LockNotAvailable subclasses) cannot misreport it as "storage is
+        # unreachable". The transaction (if one was open) has already been
+        # rolled back by the conn.transaction() exit unwinding this
+        # exception.
+        raise CorpusLockWaitTimeout(
+            f"corpus {target!r} is busy — the write-lock wait timed out "
+            f"after {CORPUS_LOCK_TIMEOUT}; nothing was written"
+        ) from e
+    finally:
+        # Release and close on EVERY path, in order: the transaction has
+        # already committed (success) or rolled back (any exception exit of
+        # conn.transaction()), so the session lock outliving it is the only
+        # thing left to release — explicitly, best-effort, mirroring
+        # corpus_write_lock's hygiene: never let a dead-connection unlock
+        # error mask the copy's own failure (or its result). The lock is
+        # only requested after the fast paths, so a fast-path refusal has
+        # nothing to release. The close is the real safety net regardless:
+        # a session lock dies with its connection.
+        if lock_held:
+            try:
+                conn.execute("SELECT pg_advisory_unlock(hashtext(%s))", (target,))
+            except Exception:
+                pass
+        conn.close()
+
+
+@contextmanager
+def corpus_write_lock(corpus: str, *, db_url: str):
+    """The upload side's half of the corpus write lock (#426 item 1).
+
+    Held across the ENTIRE processing window of an upload (the background
+    task wraps agno's ``process_content`` in this), on a DEDICATED
+    AUTOCOMMIT connection, as a SESSION-level SHARED advisory lock on the
+    same ``hashtext(corpus)`` key the copy's session-level exclusive
+    ``pg_advisory_lock`` uses. This is the shape the copy-vs-upload
+    serialization takes, and it deviates from the issue's literal fix shape
+    ("the same transaction as the inserts") for a reason the code forces:
+
+    - The upload route performs NO inserts itself. The writes land inside
+      the background task, in agno's ``process_content`` → the contents-db
+      row upsert and the vector-chunk inserts, EACH in agno's own
+      sessions/transactions. There is no service-controlled transaction to
+      take a transaction-scoped lock inside — reimplementing agno's ingest
+      pipeline to get one is not on the table. What the copy's re-check
+      actually needs is that the upload's write PHASE is atomic to it: the
+      lock's WALL-CLOCK SPAN substitutes for the shared transaction. The
+      lock is taken before processing starts and released only after
+      ``process_content`` returns — every write committed — so a copy that
+      blocks on this lock cannot observe, decide, or insert between the
+      upload's first and last write; its re-check then sees the upload's
+      rows and answers 409.
+
+    - SHARED mode, because uploads APPEND (#413's pinned semantics: an
+      upload into an existing corpus is how documents land — no existence
+      re-check, no refusal). Concurrent uploads write disjoint rows
+      (corpus-unique content ids) and never conflict, so they must not
+      serialize each other: shared + shared coexists (verified against
+      pg16), while shared still excludes — both directions — the copy's
+      exclusive session lock on the same key (and any transaction-scoped
+      exclusive on it — one advisory tag namespace across session and
+      transaction scopes). An exclusive upload lock
+      would serialize uploads for zero correctness gain, each holding
+      through its whole embedding/processing window.
+
+    - NO bounded wait on this acquisition, deliberately: the only holders
+      an upload can wait for are copies, whose WAIT is bounded
+      (``CORPUS_LOCK_TIMEOUT``) once #426 item 2 landed — so the wait is
+      bounded in practice, and a timeout here would only add a
+      spurious-failure mode (an upload arriving behind a queue of
+      legitimate copies would be dropped). HONEST RESIDUALS, both accepted
+      and documented rather than solved: (a) a copy's HOLD is its
+      INSERT..SELECT duration — an assumption, not a bound; a
+      pathologically large corpus copy holds the exclusive lock for that
+      duration and a same-corpus upload waits at acquisition with no
+      timeout. (b) The span itself has no hold deadline either: a wedged
+      upload (an embedder call that never returns) holds the shared lock
+      for the wedge's whole duration — copies of that corpus then fail
+      fast (retryable 503 after the 30s bound) rather than hang, and the
+      bounds that eventually release the hold are external (embedder/URL-
+      reader timeouts, process death); an operator-visible hold-duration
+      log line is the natural future improvement, deliberately not built
+      here. Should this acquisition ever need a timeout, note the trap the
+      probes caught: ``set_config(..., is_local := true)`` is a NO-OP on an
+      autocommit connection (the local setting reverts at the implicit
+      transaction's immediate commit) — the value must be set session-level
+      (``is_local := false``) on this connection.
+
+    The lock connection's lifetime is the context's: closed in ``finally``
+    (a session lock dies with its connection, so even an exception path
+    releases); the explicit ``pg_advisory_unlock_shared`` before close is
+    hygiene, not the release mechanism. Multi-corpus requests: this
+    service's upload route writes EXACTLY ONE corpus per request (one
+    ``component_id`` path param; a request naming multiple sources is 400'd
+    at the route), so there is no lock-ordering choice to make here — a
+    future multi-corpus writer must take its locks in one sorted order to
+    stay deadlock-free.
+
+    Args:
+        corpus: The corpus name being written (the upload's Knowledge
+            instance name — the same string the copy's target lock keys on).
+        db_url: The Postgres DSN (the same one the vector store lives in).
+
+    Yields:
+        Nothing — the processing runs inside the ``with`` block.
+    """
+    import psycopg
+
+    conn = psycopg.connect(db_url, autocommit=True)
+    try:
+        conn.execute("SELECT pg_advisory_lock_shared(hashtext(%s))", (corpus,))
+        try:
+            yield
+        finally:
+            try:
+                conn.execute("SELECT pg_advisory_unlock_shared(hashtext(%s))", (corpus,))
+            except Exception:
+                # The unlock is hygiene — the session lock dies with the
+                # connection (closed immediately below), and Postgres
+                # cleans up on socket close. Never let a dead-connection
+                # unlock error mask the processing failure it unwinds
+                # (agno's own failure-marking follows the same rule).
+                pass
+    finally:
+        conn.close()
 
 
 # The probe's reason classification (client-safe: generic keys, no DSN, no

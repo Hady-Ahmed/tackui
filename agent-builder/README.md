@@ -318,7 +318,10 @@ Multipart form: exactly ONE of `file` | `text_content` | `url`, plus
 `embedding_key` (required), and optionally `name`, `chunk_size`,
 `chunk_overlap`. Answers `202 {"id", "name", "status": "processing"}` —
 processing (reader → chunking → embedding → upsert) runs as a background
-task off the event loop. Validation is fail-closed: no/|>1 sources, a
+task off the event loop, holding the corpus's shared advisory write lock
+for the whole window (a concurrent corpus copy blocks on it and then
+answers 409 instead of merging into the upload's rows). Validation is
+fail-closed: no/|>1 sources, a
 missing or blank `embedding_key`, an unsupported format (the allowlist is
 `.pdf .csv .xlsx .xls .docx .pptx .json .md .txt` — the 400 lists the
 accepted formats), an upload over 10 MB, a `name` over 300 characters (the
@@ -379,13 +382,30 @@ partial target. `source == target` is 422; a missing source is 404 (a
 corpus exists only as its rows — the nearest legal "empty" copy is a
 corpus whose documents all failed to embed, which copies its rows with
 `copied: 0`); an existing target is 409 (the caller always picks a fresh
-`kb-<id>` name per copy). Concurrent copies into one target serialize on
-an advisory transaction lock on the target name: whichever copy blocks
+`kb-<id>` name per copy). Every writer to a corpus name serializes on an
+advisory lock on the target name: copies take a session-level exclusive
+lock granted before their transaction begins, uploads hold the
+session-level shared twin across their whole
+processing window (`knowledge.corpus_write_lock`) — whichever copy blocks
 re-checks existence under the lock after the winner commits and answers
-the same 409 with nothing written — different sources included, so there
-is no silent merge. A copy racing a plain upload into the same name is
-outside the lock (uploads don't take it) and resolves 409 only when the
-upload's rows are already committed at check time. The response is
+the same 409 with nothing written, different sources AND uploads
+included, so there is no silent merge. The lock is granted before the
+copy transaction's first read, so the transaction's REPEATABLE READ
+snapshot is born post-grant: the re-check sees the winner's committed
+rows (no silent merge under any isolation), and the copy body reads one
+frozen instant — a source row deleted mid-copy cannot strand the copy
+between its statements. The transaction is enforced REPEATABLE READ at
+the driver level (`BEGIN ISOLATION LEVEL REPEATABLE READ`), so an
+operator DSN presetting another isolation cannot weaken either property.
+The lock wait is bounded (`30s` `lock_timeout` set on the copy's own
+connection): under a wedged holder the copy answers
+503 with a retryable detail instead of hanging, and the copy transaction
+rolls back leaving no partial target. Documented residuals: a
+copy's hold lasts its row-copy duration and an upload's span has no hold
+deadline — a wedged upload (or a pathologically large copy) holds its
+lock until an external bound releases it (embedder/reader timeouts,
+process death), during which same-corpus copies answer the retryable 503
+instead of hanging. The response is
 `{"target", "copied"}` — the count of vector rows moved, for logs/tests.
 The copy is a snapshot: a byte-identical re-upload into the copy re-embeds
 instead of deduping against the copied rows (the copy takes fresh content
