@@ -174,6 +174,17 @@ beforeEach(async () => {
     await deleteAgent(a.id, testOrg, { bypassOrgScope: true });
   }
   await query(`DELETE FROM knowledge_bases`);
+  // The GET's kbOwnerName derivation (#414) queries the Better Auth
+  // "user" runtime table (reserved word — double-quoted); the ensure
+  // pattern is the publish route tests' member-table one. Tests that
+  // exercise the derivation insert their own rows and wipe them.
+  const userExists = await query<{ exists: number }>(
+    `SELECT count(*)::int as exists FROM information_schema.tables WHERE table_name = 'user'`,
+  );
+  if ((userExists.rows[0]?.exists ?? 0) === 0) {
+    await query(`CREATE TABLE "user" (id TEXT PRIMARY KEY, name TEXT)`);
+  }
+  await query(`DELETE FROM "user" WHERE id LIKE 'kb-owner-%'`);
   agent = await createFixture();
 });
 
@@ -478,10 +489,10 @@ describe("GET /api/agents/[id]/knowledge/attachment", () => {
     expect((await getAttach(notMine.id)).status).toBe(403);
   });
 
-  it("answers {kb: null, canCurate: false} for an unattached agent — 200, not a 404", async () => {
+  it("answers {kb: null, canCurate: false, kbOwnerName: null} for an unattached agent — 200, not a 404", async () => {
     const res = await getAttach(agent.id);
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ kb: null, canCurate: false });
+    expect(await res.json()).toEqual({ kb: null, canCurate: false, kbOwnerName: null });
   });
 
   it("resolves the attached KB row from the config ref's storage_key — verbatim, never derived", async () => {
@@ -493,14 +504,14 @@ describe("GET /api/agents/[id]/knowledge/attachment", () => {
     expect(body.kb).toMatchObject({ id: kb.id, name: "Docs", storageKey: kb.storageKey });
   });
 
-  it("answers {kb: null, canCurate: false} for a config ref whose storage_key has no KB row (dangling ref)", async () => {
+  it("answers {kb: null, canCurate: false, kbOwnerName: null} for a config ref whose storage_key has no KB row (dangling ref)", async () => {
     // The crash-window state: a ref exists in the config but the registry
     // row is gone. Reads as unattached — the picker's attach converges
     // the ref — but only after a SUCCESSFUL config read said so.
     configWithRef("kb-vanished");
     const res = await getAttach(agent.id);
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ kb: null, canCurate: false });
+    expect(await res.json()).toEqual({ kb: null, canCurate: false, kbOwnerName: null });
   });
 
   it("fails closed on a config-read failure — AgentosError mapped, NEVER {kb: null}", async () => {
@@ -557,6 +568,71 @@ describe("GET attachment — the viewer's canCurate bit (#384)", () => {
     expect(res.status).toBe(200);
     const body = (await res.json()) as { canCurate: boolean };
     expect(body.canCurate).toBe(true);
+  });
+
+  describe("GET attachment — the KB owner's display name (#414)", () => {
+    // The owner-name derivation queries the Better Auth "user" runtime
+    // table (reserved word — double-quoted); same ensure-pattern as the
+    // member table above.
+    beforeEach(async () => {
+      const exists = await query<{ exists: number }>(
+        `SELECT count(*)::int as exists FROM information_schema.tables WHERE table_name = 'user'`,
+      );
+      if ((exists.rows[0]?.exists ?? 0) === 0) {
+        await query(`CREATE TABLE "user" (id TEXT PRIMARY KEY, name TEXT)`);
+      }
+      await query(`DELETE FROM "user" WHERE id LIKE 'kb-owner-%'`);
+    });
+
+    afterEach(async () => {
+      await query(`DELETE FROM "user" WHERE id LIKE 'kb-owner-%'`);
+    });
+
+    it("derives the owner's display name from the user row", async () => {
+      await query(
+        `INSERT INTO "user" (id, name) VALUES ('kb-owner-1', 'Ada Lovelace')`,
+      );
+      const kb = await createKnowledgeBase(
+        { name: "Docs", createdBy: "kb-owner-1" },
+        testOrg,
+      );
+      configWithRef(kb.storageKey);
+      const res = await getAttach(agent.id);
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { kbOwnerName: string | null };
+      expect(body.kbOwnerName).toBe("Ada Lovelace");
+    });
+
+    it("answers null when the owner id has no resolvable user row", async () => {
+      const kb = await createKnowledgeBase(
+        { name: "Docs", createdBy: "kb-owner-gone" },
+        testOrg,
+      );
+      configWithRef(kb.storageKey);
+      const res = await getAttach(agent.id);
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { kbOwnerName: string | null };
+      expect(body.kbOwnerName).toBeNull();
+      // The KB row itself still resolves — the caller renders its
+      // null-safe fallback.
+      const raw = (await (await getAttach(agent.id)).json()) as { kb: { id: string } | null };
+      expect(raw.kb?.id).toBe(kb.id);
+    });
+
+    it("answers null for a legacy no-owner KB (createdBy absent)", async () => {
+      const kb = await createKnowledgeBase(
+        { name: "Docs", createdBy: "kb-owner-temp" },
+        testOrg,
+      );
+      // The create path requires an owner; migration 0018's legacy rows
+      // predate it. Null the column directly to pin that state.
+      await query(`UPDATE knowledge_bases SET created_by = NULL WHERE id = $1`, [kb.id]);
+      configWithRef(kb.storageKey);
+      const res = await getAttach(agent.id);
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { kbOwnerName: string | null };
+      expect(body.kbOwnerName).toBeNull();
+    });
   });
 
   it("is false for an author who neither owns the KB nor manages agents — the colleague's-KB case", async () => {

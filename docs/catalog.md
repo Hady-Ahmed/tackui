@@ -189,8 +189,8 @@ platform path is byte-identical.
 - **No re-install concept** — if the org already holds an install, the
   call answers `200 { installed: false, updated: false, kb: null }` without
   touching the agent row (stale client, double-click, API caller all get
-  the honest "already installed" answer; the card shows "✓ Added to
-  workspace" and stays that way). If the installer DELETES their copy, the
+  the honest "already installed" answer; the card shows "✓ Your copy is
+  installed" and stays that way). If the installer DELETES their copy, the
   next install is a brand-new install snapshotted at the new moment.
 - **Ordering & race** — all reads first (source agent row via the
   listing's `author_org_id`, live AgentOS component with `deleted_at`
@@ -265,12 +265,16 @@ platform path is byte-identical.
   requirement), `empty` (name + requirement — no count), or `none`
   (nothing exposed). Inactive listings answer 404 to members; a
   source-gone listing answers 400; service failures map through
-  `agentosErrorResponse`.
+  `agentosErrorResponse`. The in-app installer card fetches this preview
+  lazily per card and renders the three states (see "Publish + catalog
+  UI" below).
 - **Provenance is read-time derived** — no migration: the KB name itself
   is the copied-from anchor; "by \<author\>" derives from the listing's
   `author_user_id` and "\<date\>" from the installed KB row's
-  `created_at`. Rendering those strings is the UI batch's job (out of
-  scope here).
+  `created_at`. The catalog UI renders the listing-level attribution
+  ("by \<author\> · \<org\>", server-derived display names — see
+  "Publish + catalog UI"); the installed-copy provenance strings remain
+  a UI follow-up.
 - **Curator-state linkage is automatic** — `annotateAgentTemplateState`
   stamps live listing card copy + run-gate state onto any row with a
   `source_template_id`, so builder-installed copies get it too: an
@@ -420,9 +424,9 @@ SaaS-only:
   route resolves the listing by `source_agent_id` and flips
   `is_active = FALSE` — the exact machinery the run gate reads, so
   installed copies 402 `AGENT_UNPUBLISHED` until re-published while
-  history stays viewable. Installed copies are NOT touched (owned
-  copies are frozen and keep running — contrast the platform delete's
-  tombstones). THREE authorities via `canUnpublish()` in
+  history stays viewable. Installed copies are NOT touched (the rows
+  are never tombstoned, unlike the platform delete — but their runs
+  402 until re-publication). THREE authorities via `canUnpublish()` in
   `lib/catalog/template-store.ts`: the author (`author_user_id`,
   ownership — survives membership changes), the platform admin
   (`role === "admin"`, moderation), and an admin/owner of the listing's
@@ -450,3 +454,96 @@ SaaS-only:
   publishing is promoted publicly (deferred alongside the install flow —
   self-host and solo mode are unaffected: publishing itself stores
   nothing, the corpus copy happens at install time).
+
+## Publish + catalog UI (#414)
+
+The publish flow's designed surface is the catalog itself: a published
+listing is visible and installable in-app (`/app/catalog`) and on the
+public `/catalog` page (SaaS mode), and the author manages it from the
+agents table.
+
+- **Browse list shape** — `GET /api/catalog`'s default list is the
+  CATALOG SURFACE: active platform templates (existing order) followed
+  by active builder listings, discriminated by `origin`
+  (`CatalogSurfaceEntry` in `lib/catalog/catalog.config.ts`; the
+  platform arm is `PublicPlatformSurface`, the public template with
+  `origin` narrowed to its only possible value, so the union
+  discriminates). Builder entries (`PublicBuilderCatalogListing`) carry
+  server-derived attribution DISPLAY NAMES (`authorName`,
+  `authorOrgName`) — resolved by `resolveUserDisplayNames` /
+  `resolveOrgDisplayNames` in `lib/display-names.ts` (two batched
+  lookups per call, IN-lists with individual placeholders); the raw
+  `author_user_id` / `author_org_id` never reach the wire. Null when
+  the id has no resolvable record — cards render the null-safe
+  fallback ("by a workspace member"). `listCatalogSurface()` in
+  template-store is the one helper both consumers share. The `?all=1`
+  admin list STAYS platform-only (the catalog-admin form is
+  platform-only by contract — builder rows answer `BUILDER_MANAGED`
+  there); the #416 interim list fence now lives only on the store's
+  default (`listTemplates` unchanged — pinned by its own test).
+- **The author's surfaces** — the /agents table renders the publish
+  affordance on author-owned builder rows (`canEditBuilderRow`, the
+  exact gate the routes enforce): "Publish…" on a never/un-published
+  agent, or the "Published" chip + "Unpublish" for a live listing
+  (both desktop row and mobile card). Publish STATE per row is lazy —
+  one `GET /api/agents/builder/[id]/publish` per authored row (the
+  same per-row laziness as the KB page's counts; the route is
+  addressed by the AGENT id, so no listing-id handle reaches the UI;
+  author-only, `agentRead` bucket, answers
+  `{ listing: PublicBuilderListing | null }`). A failed state read
+  renders a muted retry line — never a silently hidden affordance.
+- **The publish dialog** (`components/publish-dialog.tsx`) — opened
+  from the row, it fetches the publish state and the attachment GET
+  (`{ kb, canCurate, kbOwnerName }`) in parallel and renders: the
+  publish form, the published pane (`/catalog#slug` link +
+  Unpublish), and the unpublish confirm. The form's prefill priority:
+  an existing (possibly unpublished) listing's stored card copy — an
+  unpublish cycle preserves the author's copy — else the agent's own
+  name/description. The attribution preview "by \<you\> · \<org\>" is
+  the session user + active org (both client-side facts on the
+  author's own surface). The confirm copy states the truth: the
+  listing leaves the catalog and new installs stop, installed
+  workspaces keep their copy (nothing is deleted) but their agents
+  pause until republish (installed copies 402 `AGENT_UNPUBLISHED`
+  while unpublished), and republishing turns it back on. 409 "already
+  published" lands on the published pane (the response names the listing).
+  Rate-limit bodies surface as-is (retryable); network/5xx failures
+  surface the "please try again" copy. The KB section rides the form:
+  - no KB attached → no section at all;
+  - the author IS the KB owner (`kb.createdBy === currentUserId` —
+    the pinned gate; admin authors use /knowledge) → the inline
+    "Shareable on publish" toggle, optimistic through
+    `PATCH /api/kb/[id]` with revert-on-failure — the SAME column the
+    /knowledge page's toggle edits, so the two surfaces can't drift;
+  - a different owner → a read-only line naming them (the attachment
+    GET's `kbOwnerName`), falling back to "org admins" for legacy
+    no-owner rows.
+  A failed/malformed attachment read is an error with retry — never a
+  false "no KB" (fail-closed: the section would otherwise vanish
+  while a KB rides the publish).
+- **Card rendering** — both surfaces share `ExpandableText` (the
+  tagline/description clamps) and the `attributionLine()` string
+  helper (catalog.config — client-safe). Platform cards keep the
+  managed-plugin framing (category, plan badge, "Add to workspace");
+  builder cards carry the attribution byline, the owned-copy framing
+  ("Install your own copy" CTA; "✓ Your copy is installed" once
+  installed — the no-op answer's `installed: false` keys the "already
+  has its own copy" message, since owned copies are never re-synced
+  and "up to date" would be a false promise), and the knowledge
+  preview.
+- **The installer card's knowledge preview** — fetched lazily per
+  builder card via `GET /api/catalog/[id]` (the live three-state
+  resolution; a service read per card, like the KB page's counts).
+  `copied` renders the KB name + doc count + "runs with your own
+  \<provider\> key" (provider label via `prettySlug` — client-safe,
+  no credentials-catalog fetch); `empty` renders the "empty knowledge
+  base for your own documents" line + the key line; `none` renders
+  NOTHING (absence of knowledge is not a caveat worth a card line —
+  and never the source-gone phrase, which belongs to the 400). A
+  failed read is a muted retry line (fail-closed); a 400 (source
+  gone) renders no knowledge line. The PUBLIC `/catalog` page renders
+  attribution + owned-copy framing but NO knowledge preview: the
+  preview is live (a service read per card per render) and that page
+  is a server-rendered marketing surface — the in-app card is the
+  decision surface, and the install resolves the truth at install
+  time anyway.

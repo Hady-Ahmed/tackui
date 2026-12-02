@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import {
   listTemplates,
+  listCatalogSurface,
   createTemplate,
   createTemplateBodySchema,
   toPublicTemplates,
@@ -27,12 +28,21 @@ export async function GET(request: Request) {
   const limited = checkUserLimit(user.id, "agentRead");
   if (limited) return limited;
 
-  // ?all=1 (platform admins only) includes deactivated templates for
-  // the admin CRUD UI. Everyone else sees the active catalog only.
+  // ?all=1 (platform admins only) includes deactivated PLATFORM templates
+  // for the admin CRUD UI — and stays platform-only: the catalog-admin
+  // form is platform-only by contract (builder rows answer BUILDER_MANAGED
+  // there), and builder listings are managed by their authors through the
+  // publish routes (#414 keeps that surface out of builder scope).
   const url = new URL(request.url);
   const wantsAll = url.searchParams.get("all") === "1";
-  const templates = await listTemplates({ activeOnly: !(wantsAll && user.role === "admin") });
-  return NextResponse.json(toPublicTemplates(templates));
+  if (wantsAll && user.role === "admin") {
+    const templates = await listTemplates({ activeOnly: false });
+    return NextResponse.json(toPublicTemplates(templates));
+  }
+  // The default browse list: active platform templates + active builder
+  // listings (the catalog UI is the publish flow's designed surface —
+  // the #416 list fence was interim; see listCatalogSurface).
+  return NextResponse.json(await listCatalogSurface());
 }
 
 export async function POST(request: Request) {

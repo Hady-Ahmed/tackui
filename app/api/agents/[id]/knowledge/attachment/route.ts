@@ -9,18 +9,21 @@
  *   to its row via the KB store — so the builder form's edit page can
  *   render the picker's selection and the live view without any local
  *   persistence of the ref (the ref's ONLY home is the stored config;
- *   #382/#383 history). Answers `{kb: <row|null>, canCurate}` — `null` is
- *   the unattached case (also a config ref whose corpus has no KB row: the
- *   crash-window/dangling state reads as unattached, and the picker's
- *   attach re-points the ref, converging it) — and a FAILED CONFIG READ is
- *   never masqueraded as "unattached": it maps through
+ *   #382/#383 history). Answers `{kb: <row|null>, canCurate, kbOwnerName}`
+ *   — `null` is the unattached case (also a config ref whose corpus has no
+ *   KB row: the crash-window/dangling state reads as unattached, and the
+ *   picker's attach re-points the ref, converging it) — and a FAILED
+ *   CONFIG READ is never masqueraded as "unattached": it maps through
  *   `agentosErrorResponse` like every other service read, so the form
  *   shows an error state, not a false empty pick (the 404-for-unreachable
  *   mismatch is exactly how #375's crash windows happen). `canCurate` is
  *   the viewer's curation bit for the attached KB, derived by the same
  *   predicate `resolveCuratedKb` gates on (`canCurateKb`) — the live view
  *   renders read-only from it instead of re-deriving the membership rule
- *   client-side (#384).
+ *   client-side (#384). `kbOwnerName` is the KB owner's server-derived
+ *   display name (#414 — the publish dialog's read-only owner line names
+ *   them; ids never leave the server, and null covers the legacy
+ *   no-owner rows and unresolvable names).
  * - PUT attaches the KB named by the body's `kbId` — or, when the agent
  *   is attached to a different KB, switches in ONE publish carrying the
  *   new ref. The ref is the KB row's storage_key, attached verbatim
@@ -66,6 +69,7 @@ import {
 } from "@/lib/agents/builder";
 import { toPublicAgent, getAgent } from "@/lib/agents/agent-store";
 import { getKnowledgeBase, getKnowledgeBaseByStorageKey } from "@/lib/agents/kb-store";
+import { resolveUserDisplayNames } from "@/lib/display-names";
 import {
   kbAttachmentLockKey,
   publishKnowledgeRefDiff,
@@ -100,11 +104,12 @@ async function attachmentResponse(
 
 /** GET /api/agents/[id]/knowledge/attachment — the attached KB, resolved
  *  from the config ref (ref truth — never a local mirror, never derived),
- *  plus the viewer's curation bit for it. `{kb: null, canCurate: false}` =
- *  unattached (or a dangling ref with no KB row — the picker's attach
- *  converges it); a failed config read is an AgentosError-shaped error
- *  response, NEVER a null — the form must be able to tell "nothing
- *  attached" from "couldn't read the truth". */
+ *  plus the viewer's curation bit for it and the owner's display name.
+ *  `{kb: null, canCurate: false, kbOwnerName: null}` = unattached (or a
+ *  dangling ref with no KB row — the picker's attach converges it); a
+ *  failed config read is an AgentosError-shaped error response, NEVER a
+ *  null — the form must be able to tell "nothing attached" from "couldn't
+ *  read the truth". */
 export async function GET(
   _request: Request,
   { params }: { params: Promise<{ id: string }> },
@@ -133,13 +138,25 @@ export async function GET(
   }
   const refName = config ? knowledgeRefOf(config)?.name : undefined;
   if (!refName) {
-    return NextResponse.json({ kb: null, canCurate: false });
+    return NextResponse.json({ kb: null, canCurate: false, kbOwnerName: null });
   }
   const kb = await getKnowledgeBaseByStorageKey(refName, user.orgId);
   if (!kb) {
-    return NextResponse.json({ kb: null, canCurate: false });
+    return NextResponse.json({ kb: null, canCurate: false, kbOwnerName: null });
   }
-  return NextResponse.json({ kb, canCurate: await canCurateKb(kb, user) });
+  // The owner's display name is server-derived (the raw id never leaves;
+  // null covers legacy no-owner rows and unresolvable names — callers
+  // render their null-safe fallback).
+  let kbOwnerName: string | null = null;
+  if (kb.createdBy) {
+    const names = await resolveUserDisplayNames([kb.createdBy]);
+    kbOwnerName = names.get(kb.createdBy) ?? null;
+  }
+  return NextResponse.json({
+    kb,
+    canCurate: await canCurateKb(kb, user),
+    kbOwnerName,
+  });
 }
 
 /** PUT /api/agents/[id]/knowledge/attachment — attach, or switch in one

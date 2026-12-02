@@ -1,6 +1,6 @@
-// Agent catalog ("agent templates") — types only, safe to import from
-// client components (no runtime config, no DB imports). The store lives
-// in lib/catalog/template-store.ts.
+// Agent catalog ("agent templates") — types + pure card helpers, safe to
+// import from client components (no runtime config, no DB imports). The
+// store lives in lib/catalog/template-store.ts.
 //
 // A template is a curator-published creation template for an agent.
 // Installing copies its config into an org-scoped row of the `agents`
@@ -90,6 +90,68 @@ export interface AgentTemplate {
   createdAt: string;
   updatedAt: string;
 }
+
+/**
+ * Builder-origin listing as the catalog's BROWSE surfaces deliver it
+ * (#414): the publish-route responses (`toPublicBuilderListing`) keep
+ * attribution server-side — a listing response names the listing, not its
+ * owner — but a catalog card shows "by <author> · <org>", and the
+ * attribution columns are ids, so the browse shapes carry server-derived
+ * DISPLAY NAMES instead. Null when the id has no resolvable record (a
+ * legacy/deleted member); the card renders its null-safe fallback. The
+ * ids themselves never leave the server.
+ */
+export interface PublicBuilderCatalogListing {
+  id: string;
+  /** URL-safe identifier for shareable anchors (/catalog#slug). */
+  slug: string;
+  name: string;
+  tagline: string;
+  description: string;
+  icon?: string;
+  origin: "builder";
+  /** Display name of the member who published (server-derived). */
+  authorName: string | null;
+  /** Display name of the org the listing was published from. */
+  authorOrgName: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/**
+ * The "by <author> · <org>" attribution line for catalog cards, null-safe:
+ * an unresolvable display name falls back to the honest collective ("a
+ * workspace member") rather than a raw id or an empty "by ". Pure string
+ * helper, shared by the in-app grid and the public page (#414).
+ */
+export function attributionLine(
+  authorName: string | null,
+  authorOrgName: string | null,
+): string {
+  const author = authorName ?? "a workspace member";
+  return authorOrgName ? `by ${author} · ${authorOrgName}` : `by ${author}`;
+}
+
+/**
+ * The browse-surface shape of a platform template: the public template
+ * with `origin` narrowed to its only possible value here — the browse
+ * list is built from listTemplates, which is platform-only by default
+ * (the #416 fence, pinned by its own store test), so a surface platform
+ * entry is always platform-origin. This is what makes CatalogSurfaceEntry
+ * a proper discriminated union: `entry.origin === "builder"` narrows.
+ */
+export type PublicPlatformSurface = Omit<PublicAgentTemplate, "origin"> & {
+  origin: "platform";
+};
+
+/**
+ * One entry of the catalog's browse surfaces (GET /api/catalog's default
+ * list, the public /catalog page): active platform templates + active
+ * builder listings, discriminated by `origin`. Platform cards render the
+ * managed-plugin framing; builder cards render the owned-copy framing
+ * plus attribution.
+ */
+export type CatalogSurfaceEntry = PublicPlatformSurface | PublicBuilderCatalogListing;
 
 /**
  * Template shape returned by read endpoints (GET /api/catalog). Secrets

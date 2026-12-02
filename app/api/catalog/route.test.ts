@@ -49,13 +49,34 @@ const validBody = {
 async function cleanup() {
   for (const t of await listTemplates({ activeOnly: false })) await deleteTemplate(t.id);
   // listTemplates is platform-only by default — builder-origin listings
-  // (created by the filter test) are wiped directly.
+  // (created by the list-shape tests) are wiped directly.
   await query(`DELETE FROM agent_templates WHERE origin = 'builder'`);
+  // The attribution fixtures below insert runtime-table rows; scope the
+  // wipe to their ids so the suite stays self-isolating.
+  await query(`DELETE FROM "user" WHERE id LIKE 'catalog-test-%'`);
+  await query(`DELETE FROM organization WHERE id LIKE 'catalog-test-%'`);
 }
 
 beforeEach(async () => {
   vi.clearAllMocks();
   await runMigrations();
+  // Better Auth runtime tables the attribution derivation AND this
+  // suite's cleanup read ("user" is a reserved word — double-quoted;
+  // same information_schema ensure pattern as the publish route tests'
+  // member table — pg-mem's AST audit rejects CREATE TABLE IF NOT
+  // EXISTS). The ensures precede cleanup, whose DELETEs touch them.
+  const userExists = await query<{ exists: number }>(
+    `SELECT count(*)::int AS exists FROM information_schema.tables WHERE table_name = 'user'`,
+  );
+  if ((userExists.rows[0]?.exists ?? 0) === 0) {
+    await query(`CREATE TABLE "user" (id TEXT PRIMARY KEY, name TEXT)`);
+  }
+  const orgExists = await query<{ exists: number }>(
+    `SELECT count(*)::int AS exists FROM information_schema.tables WHERE table_name = 'organization'`,
+  );
+  if ((orgExists.rows[0]?.exists ?? 0) === 0) {
+    await query(`CREATE TABLE organization (id TEXT PRIMARY KEY, name TEXT)`);
+  }
   await cleanup();
   mockGetCurrentUser.mockImplementation(async () => adminUser());
   vi.mocked(assertSafeUrl).mockResolvedValue(undefined);
@@ -95,11 +116,12 @@ describe("GET /api/catalog", () => {
     expect(await res.json()).toHaveLength(1);
   });
 
-  it("excludes builder-origin listings — the catalog lists platform templates only (#416)", async () => {
-    // Builder listings surface in the catalog when the owned-copy install
-    // flow ships; until then the platform list (public AND ?all=1) filters
-    // them, so a published listing can't look installable through the
-    // managed-plugin path.
+  it("includes ACTIVE builder listings with attribution in the default list (#414)", async () => {
+    // The catalog UI is the publish flow's designed surface: the browse
+    // list carries active builder listings alongside the platform
+    // templates (platform first, then builder). ?all=1 — the catalog-admin
+    // CRUD list — stays platform-only (builder rows answer BUILDER_MANAGED
+    // there; the publish routes are the builder surface).
     const { publishBuilderTemplate } = await import("@/lib/catalog/template-store");
     await POST(post({ ...validBody, slug: "platform-one" }));
     await publishBuilderTemplate({
@@ -110,11 +132,45 @@ describe("GET /api/catalog", () => {
     });
     const pub = await GET(new Request("http://localhost/api/catalog"));
     const pubRows = await pub.json();
-    expect(pubRows).toHaveLength(1);
+    expect(pubRows).toHaveLength(2);
     expect(pubRows[0].slug).toBe("platform-one");
     expect(pubRows[0].origin).toBe("platform");
+    expect(pubRows[1].slug).toBe("builder-listing");
+    expect(pubRows[1].origin).toBe("builder");
+    expect(pubRows[1].name).toBe("Builder Listing");
+    // No resolvable display rows → null attribution (cards render their
+    // fallback), and the raw attribution ids never reach the wire.
+    expect(pubRows[1].authorName).toBeNull();
+    expect(pubRows[1].authorOrgName).toBeNull();
+    expect("authorUserId" in pubRows[1]).toBe(false);
+    expect("endpoint" in pubRows[1]).toBe(false);
     const all = await GET(new Request("http://localhost/api/catalog?all=1"));
-    expect(await all.json()).toHaveLength(1);
+    const allRows = await all.json();
+    expect(allRows).toHaveLength(1);
+    expect(allRows[0].slug).toBe("platform-one");
+  });
+
+  it("derives attribution display names from the user/organization rows (#414)", async () => {
+    const { publishBuilderTemplate } = await import("@/lib/catalog/template-store");
+    await query(
+      `INSERT INTO "user" (id, name) VALUES ('catalog-test-author', 'Ada Lovelace')`,
+    );
+    await query(
+      `INSERT INTO organization (id, name) VALUES ('catalog-test-org', 'Tack UI')`,
+    );
+    await publishBuilderTemplate({
+      sourceAgentId: "builder-agent-1",
+      authorUserId: "catalog-test-author",
+      authorOrgId: "catalog-test-org",
+      card: { name: "Builder Listing", tagline: "t", description: "d" },
+    });
+    const res = await GET(new Request("http://localhost/api/catalog"));
+    const rows = await res.json();
+    const listing = rows.find(
+      (r: { slug?: string }) => r.slug === "builder-listing",
+    );
+    expect(listing.authorName).toBe("Ada Lovelace");
+    expect(listing.authorOrgName).toBe("Tack UI");
   });
 
   it("returns 429 when rate limited", async () => {

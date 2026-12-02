@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Added: publish + catalog UI (#414).** Author-owned builder rows on
+  /agents gain Publish…/Published/Unpublish opening a publish dialog —
+  prefilled card copy, a "by \<you\> · \<org\>" preview, and a KB
+  section with the owner's "Shareable on publish" toggle
+  (revert-on-failure) or a read-only owner line. The catalog browse
+  list now includes active builder listings with server-derived
+  attribution (`?all=1` stays platform-only); builder cards add the
+  owned-copy framing and the live three-state knowledge preview
+  (in-app), and /knowledge rows gain the shareable toggle (owner +
+  org admins).
 - **Added: builder-origin catalog listings install as owned copies
   (#412).** The install endpoint branches on the listing's origin: it
   snapshots the author's agent into a fresh installer-owned component
@@ -28,9 +38,8 @@ All notable changes to this project will be documented in this file. The format 
   (author, platform admin, or authoring-org admins); deleting the
   source agent unpublishes its listing. Knowledge bases gain a
   "shareable on publish" flag (KB owner or org admins) deciding whether
-  installers get the documents. Catalog lists stay platform-only —
-  builder rows install from their listing as owned copies; the
-  migration is additive.
+  installers get the documents. Builder listings surface in the
+  catalog and install as owned copies; the migration is additive.
 - **Fixed: the builder form's knowledge section no longer flashes the previous
   knowledge base's document list under the newly attached one (#390).** When a
   switch or detach landed but its follow-up attachment read failed, a

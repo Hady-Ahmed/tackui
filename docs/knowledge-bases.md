@@ -200,7 +200,7 @@ for content mutations, `kbMutate` for registry writes).
 | `GET /api/kb/[id]/content` | The corpus's doc list (any org member). |
 | `POST /api/kb/[id]/content` | One multipart upload (exactly one of `file`/`text`/`url` + optional `name` + optional `chunkSize`/`chunkOverlap`). The gates ride verbatim from the agent-addressed era: content-length pre-parse cap, 10 MB post-parse cap, the format allowlist (pinned in lockstep with the service's tuple), URL shape + https-only + `assertSafeUrl` (SSRF), chunk params with `overlap < size`, URL + chunk refused at the first gate (#269). The ACTOR's embedding key resolves server-side from their credentials — the browser's body never carries one; a curator without the capability-named provider's key gets 400 with copy naming the provider. 202; ingest is async (the contents row lands after the response — the UI re-fetches on a delay). |
 | `DELETE /api/kb/[id]/content/[contentId]` | Remove one doc. Idempotent service-side (`{ok: true}` on unknown ids); pure curation — no config publish, no detach machinery. |
-| `PUT/DELETE/GET /api/agents/[id]/knowledge/attachment` | The explicit attach/switch/detach + the attached-KB resolve, which also answers the viewer's curation bit (`{kb, canCurate}` — server-derived from the same predicate `resolveCuratedKb` gates on; the builder form's live view renders read-only from it, #384). Author-only (agent-edit semantics); the lifecycle is above. |
+| `PUT/DELETE/GET /api/agents/[id]/knowledge/attachment` | The explicit attach/switch/detach + the attached-KB resolve, which also answers the viewer's curation bit and the owner's display name (`{kb, canCurate, kbOwnerName}` — `canCurate` server-derived from the same predicate `resolveCuratedKb` gates on (the builder form's live view renders read-only from it, #384); `kbOwnerName` is the KB owner's display name resolved from the Better Auth `"user"` table, #414 — the publish dialog's read-only owner line names them; null covers legacy no-owner rows and unresolvable ids, and the raw id never leaves the server). Author-only (agent-edit semantics); the lifecycle is above. |
 | `GET /api/agents/[id]/knowledge/config` + `GET /api/knowledge/config` | The capability signal's two read-only proxies (the deployment-wide embedder answer; member-readable, no author gate). |
 
 ## The `/knowledge` management page
@@ -211,7 +211,22 @@ a picker + live view + link-out; locked decision). Per row: name, the
 ownership relation ("Owned by you" / "Owned by another member" / "No
 recorded owner — org admins manage it"; the roster's names aren't
 client-resolvable, the raw id rides the tooltip), doc + used-by counts,
-Open, and — curators only — Rename and Delete.
+the shareable-on-publish cell (#414), Open, and — curators only —
+Rename and Delete.
+
+- **Shareable on publish (#414).** Each row carries the KB's
+  `shareable_on_publish` state (the list route returns the full
+  `KbEntry`). Curators (owner + org admins — `canCurate`, the same
+  predicate the PATCH route's `resolveCuratedKb` enforces) get the
+  toggle: the flip is OPTIMISTIC (the checkbox flips before the
+  `PATCH /api/kb/[id] { shareableOnPublish }` lands) and REVERTED on
+  any failure (401 → revert + the page's `/login` hand-off; 403/404
+  after a stale render → revert + surface the error + re-fetch the
+  list to heal, same as the rename handler). Everyone else sees the
+  read-only state ("Shareable on publish: On/Off") — the fact is
+  org-visible, the control isn't. Default off: every KB shares nothing
+  until its owner says so. The publish dialog's inline toggle edits
+  the SAME column through the SAME route — one fact, two surfaces.
 
 - **Counts are lazy and fail-closed per row.** The list renders
   immediately from `GET /api/kb`; one detail GET per KB fills the

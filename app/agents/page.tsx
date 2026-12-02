@@ -18,6 +18,8 @@ import {
 } from "@/components/builder/builder-config";
 import { ConnectorsAdmin } from "@/components/connectors-admin";
 import { UpgradeDialog } from "@/components/upgrade-dialog";
+import { PublishDialog } from "@/components/publish-dialog";
+import type { PublicBuilderListing } from "@/lib/catalog/template-store";
 import { authClient } from "@/lib/auth/auth-client";
 import { useAuthConfig } from "@/lib/auth/use-auth-config";
 import { useCanManageAgents } from "@/lib/auth/use-can-manage-agents";
@@ -90,6 +92,23 @@ function PageLoading() {
   );
 }
 
+/** Which pane the publish dialog opens at: the publish form ("publish"),
+ *  or the unpublish confirm for a live listing ("unpublish"). */
+type PublishDialogTarget = {
+  agent: PublicAgent;
+  initialView: "publish" | "unpublish";
+};
+
+/** Per-row publish state (#414), fetched lazily for author-owned builder
+ *  rows — the same per-row laziness as the KB page's document counts. The
+ *  publish GET is addressed by the AGENT id, so the row needs no
+ *  listing-id handle; absent = not yet fetched (the row renders nothing
+ *  until its read lands, so non-author rows never flicker a control). */
+type RowPublishState =
+  | { kind: "loading" }
+  | { kind: "error" }
+  | { kind: "ready"; listing: PublicBuilderListing | null };
+
 function AgentsPageInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -131,6 +150,71 @@ function AgentsPageInner() {
   // The signed-in user id — drives the author-only Edit gate on builder
   // rows (same rule the backend PATCH/DELETE enforce).
   const currentUserId = session?.user.id ?? config?.user?.id ?? null;
+
+  // Per-row publish state + the publish dialog (#414). The state fetch is
+  // author-gated by the same predicate the backend GET enforces
+  // (canEditBuilderRow — origin builder + authorUserId === viewer), so a
+  // non-author's row issues no request at all (and learns nothing — the
+  // route would 403 anyway).
+  const [publishStates, setPublishStates] = useState<Record<string, RowPublishState>>({});
+  const publishStatesRef = useRef(publishStates);
+  useEffect(() => {
+    publishStatesRef.current = publishStates;
+  }, [publishStates]);
+  const [publishDialog, setPublishDialog] = useState<PublishDialogTarget | null>(null);
+
+  const fetchPublishState = useCallback(
+    async (agentId: string) => {
+      setPublishStates((prev) => ({ ...prev, [agentId]: { kind: "loading" } }));
+      try {
+        const res = await fetch(`/api/agents/builder/${agentId}/publish`);
+        if (res.status === 401) {
+          router.push("/login");
+          return;
+        }
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setPublishStates((prev) => ({ ...prev, [agentId]: { kind: "error" } }));
+          return;
+        }
+        setPublishStates((prev) => ({
+          ...prev,
+          [agentId]: {
+            kind: "ready",
+            listing: (data as { listing?: PublicBuilderListing | null }).listing ?? null,
+          },
+        }));
+      } catch {
+        setPublishStates((prev) => ({ ...prev, [agentId]: { kind: "error" } }));
+      }
+    },
+    [router],
+  );
+
+  // Kick the lazy reads as author-owned builder rows land in the list.
+  // Ref indirection satisfies react-hooks/set-state-in-effect (the
+  // loader sets state after its fetch resolves — the same pattern as the
+  // page's other loaders).
+  const fetchPublishStateRef = useRef(fetchPublishState);
+  useEffect(() => {
+    fetchPublishStateRef.current = fetchPublishState;
+  }, [fetchPublishState]);
+  useEffect(() => {
+    for (const a of agents) {
+      if (canEditBuilderRow(a, currentUserId) && publishStatesRef.current[a.id] === undefined) {
+        void fetchPublishStateRef.current(a.id);
+      }
+    }
+  }, [agents, currentUserId]);
+
+  /** A publish/unpublish landed inside the dialog — the row's state
+   *  updates from the response (no refetch round-trip). */
+  const handlePublishStateChange = useCallback(
+    (agentId: string, listing: PublicBuilderListing | null) => {
+      setPublishStates((prev) => ({ ...prev, [agentId]: { kind: "ready", listing } }));
+    },
+    [],
+  );
 
   useEffect(() => {
     if (isPending || !config) return;
@@ -839,6 +923,9 @@ function AgentsPageInner() {
                         onTest={(id, endpoint) => runRowTest(id, endpoint)}
                         rowTestLoading={rowTests[agent.id]?.status === "loading"}
                         onDelete={handleDelete}
+                        publishState={publishStates[agent.id]}
+                        onOpenPublish={(a, initialView) => setPublishDialog({ agent: a, initialView })}
+                        onRetryPublish={(id) => void fetchPublishState(id)}
                       />
                     ))}
                   </tbody>
@@ -859,6 +946,9 @@ function AgentsPageInner() {
                     onTest={(id, endpoint) => runRowTest(id, endpoint)}
                     rowTestLoading={rowTests[agent.id]?.status === "loading"}
                     onDelete={handleDelete}
+                    publishState={publishStates[agent.id]}
+                    onOpenPublish={(a, initialView) => setPublishDialog({ agent: a, initialView })}
+                    onRetryPublish={(id) => void fetchPublishState(id)}
                   />
                 ))}
               </ul>
@@ -880,6 +970,21 @@ function AgentsPageInner() {
           />
         )}
         <UpgradeDialog open={upgradeOpen} onClose={() => setUpgradeOpen(false)} />
+
+        {/* The publish/unpublish dialog (#414) — author-gated rows open it;
+            the dialog resolves the fresh listing state and the KB section. */}
+        {publishDialog && (
+          <PublishDialog
+            agent={publishDialog.agent}
+            initialView={publishDialog.initialView}
+            currentUserId={currentUserId}
+            onClose={() => setPublishDialog(null)}
+            onStateChange={(listing) =>
+              handlePublishStateChange(publishDialog.agent.id, listing)
+            }
+            onUnauthorized={() => router.push("/login")}
+          />
+        )}
       </div>
     </div>
   );
@@ -915,6 +1020,16 @@ type RowActionProps = {
   onTest: (id: string, endpoint: string) => void;
   rowTestLoading: boolean;
   onDelete: (id: string, name?: string) => void;
+  /** The row's lazily-fetched publish state (#414) — undefined while the
+   *  read hasn't landed (nothing renders). */
+  publishState?: RowPublishState;
+  /** Opens the publish dialog: "publish" (form, from "Publish…" or a
+   *  republish) or "unpublish" (confirm pane, from a live listing's
+   *  Unpublish control). Author-only — callers render the affordance
+   *  under canEditBuilderRow, the same gate the dialog's fetches are
+   *  behind. */
+  onOpenPublish: (agent: PublicAgent, initialView: "publish" | "unpublish") => void;
+  onRetryPublish: (agentId: string) => void;
 };
 
 function canEditBuilderRow(
@@ -934,6 +1049,9 @@ function AgentRow({
   onTest,
   rowTestLoading,
   onDelete,
+  publishState,
+  onOpenPublish,
+  onRetryPublish,
 }: RowActionProps) {
   const managed = Boolean(agent.sourceTemplateId);
   const isBuilder = agent.origin === "builder";
@@ -967,6 +1085,14 @@ function AgentRow({
             Edit
           </button>
         )}
+        {canEdit && isBuilder && (
+          <PublishControl
+            agent={agent}
+            state={publishState}
+            onOpen={onOpenPublish}
+            onRetry={() => onRetryPublish(agent.id)}
+          />
+        )}
         {!managed && !isBuilder && (
           <button
             onClick={() => onTest(agent.id, agent.endpoint ?? "")}
@@ -991,6 +1117,69 @@ function AgentRow({
   );
 }
 
+/**
+ * The row's publish affordance (#414) — the author's two controls on one
+ * surface, per the listing state: a never/un-published agent gets
+ * "Publish…" (opening the dialog at the form, prefilled), a live listing
+ * gets the "Published" chip + "Unpublish" (opening the dialog at the
+ * confirm pane). Renders nothing until the lazy state read lands; a
+ * failed read renders a muted retry line rather than silently hiding the
+ * affordance (the KB page's counts posture).
+ */
+function PublishControl({
+  agent,
+  state,
+  onOpen,
+  onRetry,
+}: {
+  agent: PublicAgent;
+  state: RowPublishState | undefined;
+  onOpen: (agent: PublicAgent, initialView: "publish" | "unpublish") => void;
+  onRetry: () => void;
+}) {
+  if (!state || state.kind === "loading") return null;
+  if (state.kind === "error") {
+    return (
+      <button
+        type="button"
+        onClick={onRetry}
+        title="Couldn't load the publish state — click to retry."
+        className="mr-2 text-xs text-zinc-400 hover:underline"
+      >
+        Publish unavailable
+      </button>
+    );
+  }
+  if (state.listing?.isActive) {
+    return (
+      <>
+        <span
+          className="mr-2 inline-block rounded-full bg-blue-100 px-1.5 py-0.5 text-[10px] font-medium text-blue-700 dark:bg-blue-950 dark:text-blue-300"
+          title={`Live in the catalog at /catalog#${state.listing.slug}`}
+        >
+          Published
+        </span>
+        <button
+          type="button"
+          onClick={() => onOpen(agent, "unpublish")}
+          className="mr-2 text-xs font-medium text-zinc-600 hover:underline dark:text-zinc-400"
+        >
+          Unpublish
+        </button>
+      </>
+    );
+  }
+  return (
+    <button
+      type="button"
+      onClick={() => onOpen(agent, "publish")}
+      className="mr-2 text-xs font-medium text-blue-600 hover:underline dark:text-blue-400"
+    >
+      Publish…
+    </button>
+  );
+}
+
 function AgentCard({
   agent,
   rowTest,
@@ -1001,6 +1190,9 @@ function AgentCard({
   onTest,
   rowTestLoading,
   onDelete,
+  publishState,
+  onOpenPublish,
+  onRetryPublish,
 }: RowActionProps) {
   const managed = Boolean(agent.sourceTemplateId);
   const isBuilder = agent.origin === "builder";
@@ -1030,6 +1222,14 @@ function AgentCard({
           >
             Edit
           </button>
+        )}
+        {canEdit && isBuilder && (
+          <PublishControl
+            agent={agent}
+            state={publishState}
+            onOpen={onOpenPublish}
+            onRetry={() => onRetryPublish(agent.id)}
+          />
         )}
         {!managed && !isBuilder && (
           <button

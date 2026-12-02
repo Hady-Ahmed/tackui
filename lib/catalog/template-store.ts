@@ -25,6 +25,10 @@ import {
   type KnowledgeConfig,
 } from "@/lib/agents/builder";
 import {
+  resolveOrgDisplayNames,
+  resolveUserDisplayNames,
+} from "@/lib/display-names";
+import {
   createKnowledgeBase,
   deleteKnowledgeBase,
   generateKbId,
@@ -36,7 +40,10 @@ import { builderEndpoint } from "@/lib/config/agentos";
 import { z } from "zod";
 import type {
   AgentTemplate,
+  CatalogSurfaceEntry,
   PublicAgentTemplate,
+  PublicBuilderCatalogListing,
+  PublicPlatformSurface,
   RequiredPlan,
   TemplateAuthMode,
   TemplateOrigin,
@@ -1130,7 +1137,7 @@ export async function publishBuilderTemplate(
  * history stays viewable). Null when the agent has no listing. Idempotent
  * on an already-unpublished listing (the write re-stamps updated_at, the
  * state doesn't change). Installed copies are deliberately untouched —
- * owned copies are frozen and keep running.
+ * the rows are never tombstoned, but their runs 402 until re-publication.
  */
 export async function unpublishBuilderTemplate(
   sourceAgentId: string,
@@ -1214,6 +1221,73 @@ export function toPublicBuilderListing(
     createdAt: listing.createdAt,
     updatedAt: listing.updatedAt,
   };
+}
+
+/* ------------------------------------------------------------------------ */
+/* The catalog's browse surfaces (#414 — publish + catalog UI)               */
+/*                                                                          */
+/* The catalog UI is the publish flow's designed surface: the list carries   */
+/* ACTIVE builder listings alongside the platform templates, so published    */
+/* agents are actually visible/installable in-app and on the public page.    */
+/* The #416 interim fence (listTemplates defaulting to platform-only) was    */
+/* the pre-UI placeholder; the fence remains ONLY on the store's default     */
+/* (the admin ?all=1 list stays platform-only — the catalog-admin form is    */
+/* platform-only by contract and builder rows answer BUILDER_MANAGED there). */
+/* ------------------------------------------------------------------------ */
+
+/**
+ * The active builder listings for the catalog cards, with server-derived
+ * attribution display names (see PublicBuilderCatalogListing). Two batched
+ * lookups per call regardless of listing count; a listing whose author or
+ * org has no resolvable record carries null and the card renders its
+ * fallback. Nothing secret: card copy + display names only.
+ */
+export async function listActiveBuilderListings(): Promise<
+  PublicBuilderCatalogListing[]
+> {
+  const listings = await listTemplates({ origin: "builder", activeOnly: true });
+  const [userNames, orgNames] = await Promise.all([
+    resolveUserDisplayNames(
+      listings.map((l) => l.authorUserId).filter((v): v is string => Boolean(v)),
+    ),
+    resolveOrgDisplayNames(
+      listings.map((l) => l.authorOrgId).filter((v): v is string => Boolean(v)),
+    ),
+  ]);
+  return listings.map((l) => ({
+    id: l.id,
+    slug: l.slug,
+    name: l.name,
+    tagline: l.tagline,
+    description: l.description,
+    ...(l.icon !== undefined ? { icon: l.icon } : {}),
+    origin: "builder",
+    authorName: l.authorUserId ? (userNames.get(l.authorUserId) ?? null) : null,
+    authorOrgName: l.authorOrgId ? (orgNames.get(l.authorOrgId) ?? null) : null,
+    createdAt: l.createdAt,
+    updatedAt: l.updatedAt,
+  }));
+}
+
+/**
+ * The catalog's browse list: active platform templates (their existing
+ * order preserved — sort_order, then creation) followed by the active
+ * builder listings (oldest first, matching the store's ORDER BY). One
+ * helper for both consumers (GET /api/catalog's default list and the
+ * public /catalog page) so the surfaces can't drift.
+ */
+export async function listCatalogSurface(): Promise<CatalogSurfaceEntry[]> {
+  const [platform, builder] = await Promise.all([
+    listTemplates({ activeOnly: true }),
+    listActiveBuilderListings(),
+  ]);
+  // listTemplates is platform-only by default (the #416 fence, pinned by
+  // its own test), so every row here IS platform-origin; the adapter
+  // states that fact at the type level (PublicPlatformSurface).
+  const platformSurface: PublicPlatformSurface[] = toPublicTemplates(platform).map(
+    (t) => ({ ...t, origin: "platform" }),
+  );
+  return [...platformSurface, ...builder];
 }
 
 /* ------------------------------------------------------------------------ */

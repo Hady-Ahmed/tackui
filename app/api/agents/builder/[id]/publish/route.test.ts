@@ -33,7 +33,25 @@ vi.mock("@/lib/agents/builder", async (importOriginal) => {
   };
 });
 
-import { POST, DELETE } from "./route";
+// Partial template-store mock: every export stays real except
+// getBuilderTemplateBySourceAgentId, which routes through the
+// controllable mock (delegating to the real read by default — only the
+// GET 500 test forces the rejection once).
+const templateStore = vi.hoisted(() => ({
+  realGetBuilderTemplateBySourceAgentId: null as unknown as (sourceAgentId: string) => Promise<AgentTemplate | null>,
+  getBySourceAgentId: vi.fn(),
+}));
+vi.mock("@/lib/catalog/template-store", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/catalog/template-store")>();
+  templateStore.realGetBuilderTemplateBySourceAgentId = actual.getBuilderTemplateBySourceAgentId;
+  return {
+    ...actual,
+    getBuilderTemplateBySourceAgentId: (sourceAgentId: string) =>
+      templateStore.getBySourceAgentId(sourceAgentId),
+  };
+});
+
+import { POST, DELETE, GET } from "./route";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import { AgentosError } from "@/lib/agents/builder";
 import {
@@ -48,6 +66,7 @@ import { getSyntheticAdmin } from "@/lib/auth/context";
 import { runMigrations } from "@/lib/db/migrate";
 import { query } from "@/lib/db/pg";
 import type { AgentEntry } from "@/lib/agents/agents.config";
+import type { AgentTemplate } from "@/lib/catalog/catalog.config";
 
 const MODELS = [
   { provider: "openai", id: "gpt-4o-mini", platform_tier: true, requires_key: true, dep_key: "openai_api_key", name: "OpenAIChat" },
@@ -119,12 +138,25 @@ async function unpublish(agentId: string) {
   );
 }
 
+async function publishState(agentId: string) {
+  return GET(
+    new Request(`http://localhost/api/agents/builder/${agentId}/publish`),
+    { params: Promise.resolve({ id: agentId }) },
+  );
+}
+
 async function wipeTemplates() {
   await query(`DELETE FROM agent_templates`);
 }
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  // The template-store state read defaults to the real implementation;
+  // only the GET 500 test overrides it (once).
+  templateStore.getBySourceAgentId.mockImplementation(
+    (sourceAgentId: string) =>
+      templateStore.realGetBuilderTemplateBySourceAgentId(sourceAgentId),
+  );
   await runMigrations();
   const synthetic = await getSyntheticAdmin();
   testOrg = synthetic.orgId;
@@ -323,6 +355,106 @@ describe("POST /api/agents/builder/[id]/publish", () => {
     const res = await publish(agent.id, card());
     expect(res.status).toBe(503);
   });
+});
+
+describe("GET /api/agents/builder/[id]/publish (author's publish state, #414)", () => {
+  it("returns 401 when unauthenticated", async () => {
+    mockGetCurrentUser.mockResolvedValue(null);
+    const res = await publishState(agent.id);
+    expect(res.status).toBe(401);
+  });
+
+  it("returns 429 when the agentRead rate limit refuses", async () => {
+    vi.mocked(checkUserLimit).mockReturnValueOnce(
+      new Response("Rate limited", { status: 429 }) as never,
+    );
+    const res = await publishState(agent.id);
+    expect(res.status).toBe(429);
+  });
+
+  it("returns 404 for an unknown agent", async () => {
+    const res = await publishState("nope");
+    expect(res.status).toBe(404);
+  });
+
+  it("returns 404 for a non-builder agent (not addressable here at all)", async () => {
+    const manual = await createFixture({
+      name: "Manual",
+      origin: "manual",
+      remoteAgentId: undefined,
+      endpoint: "http://backend.example.com",
+      jwtSecret: undefined,
+      authMode: "none",
+      requirements: undefined,
+    });
+    const res = await publishState(manual.id);
+    expect(res.status).toBe(404);
+  });
+
+  it("returns 403 for a non-author member — the state read is author-only too (no existence oracle for the listing)", async () => {
+    const notMine = await createFixture({ authorUserId: "someone-else" });
+    await publishBuilderListingForGet(notMine);
+    const res = await publishState(notMine.id);
+    expect(res.status).toBe(403);
+  });
+
+  it("answers {listing: null} for a never-published agent", async () => {
+    const res = await publishState(agent.id);
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    expect(data.listing).toBeNull();
+  });
+
+  it("answers the live listing (public shape, isActive true) once published", async () => {
+    await publish(agent.id, card({ icon: "🌦️" }));
+    const res = await publishState(agent.id);
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    expect(data.listing).not.toBeNull();
+    expect(data.listing.slug).toBe("weather-pro");
+    expect(data.listing.name).toBe("Weather Pro");
+    expect(data.listing.isActive).toBe(true);
+    expect(data.listing.origin).toBe("builder");
+    // The public shape strips attribution ids and platform fields.
+    expect("authorUserId" in data.listing).toBe(false);
+    expect("endpoint" in data.listing).toBe(false);
+  });
+
+  it("answers the UNPUBLISHED listing (isActive false) after an unpublish — the re-publish prefill survives", async () => {
+    await publish(agent.id, card());
+    await unpublish(agent.id);
+    const res = await publishState(agent.id);
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    expect(data.listing.isActive).toBe(false);
+    expect(data.listing.name).toBe("Weather Pro");
+  });
+
+  it("answers the friendly 500 when the state read fails (the POST/DELETE catch shape)", async () => {
+    templateStore.getBySourceAgentId.mockRejectedValueOnce(new Error("db down"));
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const res = await publishState(agent.id);
+      expect(res.status).toBe(500);
+      const data = await res.json();
+      expect(data.error).toBe("Couldn't load the publish state — please try again.");
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+
+  // Same helper as the DELETE suite's, re-declared to keep the two
+  // describes independent.
+  async function publishBuilderListingForGet(target: AgentEntry) {
+    const { publishBuilderTemplate } = await import("@/lib/catalog/template-store");
+    const synthetic = await getSyntheticAdmin();
+    await publishBuilderTemplate({
+      sourceAgentId: target.id,
+      authorUserId: target.authorUserId ?? "someone-else",
+      authorOrgId: synthetic.orgId,
+      card: { name: "Fixture Listing", tagline: "t", description: "d" },
+    });
+  }
 });
 
 describe("DELETE /api/agents/builder/[id]/publish (three-authority unpublish)", () => {
