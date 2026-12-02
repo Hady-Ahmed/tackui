@@ -376,7 +376,10 @@ contents row and every vector chunk of `source` lands in `target` with a
 fresh `linked_to` and corpus stamp; chunk text, embeddings, usage, filters
 and timestamps copy verbatim, and there are ZERO embedding calls (one
 embedder per deployment means every vector in the shared table came from
-the same model — a copy never re-embeds or re-chunks). Both stores' rows
+the same model — a copy never re-embeds or re-chunks). The one exception is
+a source-side ORPHAN vector row (a chunk carrying the source's `linked_to`
+containment whose `content_id` matches no contents row of the source): it
+is skipped and REPORTED — see the response below. Both stores' rows
 are written in ONE transaction: any failure rolls back and leaves no
 partial target. `source == target` is 422; a missing source is 404 (a
 corpus exists only as its rows — the nearest legal "empty" copy is a
@@ -405,8 +408,23 @@ copy's hold lasts its row-copy duration and an upload's span has no hold
 deadline — a wedged upload (or a pathologically large copy) holds its
 lock until an external bound releases it (embedder/reader timeouts,
 process death), during which same-corpus copies answer the retryable 503
-instead of hanging. The response is
-`{"target", "copied"}` — the count of vector rows moved, for logs/tests.
+instead of hanging. The response is `{"target", "copied", "dropped"}` — `copied` is the count of
+vector rows moved and `dropped` the count of source-side orphan vector rows
+the copy skipped, for logs/tests (tackui's install flow may log `dropped > 0`
+as an anomaly signal). Orphans are pathological: this service's own write
+paths never produce them (uploads create the contents row first; deletes keep
+it as the retry anchor when the vector delete fails), but agno's search
+isolation is the `linked_to` containment alone, so a pathological source's
+orphan chunks still surface in its own search — and its run-time retrieval —
+while its copy lacks them. The operator decision (#420) keeps the drop:
+synthesizing contents rows would fabricate name/status metadata the source
+never had (ghost entries in the installer's doc list) and aborting would
+convert a cosmetic anomaly into a failed install. `dropped` is exact under
+the copy's own snapshot: it is computed inside the copy's REPEATABLE READ
+transaction as the source's vector-row count under the same containment
+predicate the copy's join filters by, minus the rows that join copied — so it
+counts exactly the rows the copy's snapshot saw and skipped. A clean source
+copies with `dropped: 0`.
 The copy is a snapshot: a byte-identical re-upload into the copy re-embeds
 instead of deduping against the copied rows (the copy takes fresh content
 hashes — reusing the source's true hash would break isolation, since

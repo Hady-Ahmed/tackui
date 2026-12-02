@@ -615,8 +615,11 @@ export async function deleteKnowledgeCorpus(corpusName: string): Promise<void> {
  * `target` are corpus names (storage keys) addressed verbatim; the
  * service copies every contents row + vector chunk in ONE transaction
  * (zero embedding calls — vectors were embedded by the deployment's one
- * embedder) and answers `{"target", "copied"}`. Statuses the CALLER
- * decides on (this client only shapes transport/schema failures):
+ * embedder) and answers `{"target", "copied", "dropped"}` (`dropped` =
+ * the source-side orphan vector rows the copy skipped — pathological
+ * sources only; this client parses `target`/`copied`, so `dropped` rides
+ * the raw body for a caller that wants the anomaly signal). Statuses the
+ * CALLER decides on (this client only shapes transport/schema failures):
  * 404 = the source corpus has no rows (a corpus exists only as its rows —
  * the nearest legal copy of an empty corpus; the install treats it as a
  * zero-row copy and proceeds); 409 = the target already exists — a caller

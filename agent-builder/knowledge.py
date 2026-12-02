@@ -766,6 +766,29 @@ class CorpusLockWaitTimeout(Exception):
     """
 
 
+@dataclass(frozen=True)
+class CopyCorpusResult:
+    """The corpus copy's counts — the copy route's response body.
+
+    ``copied``: vector rows moved into the target. ``dropped``: source-side
+    orphan vector rows the copy SKIPPED — rows carrying the source's
+    ``linked_to`` containment whose ``content_id`` matches no contents row of
+    the source (their chunks still surface in the source's own search, but no
+    contents row exists to join them to). The operator decision
+    (Hady-Ahmed/tackui#420): the drop STAYS — synthesizing contents rows would
+    fabricate name/status metadata the source never had and surface ghost
+    entries in the installer's doc list, and aborting would convert a cosmetic
+    anomaly into a failed install — but it is OBSERVABLE: ``dropped`` is
+    computed inside the copy's own REPEATABLE READ transaction (see
+    :func:`copy_corpus`'s ORPHANS paragraph for why the arithmetic is
+    snapshot-exact), and the caller (tackui's install flow) may log
+    ``dropped > 0`` as an anomaly signal.
+    """
+
+    copied: int
+    dropped: int
+
+
 def _table_exists(conn, schema: str, table: str) -> bool:
     """Whether ``schema.table`` exists (the stores are lazy first-use creations)."""
     row = conn.execute(
@@ -800,6 +823,39 @@ def _corpus_exists(conn, corpus: str) -> bool:
         if row[0]:
             return True
     return False
+
+
+def _corpus_vector_count(conn, corpus: str) -> int:
+    """The corpus's vector-row count under the copy's own containment predicate.
+
+    The SAME ``meta_data @> {"linked_to": name}`` scoping the vector copy's
+    join filters by (:func:`_copy_vector_rows`) — and it is called inside the
+    copy's REPEATABLE READ transaction, so it counts the same frozen snapshot
+    the copy body reads. Sharing the predicate and the snapshot is what makes
+    the dropped arithmetic exact: every row the predicate counts either joins
+    a copied contents row (counted in ``copied``) or does not (an orphan), and
+    the join is functional (the map's old ids are the contents table's primary
+    key — at most one match per row), so ``dropped = total - copied`` is the
+    orphan count and nothing else. No table-existence guard on purpose: this
+    only runs after :func:`_corpus_exists` answered for the corpus, and any
+    source row at all implies the vector table exists (uploads construct the
+    Knowledge instance — table probe/creation included — before any row is
+    written; a mapping-less all-orphan source exists by vector rows alone,
+    which is the table's own rows).
+
+    Args:
+        conn: The copy's connection (inside its transaction).
+        corpus: The corpus name (the ``linked_to`` containment value).
+
+    Returns:
+        The vector-row count.
+    """
+    row = conn.execute(
+        f"SELECT count(*) FROM {KNOWLEDGE_SCHEMA}.{KNOWLEDGE_TABLE}"
+        " WHERE meta_data @> jsonb_build_object('linked_to', %s::text)",
+        (corpus,),
+    ).fetchone()
+    return int(row[0])
 
 
 def _copied_identity(old_contents_id: str, target: str) -> Tuple[str, str]:
@@ -856,18 +912,24 @@ def _copy_contents_rows(conn, source: str, target: str) -> List[Tuple[str, str, 
 
 
 def _copy_vector_rows(conn, source: str, target: str, mapping: List[Tuple[str, str, str]]) -> int:
-    """Copy the source corpus's vector rows into the target; return the row count.
+    """Copy the source corpus's vector rows into the target; return the copied row count.
 
     Chunk text, embedding, usage, name, filters and timestamps copy verbatim
     server-side (the embedding never round-trips through Python); ``linked_to``
     flips to the target. ``content_hash``/``content_id`` take the copied
     contents row's identity from the map — the join keys every later per-row
     delete and the KB cascade resolve by. Vector rows whose ``content_id``
-    matches no copied contents row (source-side orphans) are not copied —
-    and their chunks WOULD still surface in the source's own search (agno's
-    isolation is the ``linked_to`` containment alone), so this is not a
-    byte-faithful snapshot of a pathological source. This service's own
-    write paths do not produce orphans.
+    matches no copied contents row (source-side orphans) are not copied: the
+    join is scoped BOTH by the corpus containment predicate (``meta_data @>
+    {"linked_to": source}``) AND by the map's contents ids, so an orphan
+    cannot leak in through a content-id collision with a foreign corpus's
+    contents row either. The drop is REPORTED, not silent (#420): the copy's
+    result counts these rows in ``dropped`` — :func:`copy_corpus` derives it
+    snapshot-exactly as the source's containment-scoped total (the same
+    predicate this join filters by, counted inside the same transaction) minus
+    this helper's copied count. Their chunks still surface in the source's own
+    search (agno's isolation is the ``linked_to`` containment alone); this
+    service's own write paths do not produce orphans.
     """
     if not mapping:
         return 0
@@ -905,7 +967,7 @@ def _copy_vector_rows(conn, source: str, target: str, mapping: List[Tuple[str, s
     return cursor.rowcount
 
 
-def copy_corpus(source: str, target: str, *, db_url: str) -> int:
+def copy_corpus(source: str, target: str, *, db_url: str) -> CopyCorpusResult:
     """Row-copy the ``source`` corpus into the ``target`` corpus — no re-embedding.
 
     The install-time KB copy (catalog templates whose knowledge base is
@@ -915,7 +977,33 @@ def copy_corpus(source: str, target: str, *, db_url: str) -> int:
     ``corpus`` stamps — chunk text, embeddings, usage and dates verbatim, and
     ZERO embedding calls: one embedder per deployment means every vector in
     the shared table came from the same model, so a copy never re-embeds or
-    re-chunks.
+    re-chunks. The one exception is a source-side ORPHAN vector row (a chunk
+    carrying the source's containment but matching no contents row): it is
+    skipped and REPORTED in the result's ``dropped`` — see ORPHANS below.
+
+    ORPHANS — the drop is kept and made OBSERVABLE (#420's operator decision).
+    The vector copy's join (:func:`_copy_vector_rows`) copies only the rows
+    whose ``content_id`` matches a copied contents row, so a pathological
+    source's orphan vector rows are skipped — while their chunks still surface
+    in the source's own search (agno's isolation is the ``linked_to``
+    containment alone), so the copy is deliberately NOT a byte-faithful
+    snapshot of such a source. The alternatives are rejected: synthesizing
+    contents rows would fabricate name/status metadata the source never had
+    (ghost entries in the installer's doc list), and aborting would convert a
+    cosmetic anomaly into a failed install. What the result reports instead is
+    the skip, as ``dropped``: the source's vector-row count under the SAME
+    containment predicate the join filters by (:func:`_corpus_vector_count`),
+    counted INSIDE this transaction — the same frozen snapshot the copy body
+    reads — minus the rows the join actually copied. The arithmetic is
+    snapshot-exact: every counted row either joins (counted in ``copied``) or
+    does not (an orphan); the join is functional (the id map's old ids are the
+    contents table's primary key, so at most one match per row); and a source
+    vector row whose contents row exists but was not copied cannot exist — the
+    contents copy takes EVERY contents row of the source from the same
+    snapshot (:func:`_copy_contents_rows` selects all of them to build the
+    map). ``dropped: 0`` is the common case — this service's own write paths
+    produce no orphans (uploads create the contents row first; deletes keep
+    it as the retry anchor when the vector delete fails).
 
     ONE transaction covers the copy body: both inserts and the under-lock
     re-check share the connection and commit together — any failure rolls
@@ -1012,8 +1100,10 @@ def copy_corpus(source: str, target: str, *, db_url: str) -> int:
             same DSN the vector store and contents db live in).
 
     Returns:
-        The number of vector rows copied (for logs/tests; nothing consumes it
-        critically).
+        :class:`CopyCorpusResult` — ``copied`` (the vector rows moved) and
+        ``dropped`` (the source-side orphan vector rows skipped; see ORPHANS
+        above). The copy route reports both in its response body; nothing
+        consumes them critically.
 
     Raises:
         SourceCorpusMissing: The source addresses no rows (404 at the route).
@@ -1088,15 +1178,21 @@ def copy_corpus(source: str, target: str, *, db_url: str) -> int:
             # TargetCorpusExists with nothing written. Genuinely
             # "created concurrently": the pre-lock fast path above already
             # answered the sequential case. Every later statement (the id
-            # map, both INSERT..SELECTs) reads the same frozen snapshot — a
-            # source row deleted mid-copy cannot strand the copy.
+            # map, the vector-row count, both INSERT..SELECTs) reads the
+            # same frozen snapshot — a source row deleted mid-copy cannot
+            # strand the copy.
             if _corpus_exists(conn, target):
                 raise TargetCorpusExists(f"corpus {target!r} was created concurrently")
             mapping = _copy_contents_rows(conn, source, target)
+            # The dropped arithmetic (#420) reads the SAME frozen snapshot the
+            # copy body reads: the source's containment-scoped vector rows,
+            # counted here, minus the rows the join below copies — see the
+            # ORPHANS paragraph in the docstring for why that is exact.
+            source_vector_total = _corpus_vector_count(conn, source)
             copied = _copy_vector_rows(conn, source, target, mapping)
-        # The transaction committed; the return value rides past the
-        # release below.
-        return copied
+            dropped = source_vector_total - copied
+        # The transaction committed; the result rides past the release below.
+        return CopyCorpusResult(copied=copied, dropped=dropped)
     except psycopg.errors.IntegrityError as e:
         # A unique violation (23505) is the concurrent-copy race: the
         # winner's rows committed, the loser's deterministic ids collide —
