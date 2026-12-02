@@ -17,14 +17,15 @@ vi.mock("@/lib/ratelimit/middleware", () => ({
   checkUserLimit: vi.fn().mockReturnValue(null),
 }));
 
-// Mock only the AgentOS config read used by the GET instructions prefill;
-// everything else in the builder module stays real (DELETE's component
-// cleanup, error classes, etc.).
+// Mock the AgentOS round trips the routes make (GET's instructions
+// prefill, DELETE's component cleanup); everything else in the builder
+// module stays real (error classes, etc.).
 vi.mock("@/lib/agents/builder", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/agents/builder")>();
   return {
     ...actual,
     getAgentosCurrentConfig: vi.fn(),
+    deleteAgentosComponent: vi.fn(),
   };
 });
 
@@ -336,6 +337,69 @@ describe("DELETE /api/agents/[id]", () => {
       makeParams(agentId),
     );
     expect(res.status).toBe(429);
+  });
+
+  it("auto-unpublishes a published builder agent's live catalog listing (#416)", async () => {
+    // Deleting a builder agent via the standard agents page must not leave
+    // a LIVE catalog listing orphaned behind the deleted source — the same
+    // auto-unpublish the builder route's DELETE performs. Mirrors that
+    // suite's fixture: publish first, delete, then assert the flip.
+    const { createAgent, getAgent } = await import("@/lib/agents/agent-store");
+    const { publishBuilderTemplate, getBuilderTemplateBySourceAgentId } =
+      await import("@/lib/catalog/template-store");
+    const builderAgent = await createAgent(
+      {
+        name: "Built",
+        description: "A builder agent",
+        endpoint: "http://localhost:8000/agent",
+        authMode: "none",
+        origin: "builder",
+        authorUserId: "user-1",
+        remoteAgentId: "remote-del-1",
+      },
+      testOrg,
+    );
+    await publishBuilderTemplate({
+      sourceAgentId: builderAgent.id,
+      authorUserId: "user-1",
+      authorOrgId: testOrg,
+      card: { name: "Fixture Listing", tagline: "t", description: "d" },
+    });
+    const res = await DELETE(
+      new Request(`http://localhost/api/agents/${builderAgent.id}`, {
+        method: "DELETE",
+      }),
+      makeParams(builderAgent.id),
+    );
+    expect(res.status).toBe(204);
+    expect(await getAgent(builderAgent.id, testOrg)).toBeNull();
+    // The listing row remains (attribution) but is unpublished.
+    const listing = await getBuilderTemplateBySourceAgentId(builderAgent.id);
+    expect(listing?.isActive).toBe(false);
+  });
+
+  it("deletes a builder agent with no listing cleanly (auto-unpublish is a no-op)", async () => {
+    const { createAgent, getAgent } = await import("@/lib/agents/agent-store");
+    const builderAgent = await createAgent(
+      {
+        name: "Built",
+        description: "A builder agent",
+        endpoint: "http://localhost:8000/agent",
+        authMode: "none",
+        origin: "builder",
+        authorUserId: "user-1",
+        remoteAgentId: "remote-del-2",
+      },
+      testOrg,
+    );
+    const res = await DELETE(
+      new Request(`http://localhost/api/agents/${builderAgent.id}`, {
+        method: "DELETE",
+      }),
+      makeParams(builderAgent.id),
+    );
+    expect(res.status).toBe(204);
+    expect(await getAgent(builderAgent.id, testOrg)).toBeNull();
   });
 });
 

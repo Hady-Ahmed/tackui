@@ -27,9 +27,9 @@ afterEach(async () => {
 });
 
 describe("runMigrations", () => {
-  it("applies 0001–0018 migrations, creates all expected tables", async () => {
+  it("applies 0001–0019 migrations, creates all expected tables", async () => {
     const result = await runMigrations();
-    expect(result.applied).toEqual(["0001", "0002", "0003", "0004", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018"]);
+    expect(result.applied).toEqual(["0001", "0002", "0003", "0004", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019"]);
     expect(result.skipped).toEqual([]);
 
     const tables = await query<{ table_name: string }>(`
@@ -56,7 +56,7 @@ describe("runMigrations", () => {
   it("records each applied migration in schema_migrations", async () => {
     await runMigrations();
     const applied = await listAppliedMigrations();
-    expect(applied).toHaveLength(17);
+    expect(applied).toHaveLength(18);
     expect(applied[0].id).toBe("0001");
     expect(applied[0].filename).toBe("0001_init.sql");
     expect(applied[1].id).toBe("0002");
@@ -89,6 +89,8 @@ describe("runMigrations", () => {
     expect(applied[15].filename).toBe("0017_deleted_threads_tombstones.sql");
     expect(applied[16].id).toBe("0018");
     expect(applied[16].filename).toBe("0018_knowledge_bases.sql");
+    expect(applied[17].id).toBe("0019");
+    expect(applied[17].filename).toBe("0019_builder_publish.sql");
     // applied_at is returned as a Date by pg-mem and as an ISO string by real
     // pg (depending on driver parsing). Accept both.
     const appliedAt = applied[0].applied_at;
@@ -99,12 +101,12 @@ describe("runMigrations", () => {
   it("is idempotent — second run reports skipped, no new inserts", async () => {
     const first = await runMigrations();
     const second = await runMigrations();
-    expect(first.applied).toEqual(["0001", "0002", "0003", "0004", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018"]);
+    expect(first.applied).toEqual(["0001", "0002", "0003", "0004", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019"]);
     expect(second.applied).toEqual([]);
-    expect(second.skipped).toEqual(["0001", "0002", "0003", "0004", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018"]);
+    expect(second.skipped).toEqual(["0001", "0002", "0003", "0004", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019"]);
 
     const applied = await listAppliedMigrations();
-    expect(applied).toHaveLength(17);
+    expect(applied).toHaveLength(18);
   });
 
   it("creates the agents table with the documented columns", async () => {
@@ -198,15 +200,55 @@ describe("runMigrations", () => {
     expect(colMap.get("name")).toBe("text");
     expect(colMap.get("storage_key")).toBe("text");
     expect(colMap.get("created_by")).toBe("text");
+    // shareable_on_publish (0019, the publish batch): owner-controlled
+    // shareability, default FALSE — deliberately deferred from the 0018
+    // batch so the column shipped together with the flow that reads it.
+    // pg-mem reports "bool"; real PG normalizes to "boolean".
+    expect(["bool", "boolean"]).toContain(colMap.get("shareable_on_publish"));
     expect(["timestamptz", "timestamp with time zone"]).toContain(
       colMap.get("created_at"),
     );
     expect(["timestamptz", "timestamp with time zone"]).toContain(
       colMap.get("updated_at"),
     );
-    // Deliberately absent — the shareable flag ships with the publish
-    // batch; an inert toggle now would only invite "what does this do?".
-    expect(colMap.has("shareable_on_publish")).toBe(false);
+  });
+
+  it("adds the builder-publish columns to agent_templates and knowledge_bases (0019)", async () => {
+    await runMigrations();
+    const cols = await query<{ column_name: string; data_type: string }>(`
+      SELECT column_name, data_type
+      FROM information_schema.columns
+      WHERE table_name = 'agent_templates'
+      ORDER BY ordinal_position
+    `);
+    const colMap = new Map(cols.rows.map((r) => [r.column_name, r.data_type]));
+    expect(colMap.get("origin")).toBe("text");
+    expect(colMap.get("source_agent_id")).toBe("text");
+    expect(colMap.get("author_user_id")).toBe("text");
+    expect(colMap.get("author_org_id")).toBe("text");
+
+    // Additive under old code: pre-0019 rows read as platform, and the
+    // shareable flag defaults FALSE for every existing KB row.
+    await query(
+      `INSERT INTO agent_templates (id, slug, name, tagline, description, endpoint)
+       VALUES ('legacy-tpl', 'legacy-tpl', 'Legacy', 't', 'd', 'http://localhost:8000/agent')`,
+    );
+    const legacy = await query<{ origin: string; source_agent_id: string | null }>(
+      `SELECT origin, source_agent_id FROM agent_templates WHERE id = 'legacy-tpl'`,
+    );
+    expect(legacy.rows[0].origin).toBe("platform");
+    expect(legacy.rows[0].source_agent_id).toBeNull();
+    await query(`DELETE FROM agent_templates WHERE id = 'legacy-tpl'`);
+
+    await query(
+      `INSERT INTO knowledge_bases (id, org_id, name, storage_key)
+       VALUES ('legacy-kb', 'legacy-org', 'Legacy KB', 'kb-legacy-kb')`,
+    );
+    const legacyKb = await query<{ shareable_on_publish: boolean }>(
+      `SELECT shareable_on_publish FROM knowledge_bases WHERE id = 'legacy-kb'`,
+    );
+    expect(legacyKb.rows[0].shareable_on_publish).toBe(false);
+    await query(`DELETE FROM knowledge_bases WHERE id = 'legacy-kb'`);
   });
 });
 

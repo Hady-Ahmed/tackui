@@ -1,8 +1,8 @@
 /**
- * Knowledge-base detail routes — GET (detail), PATCH (rename), DELETE on
- * /api/kb/[id]. The KB row resolves through the store; the corpus it
- * names is addressed by the row's storage_key, never a route-side
- * derivation.
+ * Knowledge-base detail routes — GET (detail), PATCH (rename / publish-
+ * shareability toggle), DELETE on /api/kb/[id]. The KB row resolves
+ * through the store; the corpus it names is addressed by the row's
+ * storage_key, never a route-side derivation.
  *
  * Authz (the batch's pinned matrix): read = any org member; rename and
  * delete = KB owner + org admins (resolveCuratedKb); 404 for missing or
@@ -82,7 +82,8 @@ export async function GET(
   });
 }
 
-/** PATCH /api/kb/[id] — rename (display name only; storage_key is the
+/** PATCH /api/kb/[id] — rename and/or toggle publish-shareability
+ *  (owner + org admins via resolveCuratedKb; storage_key stays the
  *  immutable corpus identity). */
 export async function PATCH(
   request: Request,
@@ -114,7 +115,7 @@ export async function PATCH(
 
   // A plain UPDATE, not read-merge-write — null here is a concurrently
   // deleted row (the 404 gate above already passed), not an authz miss.
-  const renamed = await renameKnowledgeBase(id, parsed.data.name, user.orgId);
+  const renamed = await renameKnowledgeBase(id, parsed.data, user.orgId);
   if (!renamed) {
     return NextResponse.json(
       { error: "Knowledge base not found" },

@@ -9,8 +9,10 @@ import type {
   PublicAgentTemplate,
   RequiredPlan,
   TemplateAuthMode,
+  TemplateOrigin,
 } from "./catalog.config";
 import type { AgentEntry, PublicAgent } from "@/lib/agents/agents.config";
+import type { RequestUser } from "@/lib/auth/request-context";
 
 const templateAuthModeSchema = z.enum(["none", "jwt"]);
 const requiredPlanSchema = z.enum(["pro", "team"]);
@@ -227,6 +229,10 @@ interface TemplateRow {
   paid_daily_quota: number | null;
   sort_order: number;
   is_active: boolean;
+  origin: string | null;
+  source_agent_id: string | null;
+  author_user_id: string | null;
+  author_org_id: string | null;
   created_at: Date | string;
   updated_at: Date | string;
 }
@@ -268,6 +274,12 @@ function rowToTemplate(row: TemplateRow): AgentTemplate {
     ...(row.paid_daily_quota != null ? { paidDailyQuota: row.paid_daily_quota } : {}),
     sortOrder: row.sort_order,
     isActive: row.is_active,
+    // Pre-0019 rows (and any row written by old code that predates the
+    // DEFAULT) read as platform — the publication model they always were.
+    origin: (row.origin ?? "platform") as TemplateOrigin,
+    ...(row.source_agent_id ? { sourceAgentId: row.source_agent_id } : {}),
+    ...(row.author_user_id ? { authorUserId: row.author_user_id } : {}),
+    ...(row.author_org_id ? { authorOrgId: row.author_org_id } : {}),
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
   };
@@ -295,6 +307,7 @@ export function toPublicTemplate(template: AgentTemplate): PublicAgentTemplate {
     ...(template.paidDailyQuota !== undefined ? { paidDailyQuota: template.paidDailyQuota } : {}),
     sortOrder: template.sortOrder,
     isActive: template.isActive,
+    origin: template.origin,
     createdAt: template.createdAt,
     updatedAt: template.updatedAt,
   };
@@ -306,20 +319,33 @@ export function toPublicTemplates(templates: AgentTemplate[]): PublicAgentTempla
 
 const TEMPLATE_COLUMNS = `id, slug, name, tagline, description, category, icon, endpoint,
   auth_mode, jwt_secret, jwt_scopes, required_plan, free_daily_quota,
-  paid_daily_quota, sort_order, is_active, created_at, updated_at`;
+  paid_daily_quota, sort_order, is_active, origin, source_agent_id,
+  author_user_id, author_org_id, created_at, updated_at`;
 
 /**
  * List templates. `activeOnly` (the default) hides deactivated ones —
  * that's what the catalog UI shows. The admin CRUD passes activeOnly:
  * false to manage the full set. Ordered by sort_order, then creation.
+ *
+ * `origin` defaults to "platform": the catalog surfaces (public GET,
+ * admin ?all=1, the /catalog marketing page) list PLATFORM templates —
+ * builder-origin listings (migration 0019) are managed by their authors
+ * through the publish routes and the admin catalog form stays
+ * platform-only. Builder installs are owned copies with their own
+ * semantics (docs/catalog.md "Two publication models"), so leaking them
+ * into the platform list would also leak them into the platform install
+ * and edit flows. By-id access (getTemplate, getTemplateBySlug,
+ * getTemplatesByIds) is origin-agnostic.
  */
 export async function listTemplates(
-  opts?: { activeOnly?: boolean },
+  opts?: { activeOnly?: boolean; origin?: TemplateOrigin },
 ): Promise<AgentTemplate[]> {
-  const sql = opts?.activeOnly
-    ? `SELECT ${TEMPLATE_COLUMNS} FROM agent_templates WHERE is_active = TRUE ORDER BY sort_order ASC, created_at ASC`
-    : `SELECT ${TEMPLATE_COLUMNS} FROM agent_templates ORDER BY sort_order ASC, created_at ASC`;
-  const result = await query<TemplateRow>(sql);
+  const origin = opts?.origin ?? "platform";
+  const activeClause = opts?.activeOnly ? "is_active = TRUE" : "TRUE";
+  const sql = `SELECT ${TEMPLATE_COLUMNS} FROM agent_templates
+    WHERE origin = $1 AND ${activeClause}
+    ORDER BY sort_order ASC, created_at ASC`;
+  const result = await query<TemplateRow>(sql, [origin]);
   return result.rows.map(rowToTemplate);
 }
 
@@ -861,5 +887,297 @@ export async function getRunUsage(
   return {
     count: row?.count ?? 0,
     oldestAt: row?.oldest ? iso(row.oldest) : null,
+  };
+}
+
+/* ------------------------------------------------------------------------ */
+/* Builder-origin listings (migration 0019 — publish core)                   */
+/*                                                                          */
+/* The catalog's second publication model: a builder agent published to the  */
+/* catalog by its author. The listing LIVE-TRACKS the author's agent (it     */
+/* never copies config — the install flow snapshots from the live source);   */
+/* installed agents are owned copies (BYOK, isolated, never re-synced). See  */
+/* docs/catalog.md "Two publication models".                                 */
+/* ------------------------------------------------------------------------ */
+
+/**
+ * Body schema for POST /api/agents/builder/[id]/publish — the listing's
+ * card copy. Reuses the platform card shapes (name/tagline/description/icon)
+ * verbatim; endpoint/auth/quota fields are platform concepts and are
+ * deliberately ABSENT — builder listings carry none (endpoint '' placeholder,
+ * auth 'none', no plan gate or quota: builder listings are free in v1).
+ * Icon optional → absent stores null (the card falls back to the
+ * first-letter placeholder, same as platform cards).
+ */
+export const builderPublishBodySchema = z.object({
+  name: fieldShapes.name,
+  tagline: fieldShapes.tagline,
+  description: fieldShapes.description,
+  icon: fieldShapes.icon,
+});
+export type BuilderPublishInput = z.infer<typeof builderPublishBodySchema>;
+
+/** The publish uniquifier's retry budget: the plain base, then the
+ *  suffixed forms `-2` … `-${BUILDER_SLUG_MAX_ATTEMPTS}`. */
+const BUILDER_SLUG_MAX_ATTEMPTS = 25;
+/** Widest suffix the uniquifier appends (`-${BUILDER_SLUG_MAX_ATTEMPTS}`
+ *  → "-25", 3 chars). deriveTemplateSlug clamps the base to the slug
+ *  schema's 64-char cap MINUS this headroom, so base + suffix — even the
+ *  widest — never exceeds the cap. */
+const BUILDER_SLUG_SUFFIX_HEADROOM = `-${BUILDER_SLUG_MAX_ATTEMPTS}`.length;
+
+/**
+ * Derive a slug from a builder listing's name — server-side generation
+ * (platform templates take a curator-authored slug; builder authors never
+ * see the field). Lowercases, strips diacritics (NFKD), collapses every
+ * non-[a-z0-9] run to one dash, trims, clamps to the schema's 64-char
+ * cap minus headroom for the widest `-N` uniquifier suffix (so base +
+ * suffix always fits the cap), and falls back to "agent" when nothing
+ * legal survives (an all-emoji name). Uniquification is
+ * publishBuilderTemplate's job (it appends -2, -3, … under the slug
+ * UNIQUE constraint).
+ */
+export function deriveTemplateSlug(name: string): string {
+  const base = name
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64 - BUILDER_SLUG_SUFFIX_HEADROOM)
+    .replace(/-+$/g, "");
+  return base || "agent";
+}
+
+/** The listing that live-tracks a builder agent — null when unpublished
+ *  (never published) or absent. One listing per source agent is a DB
+ *  invariant (0019's partial unique index on source_agent_id). */
+export async function getBuilderTemplateBySourceAgentId(
+  sourceAgentId: string,
+): Promise<AgentTemplate | null> {
+  const result = await query<TemplateRow>(
+    `SELECT ${TEMPLATE_COLUMNS} FROM agent_templates WHERE source_agent_id = $1`,
+    [sourceAgentId],
+  );
+  return result.rows[0] ? rowToTemplate(result.rows[0]) : null;
+}
+
+export interface PublishBuilderListingInput {
+  /** The agent row this listing live-tracks (the publish source). */
+  sourceAgentId: string;
+  /** The member who published — server-stamped from the session. */
+  authorUserId: string;
+  /** The org the author published from — server-stamped from the session. */
+  authorOrgId: string;
+  /** The author-authored card copy (the wire body, already zod-validated). */
+  card: BuilderPublishInput;
+}
+
+export type PublishBuilderResult =
+  | { status: "created"; listing: AgentTemplate }
+  | { status: "republished"; listing: AgentTemplate }
+  | { status: "alreadyPublished"; listing: AgentTemplate };
+
+/**
+ * Reactivate an unpublished listing and apply the submitted card copy
+ * (author-authored listing metadata — wholesale replace; icon absent
+ * clears it). The slug is NOT touched: it is the public /catalog#slug
+ * anchor, stable from first publication even when the name changes.
+ */
+async function reactivateBuilderListing(
+  id: string,
+  card: BuilderPublishInput,
+): Promise<AgentTemplate> {
+  const result = await query<TemplateRow>(
+    `UPDATE agent_templates
+     SET name = $1, tagline = $2, description = $3,
+         icon = $4, is_active = TRUE, updated_at = now()
+     WHERE id = $5
+     RETURNING ${TEMPLATE_COLUMNS}`,
+    [card.name, card.tagline, card.description, card.icon ?? null, id],
+  );
+  return rowToTemplate(result.rows[0]);
+}
+
+async function insertBuilderListing(
+  input: PublishBuilderListingInput,
+  slug: string,
+): Promise<AgentTemplate> {
+  const result = await query<TemplateRow>(
+    `INSERT INTO agent_templates
+       (id, slug, name, tagline, description, icon, endpoint, auth_mode,
+        sort_order, is_active, origin, source_agent_id, author_user_id, author_org_id)
+     VALUES ($1, $2, $3, $4, $5, $6, '', 'none', 0, TRUE, 'builder', $7, $8, $9)
+     RETURNING ${TEMPLATE_COLUMNS}`,
+    [
+      generateAgentId(),
+      slug,
+      input.card.name,
+      input.card.tagline,
+      input.card.description,
+      input.card.icon ?? null,
+      input.sourceAgentId,
+      input.authorUserId,
+      input.authorOrgId,
+    ],
+  );
+  return rowToTemplate(result.rows[0]);
+}
+
+/**
+ * Publish a builder agent as a catalog listing — the store half of the
+ * publish route (all DB state transitions + concurrency live here, same
+ * posture as installTemplate):
+ *
+ * - No listing yet → create one (slug derived from the name and
+ *   uniquified; origin 'builder'; the author + org stamped from the
+ *   caller's session — never client-supplied).
+ * - Unpublished listing → re-publish: reactivate and apply the submitted
+ *   card copy (the slug stays as first published — stable public anchor).
+ * - Live listing → alreadyPublished (the route maps this to 409 naming
+ *   the existing listing).
+ *
+ * Concurrency: the find-then-insert race is DB-enforced by 0019's partial
+ * unique index on source_agent_id — a losing concurrent publish raises
+ * 23505, and a fresh read distinguishes the same-agent race (the winner's
+ * listing exists → surface its current state) from a plain slug collision
+ * (the loop tries the next -N suffix under 0010's slug UNIQUE index).
+ */
+export async function publishBuilderTemplate(
+  input: PublishBuilderListingInput,
+): Promise<PublishBuilderResult> {
+  const existing = await getBuilderTemplateBySourceAgentId(input.sourceAgentId);
+  if (existing) {
+    if (existing.isActive) {
+      return { status: "alreadyPublished", listing: existing };
+    }
+    return {
+      status: "republished",
+      listing: await reactivateBuilderListing(existing.id, input.card),
+    };
+  }
+
+  const base = deriveTemplateSlug(input.card.name);
+  let lastError: unknown;
+  for (let attempt = 0; attempt < BUILDER_SLUG_MAX_ATTEMPTS; attempt++) {
+    const slug = attempt === 0 ? base : `${base}-${attempt + 1}`;
+    try {
+      return {
+        status: "created",
+        listing: await insertBuilderListing(input, slug),
+      };
+    } catch (err) {
+      if (!isUniqueViolation(err)) throw err;
+      lastError = err;
+      const winner = await getBuilderTemplateBySourceAgentId(input.sourceAgentId);
+      if (winner) {
+        // Same-agent race: the other publish won — its CURRENT state is
+        // the answer (live → alreadyPublished; just unpublished → a
+        // re-publish on the winner's row applies our card).
+        if (winner.isActive) {
+          return { status: "alreadyPublished", listing: winner };
+        }
+        return {
+          status: "republished",
+          listing: await reactivateBuilderListing(winner.id, input.card),
+        };
+      }
+      // Plain slug collision (another agent's listing holds the slug) —
+      // the next attempt suffixes -N.
+    }
+  }
+  throw lastError ?? new Error("Could not allocate a unique listing slug");
+}
+
+/**
+ * Unpublish the listing that tracks a builder agent — the reversible kill
+ * switch (is_active = FALSE, the exact AGENT_UNPUBLISHED machinery the
+ * catalog run gate reads: installed copies 402 until re-published, while
+ * history stays viewable). Null when the agent has no listing. Idempotent
+ * on an already-unpublished listing (the write re-stamps updated_at, the
+ * state doesn't change). Installed copies are deliberately untouched —
+ * owned copies are frozen and keep running.
+ */
+export async function unpublishBuilderTemplate(
+  sourceAgentId: string,
+): Promise<AgentTemplate | null> {
+  const result = await query<TemplateRow>(
+    `UPDATE agent_templates
+     SET is_active = FALSE, updated_at = now()
+     WHERE source_agent_id = $1
+     RETURNING ${TEMPLATE_COLUMNS}`,
+    [sourceAgentId],
+  );
+  return result.rows[0] ? rowToTemplate(result.rows[0]) : null;
+}
+
+/**
+ * The unpublish authority predicate — THREE branches, exported as one
+ * named function so its two consumers can't drift (the unpublish route
+ * here; the moderation surface derives its server-side canTakedown bit
+ * from this exact predicate — issue #415):
+ *
+ * 1. the author (ownership) — the listing's author_user_id attribution,
+ *    stamped at publish and surviving membership changes (same semantics
+ *    as agents.author_user_id);
+ * 2. the platform admin (moderation) — role === "admin";
+ * 3. an admin/owner of the listing's author_org_id (governance — the
+ *    org's name is on the listing).
+ *
+ * The member lookup mirrors canManageAgents' org-admin query. False for
+ * everyone else — the route answers 404 (no existence oracle: an
+ * unrelated actor learns nothing about the listing).
+ */
+export async function canUnpublish(
+  listing: Pick<AgentTemplate, "authorUserId" | "authorOrgId">,
+  user: RequestUser,
+): Promise<boolean> {
+  if (listing.authorUserId && listing.authorUserId === user.id) return true;
+  if (user.role === "admin") return true;
+  if (listing.authorOrgId) {
+    const member = await query<{ role: string }>(
+      `SELECT role FROM member WHERE "userId" = $1 AND "organizationId" = $2`,
+      [user.id, listing.authorOrgId],
+    );
+    const orgRole = member.rows[0]?.role;
+    return orgRole === "owner" || orgRole === "admin";
+  }
+  return false;
+}
+
+/**
+ * The publish/unpublish routes' response shape for builder-origin
+ * listings — deliberately NOT toPublicTemplate: endpoint/authMode/jwt
+ * fields are platform-model concepts (builder rows carry the ''
+ * placeholder / 'none'), and the author/org attribution stays server-side
+ * (a listing response names the listing, not its owner).
+ */
+export interface PublicBuilderListing {
+  id: string;
+  slug: string;
+  name: string;
+  tagline: string;
+  description: string;
+  icon?: string;
+  origin: "builder";
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export function toPublicBuilderListing(
+  listing: AgentTemplate,
+): PublicBuilderListing {
+  return {
+    id: listing.id,
+    slug: listing.slug,
+    name: listing.name,
+    tagline: listing.tagline,
+    description: listing.description,
+    ...(listing.icon !== undefined ? { icon: listing.icon } : {}),
+    origin: "builder",
+    isActive: listing.isActive,
+    createdAt: listing.createdAt,
+    updatedAt: listing.updatedAt,
   };
 }

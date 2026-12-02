@@ -318,6 +318,29 @@ describe("PATCH /api/kb/[id]", () => {
     expect(body.storageKey).toBe(mine.storageKey);
   });
 
+  it("lets the owner toggle publish-shareability and rename in one patch (#416)", async () => {
+    const mine = await createKnowledgeBase({ name: "Mine", createdBy: member.id }, testOrg);
+    mockGetCurrentUser.mockImplementation(async () => member);
+    const res = await patchKb(mine.id, { name: "Shareable Docs", shareableOnPublish: true });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as KbEntry;
+    expect(body.name).toBe("Shareable Docs");
+    expect(body.shareableOnPublish).toBe(true);
+    // An explicit false lands (absent keys preserve; explicit values write).
+    const off = await patchKb(mine.id, { shareableOnPublish: false });
+    expect(((await off.json()) as KbEntry).shareableOnPublish).toBe(false);
+  });
+
+  it("a plain member CANNOT toggle — the mutate gate covers the flag too", async () => {
+    const mine = await createKnowledgeBase(
+      { name: "Mine", createdBy: orgAdmin.id, shareableOnPublish: true },
+      testOrg,
+    );
+    mockGetCurrentUser.mockImplementation(async () => member);
+    expect((await patchKb(mine.id, { shareableOnPublish: false })).status).toBe(403);
+    expect((await getKnowledgeBase(mine.id, testOrg))?.shareableOnPublish).toBe(true);
+  });
+
   it("lets a platform admin who is not the owner rename (admins exempt)", async () => {
     mockGetCurrentUser.mockImplementation(async () => admin);
     const res = await patchKb(kb.id, { name: "Admin Renamed" });

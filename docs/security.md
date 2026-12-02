@@ -396,7 +396,7 @@ Enforced in route handlers, post-auth, keyed by `user.id`. Limits (see
 | `/api/agents/reachability-probe` POST | 30/min per user (`reachabilityProbe`) — the probe makes an outbound fetch, so it has its own tighter-of-two budget vs reads | — |
 | `/api/agents` POST + `/api/agents/[id]` PATCH/DELETE | 10/min per user, `AGENT_MUTATE_RATE_MAX`-overridable (`agentMutate` — shared with the catalog + builder mutation rows below; mutations are expensive: encryption, SSRF checks, platform calls) | — |
 | `/api/agents` GET + `/api/agents/[id]` GET | 60/min per user (`agentRead`, `AGENT_READ_RATE_MAX`-overridable) | — |
-| `/api/agents/builder` POST + `/api/agents/builder/[id]` PATCH/DELETE | 10/min per user (shares the `agentMutate` bucket) — each builder write round-trips the AgentOS (models catalog, component create/update) | — |
+| `/api/agents/builder` POST + `/api/agents/builder/[id]` PATCH/DELETE + `/api/agents/builder/[id]/publish` POST/DELETE | 10/min per user (shares the `agentMutate` bucket) — each builder write round-trips the AgentOS (models catalog, component create/update; publish re-reads the component's current config) | — |
 | `/api/catalog` GET + `/api/catalog/[id]` GET | 60/min per user (shares `agentRead`) | — |
 | `/api/catalog` POST + `/api/catalog/[id]` PATCH/DELETE + `/api/catalog/[id]/install` POST | 10/min per user (shares the `agentMutate` bucket) | — |
 | `/api/threads/[id]` PATCH/DELETE | 30/min per user (`threadMutate`) | — |

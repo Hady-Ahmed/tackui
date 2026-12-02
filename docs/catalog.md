@@ -1,22 +1,51 @@
 # Agent Catalog
 
-A curated, platform-admin-managed catalog of **agent templates** that
-any workspace can one-click install. The onboarding flow: share a
-`/catalog#slug` link → visitor signs up → clicks "Add to workspace" →
-the agent is running. No endpoints, no config.
+A curated catalog of **agent templates** that workspaces can one-click
+install. The onboarding flow: share a `/catalog#slug` link → visitor
+signs up → clicks "Add to workspace" → the agent is running. No
+endpoints, no config.
 
-## Model (template vs. installed copy — managed-plugin)
+## Two publication models (migration 0019 — `agent_templates.origin`)
 
-Templates come from platform-admin curation only. Builder-origin agents
-(`origin: "builder"`, created by members via the agent builder — see
-[agent-builder.md](./agent-builder.md)) are org-scoped and **not
-publishable** in Phase 1: making a builder agent installable by other
-orgs is Phase 3. The catalog and the builder are separate surfaces —
-there is no path from a builder agent to a template.
+The catalog carries two kinds of listing, and the difference is what an
+install MEANS:
 
-- `agent_templates` — global rows (NOT org-scoped), managed by platform
-  admins (`role === "admin"` via the Catalog section on `/admin` or the
-  `/api/catalog` REST API). Fields: `slug` (unique, shareable),
+- **`platform`** — curator-published **managed-plugin** templates: the
+  installed copy is an entitlement/live reference, resolved from the
+  template on every request, so template edits propagate to every
+  installed org. Published and managed by platform admins
+  (`role === "admin"`) via the Catalog section on `/admin` or the
+  `/api/catalog` REST API. Everything in "Install semantics" and
+  "Monetization gates" below is platform-model machinery.
+- **`builder`** — a builder agent published to the catalog by its
+  AUTHOR (publish core, #416; the author-side contract lives in
+  [agent-builder.md](./agent-builder.md) → "Publishing to the
+  catalog"). The listing **live-tracks the author's agent** and never
+  copies its config — the owned-copy install flow (snapshot at install,
+  never re-synced) ships with the install batch. Rationale: builder
+  runs are 100% BYOK (a live reference would execute the author's
+  config with other orgs' credentials), installers must be able to
+  customize (attach their own knowledge base, tweak instructions), and
+  the author deleting their agent must not break installs.
+
+The catalog **list** surfaces (`GET /api/catalog`, the admin `?all=1`
+list) are platform-only — `listTemplates()` filters `origin =
+'platform'` by default — so a published builder listing cannot look
+installable through the managed-plugin path. By-id access
+(`getTemplate`, `getTemplateBySlug`) is origin-agnostic, and the
+platform routes refuse builder rows: `POST /api/catalog/[id]/install`
+400s (a live-reference install would read the builder row's `''`
+endpoint placeholder), and the admin PATCH/DELETE 400 with code
+`BUILDER_MANAGED` (the lifecycle below, not the platform's, governs
+these rows). The defensive guards stay even after the owned-copy
+install flow ships.
+
+## Model (platform templates — managed-plugin)
+
+- `agent_templates` — global rows (NOT org-scoped) for platform
+  listings, managed by platform admins (`role === "admin"` via the
+  Catalog section on `/admin` or the `/api/catalog` REST API). Fields:
+  `slug` (unique, shareable),
   `name`, `tagline` + `description` (both required — zod-enforced on
   create and PATCH, trimmed; blank catalog cards can't be published;
   the tagline is additionally single-line — `[\r\n]` rejected — since
@@ -28,6 +57,17 @@ there is no path from a builder agent to a template.
   (nullable — `pro`/`team`), `free_daily_quota` + `paid_daily_quota`
   (nullable ints — per-tier rolling-24h run caps, see Monetization
   gates), `sort_order`, `is_active`.
+- **Builder-origin columns (0019):** `origin` (`'platform'` DEFAULT —
+  pre-0019 rows read as the platform listings they always were),
+  `source_agent_id` (the tackui agents row the listing live-tracks; a
+  partial UNIQUE index makes one-listing-per-agent a DB invariant and
+  doubles as the by-source lookup for publish/unpublish/auto-unpublish),
+  `author_user_id` + `author_org_id` (server-stamped at publish — the
+  attribution that drives the author and governance branches of the
+  unpublish predicate). Builder rows reuse the card-copy columns as
+  author-authored listing metadata and carry platform-concept
+  placeholders: `endpoint ''`, `auth_mode 'none'`, quotas/`required_plan`
+  NULL (builder listings are free in v1 — BYOK means no platform cost).
 - **Concurrent template edits serialize.** `updateTemplate` runs its
   read-merge-write in one transaction holding the row's
   `SELECT … FOR UPDATE` lock (same pattern as the credentials PUT): two
@@ -226,6 +266,7 @@ SaaS-only:
 | Template admin (Catalog section on `/admin`) | platform admin | platform admin (first user) |
 | Tombstone + deactivation run gates | ✓ | ✓ |
 | Plan gate + per-tier quota enforcement | ✓ | ✗ (short-circuit) |
+| Builder publish/unpublish routes | ✓ | ✓ |
 | Public `/catalog` marketing page | ✓ | redirects to `/app` |
 
 ## Lifecycle rules
@@ -246,3 +287,52 @@ SaaS-only:
 - Catalog routes reuse the `agentMutate`/`agentRead` rate-limit
   buckets; template endpoints pass the same `assertSafeUrl` SSRF guard
   as agent create/edit (see [security.md](./security.md#ssrf-guard)).
+
+## Builder listing lifecycle (publish core, #416)
+
+- **Publish** — `POST /api/agents/builder/[id]/publish` (author-only;
+  full contract in [agent-builder.md](./agent-builder.md)). First
+  publish creates the listing (`origin = 'builder'`, slug derived from
+  the name server-side and uniquified `-2`, `-3`, …). The response
+  shape (`toPublicBuilderListing`) strips the platform-model fields and
+  the author/org attribution.
+- **One listing per agent, DB-enforced** — the 0019 partial unique
+  index on `source_agent_id`; a losing concurrent publish surfaces 23505
+  and re-reads the winner (same pattern as 0015's
+  `agents_org_template_uniq`). The slug's own UNIQUE index is the
+  second collision axis — the publish loop suffixes `-N` and retries.
+- **Unpublish (reversible kill switch)** — `DELETE
+  /api/agents/builder/[id]/publish`, addressed by the AGENT id: the
+  route resolves the listing by `source_agent_id` and flips
+  `is_active = FALSE` — the exact machinery the run gate reads, so
+  installed copies 402 `AGENT_UNPUBLISHED` until re-published while
+  history stays viewable. Installed copies are NOT touched (owned
+  copies are frozen and keep running — contrast the platform delete's
+  tombstones). THREE authorities via `canUnpublish()` in
+  `lib/catalog/template-store.ts`: the author (`author_user_id`,
+  ownership — survives membership changes), the platform admin
+  (`role === "admin"`, moderation), and an admin/owner of the listing's
+  `author_org_id` (governance — the org's name is on the listing).
+  No-listing and failed-authority answer identically 404 (no existence
+  oracle). The predicate is exported so the takedown surface (#415)
+  derives from the same code.
+- **Re-publish** — POST again after an unpublish: 200, reactivates the
+  SAME row and applies the submitted card copy; the slug stays as first
+  published (it's the public `/catalog#slug` anchor). POSTing while
+  already live is 409 naming the existing listing.
+- **Agent deleted → the listing auto-unpublishes** — BOTH delete paths
+  do this: the builder DELETE route and the standard
+  `/api/agents/[id]` DELETE (an org admin deleting a member's builder
+  agent from the agents page goes through the latter). The flip runs
+  `is_active = FALSE` BEFORE the AgentOS + local deletes (the abortable
+  step first: a failure is a retryable 500, never a live listing behind
+  a dead source). The listing row stays (attribution preserved) and
+  re-publishing requires a live agent, so a deleted source is not
+  resurrectable through the listing.
+- **Storage-caps flag (operator decision — deferred)** — installing a
+  builder listing copies the source corpus into the installer's org
+  (#412), so published listings make per-org vector-storage consumption
+  real. No storage cap exists today; one must land BEFORE SaaS-mode
+  publishing is promoted publicly (deferred with the install batch —
+  self-host and solo mode are unaffected: publishing itself stores
+  nothing, the corpus copy happens at install time).

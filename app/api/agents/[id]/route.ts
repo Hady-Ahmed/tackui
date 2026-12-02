@@ -6,7 +6,10 @@ import {
   updateAgentBodySchema,
   toPublicAgent,
 } from "@/lib/agents/agent-store";
-import { annotateAgentTemplateState } from "@/lib/catalog/template-store";
+import {
+  annotateAgentTemplateState,
+  unpublishBuilderTemplate,
+} from "@/lib/catalog/template-store";
 import { getCurrentUser, canManageAgents } from "@/lib/auth/context";
 import { assertSafeUrl, UnsafeUrlError } from "@/lib/net/safe-fetch";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
@@ -153,6 +156,32 @@ export async function DELETE(
 
   const { id } = await params;
   const agent = await getAgent(id, user.orgId);
+
+  // Auto-unpublish (#416): a builder-origin listing live-tracks its source
+  // agent, so it must not stay published behind a deleted one. The flip
+  // runs FIRST (before the AgentOS + local deletes) and is abortable:
+  // nothing else has happened yet, so a transient failure 500s a
+  // retry-safe request — the same posture as the builder route's DELETE.
+  // The one unrecoverable outcome is a LIVE listing behind a deleted
+  // agent — re-publish needs the live agent row (404 once deleted), so
+  // the orphaned listing would sit live with no way to correct it.
+  // Unpublishing an already-unpublished listing is a no-op; no listing at
+  // all skips the write. Fires for every builder-origin row — the listing
+  // tracks source_agent_id, which exists even when remoteAgentId doesn't.
+  if (agent?.origin === "builder") {
+    try {
+      await unpublishBuilderTemplate(id);
+    } catch (err) {
+      logError("[agents] listing auto-unpublish failed", err, {
+        agentId: id,
+        orgId: user.orgId,
+      });
+      return NextResponse.json(
+        { error: "Couldn't delete the agent — please try again." },
+        { status: 500 },
+      );
+    }
+  }
 
   // Builder-origin rows carry a remote AgentOS component — removing the
   // local row alone would orphan it (a live component with no projection).

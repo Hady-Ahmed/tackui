@@ -1,0 +1,241 @@
+/**
+ * Builder publish routes — POST + DELETE /api/agents/builder/[id]/publish.
+ *
+ * Publish (POST) creates the builder-origin catalog listing that
+ * live-tracks this agent (migration 0019). Gate: THE AUTHOR ONLY —
+ * `authorUserId === user.id`, the exact predicate builder PATCH/DELETE
+ * uses ("no admin override; the plan keeps builder agents under their
+ * creator's control"). Org admins get governance via unpublish/takedown,
+ * never publication.
+ *
+ * Unpublish (DELETE) is the reversible kill switch with THREE authorities
+ * (canUnpublish in lib/catalog/template-store.ts): the author (ownership),
+ * the platform admin (moderation), an admin of the listing's
+ * author_org_id (governance — the org's name is on the listing). It sets
+ * the catalog's existing unpublished-status machinery (is_active = FALSE —
+ * installed copies 402 AGENT_UNPUBLISHED until re-published, history stays
+ * viewable) and never touches installed copies (owned copies are frozen
+ * and keep running). The author re-publishes via POST.
+ *
+ * The route is addressed by the AGENT id (the publish subresource of the
+ * builder agent), not by listing id: the author-side surface is the agent,
+ * the unpublish authorities are evaluated on the listing resolved from
+ * `source_agent_id`, and no listing-id handle ever needs to reach the
+ * author's UI. Unpublish deliberately does NOT resolve the agent through
+ * the caller's org — a platform admin's active org doesn't contain the
+ * author's agent, and the listing row is the resource the three
+ * authorities are evaluated against.
+ *
+ * No SSRF guard: nothing here accepts a backend URL (the card copy is
+ * name/tagline/description/icon; the listing's endpoint column is a
+ * platform-model concept builder rows never set).
+ */
+import { NextResponse } from "next/server";
+import { getAgent } from "@/lib/agents/agent-store";
+import {
+  getAgentosComponent,
+  getAgentosCurrentConfig,
+  fetchAgentosModels,
+  resolveBuilderModel,
+  BuilderValidationError,
+  agentosErrorResponse,
+} from "@/lib/agents/builder";
+import {
+  builderPublishBodySchema,
+  publishBuilderTemplate,
+  unpublishBuilderTemplate,
+  getBuilderTemplateBySourceAgentId,
+  canUnpublish,
+  toPublicBuilderListing,
+} from "@/lib/catalog/template-store";
+import { getCurrentUser } from "@/lib/auth/context";
+import { checkUserLimit } from "@/lib/ratelimit/middleware";
+import { logError } from "@/lib/log/error";
+import { validationFailedResponse } from "@/lib/api/validation";
+
+export async function POST(
+  request: Request,
+  { params }: { params: Promise<{ id: string }> },
+) {
+  const user = await getCurrentUser();
+  if (!user) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  const limited = checkUserLimit(user.id, "agentMutate");
+  if (limited) return limited;
+
+  const { id } = await params;
+  const existing = await getAgent(id, user.orgId);
+  if (!existing) {
+    return NextResponse.json({ error: "Agent not found" }, { status: 404 });
+  }
+  // Author-only publish; non-builder agents are not addressable here at
+  // all (404, not 403 — no existence oracle for foreign rows).
+  if (existing.origin !== "builder" || !existing.remoteAgentId) {
+    return NextResponse.json({ error: "Agent not found" }, { status: 404 });
+  }
+  if (existing.authorUserId !== user.id) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+  }
+  const parsed = builderPublishBodySchema.safeParse(body);
+  if (!parsed.success) {
+    return validationFailedResponse(parsed.error);
+  }
+
+  // Publishable state — the same bar as create: the agent's current
+  // config must RESOLVE (model still in the platform catalog, instructions
+  // non-empty). The AgentOS is run truth for both, so this reads the live
+  // component + config rather than trusting the local snapshot. Failures
+  // are 409 with actionable copy (fix it in the agent builder) — a
+  // platform UNREACHABILITY is not a state problem and stays 502/503.
+  let component;
+  try {
+    component = await getAgentosComponent(existing.remoteAgentId);
+  } catch (err) {
+    return agentosErrorResponse(err);
+  }
+  if (component.deleted_at) {
+    return NextResponse.json({ error: "Agent not found" }, { status: 404 });
+  }
+
+  let models, currentConfig;
+  try {
+    [models, currentConfig] = await Promise.all([
+      fetchAgentosModels(),
+      getAgentosCurrentConfig(existing.remoteAgentId),
+    ]);
+  } catch (err) {
+    return agentosErrorResponse(err);
+  }
+
+  if (!existing.requirements) {
+    return NextResponse.json(
+      {
+        error:
+          "This agent's saved configuration is incomplete — re-save it in the agent builder before publishing.",
+      },
+      { status: 409 },
+    );
+  }
+  try {
+    resolveBuilderModel(existing.requirements.model, models);
+  } catch (err) {
+    if (err instanceof BuilderValidationError) {
+      return NextResponse.json(
+        {
+          error:
+            "This agent's model is no longer available — pick a model in the agent builder, then publish.",
+        },
+        { status: 409 },
+      );
+    }
+    throw err;
+  }
+  const entries = currentConfig?.instructions;
+  const instructions =
+    Array.isArray(entries) && entries.length > 0 ? entries.join("\n") : "";
+  if (!instructions.trim()) {
+    return NextResponse.json(
+      {
+        error:
+          "This agent has no instructions — add a system prompt in the agent builder before publishing.",
+      },
+      { status: 409 },
+    );
+  }
+
+  try {
+    const result = await publishBuilderTemplate({
+      sourceAgentId: id,
+      authorUserId: user.id,
+      authorOrgId: user.orgId,
+      card: parsed.data,
+    });
+    if (result.status === "alreadyPublished") {
+      // Documented choice (#416): re-publishing an agent whose listing is
+      // LIVE is a 409 naming the existing listing — not a silent 200
+      // no-op. The author may genuinely not know a listing is live
+      // (a concurrent publish, a stale client), and the response names
+      // where it lives so the UI can route there. Re-publishing after an
+      // UNPUBLISH is the separate, documented 200 "republished" path
+      // (reactivates + applies the submitted card copy).
+      return NextResponse.json(
+        {
+          error: `This agent is already published as "${result.listing.name}" (/catalog#${result.listing.slug}). Unpublish it first if you want to change the listing.`,
+          listing: toPublicBuilderListing(result.listing),
+        },
+        { status: 409 },
+      );
+    }
+    return NextResponse.json(toPublicBuilderListing(result.listing), {
+      status: result.status === "created" ? 201 : 200,
+    });
+  } catch (err) {
+    logError("[builder] publish failed", err, {
+      agentId: id,
+      orgId: user.orgId,
+    });
+    return NextResponse.json(
+      { error: "Couldn't publish the agent — please try again." },
+      { status: 500 },
+    );
+  }
+}
+
+export async function DELETE(
+  _request: Request,
+  { params }: { params: Promise<{ id: string }> },
+) {
+  const user = await getCurrentUser();
+  if (!user) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  const limited = checkUserLimit(user.id, "agentMutate");
+  if (limited) return limited;
+
+  const { id } = await params;
+  // The listing is the resource; the authorities are evaluated on it. No
+  // listing and failed-authority answer IDENTICALLY (404, no existence
+  // oracle): an unrelated actor learns nothing about the listing.
+  const listing = await getBuilderTemplateBySourceAgentId(id);
+  if (!listing || !(await canUnpublish(listing, user))) {
+    return NextResponse.json(
+      { error: "This agent has no published listing." },
+      { status: 404 },
+    );
+  }
+
+  try {
+    const unpublished = await unpublishBuilderTemplate(id);
+    if (!unpublished) {
+      // The listing vanished between the read and the flip (nothing in
+      // this codebase deletes listing rows, but stay honest) — same 404.
+      return NextResponse.json(
+        { error: "This agent has no published listing." },
+        { status: 404 },
+      );
+    }
+    return NextResponse.json({
+      ok: true,
+      listing: toPublicBuilderListing(unpublished),
+    });
+  } catch (err) {
+    logError("[builder] unpublish failed", err, {
+      agentId: id,
+      orgId: user.orgId,
+    });
+    return NextResponse.json(
+      { error: "Couldn't unpublish the listing — please try again." },
+      { status: 500 },
+    );
+  }
+}

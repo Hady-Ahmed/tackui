@@ -15,6 +15,13 @@ import {
   installTemplate,
   getRunUsage,
   annotateAgentTemplateState,
+  builderPublishBodySchema,
+  deriveTemplateSlug,
+  publishBuilderTemplate,
+  unpublishBuilderTemplate,
+  getBuilderTemplateBySourceAgentId,
+  canUnpublish,
+  toPublicBuilderListing,
 } from "./template-store";
 import { toPublicAgent, resolveAgentSecret } from "@/lib/agents/agent-store";
 import type { CreateTemplateInput } from "./template-store";
@@ -1369,5 +1376,300 @@ describe("getRunUsage (rolling 24h window)", () => {
     await seedRun({ threadId: "t1", runId: "r1", userId: "u1", agentId: "a1", ageHours: 2 });
     expect((await getRunUsage("u1", "a1", 60 * 60 * 1000)).count).toBe(0);
     expect((await getRunUsage("u1", "a1", 3 * 60 * 60 * 1000)).count).toBe(1);
+  });
+});
+
+/* ------------------------------------------------------------------------ */
+/* Builder-origin listings (migration 0019 — publish core)                   */
+/* ------------------------------------------------------------------------ */
+
+describe("deriveTemplateSlug", () => {
+  it("lowercases, dashes non-alphanumerics, and trims", () => {
+    expect(deriveTemplateSlug("Weather Pro")).toBe("weather-pro");
+    expect(deriveTemplateSlug("  Spaced   Out  ")).toBe("spaced-out");
+    expect(deriveTemplateSlug("Data_v2!")).toBe("data-v2");
+  });
+
+  it("strips diacritics", () => {
+    expect(deriveTemplateSlug("Café Planner")).toBe("cafe-planner");
+  });
+
+  it("clamps the base so base + widest uniquifier suffix (-25) fits the 64-char cap", () => {
+    // The uniquifier appends -2 … -25; the base clamp reserves headroom
+    // for the widest one (3 chars), so a long name yields a 61-char base.
+    expect(deriveTemplateSlug("a".repeat(80))).toHaveLength(61);
+    expect(deriveTemplateSlug(`x ${"b".repeat(70)}`)).toHaveLength(61);
+    // A cut landing mid-dash-run leaves no trailing dash.
+    expect(deriveTemplateSlug(`${"c".repeat(63)} d`)).not.toMatch(/-$/);
+    expect(deriveTemplateSlug(`${"a".repeat(60)}-tail`)).toBe("a".repeat(60));
+    // End-to-end invariant: even the widest suffix stays within the cap.
+    expect(`${deriveTemplateSlug("a".repeat(80))}-25`).toHaveLength(64);
+  });
+
+  it("falls back to 'agent' when nothing legal survives (all-emoji name)", () => {
+    expect(deriveTemplateSlug("🚀✨")).toBe("agent");
+    expect(deriveTemplateSlug("!!!")).toBe("agent");
+  });
+});
+
+describe("builderPublishBodySchema", () => {
+  const card = {
+    name: "Weather Pro",
+    tagline: "Live forecasts",
+    description: "Forecasts by city",
+  };
+
+  it("accepts card copy with an optional icon", () => {
+    expect(builderPublishBodySchema.safeParse(card).success).toBe(true);
+    expect(builderPublishBodySchema.safeParse({ ...card, icon: "🌦️" }).success).toBe(true);
+    expect(builderPublishBodySchema.safeParse({ ...card, icon: null }).success).toBe(true);
+  });
+
+  it("keeps the platform shapes' rules (tagline single-line, emoji icon, lengths)", () => {
+    expect(builderPublishBodySchema.safeParse({ ...card, tagline: "a\nb" }).success).toBe(false);
+    expect(builderPublishBodySchema.safeParse({ ...card, icon: "hady" }).success).toBe(false);
+    expect(builderPublishBodySchema.safeParse({ ...card, name: "" }).success).toBe(false);
+    expect(builderPublishBodySchema.safeParse({ ...card, description: "  " }).success).toBe(false);
+  });
+
+  it("strips platform-model fields (endpoint/auth are not builder listing concepts)", () => {
+    const result = builderPublishBodySchema.safeParse({
+      ...card,
+      endpoint: "http://attacker.example/agent",
+      authMode: "jwt",
+      jwtSecret: "s".repeat(48),
+      requiredPlan: "pro",
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect("endpoint" in result.data).toBe(false);
+      expect("authMode" in result.data).toBe(false);
+      expect("jwtSecret" in result.data).toBe(false);
+      expect("requiredPlan" in result.data).toBe(false);
+    }
+  });
+});
+
+describe("publishBuilderTemplate / unpublishBuilderTemplate (builder-origin listings)", () => {
+  const AUTHOR = "author-user-1";
+  const publishInput = (
+    overrides: Partial<Parameters<typeof publishBuilderTemplate>[0]> = {},
+  ) => ({
+    sourceAgentId: "builder-agent-1",
+    authorUserId: AUTHOR,
+    authorOrgId: TEST_ORG,
+    card: { name: "Weather Pro", tagline: "Live forecasts", description: "Forecasts by city" },
+    ...overrides,
+  });
+
+  it("creates a builder-origin listing with server-stamped provenance", async () => {
+    const result = await publishBuilderTemplate(publishInput());
+    expect(result.status).toBe("created");
+    const listing = result.listing;
+    expect(listing.origin).toBe("builder");
+    expect(listing.sourceAgentId).toBe("builder-agent-1");
+    expect(listing.authorUserId).toBe(AUTHOR);
+    expect(listing.authorOrgId).toBe(TEST_ORG);
+    expect(listing.slug).toBe("weather-pro");
+    expect(listing.name).toBe("Weather Pro");
+    expect(listing.tagline).toBe("Live forecasts");
+    expect(listing.icon).toBeUndefined();
+    expect(listing.isActive).toBe(true);
+    // Platform-model columns hold their builder placeholders: no endpoint,
+    // no auth, no plan gate (builder listings are free in v1).
+    expect(listing.endpoint).toBe("");
+    expect(listing.authMode).toBe("none");
+    expect(listing.requiredPlan).toBeUndefined();
+    expect(listing.freeDailyQuota).toBeUndefined();
+
+    // Round-trips through the generic by-id read.
+    const fetched = await getTemplate(listing.id);
+    expect(fetched?.origin).toBe("builder");
+    expect(fetched?.sourceAgentId).toBe("builder-agent-1");
+    expect((await getBuilderTemplateBySourceAgentId("builder-agent-1"))?.id).toBe(listing.id);
+  });
+
+  it("stores an optional icon and omits it when absent", async () => {
+    const withIcon = await publishBuilderTemplate(
+      publishInput({ card: { name: "Iconed", tagline: "t", description: "d", icon: "🌦️" } }),
+    );
+    expect(withIcon.listing.icon).toBe("🌦️");
+    const without = await publishBuilderTemplate(
+      publishInput({ sourceAgentId: "builder-agent-2", card: { name: "Bare", tagline: "t", description: "d" } }),
+    );
+    expect(without.listing.icon).toBeUndefined();
+  });
+
+  it("uniquifies the slug against existing listings (platform + builder)", async () => {
+    // A platform template already owns the derived slug.
+    await createTemplate({ ...validInput, slug: "weather-pro" });
+    const first = await publishBuilderTemplate(publishInput());
+    expect(first.status).toBe("created");
+    expect(first.listing.slug).toBe("weather-pro-2");
+    // A second builder agent with the same name continues the sequence.
+    const second = await publishBuilderTemplate(publishInput({ sourceAgentId: "builder-agent-2" }));
+    expect(second.status).toBe("created");
+    expect(second.listing.slug).toBe("weather-pro-3");
+  });
+
+  it("keeps a long-name publish within the 64-char cap even when the uniquifier suffixes", async () => {
+    // The derived base is clamped to 61 chars (cap minus the widest "-25"
+    // suffix); a platform template already owning that base pushes the
+    // publish to the suffixed form — which must still fit the cap.
+    await createTemplate({ ...validInput, slug: "l".repeat(61) });
+    const result = await publishBuilderTemplate(
+      publishInput({ card: { name: "L".repeat(100), tagline: "t", description: "d" } }),
+    );
+    expect(result.status).toBe("created");
+    expect(result.listing.slug).toBe(`${"l".repeat(61)}-2`);
+    expect(result.listing.slug.length).toBeLessThanOrEqual(64);
+  });
+
+  it("answers alreadyPublished for a second publish of the same agent — no second row", async () => {
+    const first = await publishBuilderTemplate(publishInput());
+    const second = await publishBuilderTemplate(publishInput());
+    expect(second.status).toBe("alreadyPublished");
+    expect(second.listing.id).toBe(first.listing.id);
+    expect(await getBuilderTemplateBySourceAgentId("builder-agent-1")).not.toBeNull();
+    const rows = await query<{ count: number }>(
+      `SELECT count(*)::int AS count FROM agent_templates WHERE source_agent_id = 'builder-agent-1'`,
+    );
+    expect(rows.rows[0].count).toBe(1);
+  });
+
+  it("republishes an unpublished listing: reactivates, applies the new card copy, keeps the slug", async () => {
+    const created = await publishBuilderTemplate(publishInput());
+    await unpublishBuilderTemplate("builder-agent-1");
+
+    const again = await publishBuilderTemplate(
+      publishInput({
+        card: { name: "Weather Pro Renamed", tagline: "New tagline", description: "New description", icon: "🌤️" },
+      }),
+    );
+    expect(again.status).toBe("republished");
+    expect(again.listing.id).toBe(created.listing.id);
+    expect(again.listing.isActive).toBe(true);
+    expect(again.listing.name).toBe("Weather Pro Renamed");
+    expect(again.listing.tagline).toBe("New tagline");
+    expect(again.listing.icon).toBe("🌤️");
+    // The slug is the public anchor — stable from first publication even
+    // when the name changes.
+    expect(again.listing.slug).toBe("weather-pro");
+  });
+
+  it("unpublish flips is_active (the AGENT_UNPUBLISHED machinery) and is null-safe", async () => {
+    const created = await publishBuilderTemplate(publishInput());
+    const unpublished = await unpublishBuilderTemplate("builder-agent-1");
+    expect(unpublished?.id).toBe(created.listing.id);
+    expect(unpublished?.isActive).toBe(false);
+    // The row stays — the listing keeps its attribution; it just can't be
+    // seen by the catalog (activeOnly) and its installs would 402.
+    expect(await getTemplate(created.listing.id)).not.toBeNull();
+    // Idempotent.
+    expect((await unpublishBuilderTemplate("builder-agent-1"))?.isActive).toBe(false);
+    // No listing → null.
+    expect(await unpublishBuilderTemplate("never-published")).toBeNull();
+  });
+
+  it("listTemplates stays platform-only by default; by-id access is origin-agnostic", async () => {
+    const platform = await createTemplate(validInput);
+    await publishBuilderTemplate(publishInput());
+    const platformOnly = await listTemplates({ activeOnly: false });
+    expect(platformOnly.map((t) => t.id)).toEqual([platform.id]);
+    expect(platformOnly[0].origin).toBe("platform");
+    const builderOnly = await listTemplates({ activeOnly: false, origin: "builder" });
+    expect(builderOnly).toHaveLength(1);
+    expect(builderOnly[0].origin).toBe("builder");
+    // getTemplate (by id) still resolves the builder listing.
+    expect((await getTemplate(builderOnly[0].id))?.sourceAgentId).toBe("builder-agent-1");
+  });
+
+  it("toPublicBuilderListing carries no platform-model fields or attribution", async () => {
+    const { listing } = await publishBuilderTemplate(
+      publishInput({ card: { name: "Public", tagline: "t", description: "d", icon: "📊" } }),
+    );
+    const pub = toPublicBuilderListing(listing);
+    expect(pub).toMatchObject({
+      id: listing.id,
+      slug: "public",
+      name: "Public",
+      origin: "builder",
+      isActive: true,
+    });
+    expect("endpoint" in pub).toBe(false);
+    expect("authMode" in pub).toBe(false);
+    expect("authorUserId" in pub).toBe(false);
+    expect("authorOrgId" in pub).toBe(false);
+    expect("sourceAgentId" in pub).toBe(false);
+  });
+});
+
+describe("canUnpublish (three-authority predicate)", () => {
+  beforeAll(async () => {
+    // The member table is a Better Auth runtime table (created outside the
+    // migration set) — the org-admin branch queries it, so the fixture
+    // mirrors what ensureAuthTables creates in a real deployment. pg-mem's
+    // AST audit rejects CREATE TABLE IF NOT EXISTS, hence the probe.
+    const exists = await query<{ exists: number }>(
+      `SELECT count(*)::int as exists FROM information_schema.tables WHERE table_name = 'member'`,
+    );
+    if ((exists.rows[0]?.exists ?? 0) === 0) {
+      await query(
+        `CREATE TABLE member (id TEXT PRIMARY KEY, "organizationId" TEXT, "userId" TEXT, role TEXT, "createdAt" TIMESTAMPTZ)`,
+      );
+    }
+    await query(`DELETE FROM member`);
+    await query(
+      `INSERT INTO member (id, "organizationId", "userId", role) VALUES
+        ('m1', $1, 'org1-admin', 'admin'),
+        ('m2', $1, 'org1-owner', 'owner'),
+        ('m3', $1, 'org1-member', 'member'),
+        ('m4', $2, 'org2-admin', 'admin')`,
+      [TEST_ORG, OTHER_ORG],
+    );
+  });
+
+  const listing = {
+    authorUserId: "author-user-1",
+    authorOrgId: TEST_ORG,
+  };
+  const user = (overrides: Partial<{ id: string; role: string; orgId: string }> = {}) => ({
+    id: "someone",
+    role: "user",
+    name: "Someone",
+    email: null,
+    orgId: TEST_ORG,
+    ...overrides,
+  });
+
+  it("allows the author (ownership branch)", async () => {
+    expect(await canUnpublish(listing, user({ id: "author-user-1" }))).toBe(true);
+  });
+
+  it("allows the platform admin (moderation branch) — no listing attribution needed", async () => {
+    expect(await canUnpublish({ authorUserId: undefined, authorOrgId: undefined }, user({ role: "admin" }))).toBe(
+      true,
+    );
+  });
+
+  it("allows an admin and an owner of the listing's author org (governance branch)", async () => {
+    expect(await canUnpublish(listing, user({ id: "org1-admin" }))).toBe(true);
+    expect(await canUnpublish(listing, user({ id: "org1-owner" }))).toBe(true);
+  });
+
+  it("rejects a plain member of the author org — governance is admin-level", async () => {
+    expect(await canUnpublish(listing, user({ id: "org1-member" }))).toBe(false);
+  });
+
+  it("rejects an admin of a DIFFERENT org — governance reads the listing's author_org_id", async () => {
+    expect(await canUnpublish(listing, user({ id: "org2-admin", orgId: OTHER_ORG }))).toBe(false);
+  });
+
+  it("rejects everyone with no matching branch", async () => {
+    expect(await canUnpublish({ authorUserId: "author-user-1", authorOrgId: undefined }, user())).toBe(false);
+    // SECURITY rule: test the bypass — a platform-role-shaped org admin of
+    // an unrelated org still can't, and a forged author id in the user
+    // slot doesn't grant anything the predicate didn't already check.
+    expect(await canUnpublish(listing, user({ id: "someone-else-entirely" }))).toBe(false);
   });
 });

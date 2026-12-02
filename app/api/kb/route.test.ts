@@ -153,14 +153,18 @@ describe("POST /api/kb", () => {
       orgId: "attacker-org",
       storageKey: "kb-attacker",
       createdBy: "attacker",
+      // shareableOnPublish is also server-stamped (defaults false): new
+      // KBs share nothing until the owner flips the flag via PATCH (#416).
+      shareableOnPublish: true,
     });
     expect(res.status).toBe(201);
     const created = (await res.json()) as {
-      id: string; orgId: string; createdBy: string; storageKey: string;
+      id: string; orgId: string; createdBy: string; storageKey: string; shareableOnPublish: boolean;
     };
     expect(created.id).not.toBe("attacker-id");
     expect(created.orgId).toBe(testOrg);
     expect(created.createdBy).toBe(owner.id);
     expect(created.storageKey).toBe(`kb-${created.id}`);
+    expect(created.shareableOnPublish).toBe(false);
   });
 });
