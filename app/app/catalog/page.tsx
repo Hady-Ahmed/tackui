@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import type { PublicAgent } from "@/lib/agents/agents.config";
 import {
   attributionLine,
@@ -13,6 +14,7 @@ import { useBilling } from "@/lib/billing/use-billing";
 import { UpgradeDialog } from "@/components/upgrade-dialog";
 import { BackToChat } from "@/components/back-to-chat";
 import { ExpandableText } from "@/components/expandable-text";
+import { ReportListingDialog } from "@/components/report-listing-dialog";
 import { extractErrorMessage, prettySlug } from "@/components/builder/builder-config";
 
 /**
@@ -35,9 +37,30 @@ import { extractErrorMessage, prettySlug } from "@/components/builder/builder-co
  * (the three install states, same resolution the install runs); the
  * fetch is per-card (like the KB page's counts) because the preview is
  * a service read, not a stored column.
+ *
+ * Moderation affordances (#415) live on the BUILDER cards only (platform
+ * templates are operator-curated and out of moderation scope):
+ * - "Report" — any viewer; opens the report dialog (reason presets +
+ *   optional capped note → POST /api/catalog/[id]/report; a 401
+ *   mid-report redirects to /login — the same hook the publish dialog's
+ *   mount passes on /agents).
+ * - "Takedown" — rendered from the server-derived `canTakedown` bit
+ *   (canUnpublish verbatim: the author, the platform admin, or an
+ *   admin/owner of the listing's author org — an unrelated org's admin
+ *   gets neither the bit nor the control). Calls the SAME
+ *   DELETE /api/agents/builder/[id]/publish endpoint the publish
+ *   dialog's unpublish does (one takedown endpoint, three authorities);
+ *   the confirm copy states the truth per the #414 contract — the
+ *   listing leaves the catalog and new installs stop, installed
+ *   workspaces keep their copy (nothing is deleted) though their agents
+ *   pause until republish, and republishing turns it back on.
  */
 
+/** The builder-arm shape of a surface entry (the moderation callbacks'). */
+type BuilderSurfaceEntry = Extract<CatalogSurfaceEntry, { origin: "builder" }>;
+
 export default function CatalogPage() {
+  const router = useRouter();
   const { canManage, loading: canManageLoading } = useCanManageAgents();
   const { billing } = useBilling();
   const [entries, setEntries] = useState<CatalogSurfaceEntry[]>([]);
@@ -47,6 +70,8 @@ export default function CatalogPage() {
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [upgradeOpen, setUpgradeOpen] = useState(false);
+  // The listing the report dialog is open for (builder cards only, #415).
+  const [reportTarget, setReportTarget] = useState<{ id: string; name: string } | null>(null);
 
   // The org's effective plan for client-side gate previews. billing is
   // null on self-host / SaaS-without-Stripe — everything is allowed
@@ -122,6 +147,50 @@ export default function CatalogPage() {
     }
   };
 
+  // The card's takedown control — the same DELETE the publish dialog's
+  // unpublish calls (one endpoint, three authorities). Confirm copy is
+  // the #414 contract of record, authority-neutral: the listing leaves
+  // the catalog and new installs stop; installed workspaces keep their
+  // copy (nothing is deleted) though their agents pause until
+  // republish; republishing turns it back on.
+  const takedown = async (entry: BuilderSurfaceEntry, sourceAgentId: string) => {
+    if (
+      !confirm(
+        `Take down "${entry.name}"? The listing leaves the catalog and new installs stop. Workspaces that installed it keep their copy — nothing is deleted — though their agents pause until the author republishes. Republishing turns it back on.`,
+      )
+    ) {
+      return;
+    }
+    setBusyId(entry.id);
+    setError(null);
+    setMessage(null);
+    try {
+      const res = await fetch(`/api/agents/builder/${sourceAgentId}/publish`, {
+        method: "DELETE",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        setError("Your session has expired — reload the page to sign in again.");
+        return;
+      }
+      if (!res.ok) {
+        setError(
+          (typeof data.error === "string" && data.error) ||
+            `Takedown failed (${res.status})`,
+        );
+        return;
+      }
+      setMessage(
+        `"${entry.name}" is no longer published. The author can republish it any time.`,
+      );
+      await load();
+    } catch {
+      setError("Network error — please try again.");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   if (canManageLoading || loading) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-zinc-50 dark:bg-black">
@@ -175,6 +244,12 @@ export default function CatalogPage() {
                 busy={busyId === entry.id}
                 onInstall={() => install(entry)}
                 onUpgrade={() => setUpgradeOpen(true)}
+                onReport={() => setReportTarget({ id: entry.id, name: entry.name })}
+                onTakedown={() => {
+                  if (entry.origin === "builder" && entry.sourceAgentId) {
+                    void takedown(entry, entry.sourceAgentId);
+                  }
+                }}
               />
             ))}
           </div>
@@ -182,6 +257,17 @@ export default function CatalogPage() {
       </div>
 
       {isSaas && <UpgradeDialog open={upgradeOpen} onClose={() => setUpgradeOpen(false)} />}
+      {reportTarget && (
+        <ReportListingDialog
+          listingId={reportTarget.id}
+          listingName={reportTarget.name}
+          onClose={() => setReportTarget(null)}
+          // An expired session mid-report redirects to /login — without
+          // this the dialog stays open with zero feedback (the dialog
+          // fires the hook INSTEAD of surfacing an error).
+          onUnauthorized={() => router.push("/login")}
+        />
+      )}
     </div>
   );
 }
@@ -196,6 +282,8 @@ function CatalogCard({
   busy,
   onInstall,
   onUpgrade,
+  onReport,
+  onTakedown,
 }: {
   entry: CatalogSurfaceEntry;
   installed: PublicAgent | undefined;
@@ -206,6 +294,11 @@ function CatalogCard({
   busy: boolean;
   onInstall: () => void;
   onUpgrade: () => void;
+  /** Opens the report dialog for this listing (builder cards only). */
+  onReport: () => void;
+  /** Fires the card's takedown control — rendered only when the
+   *  server-derived `canTakedown` bit came back true (#415). */
+  onTakedown: () => void;
 }) {
   const isBuilder = entry.origin === "builder";
   // Plan gating is a platform-model concept (builder listings are BYOK
@@ -330,6 +423,31 @@ function CatalogCard({
           <p className="text-center text-xs text-zinc-400">
             Ask your workspace admin to add this agent.
           </p>
+        )}
+        {/* Moderation affordances (#415) — builder cards only; platform
+            templates are operator-curated and out of scope. "Report" for
+            every viewer; "Takedown" only from the server-derived bit. */}
+        {isBuilder && (
+          <div className="mt-2 flex items-center justify-end gap-4">
+            {entry.canTakedown && entry.sourceAgentId && (
+              <button
+                type="button"
+                onClick={onTakedown}
+                disabled={busy}
+                title="Take down this listing — reversible; the author can republish any time"
+                className="text-[11px] font-medium text-zinc-400 transition-colors hover:text-red-600 disabled:opacity-50 dark:text-zinc-500 dark:hover:text-red-400"
+              >
+                {busy ? "Taking down…" : "Takedown"}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onReport}
+              className="text-[11px] font-medium text-zinc-400 transition-colors hover:text-zinc-600 dark:text-zinc-500 dark:hover:text-zinc-300"
+            >
+              Report
+            </button>
+          </div>
         )}
       </div>
     </div>

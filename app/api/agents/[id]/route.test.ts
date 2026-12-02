@@ -378,6 +378,61 @@ describe("DELETE /api/agents/[id]", () => {
     expect(listing?.isActive).toBe(false);
   });
 
+  it("auto-unpublish resolves the listing's open reports as taken_down, stamped by the deleting actor (#415)", async () => {
+    // The route-level seam: the delete path hands the SESSION user to
+    // unpublishBuilderTemplate, so the reports the flip auto-resolves
+    // carry the DELETER's id in resolved_by (not the store's null
+    // fallback) — while the rest of the delete contract stays put.
+    const { createAgent, getAgent } = await import("@/lib/agents/agent-store");
+    const { publishBuilderTemplate, getBuilderTemplateBySourceAgentId } =
+      await import("@/lib/catalog/template-store");
+    const { createCatalogReport, getCatalogReport } =
+      await import("@/lib/catalog/report-store");
+    // The route authenticates as the synthetic admin under the test
+    // harness (AUTH_DISABLED) — that user is the deleting actor.
+    const deletingUser = await getSyntheticAdmin();
+    const builderAgent = await createAgent(
+      {
+        name: "Built",
+        description: "A builder agent",
+        endpoint: "http://localhost:8000/agent",
+        authMode: "none",
+        origin: "builder",
+        authorUserId: "user-1",
+        remoteAgentId: "remote-del-3",
+      },
+      testOrg,
+    );
+    const { listing } = await publishBuilderTemplate({
+      sourceAgentId: builderAgent.id,
+      authorUserId: "user-1",
+      authorOrgId: testOrg,
+      card: { name: "Fixture Listing", tagline: "t", description: "d" },
+    });
+    const report = await createCatalogReport({
+      templateId: listing.id,
+      reporterUserId: "user-2",
+      input: { reason: "spam", note: "shady" },
+    });
+    const res = await DELETE(
+      new Request(`http://localhost/api/agents/${builderAgent.id}`, {
+        method: "DELETE",
+      }),
+      makeParams(builderAgent.id),
+    );
+    // The rest of the delete contract is unchanged (#416): 204, the row
+    // gone, the listing flipped off.
+    expect(res.status).toBe(204);
+    expect(await getAgent(builderAgent.id, testOrg)).toBeNull();
+    const flipped = await getBuilderTemplateBySourceAgentId(builderAgent.id);
+    expect(flipped?.isActive).toBe(false);
+    // The report landed taken_down, stamped with the deleting user.
+    const row = await getCatalogReport(report.id);
+    expect(row?.status).toBe("taken_down");
+    expect(row?.resolvedAt).not.toBeNull();
+    expect(row?.resolvedBy).toBe(deletingUser.id);
+  });
+
   it("deletes a builder agent with no listing cleanly (auto-unpublish is a no-op)", async () => {
     const { createAgent, getAgent } = await import("@/lib/agents/agent-store");
     const builderAgent = await createAgent(

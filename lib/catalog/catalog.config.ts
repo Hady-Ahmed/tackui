@@ -114,6 +114,24 @@ export interface PublicBuilderCatalogListing {
   authorName: string | null;
   /** Display name of the org the listing was published from. */
   authorOrgName: string | null;
+  /**
+   * Moderation bit (#415) — server-derived per request from
+   * `canUnpublish(viewer, listing)` VERBATIM (one predicate, two
+   * consumers: the unpublish route's gate and this bit — no drift):
+   * true for the author, the platform admin, or an admin/owner of the
+   * listing's author org. Present only when a viewer is in scope AND
+   * holds an authority — the in-app card renders its takedown control
+   * from it. The public marketing surface (no viewer) never carries it.
+   */
+  canTakedown?: boolean;
+  /**
+   * The AGENT id the takedown route is addressed by
+   * (`DELETE /api/agents/builder/[id]/publish`) — present ONLY alongside
+   * `canTakedown`: takedown authorities are trusted with it (the same
+   * trust the reports queue rides), and it is stripped from every shape
+   * a non-authority sees, including the public page.
+   */
+  sourceAgentId?: string;
   createdAt: string;
   updatedAt: string;
 }

@@ -547,3 +547,98 @@ agents table.
   is a server-rendered marketing surface — the in-app card is the
   decision surface, and the install resolves the truth at install
   time anyway.
+
+## Catalog moderation (#415)
+
+Builder-origin listings are user-published, so the catalog needs the
+minimal flag-and-kill-switch: a report affordance and takedown with
+three authorities. No automod, no emails, no queue worker — the
+platform-admin list of open reports IS the queue.
+
+- **Filing a report** — any authenticated member reports a builder-origin
+  listing from its in-app catalog card: `POST /api/catalog/[id]/report`
+  with a reason preset (`spam | inappropriate | misleading | other` — a
+  zod enum) and an optional ≤500-char note (`REPORT_NOTE_MAX`; a note
+  that trims to "" stores NULL, never an empty string). The row stores
+  the listing id, the reporter (server-stamped from the session, never
+  client-supplied), reason, note, `status 'open'`, and timestamps. No
+  dedupe by design — every POST is a row; the per-user
+  `catalogReport` rate limit (5/min, `CATALOG_REPORT_RATE_MAX`
+  overridable) bounds pumping. The dialog
+  (`components/report-listing-dialog.tsx`) pins the route's contract:
+  no default preset (submit disabled until one is picked), the note
+  hard-capped client-side with a live counter, 401 fires the page's
+  redirect hook, 429 surfaces the body as-is (retryable), a 201 lands
+  on a "Report filed" pane.
+- **No-oracle targets** — a report can only originate on the card grid,
+  which shows active builder listings only, so the route refuses a
+  missing id, a PLATFORM-origin id, and an INACTIVE listing with
+  IDENTICAL 404 bodies (`{ error: "Listing not found" }`): a caller
+  probing ids learns nothing about which kind of miss they hit.
+- **Scope: builder cards only** — platform templates are
+  operator-curated and out of moderation scope; the Report control
+  renders on builder cards only.
+- **Takedown = the existing unpublish, by three authorities** — the
+  card-level control and the admin queue's "Takedown listing" both call
+  the SAME `DELETE /api/agents/builder/[id]/publish` endpoint the
+  publish dialog's Unpublish uses. Who may act is `canUnpublish(viewer,
+  listing)` VERBATIM — the #384 canCurate pattern, one predicate, two
+  consumers (the route's gate and the UI bit), no drift: the author,
+  the platform admin, or an admin/owner of the listing's author org.
+  A takedown never deletes anything: the listing leaves the catalog and
+  new installs stop, installed workspaces keep their copy (nothing is
+  deleted) though their agents pause until re-publication (installed
+  copies 402 `AGENT_UNPUBLISHED` while unpublished), and republishing
+  turns it back on. The confirm copy (card and queue) states exactly
+  that — the #414 contract of record, authority-neutral, because the
+  author's own Unpublish is the same endpoint.
+- **The derived `canTakedown` bit** — the takedown control renders from
+  a server-derived bit, computed ONCE per request in the store
+  (`listActiveBuilderListings(viewer)` / the detail route's builder
+  branch): `canUnpublish(viewer, listing)` per listing, never derived
+  client-side. Present ONLY when a viewer is in scope AND holds an
+  authority — a non-authority gets neither the bit nor
+  `sourceAgentId` (the AGENT id the takedown route is addressed by,
+  trusted to authorities exactly as the admin queue is; stripped from
+  every shape a non-authority sees, including the public `/catalog`
+  page, which calls `listCatalogSurface()` with NO viewer and never
+  carries either field). The author sees the card control too — no
+  special-casing: the author's own unpublish IS a takedown of their
+  listing.
+- **Report bookkeeping** — `catalog_reports` (migration 0020) tracks
+  `status ∈ open | dismissed | taken_down` with `resolved_at` /
+  `resolved_by` stamps:
+  - **Dismissed** — the admin's explicit no-action close
+    (`PATCH /api/catalog/reports/[id]` with `{ status: "dismissed" }` —
+    the ONLY status settable through the API; 'taken_down' is reserved
+    for the automatic resolution so the closed-state semantics can't be
+    forged client-side). Platform-admin gated (`role === "admin"`, the
+    catalog's global-surface posture); 409 on an already-resolved row
+    (the `WHERE status = 'open'` guard makes the close single-shot under
+    concurrent admins), 404 missing.
+  - **Taken down** — a SUCCESSFUL takedown auto-resolves the listing's
+    open reports inside the unpublish transaction
+    (`resolveOpenReportsForListingIn` takes the caller's client — the
+    listing flip and the report resolution are ONE atomic step,
+    whatever authority performed it, the author's own unpublish
+    included: the listing left the catalog, which is what every open
+    report about it was flagging). `resolved_by` stamps the acting
+    user when the caller passes one — every route path does (the
+    publish route's takedown affordances AND both agent-delete
+    auto-unpublish paths stamp their session user; null is only the
+    store's defensive fallback). Only OPEN reports move —
+    already-dismissed rows keep their own disposition.
+  - Reports never REOPEN when the listing is re-published — a fresh
+    report is the re-flag mechanism.
+- **The admin queue** — `GET /api/catalog/reports` (platform-admin,
+  `agentRead` bucket) returns the OPEN reports oldest-first (FIFO —
+  work it top-down), each with the reporter's DISPLAY NAME
+  (server-resolved in batch; the raw reporter id never leaves the
+  server), reason + note, the listing's name/slug for the card link,
+  and the listing's source AGENT id. It renders above the templates
+  table in `components/catalog-admin.tsx` as "Open reports (N)" with
+  the two per-row actions; a report whose listing row is gone (bounded
+  to failure windows — no FK, same convention as
+  `agents.source_template_id`; the supported flows never delete a
+  builder listing row) renders "Unknown listing" and Dismiss only,
+  never a crash.

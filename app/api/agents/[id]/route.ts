@@ -170,7 +170,10 @@ export async function DELETE(
   // tracks source_agent_id, which exists even when remoteAgentId doesn't.
   if (agent?.origin === "builder") {
     try {
-      await unpublishBuilderTemplate(id);
+      // The deleting actor rides along for the report queue's bookkeeping
+      // (#415): the flip auto-resolves the listing's open reports as
+      // 'taken_down', stamped with whoever deleted the agent.
+      await unpublishBuilderTemplate(id, { actorUserId: user.id });
     } catch (err) {
       logError("[agents] listing auto-unpublish failed", err, {
         agentId: id,

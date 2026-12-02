@@ -41,8 +41,10 @@ export async function GET(request: Request) {
   }
   // The default browse list: active platform templates + active builder
   // listings (the catalog UI is the publish flow's designed surface —
-  // the #416 list fence was interim; see listCatalogSurface).
-  return NextResponse.json(await listCatalogSurface());
+  // the #416 list fence was interim; see listCatalogSurface). The viewer
+  // is passed so builder entries carry the server-derived takedown bit
+  // (#415) — one predicate, two consumers, no drift.
+  return NextResponse.json(await listCatalogSurface(user));
 }
 
 export async function POST(request: Request) {

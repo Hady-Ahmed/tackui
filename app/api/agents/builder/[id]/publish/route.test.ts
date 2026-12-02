@@ -147,6 +147,8 @@ async function publishState(agentId: string) {
 
 async function wipeTemplates() {
   await query(`DELETE FROM agent_templates`);
+  // The moderation tail's rows (#415) — the takedown test files reports.
+  await query(`DELETE FROM catalog_reports`);
 }
 
 beforeEach(async () => {
@@ -560,6 +562,37 @@ describe("DELETE /api/agents/builder/[id]/publish (three-authority unpublish)", 
     expect(denied.status).toBe(404);
     expect(missing.status).toBe(404);
     expect((await denied.json()).error).toBe((await missing.json()).error);
+  });
+
+  it("a takedown auto-resolves the listing's open reports — and the author can re-publish afterwards (#415)", async () => {
+    const { createCatalogReport, getCatalogReport } = await import(
+      "@/lib/catalog/report-store"
+    );
+    await publish(agent.id, card());
+    const listing = await getBuilderTemplateBySourceAgentId(agent.id);
+    const filed = await createCatalogReport({
+      templateId: listing!.id,
+      reporterUserId: "reporter-1",
+      input: { reason: "spam", note: "junk listing" },
+    });
+
+    // The unpublish IS the takedown whatever authority performed it —
+    // here the synthetic (admin/author) via DELETE. The open report
+    // auto-resolves in the same transaction, stamped with the actor.
+    const res = await unpublish(agent.id);
+    expect(res.status).toBe(200);
+    const stored = await getCatalogReport(filed.id);
+    expect(stored?.status).toBe("taken_down");
+    expect(stored?.resolvedBy).toBe(authorId);
+    expect(stored?.resolvedAt).toBeTruthy();
+
+    // Reversibility pinned end-to-end: the author re-publishes via POST
+    // → 200, the listing is active again — and the closed report stays
+    // closed (a fresh report is the re-flag mechanism).
+    const republish = await publish(agent.id, card());
+    expect(republish.status).toBe(200);
+    expect((await republish.json()).isActive).toBe(true);
+    expect((await getCatalogReport(filed.id))?.status).toBe("taken_down");
   });
 
   // Publishes a listing for an agent owned by someone else, stamped to the

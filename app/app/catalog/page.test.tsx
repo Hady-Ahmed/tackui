@@ -14,7 +14,9 @@ import CatalogPage from "./page";
  * already-installed no-op.
  *
  * The page-data hooks (can-manage, billing) are mocked at the module
- * boundary; fetch is stubbed per route. RTL cleanup runs in afterEach
+ * boundary (next/navigation too — the page passes router.push as the
+ * report dialog's 401 hook); fetch is stubbed per route. RTL cleanup
+ * runs in afterEach
  * (vitest's `globals: false` disables auto-cleanup). Follows the repo's
  * component-test template (components/builder/builder-form.test.tsx).
  */
@@ -25,6 +27,13 @@ vi.mock("@/lib/auth/use-can-manage-agents", () => ({
 
 vi.mock("@/lib/billing/use-billing", () => ({
   useBilling: () => ({ billing: null, loading: false }),
+}));
+
+// The page passes the report dialog's 401 hook as router.push("/login")
+// — the router is mocked so the page renders (and the hook is pinnable).
+const mockPush = vi.hoisted(() => vi.fn());
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: mockPush }),
 }));
 
 const PLATFORM: CatalogSurfaceEntry = {
@@ -69,10 +78,20 @@ type StubOptions = {
   detailByListing?: Record<string, { status: number; body: unknown }>;
   /** POST install results, by template id. */
   installResults?: Record<string, { status: number; body: unknown }>;
+  /** DELETE takedown results (#415), keyed by the AGENT id the route is
+   *  addressed by (/api/agents/builder/[id]/publish). */
+  takedownResults?: Record<string, { status: number; body: unknown }>;
+  /** POST report results (#415), keyed by the listing id. */
+  reportResults?: Record<string, { status: number; body: unknown }>;
 };
 
 function stubFetch(options: StubOptions) {
-  const calls = { installs: [] as string[] };
+  const calls = {
+    installs: [] as string[],
+    takedowns: [] as string[],
+    reports: [] as string[],
+    catalogGets: 0,
+  };
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input instanceof Request ? input.url : input);
     const method = init?.method ?? "GET";
@@ -82,6 +101,7 @@ function stubFetch(options: StubOptions) {
       json: async () => body,
     });
     if (url === "/api/catalog" && method === "GET") {
+      calls.catalogGets += 1;
       return json(options.catalog ?? []);
     }
     if (url === "/api/agents" && method === "GET") {
@@ -100,6 +120,20 @@ function stubFetch(options: StubOptions) {
       if (!r) return json({ error: "unexpected install in this test" }, 500);
       return json(r.body, r.status);
     }
+    const takedown = url.match(/^\/api\/agents\/builder\/([^/]+)\/publish$/);
+    if (takedown && method === "DELETE") {
+      calls.takedowns.push(takedown[1]!);
+      const r = options.takedownResults?.[takedown[1]!];
+      if (!r) return json({ error: "unexpected takedown in this test" }, 500);
+      return json(r.body, r.status);
+    }
+    const report = url.match(/^\/api\/catalog\/([^/]+)\/report$/);
+    if (report && method === "POST") {
+      calls.reports.push(report[1]!);
+      const r = options.reportResults?.[report[1]!];
+      if (!r) return json({ error: "unexpected report in this test" }, 500);
+      return json(r.body, r.status);
+    }
     return json({ error: `unrouted fetch: ${method} ${url}` }, 500);
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -112,6 +146,7 @@ function renderPage() {
 
 describe("CatalogPage — builder-origin cards (#414)", () => {
   beforeEach(() => {
+    mockPush.mockClear();
     stubFetch({ catalog: [PLATFORM, builderEntry()] });
   });
 
@@ -269,5 +304,150 @@ describe("CatalogPage — builder-origin cards (#414)", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Install your own copy" }));
     await screen.findByText(/your workspace already has its own copy of weather bot/i);
+  });
+});
+
+/* ------------------------------------------------------------------------ */
+/* Moderation affordances (#415)                                            */
+/* ------------------------------------------------------------------------ */
+
+describe("CatalogPage — the report + takedown affordances (#415)", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    mockPush.mockClear();
+  });
+
+  it("builder cards carry Report for every viewer and NO takedown without the server-derived bit", async () => {
+    stubFetch({
+      catalog: [PLATFORM, builderEntry()],
+      detailByListing: {
+        "tpl-builder": {
+          status: 200,
+          body: { ...builderEntry(), knowledge: { state: "none" } },
+        },
+      },
+    });
+    renderPage();
+
+    await screen.findByText("Weather Bot");
+    // Exactly one Report control — on the builder card only; platform
+    // templates are operator-curated and out of moderation scope.
+    expect(screen.getAllByRole("button", { name: "Report" })).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Takedown" })).toBeNull();
+  });
+
+  it("the takedown control renders from the bit and calls the publish DELETE by the AGENT id", async () => {
+    const confirmSpy = vi.fn<(prompt?: string) => boolean>(() => true);
+    vi.stubGlobal("confirm", confirmSpy);
+    const { calls } = stubFetch({
+      catalog: [builderEntry({ canTakedown: true, sourceAgentId: "agent-9" })],
+      detailByListing: {
+        "tpl-builder": {
+          status: 200,
+          body: { ...builderEntry(), knowledge: { state: "none" } },
+        },
+      },
+      takedownResults: {
+        "agent-9": { status: 200, body: { ok: true } },
+      },
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Takedown" }));
+    await screen.findByText(/"weather bot" is no longer published/i);
+    expect(calls.takedowns).toEqual(["agent-9"]);
+    // The confirm copy is truthful per the #414 contract (leaves the
+    // catalog; installed copies keep their copy but pause; republish
+    // restores).
+    expect(confirmSpy.mock.calls[0]![0]).toContain("leaves the catalog");
+    expect(confirmSpy.mock.calls[0]![0]).toContain("keep their copy");
+    expect(confirmSpy.mock.calls[0]![0]).toContain("Republishing turns it back on");
+    // The refetch happened (the listing left the catalog).
+    expect(calls.catalogGets).toBe(2);
+  });
+
+  it("declining the confirm never calls the route", async () => {
+    const confirmSpy = vi.fn<(prompt?: string) => boolean>(() => false);
+    vi.stubGlobal("confirm", confirmSpy);
+    const { calls } = stubFetch({
+      catalog: [builderEntry({ canTakedown: true, sourceAgentId: "agent-9" })],
+      detailByListing: {
+        "tpl-builder": {
+          status: 200,
+          body: { ...builderEntry(), knowledge: { state: "none" } },
+        },
+      },
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Takedown" }));
+    await waitFor(() => expect(confirmSpy).toHaveBeenCalled());
+    expect(calls.takedowns).toEqual([]);
+    expect(calls.catalogGets).toBe(1);
+  });
+
+  it("a failed takedown surfaces the route's error, never a false success", async () => {
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    stubFetch({
+      catalog: [builderEntry({ canTakedown: true, sourceAgentId: "agent-9" })],
+      detailByListing: {
+        "tpl-builder": {
+          status: 200,
+          body: { ...builderEntry(), knowledge: { state: "none" } },
+        },
+      },
+      takedownResults: {
+        "agent-9": { status: 500, body: { error: "Couldn't unpublish the listing — please try again." } },
+      },
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Takedown" }));
+    await screen.findByText(/couldn't unpublish the listing/i);
+  });
+
+  it("Report opens the dialog with the listing's name", async () => {
+    stubFetch({
+      catalog: [builderEntry()],
+      detailByListing: {
+        "tpl-builder": {
+          status: 200,
+          body: { ...builderEntry(), knowledge: { state: "none" } },
+        },
+      },
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Report" }));
+    expect(await screen.findByRole("dialog", { name: "Report Weather Bot" })).toBeTruthy();
+    expect(screen.getByRole("radio", { name: "Spam" })).toBeTruthy();
+  });
+
+  it("a 401 submit from the report dialog redirects to /login (the wired onUnauthorized hook)", async () => {
+    // The page passes router.push("/login") as the dialog's 401 hook —
+    // an expired session mid-report leaves the page entirely, not an
+    // open dialog with zero feedback.
+    const { calls } = stubFetch({
+      catalog: [builderEntry()],
+      detailByListing: {
+        "tpl-builder": {
+          status: 200,
+          body: { ...builderEntry(), knowledge: { state: "none" } },
+        },
+      },
+      reportResults: {
+        "tpl-builder": { status: 401, body: { error: "Unauthorized" } },
+      },
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Report" }));
+    fireEvent.click(await screen.findByRole("radio", { name: "Spam" }));
+    fireEvent.click(screen.getByRole("button", { name: "Submit report" }));
+
+    await waitFor(() => expect(mockPush).toHaveBeenCalledWith("/login"));
+    // The submit reached the report route (the 401 drove the redirect).
+    expect(calls.reports).toEqual(["tpl-builder"]);
   });
 });

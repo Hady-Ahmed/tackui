@@ -653,6 +653,43 @@ describe("DELETE /api/agents/builder/[id]", () => {
     expect(listing?.isActive).toBe(false);
   });
 
+  it("auto-unpublish resolves the listing's open reports as taken_down, stamped by the deleting actor (#415)", async () => {
+    // The route-level seam: the delete path hands the SESSION user (the
+    // author here — the route 403s non-authors) to
+    // unpublishBuilderTemplate, so the reports the flip auto-resolves
+    // carry the DELETER's id in resolved_by — while the rest of the
+    // delete contract stays put.
+    const { publishBuilderTemplate, getBuilderTemplateBySourceAgentId } =
+      await import("@/lib/catalog/template-store");
+    const { createCatalogReport, getCatalogReport } =
+      await import("@/lib/catalog/report-store");
+    const { listing } = await publishBuilderTemplate({
+      sourceAgentId: agent.id,
+      authorUserId: authorId,
+      authorOrgId: testOrg,
+      card: { name: "Fixture Listing", tagline: "t", description: "d" },
+    });
+    const report = await createCatalogReport({
+      templateId: listing.id,
+      reporterUserId: "reporter-1",
+      input: { reason: "spam", note: "shady" },
+    });
+    const res = await deleteAgentById(agent.id);
+    // The rest of the delete contract is unchanged (#416): 200 + ok, the
+    // component soft-deleted, the local row gone, the listing flipped off.
+    expect(res.status).toBe(200);
+    expect((await res.json()).ok).toBe(true);
+    expect(mockDeleteComponent).toHaveBeenCalledWith("comp-1");
+    expect(await getAgent(agent.id, testOrg)).toBeNull();
+    const flipped = await getBuilderTemplateBySourceAgentId(agent.id);
+    expect(flipped?.isActive).toBe(false);
+    // The report landed taken_down, stamped with the deleting author.
+    const row = await getCatalogReport(report.id);
+    expect(row?.status).toBe("taken_down");
+    expect(row?.resolvedAt).not.toBeNull();
+    expect(row?.resolvedBy).toBe(authorId);
+  });
+
   it("deletes cleanly when the agent has no listing (the auto-unpublish is a no-op)", async () => {
     const res = await deleteAgentById(agent.id);
     expect(res.status).toBe(200);

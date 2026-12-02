@@ -37,6 +37,7 @@ import {
   type KbEntry,
 } from "@/lib/agents/kb-store";
 import { builderEndpoint } from "@/lib/config/agentos";
+import { resolveOpenReportsForListingIn } from "./report-store";
 import { z } from "zod";
 import type {
   AgentTemplate,
@@ -1138,18 +1139,39 @@ export async function publishBuilderTemplate(
  * on an already-unpublished listing (the write re-stamps updated_at, the
  * state doesn't change). Installed copies are deliberately untouched —
  * the rows are never tombstoned, but their runs 402 until re-publication.
+ *
+ * Moderation tail (#415): a successful flip is also the TAKEDOWN the
+ * report queue was waiting on, whatever authority performed it (the
+ * author's own unpublish included — the listing left the catalog, which
+ * is what every open report about it was flagging). The listing's open
+ * reports auto-resolve to 'taken_down' in the SAME transaction
+ * (resolveOpenReportsForListingIn); resolved_by carries the acting user
+ * when the caller passes one — every route path does (the publish
+ * route's takedown affordances AND both agent-delete auto-unpublish
+ * paths stamp their session user); null is only the defensive fallback
+ * for a caller that omits the option. Re-publishing does NOT reopen
+ * reports — a fresh report is the re-flag mechanism.
  */
 export async function unpublishBuilderTemplate(
   sourceAgentId: string,
+  opts?: { actorUserId?: string },
 ): Promise<AgentTemplate | null> {
-  const result = await query<TemplateRow>(
-    `UPDATE agent_templates
-     SET is_active = FALSE, updated_at = now()
-     WHERE source_agent_id = $1
-     RETURNING ${TEMPLATE_COLUMNS}`,
-    [sourceAgentId],
-  );
-  return result.rows[0] ? rowToTemplate(result.rows[0]) : null;
+  return withTransaction(async (client) => {
+    const result = await client.query<TemplateRow>(
+      `UPDATE agent_templates
+       SET is_active = FALSE, updated_at = now()
+       WHERE source_agent_id = $1
+       RETURNING ${TEMPLATE_COLUMNS}`,
+      [sourceAgentId],
+    );
+    if (!result.rows[0]) return null;
+    await resolveOpenReportsForListingIn(
+      client,
+      result.rows[0].id,
+      opts?.actorUserId ?? null,
+    );
+    return rowToTemplate(result.rows[0]);
+  });
 }
 
 /**
@@ -1241,10 +1263,23 @@ export function toPublicBuilderListing(
  * lookups per call regardless of listing count; a listing whose author or
  * org has no resolvable record carries null and the card renders its
  * fallback. Nothing secret: card copy + display names only.
+ *
+ * When a `viewer` is in scope, each entry also carries the moderation
+ * takedown bit (#415): `canUnpublish(viewer, listing)` VERBATIM — the
+ * #384 canCurate pattern, one predicate, two consumers (the unpublish
+ * route's gate and this bit), no drift. Computed server-side ONCE per
+ * request here (never derived client-side, never lazily per card): the
+ * author and the platform admin resolve without a query (the predicate's
+ * first two branches), so the per-entry cost is the member lookup only
+ * for viewers who aren't obviously an authority — one indexed query per
+ * such listing, bounded by the listing count. A `canTakedown` entry also
+ * carries `sourceAgentId` — the AGENT id the takedown route is addressed
+ * by, shipped exactly when the viewer can act on it. Without a viewer
+ * (the public marketing surface) neither field is ever set.
  */
-export async function listActiveBuilderListings(): Promise<
-  PublicBuilderCatalogListing[]
-> {
+export async function listActiveBuilderListings(
+  viewer?: RequestUser,
+): Promise<PublicBuilderCatalogListing[]> {
   const listings = await listTemplates({ origin: "builder", activeOnly: true });
   const [userNames, orgNames] = await Promise.all([
     resolveUserDisplayNames(
@@ -1254,19 +1289,27 @@ export async function listActiveBuilderListings(): Promise<
       listings.map((l) => l.authorOrgId).filter((v): v is string => Boolean(v)),
     ),
   ]);
-  return listings.map((l) => ({
-    id: l.id,
-    slug: l.slug,
-    name: l.name,
-    tagline: l.tagline,
-    description: l.description,
-    ...(l.icon !== undefined ? { icon: l.icon } : {}),
-    origin: "builder",
-    authorName: l.authorUserId ? (userNames.get(l.authorUserId) ?? null) : null,
-    authorOrgName: l.authorOrgId ? (orgNames.get(l.authorOrgId) ?? null) : null,
-    createdAt: l.createdAt,
-    updatedAt: l.updatedAt,
-  }));
+  return Promise.all(
+    listings.map(async (l) => {
+      const canTakedown = viewer ? await canUnpublish(l, viewer) : false;
+      return {
+        id: l.id,
+        slug: l.slug,
+        name: l.name,
+        tagline: l.tagline,
+        description: l.description,
+        ...(l.icon !== undefined ? { icon: l.icon } : {}),
+        origin: "builder" as const,
+        authorName: l.authorUserId ? (userNames.get(l.authorUserId) ?? null) : null,
+        authorOrgName: l.authorOrgId ? (orgNames.get(l.authorOrgId) ?? null) : null,
+        ...(canTakedown && l.sourceAgentId
+          ? { canTakedown: true, sourceAgentId: l.sourceAgentId }
+          : {}),
+        createdAt: l.createdAt,
+        updatedAt: l.updatedAt,
+      };
+    }),
+  );
 }
 
 /**
@@ -1275,11 +1318,18 @@ export async function listActiveBuilderListings(): Promise<
  * builder listings (oldest first, matching the store's ORDER BY). One
  * helper for both consumers (GET /api/catalog's default list and the
  * public /catalog page) so the surfaces can't drift.
+ *
+ * `viewer` is optional: the authenticated in-app surface passes the
+ * session user (builder entries then carry the server-derived
+ * `canTakedown` bit + `sourceAgentId`, #415); the public marketing page
+ * calls it WITHOUT one and gets the viewer-less shape.
  */
-export async function listCatalogSurface(): Promise<CatalogSurfaceEntry[]> {
+export async function listCatalogSurface(
+  viewer?: RequestUser,
+): Promise<CatalogSurfaceEntry[]> {
   const [platform, builder] = await Promise.all([
     listTemplates({ activeOnly: true }),
-    listActiveBuilderListings(),
+    listActiveBuilderListings(viewer),
   ]);
   // listTemplates is platform-only by default (the #416 fence, pinned by
   // its own test), so every row here IS platform-origin; the adapter

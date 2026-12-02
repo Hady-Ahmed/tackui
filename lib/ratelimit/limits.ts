@@ -83,6 +83,16 @@ export const LIMITS = {
    *  corpus curation legitimately bursts (multi-file drops), but a buggy
    *  loop can't hammer the ingest. GET rides agentRead. */
   knowledgeMutate: { max: 20, windowMs: 60_000 },
+  /** Per-user: catalog listing reports (POST /api/catalog/[id]/report,
+   *  #415). 5/min, CATALOG_REPORT_RATE_MAX-overridable (same env contract
+   *  as agentRead/agentMutate above). Filing is a cheap write, but the
+   *  report queue is a human-read list: tight enough that one account
+   *  can't pump it, generous for genuine flags — reporting several
+   *  different listings inside a minute is already unusual. */
+  catalogReport: {
+    max: maxFromEnv("CATALOG_REPORT_RATE_MAX", 5),
+    windowMs: 60_000,
+  },
   /** PUT/DELETE /api/connectors — org connector upserts/removals. */
   connectorMutate: { max: 20, windowMs: 60_000 },
   /** POST /api/billing/checkout + /api/billing/portal — each creates an

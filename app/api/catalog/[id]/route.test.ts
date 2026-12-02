@@ -74,6 +74,10 @@ import { KeyedLockUnavailableError } from "@/lib/db/keyed-lock";
 import { runMigrations } from "@/lib/db/migrate";
 import { assertSafeUrl, UnsafeUrlError } from "@/lib/net/safe-fetch";
 
+// The author-org fixture org the builder-branch listings are published
+// from (shared by the member-table seeding and the listing seeder).
+const AUTHOR_TEST_ORG = "author-org";
+
 function adminUser() {
   return { id: "admin-1", role: "admin", orgId: "org-1", name: "Admin", email: null };
 }
@@ -112,6 +116,25 @@ beforeEach(async () => {
   vi.clearAllMocks();
   await runMigrations();
   await cleanup();
+  // The member table is a Better Auth runtime table — the builder branch
+  // now derives the viewer's canTakedown bit via canUnpublish (#415),
+  // whose governance branch queries it (same ensure-pattern as the
+  // publish route tests; pg-mem's AST audit rejects CREATE TABLE IF NOT
+  // EXISTS). member-1 is a plain member of the listing's author org, so
+  // the member-readable card answers carry no takedown bit.
+  const memberExists = await query<{ exists: number }>(
+    `SELECT count(*)::int as exists FROM information_schema.tables WHERE table_name = 'member'`,
+  );
+  if ((memberExists.rows[0]?.exists ?? 0) === 0) {
+    await query(
+      `CREATE TABLE member (id TEXT PRIMARY KEY, "organizationId" TEXT, "userId" TEXT, role TEXT, "createdAt" TIMESTAMPTZ)`,
+    );
+  }
+  await query(`DELETE FROM member`);
+  await query(
+    `INSERT INTO member (id, "organizationId", "userId", role) VALUES ('m1', $1, 'member-1', 'member')`,
+    [AUTHOR_TEST_ORG],
+  );
   mockGetCurrentUser.mockImplementation(async () => adminUser());
   vi.mocked(assertSafeUrl).mockResolvedValue(undefined);
 });
@@ -386,7 +409,7 @@ void updateTemplate;
 /* ------------------------------------------------------------------------ */
 
 describe("GET /api/catalog/[id] — builder-origin listings", () => {
-  const AUTHOR_ORG = "author-org";
+  const AUTHOR_ORG = AUTHOR_TEST_ORG;
   const CONTRACT = { provider: "openai", model: "text-embedding-3-small" };
 
   /** The author's agent + fixtures + the listing. Returns the listing id. */
@@ -532,6 +555,63 @@ describe("GET /api/catalog/[id] — builder-origin listings", () => {
     const tpl = await createTemplate(validInput);
     const res = await GET(new Request("http://localhost/api/catalog/x"), ctx(tpl.id));
     expect(res.status).toBe(403);
+  });
+
+  it("carries the takedown bit + source agent id for an authority (#415)", async () => {
+    // The AUTHOR views the card: canUnpublish's ownership branch passes,
+    // so the response carries canTakedown with the AGENT id the takedown
+    // route is addressed by (present exactly when the viewer can act).
+    const listingId = await seedListing({ withKnowledge: false });
+    const sourceRow = await query<{ source_agent_id: string }>(
+      `SELECT source_agent_id FROM agent_templates WHERE id = $1`,
+      [listingId],
+    );
+    mockGetCurrentUser.mockImplementation(async () => ({
+      id: "author-1",
+      role: "user",
+      orgId: AUTHOR_TEST_ORG,
+      name: "Author",
+      email: null,
+    }));
+
+    const res = await GET(new Request("http://localhost/api/catalog/x"), ctx(listingId));
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    expect(data.canTakedown).toBe(true);
+    expect(data.sourceAgentId).toBe(sourceRow.rows[0].source_agent_id);
+  });
+
+  it("an admin of the listing's author org gets the bit (governance branch)", async () => {
+    const listingId = await seedListing({ withKnowledge: false });
+    await query(
+      `INSERT INTO member (id, "organizationId", "userId", role) VALUES ('m2', $1, 'org-admin-9', 'admin')`,
+      [AUTHOR_TEST_ORG],
+    );
+    mockGetCurrentUser.mockImplementation(async () => ({
+      id: "org-admin-9",
+      role: "user",
+      orgId: AUTHOR_TEST_ORG,
+      name: "Org Admin",
+      email: null,
+    }));
+
+    const res = await GET(new Request("http://localhost/api/catalog/x"), ctx(listingId));
+    expect(res.status).toBe(200);
+    expect((await res.json()).canTakedown).toBe(true);
+  });
+
+  it("a plain member gets NEITHER the bit nor the source agent id", async () => {
+    // member-1 is seeded as a plain member of the author org — the
+    // governance branch reads admin/owner only, so no authority: the
+    // fields are absent entirely (the card renders neither control).
+    const listingId = await seedListing({ withKnowledge: false });
+    mockGetCurrentUser.mockImplementation(async () => memberUser());
+
+    const res = await GET(new Request("http://localhost/api/catalog/x"), ctx(listingId));
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    expect("canTakedown" in data).toBe(false);
+    expect("sourceAgentId" in data).toBe(false);
   });
 });
 

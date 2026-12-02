@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 
 // Mock the auth context so tests can vary the caller (platform admin vs
 // regular member). Solo-mode defaults would make every caller an admin.
@@ -179,6 +179,122 @@ describe("GET /api/catalog", () => {
     );
     const res = await GET(new Request("http://localhost/api/catalog"));
     expect(res.status).toBe(429);
+  });
+});
+
+describe("GET /api/catalog — the derived takedown bit (#415)", () => {
+  const ORG_A = "catalog-test-org-a";
+  const ORG_B = "catalog-test-org-b";
+
+  /** Ensure + seed the member table (Better Auth runtime table — the
+   *  governance branch of canUnpublish queries it), wipe scoped. */
+  async function seedMember(id: string, orgId: string, userId: string, role: string) {
+    const exists = await query<{ exists: number }>(
+      `SELECT count(*)::int AS exists FROM information_schema.tables WHERE table_name = 'member'`,
+    );
+    if ((exists.rows[0]?.exists ?? 0) === 0) {
+      await query(
+        `CREATE TABLE member (id TEXT PRIMARY KEY, "organizationId" TEXT, "userId" TEXT, role TEXT, "createdAt" TIMESTAMPTZ)`,
+      );
+    }
+    await query(
+      `INSERT INTO member (id, "organizationId", "userId", role) VALUES ($1, $2, $3, $4)`,
+      [id, orgId, userId, role],
+    );
+  }
+
+  afterEach(async () => {
+    // The member table only exists if a test seeded it (the ensure
+    // pattern creates it lazily) — guard the wipe the same way.
+    const exists = await query<{ exists: number }>(
+      `SELECT count(*)::int AS exists FROM information_schema.tables WHERE table_name = 'member'`,
+    );
+    if ((exists.rows[0]?.exists ?? 0) > 0) {
+      await query(`DELETE FROM member WHERE id LIKE 'catalog-test-%'`);
+    }
+    mockGetCurrentUser.mockImplementation(async () => adminUser());
+  });
+
+  it("a platform admin (an authority) gets the bit + source agent id on builder entries", async () => {
+    const { publishBuilderTemplate } = await import("@/lib/catalog/template-store");
+    const { listing } = await publishBuilderTemplate({
+      sourceAgentId: "builder-agent-7",
+      authorUserId: "author-1",
+      authorOrgId: ORG_A,
+      card: { name: "Builder Listing", tagline: "t", description: "d" },
+    });
+    const res = await GET(new Request("http://localhost/api/catalog"));
+    const rows = await res.json();
+    const entry = rows.find((r: { id?: string }) => r.id === listing.id);
+    expect(entry.canTakedown).toBe(true);
+    expect(entry.sourceAgentId).toBe("builder-agent-7");
+  });
+
+  it("a plain member gets neither field — the bit is the VIEWER's, not a listing property", async () => {
+    const { publishBuilderTemplate } = await import("@/lib/catalog/template-store");
+    await seedMember("catalog-test-m1", ORG_A, "member-1", "member");
+    const { listing } = await publishBuilderTemplate({
+      sourceAgentId: "builder-agent-8",
+      authorUserId: "author-9",
+      authorOrgId: ORG_A,
+      card: { name: "Builder Listing", tagline: "t", description: "d" },
+    });
+    mockGetCurrentUser.mockImplementation(async () => memberUser());
+    const res = await GET(new Request("http://localhost/api/catalog"));
+    const rows = await res.json();
+    const entry = rows.find((r: { id?: string }) => r.id === listing.id);
+    expect("canTakedown" in entry).toBe(false);
+    expect("sourceAgentId" in entry).toBe(false);
+  });
+
+  it("a source-org admin sees the control ONLY on their org's listings", async () => {
+    const { publishBuilderTemplate } = await import("@/lib/catalog/template-store");
+    await seedMember("catalog-test-m2", ORG_A, "org-a-admin", "admin");
+    await seedMember("catalog-test-m3", ORG_B, "org-b-admin", "admin");
+    const mine = await publishBuilderTemplate({
+      sourceAgentId: "builder-agent-a",
+      authorUserId: "author-a",
+      authorOrgId: ORG_A,
+      card: { name: "Listing A", tagline: "t", description: "d" },
+    });
+    const theirs = await publishBuilderTemplate({
+      sourceAgentId: "builder-agent-b",
+      authorUserId: "author-b",
+      authorOrgId: ORG_B,
+      card: { name: "Listing B", tagline: "t", description: "d" },
+    });
+
+    // Org A's admin: the bit on THEIR org's listing only.
+    mockGetCurrentUser.mockImplementation(async () => ({
+      id: "org-a-admin",
+      role: "user",
+      orgId: ORG_A,
+      name: "Org A Admin",
+      email: null,
+    }));
+    const res = await GET(new Request("http://localhost/api/catalog"));
+    const rows = await res.json();
+    const mineEntry = rows.find((r: { id?: string }) => r.id === mine.listing.id);
+    const theirsEntry = rows.find((r: { id?: string }) => r.id === theirs.listing.id);
+    expect(mineEntry.canTakedown).toBe(true);
+    expect(theirsEntry.canTakedown).toBeUndefined();
+    expect("sourceAgentId" in theirsEntry).toBe(false);
+
+    // The mirror: org B's admin is an UNRELATED org's admin for listing
+    // A — they see nothing on it, and the bit on their own org's.
+    mockGetCurrentUser.mockImplementation(async () => ({
+      id: "org-b-admin",
+      role: "user",
+      orgId: ORG_B,
+      name: "Org B Admin",
+      email: null,
+    }));
+    const resB = await GET(new Request("http://localhost/api/catalog"));
+    const rowsB = await resB.json();
+    const mineEntryB = rowsB.find((r: { id?: string }) => r.id === mine.listing.id);
+    const theirsEntryB = rowsB.find((r: { id?: string }) => r.id === theirs.listing.id);
+    expect("canTakedown" in mineEntryB).toBe(false);
+    expect(theirsEntryB.canTakedown).toBe(true);
   });
 });
 
