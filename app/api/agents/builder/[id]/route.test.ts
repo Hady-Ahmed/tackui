@@ -771,6 +771,65 @@ describe("PATCH — component-meta re-revert after a failed config publish", () 
   });
 });
 
+describe("PATCH — component-version stamp wiring (#446, #459)", () => {
+  it("a config-publish PATCH stamps component_version with the POST-publish re-read value", async () => {
+    // The route reads the component exactly TWICE on this flow: call 1 is
+    // the pre-publish guard read (its version 3 is the CAS guard
+    // updateAgentosConfig publishes under), call 2 is the post-publish
+    // re-read the stamp learns from — the publish response carries no
+    // version, so the platform's advanced current_version is the only
+    // correct stamp source. Same discrimination kb-attachment.test.ts
+    // pins with its 3-then-4 mock: a stamp carrying the guard's 3 fails
+    // here.
+    mockGetComponent
+      .mockResolvedValueOnce(componentFixture(3)) // call 1 — the guard read
+      .mockResolvedValue(componentFixture(4)); // call 2 — the post-publish re-read
+    const res = await patchAgent(agent.id, { instructions: "New prompt" });
+    expect(res.status).toBe(200);
+    // The traced read count: guard (1) + the stamp's post-publish
+    // re-read (2). A third read would mean the flow changed.
+    expect(mockGetComponent).toHaveBeenCalledTimes(2);
+    // The config publish went out under the GUARD's version — call 1's 3.
+    expect(mockUpdateConfig).toHaveBeenCalledWith(
+      "comp-1",
+      expect.any(Object),
+      3,
+    );
+    // Ordering pin: the re-read (component read 2) happens only AFTER the
+    // publish — a refactor that re-read pre-publish would still serve 4
+    // and pass every value pin above, so the order itself is asserted.
+    expect(mockGetComponent.mock.invocationCallOrder[1]).toBeGreaterThan(
+      mockUpdateConfig.mock.invocationCallOrder[0],
+    );
+    // The stamp carries call 2's POST-publish re-read value (4), NOT the
+    // guard's 3 — the row's component_version must equal what the
+    // platform serves AFTER the publish landed.
+    const stored = await getAgent(agent.id, testOrg);
+    expect(stored?.componentVersion).toBe(4);
+  });
+
+  it("a meta-only PATCH stamps nothing — component_version stays NULL", async () => {
+    // The meta-only guarantee at the route level (#446): a rename
+    // publishes no config version, so the stamp must never move. The
+    // fixture row ships component_version NULL; after the PATCH it must
+    // still be NULL — pinned on the raw column too, so the entry's
+    // presence-only mapping (undefined ⇔ NULL) can't mask a wrong write.
+    const res = await patchAgent(agent.id, { name: "Renamed" });
+    expect(res.status).toBe(200);
+    // The meta path's component-META update does fire (the route's actual
+    // behavior, under the guard's version) — but no config publish ran.
+    expect(mockUpdateMeta).toHaveBeenCalledWith("comp-1", { name: "Renamed" }, 3);
+    expect(mockUpdateConfig).not.toHaveBeenCalled();
+    const stored = await getAgent(agent.id, testOrg);
+    expect(stored?.componentVersion).toBeUndefined();
+    const raw = await query<{ component_version: number | null }>(
+      `SELECT component_version FROM agents WHERE id = $1`,
+      [agent.id],
+    );
+    expect(raw.rows[0]?.component_version).toBeNull();
+  });
+});
+
 describe("sealed installed copies (#442) — the API-level seal", () => {
   // The bypass attempt, per the security-critical test convention: the
   // attacker is the authenticated INSTALLER on their OWN row — installs

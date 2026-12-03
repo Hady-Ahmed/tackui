@@ -372,4 +372,27 @@ describe("POST /api/agents/builder", () => {
       { id: row.id, name: "github" },
     ]);
   });
+
+  // LAST as well: this POST fires mockCreateComponent by design, and the
+  // file has no per-test mock clearing — it must stay after every
+  // not-called assertion above, for the same reason the connector test
+  // does.
+  it("stamps the row's component_version with the create response's current_version (#446, #459)", async () => {
+    // The stamp's source is the createAgentosComponent RESPONSE's
+    // current_version — the created component's initial version. A
+    // distinctive value (7, not the beforeEach default 1) proves the
+    // stamp rode the response rather than any hard-coded or defaulted
+    // number.
+    mockCreateComponent.mockResolvedValue({
+      component_id: "comp-1",
+      component_type: "agent",
+      current_version: 7,
+      deleted_at: null,
+    });
+    const res = await POST(post(validBody));
+    expect(res.status).toBe(201);
+    const body = await res.json();
+    const stored = await getAgent(body.id, testOrg);
+    expect(stored?.componentVersion).toBe(7);
+  });
 });
