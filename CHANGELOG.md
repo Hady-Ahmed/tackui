@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Security: publishing an installed copy is now refused (#457).** A
+  direct API caller could re-publish their installed copy of a catalog
+  agent as their own listing — minting a live listing that carried the
+  original author's recipe outside the author's governance (their
+  unpublish couldn't reach it, and the copy's sync lineage re-rooted).
+  The publish route now refuses installed copies (400
+  `AGENT_BUILDER_MANAGED`), completing the #442 seal: an installed
+  recipe stays governed by its original author, and the
+  installer-initiated sync route remains the copy's only update
+  channel. The /agents UI never offered Publish on an installed copy,
+  so no interface changes.
 - **Fixed: the builder sync's author-documents merge now refuses closed
   when either side's embedding contract can't be verified (#450).** A
   hand-built merge request (or a snapshot drift since the dialog opened)

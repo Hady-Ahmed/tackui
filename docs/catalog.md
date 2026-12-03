@@ -181,7 +181,10 @@ installer — they own the copy's threads, keys, and corpus, never the
 recipe), pointing at a FRESH AgentOS component created from the source
 agent's config **as it exists at install moment**. The copy is otherwise
 sealed — config locked, instructions neither readable nor editable by the
-installer — and the ONLY update channel is the installer-initiated
+installer, and never publishable as a listing of its own (#457: POST to
+its publish route answers 400 `AGENT_BUILDER_MANAGED`, so an installed
+recipe can't be re-shared outside its author's governance) — and the ONLY
+update channel is the installer-initiated
 **config sync** (`POST /api/agents/builder/[id]/sync`, #434 — full
 contract in [agent-builder.md](./agent-builder.md) → "Installer-initiated
 config sync"): it publishes the author's current config as the next
@@ -446,7 +449,13 @@ SaaS-only:
   publish creates the listing (`origin = 'builder'`, slug derived from
   the name server-side and uniquified `-2`, `-3`, …). The response
   shape (`toPublicBuilderListing`) strips the platform-model fields and
-  the author/org attribution.
+  the author/org attribution. Sealed installed copies are refused
+  (#457): the installer is the copy row's author, so the author gate
+  alone would pass them — the `sourceTemplateId` seal answers 400
+  `AGENT_BUILDER_MANAGED` (before the #439 pre-check and the body
+  parse), keeping an installed recipe from being minted into a live
+  listing under the installer's name. An installed copy never owns a
+  listing.
 - **One listing per agent, DB-enforced** — the 0019 partial unique
   index on `source_agent_id`; a losing concurrent publish surfaces 23505
   and re-reads the winner (same pattern as 0015's

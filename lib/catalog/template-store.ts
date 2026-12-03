@@ -2051,10 +2051,8 @@ export async function installBuilderTemplate(
         config,
       });
       // Stamp the copy's OWN component version (#446): the install just
-      // published the initial config version on it, and an installed copy
-      // can itself be published as a listing — its installers' recorded
-      // versions compare against this stamp. Best-effort: a missed stamp
-      // only delays the copy's own badges until its next publish.
+      // published the initial config version on it. Best-effort: a missed
+      // stamp only delays the copy's own badges until its next publish.
       if (createdComponent.current_version !== null) {
         await stampAgentComponentVersion(
           id,

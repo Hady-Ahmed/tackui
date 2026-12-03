@@ -14,7 +14,12 @@
  * `authorUserId === user.id`, the exact predicate builder PATCH/DELETE
  * uses ("no admin override; the plan keeps builder agents under their
  * creator's control"). Org admins get governance via unpublish/takedown,
- * never publication.
+ * never publication. Installed copies are refused outright (#457): the
+ * seal (`sourceTemplateId`) answers 400 AGENT_BUILDER_MANAGED after the
+ * gates — installs stamp the installer as the copy's author, so the
+ * author gate alone would let a sealed recipe be minted into a live
+ * listing under the installer's name; the sync route stays the copy's
+ * only sanctioned channel.
  *
  * Unpublish (DELETE) is the reversible kill switch with THREE authorities
  * (canUnpublish in lib/catalog/template-store.ts): the author (ownership),
@@ -156,6 +161,25 @@ export async function POST(
   }
   if (existing.authorUserId !== user.id) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
+  // Sealed installs (#442, #457): a row stamped with source_template_id is
+  // an installed copy — its recipe is the listing author's, and POST would
+  // mint a LIVE listing carrying that recipe under the installer's name,
+  // outside the original author's governance (their unpublish can't reach
+  // it, the plan gates don't ride along, the sync lineage re-roots).
+  // Installs stamp author_user_id = the installer, so the author gate
+  // above passes them by construction — only this seal stands in the way.
+  // An installed copy never owns a listing; the sync route is its only
+  // sanctioned channel.
+  if (existing.sourceTemplateId) {
+    return NextResponse.json(
+      {
+        error:
+          "This agent was installed from the agent catalog and its recipe is sealed — an installed copy can't be published as a listing. The recipe belongs to its original author; updates arrive only through the listing's sync.",
+        code: "AGENT_BUILDER_MANAGED",
+      },
+      { status: 400 },
+    );
   }
 
   // #439: the store's alreadyPublished check resolves the listing
@@ -304,6 +328,11 @@ export async function POST(
  * non-author 403 (no admin override, exactly as POST). No listing →
  * the DELETE wording ("This agent has no published listing." — same
  * no-existence-oracle line, so a non-author can't distinguish either).
+ * An INSTALLED copy also answers that 404 rather than the #457 seal
+ * 400 POST gives: PATCH can edit only a pre-existing listing, never
+ * mint one, so it cannot launder — the seal belongs to the channel
+ * that creates listings, and "no published listing" is literally true
+ * of a copy.
  * Deliberately NO publishability re-check (the config-resolution gate
  * is POST's create/re-publish bar): editing copy doesn't re-run it.
  * The card name is listing metadata — the source agent's row is never
