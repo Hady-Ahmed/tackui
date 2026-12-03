@@ -21,6 +21,7 @@ import {
   createAgent,
   deleteAgent,
   generateAgentId,
+  stampAgentComponentVersion,
   toPublicAgent,
 } from "@/lib/agents/agent-store";
 import {
@@ -195,12 +196,31 @@ export async function POST(request: Request) {
     if (referencedConnectors.length) {
       await ensurePlatformConnectors(referencedConnectors);
     }
-    await createAgentosComponent({
+    const createdComponent = await createAgentosComponent({
       componentId: remoteAgentId,
       name: spec.name,
       description: spec.description,
       config,
     });
+    // Stamp the row's component_version with the created component's
+    // initial current version (#446) — the sync badge's source-side
+    // marker starts in lockstep with the platform, so publishing this
+    // agent as a listing badges its installers correctly from the first
+    // edit. Best-effort: a missed stamp only delays badges until the
+    // first publish; it must never fail the create.
+    if (createdComponent.current_version !== null) {
+      await stampAgentComponentVersion(
+        created.id,
+        user.orgId,
+        createdComponent.current_version,
+      ).catch((stampErr) => {
+        logError("[builder] create component-version stamp failed", stampErr, {
+          agentId: created.id,
+          orgId: user.orgId,
+          remoteAgentId,
+        });
+      });
+    }
   } catch (err) {
     // Compensating delete — never leave a half-created agent. If the
     // AgentOS POST actually succeeded server-side but the RESPONSE timed

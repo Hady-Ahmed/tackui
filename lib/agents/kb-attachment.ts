@@ -28,7 +28,9 @@
  * revert's "fall back to the pre-patch snapshot" posture, scoped to the
  * key this lifecycle actually changed. The compensating revert restores
  * the pre-call snapshot; it never deletes a corpus (the corpus is shared
- * registry state, not this request's artifact).
+ * registry state, not this request's artifact). A landed publish also
+ * stamps the row's `component_version` (#446): a KB switch is a real
+ * config version, so the agent's installers badge for it.
  */
 import { NextResponse } from "next/server";
 import {
@@ -43,7 +45,7 @@ import {
   knowledgeRefOf,
   updateAgentosConfig,
 } from "@/lib/agents/builder";
-import { getAgent, updateAgent } from "@/lib/agents/agent-store";
+import { getAgent, stampAgentComponentVersion, updateAgent } from "@/lib/agents/agent-store";
 import {
   deleteKnowledgeBase,
   type KbEntry,
@@ -269,6 +271,31 @@ export async function publishKnowledgeRefDiff(
       };
     }
     return { ok: false, error: agentosErrorResponse(err) };
+  }
+  // The publish just created a new config version on this component —
+  // stamp the row's component_version with the platform's new current
+  // version (#446). A KB switch is runtime-relevant, so it must badge
+  // the agent's installers; the stamp is the badge's source-side marker.
+  // The publish response carries no version, so it is learned by
+  // re-reading the component. Best-effort: the publish landed, so a
+  // failed stamp only delays badges until the next publish — it must
+  // never fail the attach/detach (and sits outside the revert above for
+  // the same reason).
+  try {
+    const published = await getAgentosComponent(remoteAgentId);
+    if (published.current_version !== null) {
+      await stampAgentComponentVersion(
+        agent.id,
+        orgId,
+        published.current_version,
+      );
+    }
+  } catch (stampErr) {
+    logError("[knowledge] component-version stamp failed", stampErr, {
+      agentId: agent.id,
+      remoteAgentId,
+      orgId,
+    });
   }
   return { ok: true, updated };
 }

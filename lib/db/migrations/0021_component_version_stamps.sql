@@ -1,0 +1,67 @@
+-- 0021_component_version_stamps.sql — config-version stamps for the
+-- builder install sync badge (#446).
+--
+-- The #434 badge ("Update available") compared the source agent's
+-- updated_at against the installed row's installed_template_updated_at.
+-- updated_at conflates config edits with meta edits: updateAgent bumps it
+-- on EVERY PATCH, so an author who only retitled their agent badged every
+-- installer, and accepting that sync published a content-identical version
+-- on the installer's component. The badge's meaning erodes ("update
+-- available" followed by "nothing changed").
+--
+-- Detection moves to the component VERSION (#446, operator decision):
+--
+--   component_version           the agent's OWN AgentOS component
+--                               current_version as of the last config
+--                               publish this app made (builder create,
+--                               builder PATCH config publish, knowledge
+--                               attach/detach, sync publish). Stamped by
+--                               the publishing paths ONLY — never by
+--                               updateAgent, so a meta-only edit moves
+--                               nothing.
+--   installed_source_version    the SOURCE component's current_version
+--                               recorded on the installed row at install
+--                               and at each sync. Detection compares the
+--                               two: badge ⇔ both stamps present AND
+--                               recorded < source's stamped current.
+--
+-- Every badge therefore proves a real, not-yet-pulled config version
+-- exists — a sync can never again publish a content-identical version.
+-- KB attach/detach publishes config versions too, so KB switches badge
+-- (runtime-relevant). Card-copy edits touch the listing row only and
+-- never badge, unchanged.
+--
+-- Backfill (the SQL migration cannot know AgentOS-side versions):
+--   component_version           stays NULL for every existing row — the
+--                               honest "never published under the version
+--                               regime"; no comparison is possible against
+--                               a source that has published nothing
+--                               version-tracked (the same posture as a
+--                               stamp-less legacy row). The first
+--                               post-migration config publish stamps it.
+--   installed_source_version    NOT NULL DEFAULT 0. 0 is the neutral
+--                               floor ("nothing recorded") — below any
+--                               real version, so the first post-migration
+--                               publish badges those rows and their next
+--                               sync records the real value: no
+--                               retroactive badges for pre-migration
+--                               drift. The DEFAULT is load-bearing beyond
+--                               the backfill: migrations run at pod boot,
+--                               so during a rolling deploy an OLD pod can
+--                               still serve installs against the migrated
+--                               schema — its INSERT omits this column,
+--                               and the default (not NULL) is what keeps
+--                               such rows comparable: they behave exactly
+--                               like backfilled rows (badge on the first
+--                               real post-migration publish, then the
+--                               sync records the true value). A NULL
+--                               recorded stamp could never be compared
+--                               and nothing would ever heal it.
+--
+-- component_version stays NULL-able on purpose: NULL is the "never
+-- published under the version regime" state the comparison rule must
+-- null-guard. installed_source_version is NOT NULL: a recorded stamp is
+-- always either the install/sync-recorded value or the neutral floor.
+
+ALTER TABLE agents ADD COLUMN IF NOT EXISTS component_version INTEGER;
+ALTER TABLE agents ADD COLUMN IF NOT EXISTS installed_source_version INTEGER NOT NULL DEFAULT 0;

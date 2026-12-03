@@ -27,9 +27,9 @@ afterEach(async () => {
 });
 
 describe("runMigrations", () => {
-  it("applies 0001–0020 migrations, creates all expected tables", async () => {
+  it("applies 0001–0021 migrations, creates all expected tables", async () => {
     const result = await runMigrations();
-    expect(result.applied).toEqual(["0001", "0002", "0003", "0004", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019", "0020"]);
+    expect(result.applied).toEqual(["0001", "0002", "0003", "0004", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019", "0020", "0021"]);
     expect(result.skipped).toEqual([]);
 
     const tables = await query<{ table_name: string }>(`
@@ -57,7 +57,7 @@ describe("runMigrations", () => {
   it("records each applied migration in schema_migrations", async () => {
     await runMigrations();
     const applied = await listAppliedMigrations();
-    expect(applied).toHaveLength(19);
+    expect(applied).toHaveLength(20);
     expect(applied[0].id).toBe("0001");
     expect(applied[0].filename).toBe("0001_init.sql");
     expect(applied[1].id).toBe("0002");
@@ -94,22 +94,23 @@ describe("runMigrations", () => {
     expect(applied[17].filename).toBe("0019_builder_publish.sql");
     expect(applied[18].id).toBe("0020");
     expect(applied[18].filename).toBe("0020_catalog_reports.sql");
+    expect(applied[19].id).toBe("0021");
+    expect(applied[19].filename).toBe("0021_component_version_stamps.sql");
     // applied_at is returned as a Date by pg-mem and as an ISO string by real
     // pg (depending on driver parsing). Accept both.
     const appliedAt = applied[0].applied_at;
     const iso = appliedAt instanceof Date ? appliedAt.toISOString() : String(appliedAt);
     expect(iso).toMatch(/^\d{4}-\d{2}-\d{2}T/);
   });
-
   it("is idempotent — second run reports skipped, no new inserts", async () => {
     const first = await runMigrations();
     const second = await runMigrations();
-    expect(first.applied).toEqual(["0001", "0002", "0003", "0004", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019", "0020"]);
+    expect(first.applied).toEqual(["0001", "0002", "0003", "0004", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019", "0020", "0021"]);
     expect(second.applied).toEqual([]);
-    expect(second.skipped).toEqual(["0001", "0002", "0003", "0004", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019", "0020"]);
+    expect(second.skipped).toEqual(["0001", "0002", "0003", "0004", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019", "0020", "0021"]);
 
     const applied = await listAppliedMigrations();
-    expect(applied).toHaveLength(19);
+    expect(applied).toHaveLength(20);
   });
 
   it("creates the agents table with the documented columns", async () => {
@@ -137,6 +138,11 @@ describe("runMigrations", () => {
     expect(["timestamptz", "timestamp with time zone"]).toContain(
       colMap.get("installed_template_updated_at"),
     );
+    // The #446 version stamps (0021): the source-side component-version
+    // stamp and the installed row's recorded copy. Integer, NULL-able —
+    // NULL is the "never stamped" state the comparison rules null-guard.
+    expect(colMap.get("component_version")).toBe("integer");
+    expect(colMap.get("installed_source_version")).toBe("integer");
   });
 
   it("stores JSONB in agent_runs.events", async () => {
@@ -516,5 +522,85 @@ describe("0018 knowledge_bases backfill + constraints (real Postgres)", () => {
     } finally {
       restore();
     }
+  });
+});
+
+describe("0021 component_version stamps backfill (pg-mem)", () => {
+  /**
+   * Re-run ONLY the 0021 file against the current database. The migration
+   * runner has already applied it (on empty tables), so re-executing the
+   * file's actual bytes exercises the real DDL end to end — idempotent:
+   * ADD COLUMN IF NOT EXISTS skips. The backfill itself IS the column
+   * default (installed_source_version NOT NULL DEFAULT 0): it applied to
+   * every row the ALTER touched AND applies to every row later inserted
+   * without the column — the rolling-deploy case where an OLD pod's
+   * INSERT omits it (the dead-end the default exists to prevent: a NULL
+   * recorded stamp could never be compared and nothing would heal it).
+   */
+  async function rerunMigration0021(): Promise<void> {
+    const sql = await readFile(
+      join(process.cwd(), "lib", "db", "migrations", "0021_component_version_stamps.sql"),
+      "utf8",
+    );
+    await withTransaction((tx) => tx.query(sql));
+  }
+
+  async function seedRows(): Promise<void> {
+    // Insert WITHOUT the stamp columns — the old-pod INSERT shape against
+    // the migrated schema. Distinct template ids: the 0015 partial unique
+    // index allows one install per (org, template).
+    await query(`
+      INSERT INTO agents (id, name, endpoint, org_id, origin, source_template_id)
+      VALUES
+        ('cvseed-inst1', 'Installed One', 'http://localhost:8000/agent', 'cvseed-org', 'builder', 'cvseed-tpl'),
+        ('cvseed-manual', 'Manual Agent', 'http://localhost:8000/agent', 'cvseed-org', 'manual', NULL)
+    `);
+  }
+
+  it("floors rows inserted without the stamp columns — installed_source_version 0, component_version NULL", async () => {
+    await runMigrations();
+    await seedRows();
+    const rows = await query<{
+      id: string;
+      component_version: number | null;
+      installed_source_version: number | null;
+    }>(
+      `SELECT id, component_version, installed_source_version
+       FROM agents WHERE id LIKE 'cvseed-%' ORDER BY id ASC`,
+    );
+    // The neutral floor: below any real version, so the source's first
+    // post-migration publish badges the row and its next sync records
+    // the real value — comparable from birth, never a dead-end.
+    expect(rows.rows).toEqual([
+      { id: "cvseed-inst1", component_version: null, installed_source_version: 0 },
+      // A manual row carries the same default — inert (the badge rule
+      // only ever consults installed builder rows).
+      { id: "cvseed-manual", component_version: null, installed_source_version: 0 },
+    ]);
+  });
+
+  it("keeps installed_source_version NOT NULL — a recorded stamp is always comparable", async () => {
+    await runMigrations();
+    await expect(
+      query(
+        `INSERT INTO agents (id, name, endpoint, org_id, origin, source_template_id, installed_source_version)
+         VALUES ('cvseed-null', 'X', 'http://localhost:8000/agent', 'cvseed-org', 'builder', 'cvseed-tpl3', NULL)`,
+      ),
+    ).rejects.toThrow();
+  });
+
+  it("is idempotent — re-executing the file changes nothing", async () => {
+    await runMigrations();
+    await seedRows();
+    const before = await query(
+      `SELECT id, component_version, installed_source_version
+       FROM agents WHERE id LIKE 'cvseed-%' ORDER BY id ASC`,
+    );
+    await rerunMigration0021();
+    const after = await query(
+      `SELECT id, component_version, installed_source_version
+       FROM agents WHERE id LIKE 'cvseed-%' ORDER BY id ASC`,
+    );
+    expect(after.rows).toEqual(before.rows);
   });
 });

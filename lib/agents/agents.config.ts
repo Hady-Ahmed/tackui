@@ -287,9 +287,32 @@ export interface AgentEntry {
    * Snapshot of the template's updated_at at install/last-sync time.
    * With live propagation the template is the runtime's source of truth;
    * this snapshot is the config fallback that tombstone history replay
-   * relies on.
+   * relies on. The sync badge no longer reads it (#446 moved detection to
+   * the version stamps below) but the column and its stamps stay — the
+   * sync route's compensating revert restores it.
    */
   installedTemplateUpdatedAt?: string;
+  /**
+   * The agent's OWN AgentOS component's current_version, as of the last
+   * config publish this app made for it (builder create, builder PATCH
+   * config publish, knowledge attach/detach, sync publish). The #446
+   * detection's source-side stamp: the sync badge and the sync route's
+   * up-to-date gate compare an installed row's `installedSourceVersion`
+   * against the SOURCE row's value here. Stamped ONLY by the publishing
+   * paths — never by `updateAgent` — so a meta-only edit (a rename or
+   * re-description) moves nothing and badges nothing. Server-side only
+   * (never on PublicAgent).
+   */
+  componentVersion?: number;
+  /**
+   * The SOURCE component's version recorded on an installed row at
+   * install and refreshed at each sync — the other half of the #446
+   * comparison (`installedSourceVersion < source.componentVersion` ⇒
+   * badge + a pull is possible). Every badge proves a real config
+   * version exists to pull, so a sync can never publish a
+   * content-identical version. Server-side only (never on PublicAgent).
+   */
+  installedSourceVersion?: number;
   /**
    * Tombstone (migration 0011): the template this agent was installed
    * from was deleted. The agent stays listed (with a "Removed" chip) so
@@ -300,11 +323,11 @@ export interface AgentEntry {
   templateRemovedAt?: string;
   /**
    * The row's own change marker (NOT NULL DEFAULT now(); every write
-   * bumps it). For builder rows this is the config's version moment —
-   * the last builder PATCH is the last write to the AgentOS config the
-   * requirements snapshot describes. Server-side only (never on
-   * PublicAgent): the config-sync route (#434) stamps an installed copy
-   * with the SOURCE's value and the read-path detection compares the two.
+   * bumps it). Server-side only (never on PublicAgent). NOTE (#446): the
+   * sync badge no longer compares this — it conflates config edits with
+   * meta edits, so the badge reads the `componentVersion` /
+   * `installedSourceVersion` stamps instead. `updated_at` remains the
+   * generic row-change marker.
    */
   updatedAt?: string;
   /**
@@ -408,14 +431,18 @@ export interface PublicAgent {
    */
   templateIcon?: string;
   /**
-   * A config sync is available for this agent (#434) — the source agent's
-   * `updated_at` is newer than the row's `installed_template_updated_at`
-   * (the last-sync stamp). Builder-installed rows only (origin "builder"
-   * with `sourceTemplateId`); suppressed when the listing is paused
-   * (the sync gate refuses paused rows — updating is moot) or tombstoned.
-   * Server-side annotation on GET /api/agents + GET /api/agents/[id]
-   * (batched, same one-query-per-call discipline as the other
-   * annotations) so the UI badges without a new round-trip.
+   * A config sync is available for this agent (#434, detection re-based
+   * onto component versions by #446) — the source agent's stamped
+   * `componentVersion` is newer than the row's recorded
+   * `installedSourceVersion` (the install/last-sync value): a real config
+   * version has been published since, and the installer's sealed copy can
+   * pull it via `POST /api/agents/builder/[id]/sync`. Meta-only author
+   * edits publish no version → no badge. Builder-installed rows only
+   * (origin "builder" with `sourceTemplateId`); suppressed when the
+   * listing is paused (the sync gate refuses paused rows — updating is
+   * moot) or tombstoned. Server-side annotation on GET /api/agents +
+   * GET /api/agents/[id] (batched, same one-query-per-call discipline as
+   * the other annotations) so the UI badges without a new round-trip.
    */
   builderUpdateAvailable?: boolean;
   /**

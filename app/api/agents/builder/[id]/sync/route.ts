@@ -21,10 +21,11 @@
  * the installer's, byte-identical.
  *
  * Also refreshed: the local requirements snapshot (minus knowledge, per
- * above) and `installed_template_updated_at` bumped to the source's
- * current `updated_at`. Display metadata (name/description) is untouched
- * — it already live-tracks the listing card via
- * `annotateAgentTemplateState`.
+ * above), `installed_template_updated_at` bumped to the source's current
+ * `updated_at`, and `installed_source_version` recorded from the source
+ * component's current version (#446 — the version pair the sync badge
+ * compares). Display metadata (name/description) is untouched — it
+ * already live-tracks the listing card via `annotateAgentTemplateState`.
  *
  * Optional author-documents merge (#436): the body may carry
  * `{ mergeDocuments: true }` (the update dialog's checkbox); the merge
@@ -38,9 +39,11 @@
  * nothing landed and no half-merge stranded behind a bumped stamp.
  *
  * Detection rides the agent read path (annotate-style): `updateAvailable`
- * = source `updated_at` > the row's stamp, computed in
- * `annotateAgentTemplateState` — this route is the only writer, always
- * installer-initiated (never automatic, never background).
+ * = the source row's stamped `componentVersion` newer than the row's
+ * recorded `installedSourceVersion` (#446 — version-based, so a
+ * meta-only author edit badges nothing), computed in
+ * `annotateAgentTemplateState` — this route is the only sync writer,
+ * always installer-initiated (never automatic, never background).
  *
  * Placement: agent-addressed beside the `[id]/publish` subresource (the
  * family's house pattern) — the sync is addressed by the INSTALLER's
@@ -51,7 +54,7 @@
  */
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { getAgent, toPublicAgent } from "@/lib/agents/agent-store";
+import { getAgent, stampAgentComponentVersion, toPublicAgent } from "@/lib/agents/agent-store";
 import {
   applyBuilderInstallSync,
   getTemplate,
@@ -204,14 +207,22 @@ export async function POST(
   }
 
   // Up-to-date no-op — the same comparison the read-path detection
-  // (`builderUpdateAvailable`) computes. A missing stamp (legacy row)
-  // proceeds: the sync establishes it. Checked BEFORE the model gate:
-  // an up-to-date row has nothing to pull, so the author's model
-  // leaving the catalog is not the installer's problem to answer.
+  // (`builderUpdateAvailable`) computes, VERBATIM (#446): the row's
+  // recorded `installedSourceVersion` against the source row's stamped
+  // `componentVersion`. A stamp missing on EITHER side is a row with no
+  // honest comparison to offer (a legacy source that has published
+  // nothing version-tracked since migration 0021) — the no-op answers,
+  // exactly as the badge stays silent. Meta-only author edits move no
+  // version stamp, so they can no longer make this gate believe a pull
+  // is possible. Checked BEFORE the model gate: an up-to-date row has
+  // nothing to pull, so the author's model leaving the catalog is not
+  // the installer's problem to answer.
+  const sourceVersion = source.componentVersion;
+  const recordedVersion = row.installedSourceVersion;
   if (
-    source.updatedAt &&
-    row.installedTemplateUpdatedAt &&
-    new Date(source.updatedAt) <= new Date(row.installedTemplateUpdatedAt)
+    sourceVersion === undefined ||
+    recordedVersion === undefined ||
+    recordedVersion >= sourceVersion
   ) {
     return NextResponse.json({
       updated: false,
@@ -425,6 +436,24 @@ export async function POST(
   const nextStamp = source.updatedAt
     ? new Date(source.updatedAt)
     : new Date(listing.updatedAt);
+  // The recorded source version (#446): the source component's
+  // current_version as read at the top of this request — the value the
+  // badge comparison will clear against. A live component reporting no
+  // version is a platform contract violation: recording the neutral
+  // floor here would pin the row's recorded stamp below its real
+  // position forever (the badge could never clear), so the sync refuses
+  // before any write and the retry re-reads. (The 0 floor is correct
+  // only where nothing is recorded yet — the install-time default.)
+  if (sourceComponent.current_version == null) {
+    return NextResponse.json(
+      {
+        error:
+          "The sync couldn't verify the source's version — please try again.",
+      },
+      { status: 502 },
+    );
+  }
+  const nextRecordedVersion = sourceComponent.current_version;
   let synced: boolean;
   try {
     synced = await applyBuilderInstallSync(
@@ -432,6 +461,7 @@ export async function POST(
       user.orgId,
       nextRequirements,
       nextStamp,
+      nextRecordedVersion,
     );
   } catch (err) {
     logError("[builder] sync local write failed", err, {
@@ -456,16 +486,22 @@ export async function POST(
     );
   } catch (err) {
     // Compensating revert — restore ONLY what this sync wrote locally
-    // (the pre-sync snapshot + stamp), so the local projection never
+    // (the pre-sync snapshot + stamps), so the local projection never
     // leads the platform. On a 409 a concurrent edit won the version
-    // race (the installer's own builder PATCH landed first) and the
-    // platform now serves THEIR config — restoring the pre-sync
-    // snapshot would clobber that editor's local write, so the snapshot
-    // is re-derived from the platform's current config (the builder
-    // PATCH's revert rule); the stamp is untouched by a config edit, so
-    // the pre-sync value stays exact. When re-derivation fails
-    // (platform unreachable, odd shape), fall back to the pre-sync
-    // values — the retry-after-reload path heals the row either way.
+    // race — the remaining writers on an installed copy's config are a
+    // racing sync and a knowledge attach/detach (installed PATCHes are
+    // refused, #442) — and the platform now serves THEIR config:
+    // restoring the pre-sync snapshot would clobber that editor's local
+    // write, so the snapshot is re-derived from the platform's current
+    // config (the builder PATCH's revert rule). The stamp restore is
+    // exact against a racing knowledge attach/detach (it writes the
+    // copy's own component_version, never these two); a racing SYNC
+    // writes both stamps, so the restore can clobber its winner's
+    // values — the copy re-badges and the next sync re-pulls
+    // (self-healing, the same shape the pre-#446 revert had). When
+    // re-derivation fails (platform unreachable, odd
+    // shape), fall back to the pre-sync values — the
+    // retry-after-reload path heals the row either way.
     let revertRequirements = row.requirements ?? null;
     if (err instanceof AgentosError && err.status === 409) {
       try {
@@ -505,6 +541,8 @@ export async function POST(
       user.orgId,
       revertRequirements,
       revertStamp,
+      // The pre-sync recorded version, restored verbatim (#446).
+      row.installedSourceVersion ?? null,
     ).catch((revertErr) => {
       logError("[builder] compensating sync revert failed", revertErr, {
         agentId: id,
@@ -522,6 +560,29 @@ export async function POST(
       );
     }
     return agentosErrorResponse(err);
+  }
+
+  // The sync just published a new config version on the installer's OWN
+  // component — stamp the row's component_version to the platform's new
+  // current version (#446). An installed copy can itself be published as
+  // a listing, and its installers' recorded versions compare against
+  // this stamp. Best-effort: the sync landed, so a failed stamp (the
+  // re-read hiccups) only delays the copy's own badges until its next
+  // publish — it must never fail the sync.
+  try {
+    const published = await getAgentosComponent(row.remoteAgentId);
+    if (published.current_version !== null) {
+      await stampAgentComponentVersion(
+        row.id,
+        user.orgId,
+        published.current_version,
+      );
+    }
+  } catch (stampErr) {
+    logError("[builder] sync component-version stamp failed", stampErr, {
+      agentId: id,
+      orgId: user.orgId,
+    });
   }
 
   const fresh = await getAgent(row.id, user.orgId);

@@ -16,6 +16,7 @@ import {
   getAgent,
   updateAgent,
   deleteAgent,
+  stampAgentComponentVersion,
   toPublicAgent,
 } from "@/lib/agents/agent-store";
 import {
@@ -512,6 +513,35 @@ export async function PATCH(
       );
     }
     return agentosErrorResponse(err);
+  }
+
+  // The config publish just created a new version on the component —
+  // stamp the row's component_version with the platform's new current
+  // version (#446). The stamp is the sync badge's source-side marker and
+  // moves ONLY here (a config publish): the meta-only path above never
+  // reaches it, so a rename/re-description badges no installer. The
+  // publish response carries no version, so it is learned by re-reading
+  // the component. Best-effort: the publish landed, so a failed stamp
+  // only delays installers' badges until the next publish — it must
+  // never fail the PATCH (and deliberately sits OUTSIDE the revert's
+  // try: reverting a landed publish over a stamp hiccup would be wrong).
+  if (configChanged && nextConfig) {
+    try {
+      const published = await getAgentosComponent(existing.remoteAgentId);
+      if (published.current_version !== null) {
+        await stampAgentComponentVersion(
+          id,
+          user.orgId,
+          published.current_version,
+        );
+      }
+    } catch (stampErr) {
+      logError("[builder] component-version stamp failed", stampErr, {
+        agentId: id,
+        orgId: user.orgId,
+        remoteAgentId: existing.remoteAgentId,
+      });
+    }
   }
 
   return NextResponse.json(toPublicAgent(updated));

@@ -203,6 +203,13 @@ async function createSourceFixture(updatedAt: Date): Promise<string> {
     updatedAt,
     source.id,
   ]);
+  // The source's component-version stamp (#446) mirrors the platform
+  // fixture (comp-src-1 at version 7) — what the builder create route
+  // establishes. The install records exactly this value; the gate opens
+  // only when a test publishes a NEWER version (8).
+  await query(`UPDATE agents SET component_version = 7 WHERE id = $1`, [
+    source.id,
+  ]);
   return source.id;
 }
 
@@ -473,8 +480,8 @@ describe("POST /api/agents/builder/[id]/sync", () => {
     await query(`UPDATE agents SET requirements = NULL WHERE id = $1`, [
       sourceAgentId,
     ]);
-    await query(`UPDATE agents SET updated_at = $1 WHERE id = $2`, [
-      new Date("2026-12-02T00:00:00Z"),
+    await query(`UPDATE agents SET component_version = $1 WHERE id = $2`, [
+      8,
       sourceAgentId,
     ]);
     const res = await syncAgent(installedAgentId);
@@ -492,8 +499,8 @@ describe("POST /api/agents/builder/[id]/sync", () => {
         ? undefined
         : installerConfig(installedRemoteId ?? "comp-inst-1", installerKbKey),
     );
-    await query(`UPDATE agents SET updated_at = $1 WHERE id = $2`, [
-      new Date("2026-12-02T00:00:00Z"),
+    await query(`UPDATE agents SET component_version = $1 WHERE id = $2`, [
+      8,
       sourceAgentId,
     ]);
     const res = await syncAgent(installedAgentId);
@@ -509,8 +516,8 @@ describe("POST /api/agents/builder/[id]/sync", () => {
         ? componentFixture("comp-src-1", 7)
         : componentFixture(componentId, 3, { deleted_at: 1 }),
     );
-    await query(`UPDATE agents SET updated_at = $1 WHERE id = $2`, [
-      new Date("2026-12-02T00:00:00Z"),
+    await query(`UPDATE agents SET component_version = $1 WHERE id = $2`, [
+      8,
       sourceAgentId,
     ]);
     const res = await syncAgent(installedAgentId);
@@ -528,8 +535,8 @@ describe("POST /api/agents/builder/[id]/sync", () => {
       await deleteAgent(installedAgentId, testOrg);
       return MODELS;
     });
-    await query(`UPDATE agents SET updated_at = $1 WHERE id = $2`, [
-      new Date("2026-12-02T00:00:00Z"),
+    await query(`UPDATE agents SET component_version = $1 WHERE id = $2`, [
+      8,
       sourceAgentId,
     ]);
     const res = await syncAgent(installedAgentId);
@@ -551,8 +558,8 @@ describe("POST /api/agents/builder/[id]/sync", () => {
       JSON.stringify(sourceRequirementsWithoutKnowledge),
       installedAgentId,
     ]);
-    await query(`UPDATE agents SET updated_at = $1 WHERE id = $2`, [
-      new Date("2026-12-02T00:00:00Z"),
+    await query(`UPDATE agents SET component_version = $1 WHERE id = $2`, [
+      8,
       sourceAgentId,
     ]);
     mockFetchKnowledgeConfig.mockResolvedValueOnce({
@@ -575,8 +582,8 @@ describe("POST /api/agents/builder/[id]/sync", () => {
   it("answers 409 with the author-side copy when the author's model left the catalog", async () => {
     // Stale stamp — the up-to-date no-op is checked first, so this test
     // needs the source to actually have a newer version to pull.
-    await query(`UPDATE agents SET updated_at = $1 WHERE id = $2`, [
-      new Date("2026-12-02T00:00:00Z"),
+    await query(`UPDATE agents SET component_version = $1 WHERE id = $2`, [
+      8,
       sourceAgentId,
     ]);
     mockFetchModels.mockResolvedValue([
@@ -602,7 +609,7 @@ describe("POST /api/agents/builder/[id]/sync", () => {
     expect(mockUpdateConfig).not.toHaveBeenCalled();
   });
 
-  it("answers 200 no-op when the source is up to date — no version bump, stamp untouched", async () => {
+  it("answers 200 no-op when the source is up to date — no version bump, stamps untouched", async () => {
     const res = await syncAgent(installedAgentId);
     expect(res.status).toBe(200);
     const body = await res.json();
@@ -610,15 +617,115 @@ describe("POST /api/agents/builder/[id]/sync", () => {
     expect(mockUpdateConfig).not.toHaveBeenCalled();
     const row = await getAgent(installedAgentId, testOrg);
     expect(row?.installedTemplateUpdatedAt).toBe("2026-12-01T00:00:00.000Z");
+    expect(row?.installedSourceVersion).toBe(7);
   });
 
-  it("publishes the author's config as the next version on the installer's component EXCEPT the knowledge block, bumps the stamp, and preserves threads", async () => {
-    // The author edits their agent after the install — the version moment
-    // the sync must pull.
+  it("answers 200 no-op for a META-ONLY author edit — updated_at moves, no version publishes, the gate does not believe a pull is possible (#446)", async () => {
+    // The #446 bug's gate side: under the old updated_at comparison this
+    // sync proceeded and published a content-identical version. The
+    // version comparison leaves both stamps untouched, so the no-op
+    // answers — verbatim-equal to the badge staying silent.
     await query(`UPDATE agents SET updated_at = $1 WHERE id = $2`, [
       new Date("2026-12-02T00:00:00Z"),
       sourceAgentId,
     ]);
+    const res = await syncAgent(installedAgentId);
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.updated).toBe(false);
+    expect(mockUpdateConfig).not.toHaveBeenCalled();
+  });
+
+  it("answers 200 no-op when the source has published nothing version-tracked — a stamp-less source has no honest comparison (#446)", async () => {
+    // The migration backfill's source-side shape: component_version NULL
+    // — the badge stays silent and the gate answers the no-op with it
+    // (one definition, two consumers).
+    await query(`UPDATE agents SET component_version = NULL WHERE id = $1`, [
+      sourceAgentId,
+    ]);
+    const res = await syncAgent(installedAgentId);
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.updated).toBe(false);
+    expect(mockUpdateConfig).not.toHaveBeenCalled();
+  });
+
+  it("refuses 502 when the gate is open but the platform reports no version — recording a floor here would pin the stamp below reality forever", async () => {
+    // The gate opens on the LOCAL stamps (recorded 7 < source's stamped
+    // 8)… but the platform's component read comes back with no version —
+    // a contract violation. Recording the neutral floor would make the
+    // badge unclearable (0 < 8 forever), so the sync refuses BEFORE any
+    // write and the retry re-reads.
+    await query(`UPDATE agents SET component_version = $1 WHERE id = $2`, [
+      8,
+      sourceAgentId,
+    ]);
+    mockGetComponent.mockImplementation(async (componentId: string) =>
+      componentId === "comp-src-1"
+        ? componentFixture("comp-src-1", 7, { current_version: null })
+        : componentFixture(componentId, 3),
+    );
+    const before = await getAgent(installedAgentId, testOrg);
+    const res = await syncAgent(installedAgentId);
+    expect(res.status).toBe(502);
+    const body = await res.json();
+    expect(body.error).toMatch(/couldn't verify the source's version/i);
+    // Nothing was written, locally or on the platform: the row is exactly
+    // the read left it (recorded 7, snapshot + timestamp stamp intact),
+    // and no config publish fired.
+    const after = await getAgent(installedAgentId, testOrg);
+    expect(after?.installedSourceVersion).toBe(before?.installedSourceVersion);
+    expect(after?.installedTemplateUpdatedAt).toBe(
+      before?.installedTemplateUpdatedAt,
+    );
+    expect(after?.requirements).toEqual(before?.requirements);
+    expect(mockUpdateConfig).not.toHaveBeenCalled();
+  });
+
+  it("answers 200 no-op on a stamp-less source even when the platform also reports no version — the gate closes before the refusal is reachable", async () => {
+    // The ordering companion: a stamp-less source (no honest comparison)
+    // no-ops on the LOCAL comparison alone; the platform's versionless
+    // read is never reached.
+    await query(`UPDATE agents SET component_version = NULL WHERE id = $1`, [
+      sourceAgentId,
+    ]);
+    mockGetComponent.mockImplementation(async (componentId: string) =>
+      componentId === "comp-src-1"
+        ? componentFixture("comp-src-1", 7, { current_version: null })
+        : componentFixture(componentId, 3),
+    );
+    const res = await syncAgent(installedAgentId);
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.updated).toBe(false);
+    expect(mockUpdateConfig).not.toHaveBeenCalled();
+  });
+
+  it("publishes the author's config as the next version on the installer's component EXCEPT the knowledge block, bumps the stamps, and preserves threads", async () => {
+    // The author edits their agent after the install — the version moment
+    // the sync must pull. The stamp opens the gate; the platform's
+    // component read (mocked at 9 now) is what the sync records.
+    await query(`UPDATE agents SET component_version = $1 WHERE id = $2`, [
+      8,
+      sourceAgentId,
+    ]);
+    let installerComponentReads = 0;
+    mockGetComponent.mockImplementation(async (componentId: string) => {
+      if (componentId === "comp-src-1") {
+        return componentFixture("comp-src-1", 9);
+      }
+      // The installer's component: the guard read sees 3, the POST-publish
+      // re-read (the stamp) sees 4 — the stamp must pin the re-read value,
+      // not echo the guard's (kb-attachment's 3-then-4 discrimination).
+      if (componentId === installedRemoteId) {
+        installerComponentReads += 1;
+        return componentFixture(
+          componentId,
+          installerComponentReads === 1 ? 3 : 4,
+        );
+      }
+      return componentFixture(componentId, 3);
+    });
     // The installer's row re-frozen with a knowledge contract DISTINCT
     // from the author's: a pin on a shared contract could not tell a
     // preserved installer block from a transplanted author block.
@@ -680,10 +787,19 @@ describe("POST /api/agents/builder/[id]/sync", () => {
       sourceRequirements.knowledge,
     );
 
-    // The stamp is the SOURCE's updated_at (the version moment pulled).
+    // The timestamp stamp is the SOURCE's updated_at — untouched by this
+    // version-only simulation (T0), written verbatim by the sync.
     expect(installer?.installedTemplateUpdatedAt).toBe(
-      "2026-12-02T00:00:00.000Z",
+      "2026-12-01T00:00:00.000Z",
     );
+    // The recorded source version (#446) is the source component's
+    // current version at sync time — the value the badge comparison
+    // clears against (decision test 5: the sync advances it).
+    expect(installer?.installedSourceVersion).toBe(9);
+    // The sync's own publish stamped the INSTALLER's component version
+    // with the POST-publish re-read (4) — not the guard's pre-publish
+    // value (3): the stamp stays in lockstep with the platform.
+    expect(installer?.componentVersion).toBe(4);
 
     // The thread row is untouched (the agent id never changed).
     const threads = await query<{ count: number }>(
@@ -714,8 +830,8 @@ describe("POST /api/agents/builder/[id]/sync", () => {
       }),
       installedAgentId,
     ]);
-    await query(`UPDATE agents SET updated_at = $1 WHERE id = $2`, [
-      new Date("2026-12-02T00:00:00Z"),
+    await query(`UPDATE agents SET component_version = $1 WHERE id = $2`, [
+      8,
       sourceAgentId,
     ]);
 
@@ -747,13 +863,16 @@ describe("POST /api/agents/builder/[id]/sync", () => {
     expect(fresh?.requirements?.knowledge).toBeUndefined();
     expect(fresh?.requirements).toEqual(sourceRequirementsWithoutKnowledge);
     expect(fresh?.installedTemplateUpdatedAt).toBe(
-      "2026-12-02T00:00:00.000Z",
+      "2026-12-01T00:00:00.000Z",
     );
+    // The recorded version landed with the sync (the source component's
+    // mocked current version).
+    expect(fresh?.installedSourceVersion).toBe(7);
   });
 
   it("maps a version-guard 409 to 'just updated — reload and try again' and reverts the local half", async () => {
-    await query(`UPDATE agents SET updated_at = $1 WHERE id = $2`, [
-      new Date("2026-12-02T00:00:00Z"),
+    await query(`UPDATE agents SET component_version = $1 WHERE id = $2`, [
+      8,
       sourceAgentId,
     ]);
     mockUpdateConfig.mockRejectedValueOnce(
@@ -767,16 +886,20 @@ describe("POST /api/agents/builder/[id]/sync", () => {
     expect(body.error).toMatch(/reload and try again/);
     // The revert: the platform's current config (the concurrent editor's)
     // is what the snapshot is re-derived from — which for this fixture is
-    // the install-shaped config, i.e. the pre-sync state — and the stamp
-    // is restored to the pre-sync value (a config edit never touches it).
+    // the install-shaped config, i.e. the pre-sync state — and both
+    // stamps are restored to the pre-sync values (a config edit never
+    // touches them; the failed publish moved neither).
     const row = await getAgent(installedAgentId, testOrg);
     expect(row?.requirements).toEqual(sourceRequirements);
     expect(row?.installedTemplateUpdatedAt).toBe("2026-12-01T00:00:00.000Z");
+    expect(row?.installedSourceVersion).toBe(7);
+    // The installer's own stamp was never bumped — the publish failed.
+    expect(row?.componentVersion).toBe(1);
   });
 
   it("reverts to the pre-sync snapshot and stamp when the publish fails on a transport error", async () => {
-    await query(`UPDATE agents SET updated_at = $1 WHERE id = $2`, [
-      new Date("2026-12-02T00:00:00Z"),
+    await query(`UPDATE agents SET component_version = $1 WHERE id = $2`, [
+      8,
       sourceAgentId,
     ]);
     mockUpdateConfig.mockRejectedValueOnce(new AgentosError(503, "down"));
@@ -787,14 +910,18 @@ describe("POST /api/agents/builder/[id]/sync", () => {
     const row = await getAgent(installedAgentId, testOrg);
     expect(row?.installedTemplateUpdatedAt).toBe("2026-12-01T00:00:00.000Z");
     expect(row?.requirements).toEqual(sourceRequirements);
+    // The recorded version restores to the pre-sync value verbatim —
+    // the route's compensating revert passes it through.
+    expect(row?.installedSourceVersion).toBe(7);
   });
 
   describe("the author-documents merge (#436)", () => {
-    /** The gate precondition the badge stands for: the source moved after
-     *  the install, so the sync is gated in at all. */
+    /** The gate precondition the badge stands for: the source published a
+     *  new config version after the install (recorded 7 → stamped 8), so
+     *  the sync is gated in at all. */
     async function bumpSource() {
-      await query(`UPDATE agents SET updated_at = $1 WHERE id = $2`, [
-        new Date("2026-12-02T00:00:00Z"),
+      await query(`UPDATE agents SET component_version = $1 WHERE id = $2`, [
+        8,
         sourceAgentId,
       ]);
     }
@@ -826,7 +953,11 @@ describe("POST /api/agents/builder/[id]/sync", () => {
       // The sync's own writes still land.
       expect(mockUpdateConfig).toHaveBeenCalledTimes(1);
       const row = await getAgent(installedAgentId, testOrg);
-      expect(row?.installedTemplateUpdatedAt).toBe("2026-12-02T00:00:00.000Z");
+      // The recorded version cleared the badge comparison (source's
+      // mocked 7 → recorded 7); the timestamp stamp follows the source's
+      // untouched updated_at (the version-only simulation never moved it).
+      expect(row?.installedTemplateUpdatedAt).toBe("2026-12-01T00:00:00.000Z");
+      expect(row?.installedSourceVersion).toBe(7);
     });
 
     it("flag absent → no merge call (the #434 shape unchanged)", async () => {

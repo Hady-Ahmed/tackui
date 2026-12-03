@@ -13,6 +13,9 @@ vi.hoisted(() => {
 const builderMocks = vi.hoisted(() => ({
   getComponent: vi.fn(),
   getCurrentConfig: vi.fn(),
+  updateConfig: vi.fn(),
+  fetchModels: vi.fn(),
+  fetchToolFns: vi.fn(),
   fetchKnowledgeConfig: vi.fn(),
   fetchKnowledgeList: vi.fn(),
   createComponent: vi.fn(),
@@ -26,6 +29,9 @@ vi.mock("@/lib/agents/builder", async (importOriginal) => {
     ...actual,
     getAgentosComponent: (...a: unknown[]) => builderMocks.getComponent(...a),
     getAgentosCurrentConfig: (...a: unknown[]) => builderMocks.getCurrentConfig(...a),
+    updateAgentosConfig: (...a: unknown[]) => builderMocks.updateConfig(...a),
+    fetchAgentosModels: (...a: unknown[]) => builderMocks.fetchModels(...a),
+    fetchBuilderTools: (...a: unknown[]) => builderMocks.fetchToolFns(...a),
     fetchKnowledgeConfig: (...a: unknown[]) => builderMocks.fetchKnowledgeConfig(...a),
     fetchKnowledgeList: (...a: unknown[]) => builderMocks.fetchKnowledgeList(...a),
     createAgentosComponent: (...a: unknown[]) => builderMocks.createComponent(...a),
@@ -67,6 +73,7 @@ import {
   syncRequirementsSnapshot,
 } from "./template-store";
 import { toPublicAgent, resolveAgentSecret } from "@/lib/agents/agent-store";
+import { publishKnowledgeRefDiff } from "@/lib/agents/kb-attachment";
 import type { AgentEntry, AgentRequirements } from "@/lib/agents/agents.config";
 import {
   createKnowledgeBase,
@@ -1384,7 +1391,7 @@ describe("annotateAgentTemplateState (curator-state chips)", () => {
   });
 });
 
-describe("annotateAgentTemplateState — the builder sync badge (#434)", () => {
+describe("annotateAgentTemplateState — the builder sync badge (#434, version rule #446)", () => {
   const INSTALLER = "installer-user-1";
   const AUTHOR = "author-user-1";
   const T0 = new Date("2026-12-01T00:00:00Z");
@@ -1412,13 +1419,25 @@ describe("annotateAgentTemplateState — the builder sync badge (#434)", () => {
     num_history_runs: 10,
   };
 
+  /** Simulate the author publishing a new config version (#446): the
+   *  source's component-version stamp moves — the badge's comparison
+   *  target. `updated_at` is deliberately untouched unless a test also
+   *  simulates the meta side of a real PATCH. */
+  async function publishSourceVersion(sourceId: string, version: number) {
+    await query(`UPDATE agents SET component_version = $1 WHERE id = $2`, [
+      version,
+      sourceId,
+    ]);
+  }
+
   async function seedBuilderInstall(): Promise<{
     sourceId: string;
     listing: AgentTemplate;
   }> {
     // The author's builder agent lives in THEIR org; the listing tracks it;
-    // the install puts the owned copy in TEST_ORG. The source's version
-    // moment (T0) is stamped onto the copy at install.
+    // the install puts the owned copy in TEST_ORG. The install records the
+    // source component's current version (the mock's 3) as the copy's
+    // starting point.
     const source = await createAgent(
       {
         name: "Source Agent",
@@ -1467,33 +1486,92 @@ describe("annotateAgentTemplateState — the builder sync badge (#434)", () => {
     return { sourceId: source.id, listing };
   }
 
-  it("badges a builder install whose source is newer than the last-sync stamp", async () => {
+  it("records the source's component version at install — a fresh install never badges on day one", async () => {
     const { sourceId } = await seedBuilderInstall();
-    // The author edits their agent after the install.
-    await query(`UPDATE agents SET updated_at = $1 WHERE id = $2`, [
-      T1,
-      sourceId,
-    ]);
-    const [pub] = await annotateAgentTemplateState(
-      await listAgents(TEST_ORG),
+    const installs = (await listAgents(TEST_ORG)).filter(
+      (a) => a.authorUserId === INSTALLER && a.sourceTemplateId,
     );
-    expect(pub.builderUpdateAvailable).toBe(true);
-  });
-
-  it("carries no badge when the source is up to date (source updated_at == stamp)", async () => {
-    await seedBuilderInstall();
+    expect(installs).toHaveLength(1);
+    // The recorded side: the source component's current_version at the
+    // install moment (#446's test 4).
+    expect(installs[0].installedSourceVersion).toBe(3);
+    // The source side is NOT stamped by the install (only publishes
+    // stamp it) and the copy's own component version is (its initial
+    // publish).
+    expect((await getAgent(sourceId, OTHER_ORG))?.componentVersion).toBeUndefined();
+    expect(installs[0].componentVersion).toBe(1);
     const [pub] = await annotateAgentTemplateState(
       await listAgents(TEST_ORG),
     );
     expect(pub.builderUpdateAvailable).toBeUndefined();
   });
 
-  it("carries no badge when the listing is paused — the sync gate refuses paused rows", async () => {
+  it("badges when the source publishes a config version newer than the recorded one (#446's test 2)", async () => {
     const { sourceId } = await seedBuilderInstall();
+    // The author saves config in the builder: a new version publishes…
+    await publishSourceVersion(sourceId, 4);
+    // …and updated_at moving WITH it is irrelevant to the pin — the
+    // version alone decides.
+    const [pub] = await annotateAgentTemplateState(
+      await listAgents(TEST_ORG),
+    );
+    expect(pub.builderUpdateAvailable).toBe(true);
+  });
+
+  it("a meta-only author edit (updated_at moves, no version published) does NOT badge (#446's test 1 — the regression)", async () => {
+    const { sourceId } = await seedBuilderInstall();
+    // The #446 bug's exact shape: updateAgent bumps updated_at on every
+    // PATCH. A rename/re-description lands here with NO version stamp.
     await query(`UPDATE agents SET updated_at = $1 WHERE id = $2`, [
       T1,
       sourceId,
     ]);
+    const [pub] = await annotateAgentTemplateState(
+      await listAgents(TEST_ORG),
+    );
+    expect(pub.builderUpdateAvailable).toBeUndefined();
+  });
+
+  it("carries no badge when the source is up to date (recorded == source stamp)", async () => {
+    await seedBuilderInstall();
+    const pubs = await annotateAgentTemplateState(
+      await listAgents(TEST_ORG),
+    );
+    expect(pubs.filter((p) => p.builderUpdateAvailable)).toHaveLength(0);
+  });
+
+  it("backfill-shaped rows carry no badge until the source's first version-tracked publish (#446's test 6)", async () => {
+    const { sourceId } = await seedBuilderInstall();
+    // Migration 0021's legacy shape: recorded floored to 0, source stamp
+    // NULL — no honest comparison until a publish stamps the source.
+    await query(
+      `UPDATE agents SET installed_source_version = 0 WHERE source_template_id IS NOT NULL`,
+    );
+    await query(`UPDATE agents SET component_version = NULL WHERE id = $1`, [
+      sourceId,
+    ]);
+    // Pre-migration drift (updated_at way ahead) badges NOTHING — the
+    // "no retroactive badges" half of the decision.
+    await query(`UPDATE agents SET updated_at = $1 WHERE id = $2`, [
+      T1,
+      sourceId,
+    ]);
+    const before = await annotateAgentTemplateState(
+      await listAgents(TEST_ORG),
+    );
+    expect(before.filter((p) => p.builderUpdateAvailable)).toHaveLength(0);
+    // The first post-migration publish stamps the source; the floored
+    // recorded side compares honestly (0 < 5) and the badge fires.
+    await publishSourceVersion(sourceId, 5);
+    const [pub] = await annotateAgentTemplateState(
+      await listAgents(TEST_ORG),
+    );
+    expect(pub.builderUpdateAvailable).toBe(true);
+  });
+
+  it("carries no badge when the listing is paused — the sync gate refuses paused rows", async () => {
+    const { sourceId } = await seedBuilderInstall();
+    await publishSourceVersion(sourceId, 4);
     await unpublishBuilderTemplate(sourceId);
     const [pub] = await annotateAgentTemplateState(
       await listAgents(TEST_ORG),
@@ -1504,10 +1582,7 @@ describe("annotateAgentTemplateState — the builder sync badge (#434)", () => {
 
   it("carries no badge when the source agent is gone — no comparison to offer", async () => {
     const { sourceId } = await seedBuilderInstall();
-    await query(`UPDATE agents SET updated_at = $1 WHERE id = $2`, [
-      T1,
-      sourceId,
-    ]);
+    await publishSourceVersion(sourceId, 4);
     await deleteAgent(sourceId, OTHER_ORG);
     const [pub] = await annotateAgentTemplateState(
       await listAgents(TEST_ORG),
@@ -1540,6 +1615,105 @@ describe("annotateAgentTemplateState — the builder sync badge (#434)", () => {
     // Exactly the builder install (still up to date — no badge either),
     // nothing else.
     expect(badges).toHaveLength(0);
+  });
+
+  it("detection stays batched and local — the annotate call performs no AgentOS reads", async () => {
+    const { sourceId } = await seedBuilderInstall();
+    await publishSourceVersion(sourceId, 4);
+    // The install's own service reads are done; annotate must not make
+    // any of its own (the badge is computed from the two local stamps).
+    builderMocks.getComponent.mockClear();
+    builderMocks.getCurrentConfig.mockClear();
+    const [pub] = await annotateAgentTemplateState(
+      await listAgents(TEST_ORG),
+    );
+    expect(pub.builderUpdateAvailable).toBe(true);
+    expect(builderMocks.getComponent).not.toHaveBeenCalled();
+    expect(builderMocks.getCurrentConfig).not.toHaveBeenCalled();
+  });
+
+  describe("a KB switch on the source badges its installers (#446's test 3)", () => {
+    const KB_CONTRACT = {
+      provider: "openai",
+      model: "text-embedding-3-small",
+    };
+    // Same fixtures the sync route's tests use — the shapes
+    // deriveRequirementsFromConfig consumes on the attach flow's
+    // snapshot re-derivation.
+    const MODELS = [
+      { provider: "openai", id: "gpt-4o-mini", platform_tier: true, requires_key: true, dep_key: "openai_api_key", name: "OpenAIChat" },
+    ];
+
+    async function attachKbToSource(sourceId: string, version: number) {
+      // The publish advances the platform version; the post-publish
+      // re-read sees it and stamps the row.
+      builderMocks.getComponent.mockResolvedValue({
+        id: "comp-src-1",
+        component_id: "comp-src-1",
+        component_type: "agent",
+        name: "Source Agent",
+        current_version: version,
+        deleted_at: null,
+      });
+      builderMocks.updateConfig.mockResolvedValue(undefined);
+      builderMocks.fetchModels.mockResolvedValue(MODELS);
+      builderMocks.fetchToolFns.mockResolvedValue([]);
+      const source = await getAgent(sourceId, OTHER_ORG);
+      const outcome = await publishKnowledgeRefDiff(
+        source!,
+        source!.remoteAgentId!,
+        OTHER_ORG,
+        { ref: { name: "kb-kbseed-corpus" }, contract: KB_CONTRACT },
+      );
+      expect(outcome.ok).toBe(true);
+    }
+
+    it("a KB attach publishes a config version, stamps the source, and badges the installers", async () => {
+      const { sourceId } = await seedBuilderInstall();
+      await attachKbToSource(sourceId, 4);
+      // The attach's publish stamped the source's component version…
+      expect((await getAgent(sourceId, OTHER_ORG))?.componentVersion).toBe(4);
+      // …and the recorded 3 now lags it — the badge fires.
+      const [pub] = await annotateAgentTemplateState(
+        await listAgents(TEST_ORG),
+      );
+      expect(pub.builderUpdateAvailable).toBe(true);
+      // The source's snapshot froze the attach's contract (the KB switch
+      // is a real config change, not just a stamp move).
+      expect(
+        (await getAgent(sourceId, OTHER_ORG))?.requirements?.knowledge,
+      ).toEqual(KB_CONTRACT);
+    });
+
+    it("a KB detach publishes too — the stamp keeps advancing (5 after an attach to 4)", async () => {
+      const { sourceId } = await seedBuilderInstall();
+      await attachKbToSource(sourceId, 4);
+      builderMocks.getCurrentConfig.mockResolvedValue({
+        ...sourceConfig,
+        knowledge: { name: "kb-kbseed-corpus" },
+      });
+      builderMocks.getComponent.mockResolvedValue({
+        id: "comp-src-1",
+        component_id: "comp-src-1",
+        component_type: "agent",
+        name: "Source Agent",
+        current_version: 5,
+        deleted_at: null,
+      });
+      const source = await getAgent(sourceId, OTHER_ORG);
+      const outcome = await publishKnowledgeRefDiff(
+        source!,
+        source!.remoteAgentId!,
+        OTHER_ORG,
+        { ref: null },
+      );
+      expect(outcome.ok).toBe(true);
+      expect((await getAgent(sourceId, OTHER_ORG))?.componentVersion).toBe(5);
+      const [pub] = await annotateAgentTemplateState(
+        await listAgents(TEST_ORG),
+      );
+      expect(pub.builderUpdateAvailable).toBe(true);
+    });
   });
 });
 
@@ -1636,16 +1810,16 @@ describe("annotateAgentTemplateState — the builder sync preview (#435)", () =>
   }
 
   /** The author's config publish, as the builder PATCH leaves it: the
-   *  next requirements snapshot re-derived onto the row + the version
-   *  moment (updated_at) bumped. The INSTALLER's copy keeps its
-   *  install-time snapshot — that asymmetry is exactly the diff the
-   *  preview must reveal. */
+   *  next requirements snapshot re-derived onto the row + the new
+   *  component version stamped (#446) + the meta-side updated_at bump.
+   *  The INSTALLER's copy keeps its install-time snapshot — that
+   *  asymmetry is exactly the diff the preview must reveal. */
   async function editSourceAgent(
     sourceId: string,
     requirements: AgentRequirements,
   ): Promise<void> {
     await query(
-      `UPDATE agents SET requirements = $1, updated_at = $2 WHERE id = $3`,
+      `UPDATE agents SET requirements = $1, updated_at = $2, component_version = 4 WHERE id = $3`,
       [JSON.stringify(requirements), T1, sourceId],
     );
   }
@@ -1694,13 +1868,12 @@ describe("annotateAgentTemplateState — the builder sync preview (#435)", () =>
   });
 
   it("infers instructions updated only when the requirement-visible parts are identical", async () => {
-    // The stamp moved, nothing in the snapshot did — the instructions are
-    // the only builder-editable change left.
+    // A version published with nothing in the snapshot changed — the
+    // instructions are the only builder-editable change left.
     const { sourceId: untouchedSource } = await seedBuilderInstall(
       installerRequirements,
     );
-    await query(`UPDATE agents SET updated_at = $1 WHERE id = $2`, [
-      T1,
+    await query(`UPDATE agents SET component_version = 4 WHERE id = $1`, [
       untouchedSource,
     ]);
     const [untouched] = await annotateAgentTemplateState(
@@ -1729,8 +1902,7 @@ describe("annotateAgentTemplateState — the builder sync preview (#435)", () =>
 
   it("carries no preview when the installer's snapshot is missing — the badge alone fires", async () => {
     const { sourceId } = await seedBuilderInstall(installerRequirements);
-    await query(`UPDATE agents SET updated_at = $1 WHERE id = $2`, [
-      T1,
+    await query(`UPDATE agents SET component_version = 4 WHERE id = $1`, [
       sourceId,
     ]);
     // A stale/legacy row whose blob was dropped by the fail-closed read.
@@ -1754,8 +1926,7 @@ describe("annotateAgentTemplateState — the builder sync preview (#435)", () =>
     await query(`UPDATE agents SET requirements = '{"model": "nope"}' WHERE id = $1`, [
       sourceId,
     ]);
-    await query(`UPDATE agents SET updated_at = $1 WHERE id = $2`, [
-      T1,
+    await query(`UPDATE agents SET component_version = 4 WHERE id = $1`, [
       sourceId,
     ]);
     const [pub] = await annotateAgentTemplateState(await listAgents(TEST_ORG));
@@ -1802,8 +1973,7 @@ describe("annotateAgentTemplateState — the builder sync preview (#435)", () =>
     builderMocks.getCurrentConfig.mockClear();
     const { sourceId } = await seedBuilderInstall(installerRequirements);
     builderMocks.getCurrentConfig.mockClear();
-    await query(`UPDATE agents SET updated_at = $1 WHERE id = $2`, [
-      T1,
+    await query(`UPDATE agents SET component_version = 4 WHERE id = $1`, [
       sourceId,
     ]);
     const [pub] = await annotateAgentTemplateState(await listAgents(TEST_ORG));
@@ -1955,12 +2125,16 @@ describe("applyBuilderInstallSync (the sync route's local half, #434)", () => {
       TEST_ORG,
       next,
       new Date("2026-12-02T00:00:00Z"),
+      9,
     );
     expect(wrote).toBe(true);
 
     const row = await getAgent(agent.id, TEST_ORG);
     expect(row?.requirements).toEqual(next);
     expect(row?.installedTemplateUpdatedAt).toBe("2026-12-02T00:00:00.000Z");
+    // The recorded source version (#446) lands with the snapshot — one
+    // write, the silent-ungate hazard can't split them.
+    expect(row?.installedSourceVersion).toBe(9);
     // The row's own change marker moved too (a real row write).
     const after = await query<{ updated_at: Date | string }>(
       `SELECT updated_at FROM agents WHERE id = $1`,
@@ -1997,15 +2171,20 @@ describe("applyBuilderInstallSync (the sync route's local half, #434)", () => {
         TEST_ORG,
         broken,
         new Date("2026-12-02T00:00:00Z"),
+        9,
       ),
     ).rejects.toThrow(/inconsistent/);
     // Nothing landed.
     const row = await getAgent(agent.id, TEST_ORG);
     expect(row?.requirements).toBeUndefined();
     expect(row?.installedTemplateUpdatedAt).toBeUndefined();
+    // The recorded stamp never had a value written — the row still
+    // carries the column's neutral floor (0), untouched by the rejected
+    // write (the "no stamp" state under the NOT NULL column).
+    expect(row?.installedSourceVersion).toBe(0);
   });
 
-  it("clears the snapshot and stamp on null — the compensating revert's exact-restore shape", async () => {
+  it("restores the neutral floor on a null recorded version — the compensating revert's exact-restore shape for a never-versioned row", async () => {
     const agent = await createAgent(
       {
         name: "Owned Copy",
@@ -2035,12 +2214,17 @@ describe("applyBuilderInstallSync (the sync route's local half, #434)", () => {
       TEST_ORG,
       agent.requirements!,
       new Date("2026-12-02T00:00:00Z"),
+      5,
     );
-    const wrote = await applyBuilderInstallSync(agent.id, TEST_ORG, null, null);
+    const wrote = await applyBuilderInstallSync(agent.id, TEST_ORG, null, null, null);
     expect(wrote).toBe(true);
     const row = await getAgent(agent.id, TEST_ORG);
     expect(row?.requirements).toBeUndefined();
     expect(row?.installedTemplateUpdatedAt).toBeUndefined();
+    // The revert's exact-restore shape: the prior state of a never-synced
+    // row is the neutral floor (0) — the "no stamp" state under the NOT
+    // NULL column — so the null restore lands there, not at SQL NULL.
+    expect(row?.installedSourceVersion).toBe(0);
   });
 
   it("returns false when the row vanished mid-call — the route's 404", async () => {
@@ -2062,6 +2246,7 @@ describe("applyBuilderInstallSync (the sync route's local half, #434)", () => {
       TEST_ORG,
       null,
       new Date("2026-12-02T00:00:00Z"),
+      null,
     );
     expect(wrote).toBe(false);
   });

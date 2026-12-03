@@ -180,6 +180,8 @@ interface AgentRow {
   jwt_scopes: string | null;
   source_template_id: string | null;
   installed_template_updated_at: Date | string | null;
+  component_version: number | null;
+  installed_source_version: number | null;
   template_deleted_at: Date | string | null;
   origin: string | null;
   author_user_id: string | null;
@@ -208,7 +210,8 @@ function parseRequirements(raw: unknown): AgentRequirements | undefined {
 
 const AGENT_SELECT_COLUMNS =
   `id, name, description, endpoint, org_id, auth_mode, jwt_secret, jwt_scopes,
-   source_template_id, installed_template_updated_at, template_deleted_at,
+   source_template_id, installed_template_updated_at, component_version,
+   installed_source_version, template_deleted_at,
    origin, author_user_id, remote_agent_id, requirements, updated_at` as const;
 
 function rowToEntry(row: AgentRow): AgentEntry {
@@ -245,6 +248,20 @@ function rowToEntry(row: AgentRow): AgentEntry {
             ? row.installed_template_updated_at.toISOString()
             : new Date(row.installed_template_updated_at).toISOString(),
         }
+      : {}),
+    // The #446 version stamps (migration 0021): the row's own component
+    // version (the source-side detection stamp) and, on installed rows,
+    // the recorded copy of the source's version. component_version is
+    // NULL-able — NULL = never published under the version regime, which
+    // the comparison rules null-guard. installed_source_version is NOT
+    // NULL DEFAULT 0 — 0 is the neutral floor ("nothing recorded"), the
+    // comparable no-stamp state; an old-pod INSERT that omits the column
+    // floors too (the rolling-deploy case), never a dead-end NULL.
+    ...(row.component_version !== null
+      ? { componentVersion: row.component_version }
+      : {}),
+    ...(row.installed_source_version !== null
+      ? { installedSourceVersion: row.installed_source_version }
       : {}),
     // Tombstone (migration 0011): the template was deleted. The agent
     // stays listed for history browsing but can never run again (route
@@ -615,6 +632,35 @@ export async function updateAgent(
     );
     return result.rows[0] ? rowToEntry(result.rows[0]) : null;
   });
+}
+
+/**
+ * Stamp an agent row's OWN AgentOS component version (migration 0021) —
+ * the #446 detection's source-side marker. The ONE writer of
+ * `component_version`, called only by the paths that actually publish a
+ * config version to the row's component (builder create, the builder
+ * PATCH's config publish, knowledge attach/detach, the sync's publish):
+ * a version was published, so the stamp moves to the platform's new
+ * current version. Deliberately NOT part of `updateAgent` — a meta-only
+ * PATCH (rename/re-description) publishes no version and must move
+ * nothing (that is the entire #446 fix) — and it never touches
+ * `updated_at`.
+ *
+ * Returns false when the row vanished mid-flight (its org deleted the
+ * agent between the publish and this write) — callers log-and-continue;
+ * a missed stamp only delays the next badge until the following publish.
+ */
+export async function stampAgentComponentVersion(
+  id: string,
+  orgId: string,
+  version: number,
+): Promise<boolean> {
+  const result = await query(
+    `UPDATE agents SET component_version = $1
+     WHERE id = $2 AND org_id = $3`,
+    [version, id, orgId],
+  );
+  return (result.rowCount ?? 0) > 0;
 }
 
 /**
