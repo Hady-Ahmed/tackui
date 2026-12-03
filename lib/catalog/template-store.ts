@@ -858,6 +858,17 @@ export interface RunUsage {
  *   Empty-string/null-safe: only real values stamp, so a (legacy) null
  *   row falls back to the agent's own copy client-side.
  *
+ * - `builderUpdateAvailable` (#434) — builder-installed rows whose SOURCE
+ *   agent's `updated_at` is newer than the row's `installed_template_updated_at`
+ *   (the last-sync stamp): the author changed their config since the
+ *   install/last sync, so the installer's sealed copy can pull a new
+ *   version via `POST /api/agents/builder/[id]/sync`. The comparison is
+ *   the route's up-to-date gate VERBATIM (one definition, two consumers).
+ *   Suppressed when the listing is paused (the sync gate refuses paused
+ *   rows — updating a row that 402s is moot) or tombstoned (Removed
+ *   wins, like every other annotation). Batched: ONE agents query per
+ *   call for all the source rows, alongside the one template query.
+ *
  * Lives here (not agent-store) because it needs the templates table and
  * agent-store must not import template-store (template-store already
  * imports agent-store — a cycle would break the module graph).
@@ -880,6 +891,38 @@ export async function annotateAgentTemplateState(
       .filter((t) => t.requiredPlan)
       .map((t) => [t.id, t.requiredPlan as RequiredPlan]),
   );
+  // The #434 detection's source stamps: the builder listings' source
+  // agents (resolved by the composite identity — the same id CAN exist in
+  // a second org). One query for every managed builder install in the
+  // batch, whatever the count. (The agents table is queried directly
+  // here, as findInstalledAgentId already does — the domain row store is
+  // agent-store's, but the catalog provenance query is catalog's.)
+  const builderListings = templates.filter(
+    (t) => t.origin === "builder" && t.sourceAgentId && t.authorOrgId,
+  );
+  const sourceStampByKey = new Map<string, string>();
+  if (builderListings.length) {
+    const sourceIds = [
+      ...new Set(builderListings.map((l) => l.sourceAgentId as string)),
+    ];
+    const sources = await query<{
+      id: string;
+      org_id: string;
+      updated_at: Date | string;
+    }>(
+      `SELECT id, org_id, updated_at FROM agents
+       WHERE id IN (${sourceIds.map((_, i) => `$${i + 1}`).join(", ")})`,
+      sourceIds,
+    );
+    for (const row of sources.rows) {
+      sourceStampByKey.set(
+        `${row.org_id}/${row.id}`,
+        row.updated_at instanceof Date
+          ? row.updated_at.toISOString()
+          : new Date(row.updated_at).toISOString(),
+      );
+    }
+  }
   return entries.map((entry) => {
     const pub = toPublicAgent(entry);
     if (entry.sourceTemplateId && inactive.has(entry.sourceTemplateId)) {
@@ -897,6 +940,28 @@ export async function annotateAgentTemplateState(
         if (template.icon) pub.templateIcon = template.icon;
         const required = planGates.get(entry.sourceTemplateId);
         if (required) pub.templateRequiredPlan = required;
+        // The sync badge (#434): only live builder installs, and only
+        // when both stamps are present — a stamp-less legacy row has no
+        // honest comparison to offer. Same comparison as the sync
+        // route's up-to-date gate.
+        if (
+          template.origin === "builder" &&
+          template.sourceAgentId &&
+          template.authorOrgId &&
+          template.isActive &&
+          entry.installedTemplateUpdatedAt
+        ) {
+          const sourceUpdatedAt = sourceStampByKey.get(
+            `${template.authorOrgId}/${template.sourceAgentId}`,
+          );
+          if (
+            sourceUpdatedAt &&
+            new Date(sourceUpdatedAt) >
+              new Date(entry.installedTemplateUpdatedAt)
+          ) {
+            pub.builderUpdateAvailable = true;
+          }
+        }
       }
     }
     return pub;
@@ -1526,6 +1591,33 @@ function installRequirementsSnapshot(
 }
 
 /**
+ * The sync's requirements snapshot (#434): the author's snapshot with the
+ * knowledge contract REPLACED by the installer's own (or stripped when the
+ * installer's config references no corpus). Knowledge never transplants —
+ * the config's `knowledge.name` ref points at the INSTALLER's own corpus
+ * and the embedder contract must stay matched to their existing vectors.
+ * Validated at the write boundary with the same schema every read applies
+ * (the install snapshot's rule); a snapshot that wouldn't parse must fail
+ * the sync loudly, never write an ungated row.
+ */
+export function syncRequirementsSnapshot(
+  base: AgentRequirements,
+  contract?: { provider: string; model: string },
+): AgentRequirements {
+  const next: AgentRequirements = {
+    ...withoutKnowledgeField(base),
+    ...(contract ? { knowledge: contract } : {}),
+  };
+  const parsed = requirementsSchema.safeParse(next);
+  if (!parsed.success) {
+    throw new Error(
+      "The author's requirements snapshot is inconsistent — sync refused.",
+    );
+  }
+  return parsed.data as AgentRequirements;
+}
+
+/**
  * Install a builder-origin listing as an OWNED COPY into `orgId`
  * (installer `installerUserId` — they own the copy, so the author-only
  * edit gate just works). Snapshots the source agent's CURRENT component
@@ -1649,7 +1741,17 @@ export async function installBuilderTemplate(
         remoteAgentId,
         JSON.stringify(nextRequirements),
         listing.id,
-        new Date(listing.updatedAt),
+        // The last-sync stamp is the SOURCE AGENT's updated_at (#434): the
+        // snapshot is read from the author's live component at this
+        // moment, and the source's updated_at is when that config was
+        // last published. Stamping the listing's updated_at instead would
+        // make the sync badge fire on a brand-new install whenever the
+        // author edited their agent between publishing and this install
+        // (listing edits bump the listing's clock, not the agent's) —
+        // detection compares source.updated_at > stamp, so the stamp must
+        // be the config's own version moment. updated_at is NOT NULL, so
+        // the fallback below is defensive only.
+        new Date(snapshot.source.updatedAt ?? listing.updatedAt),
       ],
     );
   } catch (err) {
@@ -1868,4 +1970,75 @@ export async function getBuilderListingKnowledgeState(
   }
   const docs = await fetchKnowledgeList(snapshot.ref.name);
   return { state: "copied", ...base, docCount: docs.length };
+}
+
+/* ------------------------------------------------------------------------ */
+/* Installer-initiated config sync (#434)                                    */
+/*                                                                          */
+/* The ONE update channel an owned copy gets (installed copies are sealed   */
+/* — the installer can't edit the recipe): the sync route publishes the     */
+/* author's CURRENT component config as the next version on the installer's */
+/* EXISTING component and refreshes the local snapshot + stamp here. The    */
+/* agent row and component id never change, so threads survive and the      */
+/* installer's knowledge block survives (knowledge never transplants).      */
+/* Never automatic — this is the only sync writer, always installer-        */
+/* initiated.                                                               */
+/* ------------------------------------------------------------------------ */
+
+/**
+ * The sync's local half: the synced requirements snapshot and the
+ * last-sync stamp land in ONE transaction, so the row can never claim
+ * "up to date" (stamp bumped) while still carrying the OLD snapshot —
+ * the silent-ungate hazard (the stale snapshot's run gate misses a dep
+ * the new config declares). False orderings from two separate writes:
+ * stamp-first would hide a pending update; snapshot-first would badge a
+ * copy whose gate still gates the old deps.
+ *
+ * The stamp is the SOURCE agent's `updated_at` — the config's version
+ * moment the sync just pulled; detection (`builderUpdateAvailable`) and
+ * the route's up-to-date gate compare exactly this pair.
+ *
+ * `requirements: null` / `stamp: null` restore a prior state verbatim —
+ * the route's compensating revert uses the same function so a failed
+ * AgentOS publish cannot leave the local half synced (the local
+ * projection never leads the platform, the same posture as the builder
+ * PATCH). Returns false when the row vanished mid-call (its org deleted
+ * the copy between the route's read and this write) — the route maps
+ * that to 404.
+ */
+export async function applyBuilderInstallSync(
+  agentId: string,
+  orgId: string,
+  requirements: AgentRequirements | null,
+  stamp: Date | null,
+): Promise<boolean> {
+  // Write-boundary validation — the same schema every read applies. The
+  // snapshot arrives buildRequirements/installRequirementsSnapshot-
+  // validated, but the boundary is the rule: an unparseable blob must
+  // fail the write loudly, never silently ungate the row on read.
+  if (requirements) {
+    const parsed = requirementsSchema.safeParse(requirements);
+    if (!parsed.success) {
+      throw new Error(
+        "The synced requirements snapshot is inconsistent — sync refused.",
+      );
+    }
+  }
+  let wrote = false;
+  await withTransaction(async (client) => {
+    const result = await client.query(
+      `UPDATE agents
+       SET requirements = $1, installed_template_updated_at = $2,
+           updated_at = now()
+       WHERE id = $3 AND org_id = $4`,
+      [
+        requirements ? JSON.stringify(requirements) : null,
+        stamp,
+        agentId,
+        orgId,
+      ],
+    );
+    wrote = (result.rowCount ?? 0) > 0;
+  });
+  return wrote;
 }

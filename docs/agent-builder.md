@@ -621,6 +621,109 @@ listing). Unpublishing an already-unpublished listing is idempotent
 (200). The route rides the `agentMutate` bucket; no SSRF guard (no URLs
 accepted).
 
+## Installer-initiated config sync (#434)
+
+### `POST /api/agents/builder/[id]/sync` — installer-initiated config sync (#434)
+
+The ONE update channel an installed builder copy gets. Installed copies
+are sealed — the installer cannot read or edit the recipe — and before
+this route the only update path was delete + reinstall, which orphaned
+their threads (`thread_metadata` is keyed by the dead agent id) and
+stranded their curated corpus wiring. The sync publishes the author's
+CURRENT component config as the next **VERSION** on the installer's
+EXISTING component — the agent row and component id never change, so
+threads survive (in-flight runs complete on the old immutable version),
+the installer's knowledge block survives, and old versions remain as
+history. The route is addressed by the INSTALLER's agent id (the row the
+update lands on), beside the `[id]/publish` subresource — the same
+agent-addressed family pattern; the install endpoint is untouched (its
+"already installed" no-op answers without touching the row — no
+interplay with this route). **Never automatic, never background**: this
+route is the only sync writer, always installer-initiated.
+
+Gate chain (4xx, actionable copy, no existence oracles):
+
+1. 401 → `agentMutate` rate limit → `getAgent(id, user.orgId)` (404).
+2. **Non-install row 404** — the sync acts on an OWNED COPY: rows that
+   aren't `origin === 'builder'` with a `remoteAgentId` AND a
+   `sourceTemplateId` (the author's own builder agents, manual agents,
+   platform installs) are not addressable here at all.
+3. **Author-only 403** — `authorUserId === user.id`, the SAME predicate
+   as Remove/builder DELETE (the installer owns their copy, so the
+   builder-family author gate just works; no admin override).
+4. **Source gates, all "no update available" (409)** — the listing row
+   missing, the author's agent row deleted, or the source component
+   soft-deleted each answer `409 "No update is available for this
+   agent."` (the caller is the row's author, so no oracle is at stake;
+   409 is the house posture for state-blocked actions with actionable
+   copy — the publish routes' model). The listing not live → 409 "the
+   listing is currently paused" — a paused row is already unusable;
+   updating it is moot.
+5. **Up-to-date 200 no-op** — `source.updated_at <= row's
+   installed_template_updated_at` → `{ updated: false, agent }`, no
+   version bump. The same comparison the read-path detection computes.
+   Checked before the model gate: an up-to-date row has nothing to
+   pull, so the author's model leaving the catalog is not the
+   installer's problem to answer.
+6. **Model gone 409** — `resolveBuilderModel` against the platform
+   catalog: the author's model left it → `409 "The author's latest
+   version uses a model that's no longer available — ask the author to
+   update the listing."` NOT "pick it in the builder" — the installer
+   cannot edit a sealed copy.
+
+Sync mechanics (the builder PATCH's publishing primitives, reused — no
+service change): read the author's current config via their
+`remoteAgentId` (`getAgentosCurrentConfig`, the same read the builder
+PATCH path uses for the author's own edits), then
+`updateAgentosConfig` on the installer's `remoteAgentId` guarded with
+the INSTALLER's component `current_version` (a 409 = a concurrent edit
+landed first → "reload and try again", with a compensating local revert
+under the same two-phase local-first posture as PATCH). The local half —
+the synced requirements snapshot AND the `installed_template_updated_at`
+stamp — lands in ONE transaction (`applyBuilderInstallSync`), so the row
+can never claim "up to date" while carrying the old snapshot (the
+silent-ungate hazard: the stale snapshot's run gate misses a dep the new
+config declares). One inherited window, shared with PATCH's identical
+posture: if the DATABASE fails while the compensating revert runs, the
+row keeps the new stamp/snapshot over the old platform config until the
+next sync — the failure is logged loudly, but the guarantee is
+best-effort under a broken datastore, not transactional.
+
+Transplant / never-transplant:
+
+| | |
+|---|---|
+| **Transplants** | the author's instructions, model, tools, connectors — their current config, verbatim |
+| **NEVER transplants** | the knowledge block — the config's `knowledge.name` ref points at the INSTALLER's own corpus, and the embedder contract must stay matched to their existing vectors (switching embedders would silently corrupt retrieval). The author's ref is stripped and the installer's own ref (read from their current config — run truth) re-attached; the local `requirements.knowledge` is the installer's, byte-identical |
+| **Also refreshed** | the local requirements snapshot (minus knowledge, per above — the author's own snapshot carries through, exactly as the install snapshots it) and `installed_template_updated_at` bumped to the source's current `updated_at` |
+| **Untouched** | display metadata (name/description — it already live-tracks the listing card via `annotateAgentTemplateState`), the KB rows, threads, the installer's credentials, old versions |
+
+The sync does NOT re-resolve anything about knowledge (the install's
+three-state resolution covers installs; a DELETED source KB needs no
+handling here — the knowledge block never transplants). The config's
+identity fields are re-stamped for the copy (`id` = the installer's
+`remoteAgentId`, `name` = the row's name — the component identity the
+install created it with).
+
+Detection (the read path): `builderUpdateAvailable` is stamped by
+`annotateAgentTemplateState` on GET /api/agents and
+GET /api/agents/[id] — `updateAvailable` = the source agent's
+`updated_at` > the row's `installed_template_updated_at` (the last-sync
+stamp), computed batched (one extra agents query per call alongside the
+one template query) where the annotate layer already has the listing.
+Suppressed when the listing is paused (the sync gate refuses paused
+rows) or tombstoned — the UI (#435) badges without a new round-trip.
+For the comparison to be sound at install time, the install stamps the
+SOURCE agent's `updated_at` (the config's version moment) — not the
+listing's (whose clock moves on card edits and pause cycles; stamping
+that would badge a brand-new install whenever the author edited their
+agent between publishing and installing). Existing pre-#434 rows carry
+the listing's stamp: one whose listing stamp is OLDER than the source's
+`updated_at` false-badges and re-bases on its first sync; one whose
+listing stamp is NEWER answers the no-op and only re-bases when the
+author next really edits their config (the badge then fires and the
+sync establishes the correct stamp).
+
 ## Run gate — `lib/agents/run-gate.ts`
 
 `checkBuilderRunGate(user, agentId)` is called by the copilotkit route

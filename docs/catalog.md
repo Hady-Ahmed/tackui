@@ -21,8 +21,9 @@ install MEANS:
   AUTHOR (publish core, #416; the author-side contract lives in
   [agent-builder.md](./agent-builder.md) → "Publishing to the
   catalog"). The listing **live-tracks the author's agent** and never
-  copies its config — installs are owned copies (snapshot at install,
-  never re-synced; see "Builder-origin installs" below). Rationale:
+  copies its config — installs are owned copies (snapshot at install;
+  the installer-initiated sync is their only update channel — see
+  "Builder-origin installs" below). Rationale:
   builder runs are 100% BYOK (a live reference would execute the
   author's config with other orgs' credentials), the installer owns
   the runtime's data — keys, threads, an isolated component, and
@@ -178,10 +179,17 @@ installer's org — never a managed reference. The copy is a real
 `origin = 'builder'` agent row owned by the installer (`author_user_id` =
 installer — they own the copy's threads, keys, and corpus, never the
 recipe), pointing at a FRESH AgentOS component created from the source
-agent's config **as it exists at install moment**. There is no re-sync
-channel: installed copies are permanently frozen snapshots, and the
-recipe is sealed — config locked, instructions neither readable nor
-editable by the installer. `installBuilderTemplate()` in
+agent's config **as it exists at install moment**. The copy is otherwise
+sealed — config locked, instructions neither readable nor editable by the
+installer — and the ONLY update channel is the installer-initiated
+**config sync** (`POST /api/agents/builder/[id]/sync`, #434 — full
+contract in [agent-builder.md](./agent-builder.md) → "Installer-initiated
+config sync"): it publishes the author's current config as the next
+version on the copy's existing component and refreshes the local
+snapshot + last-sync stamp. The install endpoint itself is untouched by
+the sync feature: a call that finds an existing install still answers
+"already installed" without touching the agent row.
+`installBuilderTemplate()` in
 `lib/catalog/template-store.ts` is a sibling of `installTemplate()` — the
 platform path is byte-identical.
 
@@ -565,9 +573,9 @@ agents table.
   builder cards carry the attribution byline, the owned-copy framing
   ("Install your own copy" CTA; "✓ Your copy is installed" once
   installed — the no-op answer's `installed: false` keys the "already
-  has its own copy" message, since owned copies are never re-synced
-  and "up to date" would be a false promise), and the knowledge
-  preview.
+  has its own copy" message, since the install endpoint never re-syncs
+  and the sync (#434) is a separate, installer-initiated affordance),
+  and the knowledge preview.
 - **The installer card's knowledge preview** — fetched lazily per
   builder card via `GET /api/catalog/[id]` (the live three-state
   resolution; a service read per card, like the KB page's counts).
