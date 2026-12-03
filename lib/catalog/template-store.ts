@@ -840,7 +840,7 @@ export interface RunUsage {
  *
  * - `templateUnpublished: true` — managed agents whose template is
  *   currently deactivated (the sidebar's "Paused" chip; runs 402
- *   "unpublished by the curator" until re-shown). Tombstones never
+ *   "is currently unpublished" until re-shown). Tombstones never
  *   carry it — Removed wins.
  * - `templateRequiredPlan` — the live template's `requiredPlan` gate,
  *   sent as plain curator state (billing-free). The sidebar client

@@ -39,6 +39,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import type { PublicAgent } from "@/lib/agents/agents.config";
 import type { PublicConnector } from "@/lib/connectors/connector-store";
+import type { PublicBuilderListing } from "@/lib/catalog/template-store";
+import { buildAgentDeleteConfirmMessage } from "@/lib/catalog/delete-confirm";
 import { UpgradeDialog } from "@/components/upgrade-dialog";
 import { ExpandableText } from "@/components/expandable-text";
 import { authClient } from "@/lib/auth/auth-client";
@@ -121,6 +123,7 @@ export function BuilderForm({
   retryConnectors,
   onSaved,
   onDeleted,
+  publishListing,
   onCancel,
 }: {
   mode: "create" | "edit";
@@ -160,6 +163,17 @@ export function BuilderForm({
   onSaved: (agent: PublicAgent) => void;
   /** A successful delete (edit mode only). The parent refreshes the table. */
   onDeleted?: () => void;
+  /**
+   * The edited agent's catalog listing from the parent's #414 publish-
+   * state read (undefined while the read is in flight/failed or the
+   * parent holds no state; null when the agent has none). Powers the
+   * delete-confirm's live-listing warning (#432): deleting an agent
+   * whose listing is live also unpublishes it, pausing every
+   * installer's runs — the confirm says so only when it KNOWS the
+   * listing is live, never on a guess. The form never fetches this
+   * itself; the page is the single source.
+   */
+  publishListing?: PublicBuilderListing | null;
   /** The Cancel button — the parent closes the panel. */
   onCancel: () => void;
 }) {
@@ -1264,7 +1278,14 @@ export function BuilderForm({
 
   const handleDelete = async () => {
     if (!agentId) return;
-    if (!confirm(`Delete agent "${agent?.name ?? agentId}"? This cannot be undone.`)) return;
+    // The listing is live only when the parent's #414 publish-state read
+    // says so — unknown states never claim one (#432). The backend fires
+    // the auto-unpublish (#416) only for a live listing; the appended
+    // warning matches exactly that blast radius.
+    const message = buildAgentDeleteConfirmMessage(agent?.name ?? agentId, {
+      liveCatalogListing: publishListing?.isActive === true,
+    });
+    if (!confirm(message)) return;
     try {
       const res = await fetch(`/api/agents/builder/${agentId}`, { method: "DELETE" });
       if (!res.ok) {

@@ -256,11 +256,17 @@ export async function checkCatalogRunGates(
     );
   }
 
-  // Reversible kill switch — curator deactivated the template.
+  // Reversible kill switch — the listing is unpublished. Actor-neutral
+  // (#432): the same is_active flip is reached by every authority (the
+  // author unpublishing, the auto-unpublish when the author deletes
+  // their agent, org-admin governance, platform takedown) and the run
+  // path cannot tell them apart — the copy must not name an actor it
+  // cannot identify ("the curator" would send the appeal to the wrong
+  // door for an author-caused pause).
   if (!template.isActive) {
     return NextResponse.json(
       {
-        error: `"${template.name}" has been unpublished by the curator and can't be used right now.`,
+        error: `"${template.name}" is currently unpublished — it may come back.`,
         code: "AGENT_UNPUBLISHED",
       },
       { status: 402 },

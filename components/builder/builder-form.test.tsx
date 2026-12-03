@@ -19,6 +19,7 @@ import type {
   PlatformModel,
 } from "./builder-config";
 import type { PublicAgent } from "@/lib/agents/agents.config";
+import type { PublicBuilderListing } from "@/lib/catalog/template-store";
 
 /**
  * Component-level wiring of the key-aware defaulting effect
@@ -560,6 +561,21 @@ const CREATED_AGENT: PublicAgent = {
   name: "New agent",
   instructions: undefined,
 };
+
+/** A LIVE listing as the #414 publish-state read answers it — the
+ *  delete-confirm warning's trigger (#432). The form renders it into
+ *  the composed confirm message; it never fetches a listing itself. */
+const liveListing = (): PublicBuilderListing => ({
+  id: "tpl-b9",
+  slug: "knowledge-agent",
+  name: "Knowledge agent",
+  tagline: "",
+  description: "",
+  origin: "builder",
+  isActive: true,
+  createdAt: "2026-01-01T00:00:00.000Z",
+  updatedAt: "2026-01-01T00:00:00.000Z",
+});
 
 const KB_ENABLED: KnowledgeCapability = {
   enabled: true,
@@ -1530,7 +1546,7 @@ describe("BuilderForm — the Knowledge section", () => {
       attached: () => KB_ONE,
       list: () => [kbRow()],
     });
-    const confirmFn = vi.fn(() => false);
+    const confirmFn = vi.fn<(message: string) => boolean>(() => false);
     vi.stubGlobal("confirm", confirmFn);
     render(<BuilderForm {...editProps()} />);
     await screen.findByText("Handbook.pdf");
@@ -1550,6 +1566,50 @@ describe("BuilderForm — the Knowledge section", () => {
           (c) => String(c[0]).endsWith("/content") && (c[1]?.method ?? "GET") === "GET",
         ).length,
       ).toBeGreaterThanOrEqual(2),
+    );
+  });
+
+  it("delete-confirm: a LIVE listing appends the unpublish + installer-pause warning (#432)", async () => {
+    // Deleting a published builder agent auto-unpublishes its listing
+    // (#416), pausing every installer's runs — the confirm must say so.
+    // The warning rides the parent's #414 publish-state read (the
+    // publishListing prop), which the form never fetches itself.
+    stubKnowledgeFetch({ attached: () => KB_ONE, list: () => [kbRow()] });
+    const confirmFn = vi.fn<(message: string) => boolean>(() => false);
+    vi.stubGlobal("confirm", confirmFn);
+    render(<BuilderForm {...editProps({ publishListing: liveListing() })} />);
+    await screen.findByText("Handbook.pdf");
+    fireEvent.click(screen.getByRole("button", { name: "Delete agent" }));
+    await waitFor(() => expect(confirmFn).toHaveBeenCalledTimes(1));
+    expect(confirmFn.mock.calls[0][0]).toBe(
+      `Delete agent "Knowledge agent"? This cannot be undone. Its catalog listing will also be unpublished; workspaces that installed it keep their copy but their agents pause.`,
+    );
+  });
+
+  it("delete-confirm: no listing (null) or an unknown state — the plain confirm stands (#432)", async () => {
+    // A never-published (or already-unpublished) agent's delete touches
+    // no installers, and an unknown state must never claim a live
+    // listing — both get the base message the knowledge flow already
+    // gated on.
+    stubKnowledgeFetch({ attached: () => KB_ONE, list: () => [kbRow()] });
+    const confirmFn = vi.fn<(message: string) => boolean>(() => false);
+    vi.stubGlobal("confirm", confirmFn);
+    const view = render(<BuilderForm {...editProps({ publishListing: null })} />);
+    await screen.findByText("Handbook.pdf");
+    fireEvent.click(screen.getByRole("button", { name: "Delete agent" }));
+    await waitFor(() => expect(confirmFn).toHaveBeenCalledTimes(1));
+    expect(confirmFn.mock.calls[0][0]).toBe(
+      `Delete agent "Knowledge agent"? This cannot be undone.`,
+    );
+
+    // The unknown state — no prop at all (the read in flight/failed) —
+    // composes the same plain confirm.
+    confirmFn.mockClear();
+    view.rerender(<BuilderForm {...editProps()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Delete agent" }));
+    await waitFor(() => expect(confirmFn).toHaveBeenCalledTimes(1));
+    expect(confirmFn.mock.calls[0][0]).toBe(
+      `Delete agent "Knowledge agent"? This cannot be undone.`,
     );
   });
 

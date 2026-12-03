@@ -46,8 +46,8 @@ function agentDot(agent: PublicAgent, plan: string | null): DotSpec | null {
   if (paused) {
     return {
       cls: "bg-amber-400",
-      title: "Paused by the curator",
-      aria: "Paused by the curator",
+      title: "Paused — the listing is unpublished",
+      aria: "Paused — the listing is unpublished",
     };
   }
   if (planLocked && agent.templateRequiredPlan) {
@@ -437,7 +437,14 @@ function ExpandedContent({
                     {removed
                       ? "No longer available — past chats remain viewable"
                       : paused
-                        ? "Paused by the curator — unavailable right now"
+                        ? // Actor-neutral (#432): the pause is reached by
+                          // every unpublish authority (author unpublish,
+                          // the auto-unpublish on the author deleting
+                          // their agent, org-admin governance, platform
+                          // takedown) and the installer's row cannot tell
+                          // them apart — naming a wrong actor would send
+                          // the appeal to the wrong door.
+                          "This listing is currently unpublished — it may come back."
                         : // Managed agents show the live template's
                           // tagline (annotateAgentTemplateState stamps it
                           // on GET /api/agents) so template edits show up
@@ -546,7 +553,7 @@ function CollapsedContent({
                 removed
                   ? `${agent.name} (removed)`
                   : paused
-                    ? `${agent.name} (paused by the curator)`
+                    ? `${agent.name} (paused — the listing is unpublished)`
                     : planLocked
                       ? `${agent.name} (requires the ${lockedLabel} plan)`
                       : agent.name
@@ -562,7 +569,7 @@ function CollapsedContent({
                 removed
                   ? `${agent.name} (removed)`
                   : paused
-                    ? `${agent.name} (paused by the curator)`
+                    ? `${agent.name} (paused — the listing is unpublished)`
                     : planLocked
                       ? `${agent.name} (requires the ${lockedLabel} plan)`
                       : agent.name
