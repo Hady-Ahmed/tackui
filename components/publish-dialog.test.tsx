@@ -507,3 +507,46 @@ describe("PublishDialog — edit listing copy while published (#431)", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 });
+
+describe("PublishDialog — the sealed-copy relabel (#433)", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it("the publish form's explainer promises a copy — never an editable one", async () => {
+    stubFetch({
+      publishState: { status: 200, body: { listing: null } },
+      attachment: { status: 200, body: { kb: null, canCurate: false, kbOwnerName: null } },
+    });
+    renderDialog();
+
+    await screen.findByText("Publish to the catalog");
+    // The relabeled explainer (#433): the installer owns the runtime —
+    // own keys, isolated workspace — the recipe stays the author's, and
+    // the withdrawal semantics say unpublishing pauses installed copies.
+    expect(screen.getByText(/install their own copy of this agent/i)).toBeTruthy();
+    expect(screen.getByText(/isolated from yours/i)).toBeTruthy();
+    expect(screen.getByText(/installed copies are sealed, their configuration locked/i)).toBeTruthy();
+    expect(screen.getByText(/unpublishing the listing pauses them until you republish/i)).toBeTruthy();
+    // The over-promise must not survive anywhere in the dialog.
+    expect(screen.queryByText(/editable copy/i)).toBeNull();
+  });
+
+  it("the published pane's install line is sealed-shape and composes with the Edit listing control", async () => {
+    stubFetch({
+      publishState: { status: 200, body: { listing: LISTING } },
+      attachment: { status: 200, body: { kb: null, canCurate: false, kbOwnerName: null } },
+    });
+    renderDialog();
+
+    await screen.findByText("Published");
+    expect(screen.getByText(/workspaces that install it get their own copy/i)).toBeTruthy();
+    expect(screen.getByText(/it runs with their own api keys/i)).toBeTruthy();
+    expect(screen.getByText(/the recipe stays yours: installers can't edit it/i)).toBeTruthy();
+    // The over-promise must not survive...
+    expect(screen.queryByText(/editable copy/i)).toBeNull();
+    // ...and the relabel composes with #431's affordance on the pane.
+    expect(screen.getByRole("button", { name: /edit listing/i })).toBeTruthy();
+  });
+});

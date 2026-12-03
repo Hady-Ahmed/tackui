@@ -24,10 +24,12 @@ install MEANS:
   copies its config — installs are owned copies (snapshot at install,
   never re-synced; see "Builder-origin installs" below). Rationale:
   builder runs are 100% BYOK (a live reference would execute the
-  author's config with other orgs' credentials), installers must be
-  able to customize (attach their own knowledge base, tweak
-  instructions), and the author deleting their agent must not break
-  installs.
+  author's config with other orgs' credentials), the installer owns
+  the runtime's data — keys, threads, an isolated component, and
+  their corpus copy wherever knowledge resolves — never the recipe
+  (installed copies are sealed: config locked, instructions neither
+  readable nor editable by the installer), and the author deleting
+  their agent must not break installs.
 
 The catalog **list** surfaces (`GET /api/catalog`, the admin `?all=1`
 list) are platform-only — `listTemplates()` filters `origin =
@@ -174,10 +176,12 @@ Installing a builder-origin listing through the same
 `POST /api/catalog/[id]/install` endpoint creates an **owned copy** in the
 installer's org — never a managed reference. The copy is a real
 `origin = 'builder'` agent row owned by the installer (`author_user_id` =
-installer, so the author-only edit gate just works), pointing at a FRESH
-AgentOS component created from the source agent's config **as it exists at
-install moment**. There is no re-sync channel: installed copies are
-permanently frozen snapshots. `installBuilderTemplate()` in
+installer — they own the copy's threads, keys, and corpus, never the
+recipe), pointing at a FRESH AgentOS component created from the source
+agent's config **as it exists at install moment**. There is no re-sync
+channel: installed copies are permanently frozen snapshots, and the
+recipe is sealed — config locked, instructions neither readable nor
+editable by the installer. `installBuilderTemplate()` in
 `lib/catalog/template-store.ts` is a sibling of `installTemplate()` — the
 platform path is byte-identical.
 

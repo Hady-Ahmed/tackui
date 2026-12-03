@@ -86,8 +86,9 @@ export default async function CatalogPage() {
  * the builder-origin variant alongside it. Builder cards (#414) show the
  * author·org attribution line where platform cards show a category, and
  * state the owned-copy deal plainly: installing an author's agent creates
- * YOUR editable copy running with YOUR credentials — the opposite of the
- * managed-plugin model, and the difference a browsing visitor must see.
+ * YOUR copy — your credentials, your threads — while the recipe stays
+ * the author's: the opposite of the managed-plugin model, and the
+ * difference a browsing visitor must see.
  * No knowledge preview here (see the page docstring); attribution names
  * are server-derived (PublicBuilderCatalogListing), null-safe on cards.
  */
@@ -174,8 +175,8 @@ function PublicCatalogCard({
           // made — the card must distinguish this from the platform
           // model's managed-plugin framing.
           <p className="mb-3 text-xs text-zinc-400">
-            You install your own editable copy — it runs with your own API
-            keys.
+            You install your own copy — it runs with your own API keys. The
+            recipe stays the author&apos;s.
           </p>
         )}
         <Link
