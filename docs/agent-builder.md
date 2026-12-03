@@ -526,9 +526,15 @@ Gate chain: 401 → `agentMutate` rate limit → `getAgent(id, user.orgId)`
 all — no existence oracle for foreign rows) → **`authorUserId ===
 user.id` else 403** — the exact predicate PATCH/DELETE use, with **no
 platform-admin and no org-admin override**: publication stays with the
-creator (org admins get governance via unpublish, below). Then the
-publishable-state bar (the same AgentOS-is-truth reads as create;
-failures are 409 with actionable copy — fix it in the builder):
+creator (org admins get governance via unpublish, below). The #439
+org-match pre-check follows the author gate: the listing resolves
+globally by `source_agent_id`, so one whose `author_org_id` differs
+from the addressed agent's org answers the 404 — the
+`alreadyPublished` 409 below names the existing listing (and a
+re-publish reactivates it), and a cross-org id collision must do
+neither to a foreign-org row. Then the publishable-state bar (the same
+AgentOS-is-truth reads as create; failures are 409 with actionable
+copy — fix it in the builder):
 
 - `getAgentosComponent` — 404 on `deleted_at` (like PATCH); platform
   failures map through `agentosErrorResponse` (502/503).
@@ -603,6 +609,12 @@ re-publication). Addressed by the AGENT id
 `source_agent_id` — NOT through `getAgent(id, user.orgId)` — because a
 platform admin's active org doesn't contain the author's agent, and the
 listing row is the resource the authorities are evaluated against.
+#439: when the caller's org DOES hold an agent with the addressed id,
+the listing's `author_org_id` must match that agent's org
+(`isListingForOrg`) — else the 404 no-listing line, since the
+authorities are the LISTING's and a cross-org id collision must not put
+the caller's in-org agent's identity behind them. An org without the
+agent (the platform-admin takedown case above) falls through unchanged.
 
 `canUnpublish(listing, user)` (exported from the template store so the
 takedown surface #415 derives from the same predicate) allows exactly:
@@ -652,8 +664,12 @@ Gate chain (4xx, actionable copy, no existence oracles):
    as Remove/builder DELETE (the installer owns their copy, so the
    builder-family author gate just works; no admin override).
 4. **Source gates, all "no update available" (409)** — the listing row
-   missing, the author's agent row deleted, or the source component
-   soft-deleted each answer `409 "No update is available for this
+   missing, the author's agent row deleted, the source component
+   soft-deleted, or the resolved source not being the listing's
+   author's agent (#439 — the route trusts the listing's claimed
+   `(source_agent_id, author_org_id)` pair; the org side is by
+   construction of the org-scoped `getAgent` lookup, the author side is
+   checked) each answer `409 "No update is available for this
    agent."` (the caller is the row's author, so no oracle is at stake;
    409 is the house posture for state-blocked actions with actionable
    copy — the publish routes' model). The listing not live → 409 "the

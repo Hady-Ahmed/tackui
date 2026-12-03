@@ -62,6 +62,7 @@ import {
 } from "@/lib/agents/agent-store";
 import {
   getBuilderTemplateBySourceAgentId,
+  isListingForOrg,
 } from "@/lib/catalog/template-store";
 import { getSyntheticAdmin } from "@/lib/auth/context";
 import { runMigrations } from "@/lib/db/migrate";
@@ -773,4 +774,103 @@ describe("DELETE /api/agents/builder/[id]/publish (three-authority unpublish)", 
       card: { name: "Fixture Listing", tagline: "t", description: "d" },
     });
   }
+});
+
+describe("cross-org agent-id collision (#439 — the listing org-match gate)", () => {
+  // Agent ids are server-generated, so a cross-org collision is otherwise
+  // impossible: the org-B twin row is inserted directly — same id, org B,
+  // owned by the org-B caller so they pass the route's in-org author gate.
+  // The composite PK (id, org_id) permits exactly this.
+  const ORG_B_AUTHOR = "org-b-author";
+
+  async function insertOrgBTwin(agentId: string) {
+    await query(
+      `INSERT INTO agents (id, name, description, endpoint, org_id, origin, author_user_id, remote_agent_id, auth_mode)
+       VALUES ($1, 'Collision Twin', '', '', $2, 'builder', $3, 'comp-twin-1', 'none')`,
+      [agentId, OTHER_ORG, ORG_B_AUTHOR],
+    );
+  }
+
+  afterEach(async () => {
+    // The file-level afterEach only wipes testOrg (via the store) — the
+    // twin lives in OTHER_ORG and is raw-inserted.
+    await query(`DELETE FROM agents WHERE org_id = $1`, [OTHER_ORG]);
+  });
+
+  it("isListingForOrg: the listing answers true for its own org, false for a colliding org", async () => {
+    await publish(agent.id, card());
+    const listing = await getBuilderTemplateBySourceAgentId(agent.id);
+    expect(listing).not.toBeNull();
+    expect(isListingForOrg(listing!, testOrg)).toBe(true);
+    expect(isListingForOrg(listing!, OTHER_ORG)).toBe(false);
+  });
+
+  it("the org-B caller gets the honest no-existence postures; the org-A author's flow is unchanged", async () => {
+    await publish(agent.id, card());
+    await insertOrgBTwin(agent.id);
+    // The org-scoped read (exactly what the route's gate runs) resolves
+    // the twin in org B — the composite PK's second row.
+    expect(
+      (await getAgent(agent.id, OTHER_ORG))?.authorUserId,
+    ).toBe(ORG_B_AUTHOR);
+
+    // The org-B caller passes every in-org gate on THEIR twin row — the
+    // listing org-match is what stops the foreign-org listing.
+    mockGetCurrentUser.mockImplementation(async () => ({
+      id: ORG_B_AUTHOR,
+      role: "user",
+      name: "Org B Author",
+      email: null,
+      orgId: OTHER_ORG,
+    }));
+
+    // GET: the never-published shape for the twin, never the foreign listing.
+    const state = await publishState(agent.id);
+    expect(state.status).toBe(200);
+    expect((await state.json()).listing).toBeNull();
+
+    // POST: the no-existence-oracle 404 — the store's alreadyPublished 409
+    // (which names the foreign listing's name/slug) is never reached, and
+    // the publish gate never runs.
+    const beforeComponents = mockGetComponent.mock.calls.length;
+    const repost = await publish(agent.id, card());
+    expect(repost.status).toBe(404);
+    expect((await repost.json()).error).toBe("Agent not found");
+    expect(mockGetComponent.mock.calls.length).toBe(beforeComponents);
+
+    // PATCH: the no-listing posture — and the foreign copy untouched.
+    const edit = await patch(agent.id, {
+      name: "Hijacked Name",
+      tagline: "t",
+      description: "d",
+    });
+    expect(edit.status).toBe(404);
+    expect((await edit.json()).error).toBe(
+      "This agent has no published listing.",
+    );
+    const afterPatch = await getBuilderTemplateBySourceAgentId(agent.id);
+    expect(afterPatch?.name).toBe("Weather Pro");
+    expect(afterPatch?.authorOrgId).toBe(testOrg);
+
+    // DELETE: the same no-listing posture — the foreign listing stays live.
+    const removal = await unpublish(agent.id);
+    expect(removal.status).toBe(404);
+    expect((await removal.json()).error).toBe(
+      "This agent has no published listing.",
+    );
+    expect(
+      (await getBuilderTemplateBySourceAgentId(agent.id))?.isActive,
+    ).toBe(true);
+
+    // The org-A author's posture is unchanged: their agent resolves, the
+    // listing org-matches, and the state read answers the live listing.
+    const synthetic = await getSyntheticAdmin();
+    mockGetCurrentUser.mockImplementation(async () => synthetic);
+    const authorState = await publishState(agent.id);
+    expect(authorState.status).toBe(200);
+    const data = await authorState.json();
+    expect(data.listing).not.toBeNull();
+    expect(data.listing.slug).toBe("weather-pro");
+    expect(data.listing.isActive).toBe(true);
+  });
 });

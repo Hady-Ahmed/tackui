@@ -448,6 +448,17 @@ SaaS-only:
   and re-reads the winner (same pattern as 0015's
   `agents_org_template_uniq`). The slug's own UNIQUE index is the
   second collision axis — the publish loop suffixes `-N` and retries.
+- **Cross-org id collisions (#439)** — agent rows are keyed
+  `(id, org_id)`, so the same id CAN exist in two orgs while the routes
+  resolve the listing globally by `source_agent_id`. Every
+  publish-route handler therefore re-proves the resolved listing's
+  `author_org_id` against the in-org agent's org (`isListingForOrg` in
+  the template store) before acting: a mismatch answers that handler's
+  own no-listing posture (GET `{listing: null}`; POST 404; PATCH/DELETE
+  404) — a foreign-org listing is never readable, editable, published
+  over, or unpublished through a colliding id. The store lookup
+  documents the assumption for future consumers; the two agent-delete
+  auto-unpublish cascades inherit it by construction.
 - **Unpublish (reversible kill switch)** — `DELETE
   /api/agents/builder/[id]/publish`, addressed by the AGENT id: the
   route resolves the listing by `source_agent_id` and flips

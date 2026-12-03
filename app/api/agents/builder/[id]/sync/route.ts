@@ -171,8 +171,18 @@ export async function POST(
     return NextResponse.json({ error: NO_UPDATE_AVAILABLE }, { status: 409 });
   }
   const source = await getAgent(listing.sourceAgentId, listing.authorOrgId);
-  if (!source || source.origin !== "builder" || !source.remoteAgentId) {
-    // The author deleted their agent — no update available.
+  // #439: the route trusts the LISTING's claimed (sourceAgentId,
+  // authorOrgId) pair. The org side is by construction — getAgent is
+  // org-scoped, so the resolved row IS the claimed org's; the author
+  // side is the one claim left unchecked.
+  if (
+    !source ||
+    source.origin !== "builder" ||
+    !source.remoteAgentId ||
+    source.authorUserId !== listing.authorUserId
+  ) {
+    // The source is gone — or not the listing author's agent (#439). No
+    // update available.
     return NextResponse.json({ error: NO_UPDATE_AVAILABLE }, { status: 409 });
   }
   let sourceComponent;

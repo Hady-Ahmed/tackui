@@ -1218,9 +1218,30 @@ export function deriveTemplateSlug(name: string): string {
   return base || "agent";
 }
 
-/** The listing that live-tracks a builder agent — null when unpublished
- *  (never published) or absent. One listing per source agent is a DB
- *  invariant (0019's partial unique index on source_agent_id). */
+/**
+ * The listing that live-tracks a builder agent — null when unpublished
+ * (never published) or absent. One listing per source agent is a DB
+ * invariant (0019's partial unique index on source_agent_id).
+ *
+ * #439 — the resolution is GLOBAL by source_agent_id, while agent rows
+ * are keyed (id, org_id): the same id CAN exist in two orgs, so a
+ * resolved listing is provenance-claimed, not caller-proven. Every route
+ * that gates on an in-org agent (getAgent(id, user.orgId) → author gate)
+ * must compare the listing's authorOrgId against that agent's orgId
+ * (isListingForOrg below) before reading or writing it. The store's own
+ * builder-listing mutations (publishBuilderTemplate,
+ * unpublishBuilderTemplate, updateBuilderTemplate) likewise resolve or
+ * write by source_agent_id alone and rely on the route gate for this.
+ * The two agent-delete cascade consumers (the auto-unpublish in
+ * app/api/agents/[id]/route.ts and app/api/agents/builder/[id]/route.ts)
+ * rely on the by-construction argument: the caller acts on the in-org
+ * agent row, whose listing is the one resolved here. The same holds
+ * for the remaining by-construction consumers — the install/KB-preview
+ * source read (readBuilderSourceSnapshot) and the /agents badge
+ * detection (builderUpdateAvailable / builderUpdatePreview in
+ * annotateAgentTemplateState) — both resolve the source through the
+ * claimed (sourceAgentId, authorOrgId) pair.
+ */
 export async function getBuilderTemplateBySourceAgentId(
   sourceAgentId: string,
 ): Promise<AgentTemplate | null> {
@@ -1229,6 +1250,23 @@ export async function getBuilderTemplateBySourceAgentId(
     [sourceAgentId],
   );
   return result.rows[0] ? rowToTemplate(result.rows[0]) : null;
+}
+
+/**
+ * #439 — whether a builder listing resolved by source_agent_id belongs
+ * to the given agent's org. The source-agent lookup is global (agent
+ * rows are keyed (id, org_id), so the same id can exist in two orgs),
+ * and the routes' authority is the in-org agent's author — which equals
+ * the listing's attribution only by construction. Callers that gated on
+ * an in-org agent pass that agent's orgId here before acting on the
+ * listing; false → answer the caller's own no-listing posture (the
+ * foreign-org listing is not theirs to see or touch).
+ */
+export function isListingForOrg(
+  listing: Pick<AgentTemplate, "authorOrgId">,
+  agentOrgId: string,
+): boolean {
+  return listing.authorOrgId === agentOrgId;
 }
 
 export interface PublishBuilderListingInput {

@@ -39,10 +39,12 @@
  * builder agent), not by listing id: the author-side surface is the agent,
  * the unpublish authorities are evaluated on the listing resolved from
  * `source_agent_id`, and no listing-id handle ever needs to reach the
- * author's UI. Unpublish deliberately does NOT resolve the agent through
- * the caller's org — a platform admin's active org doesn't contain the
- * author's agent, and the listing row is the resource the three
- * authorities are evaluated against.
+ * author's UI. Unpublish does NOT gate on the agent through the caller's
+ * org — a platform admin's active org doesn't contain the author's agent,
+ * and the listing row is the resource the three authorities are evaluated
+ * against (#439: it only compares orgs when the caller's org DOES hold an
+ * agent with the addressed id — a cross-org collision reads as no-listing
+ * instead of riding the foreign listing's authorities).
  *
  * No SSRF guard: nothing here accepts a backend URL (the card copy is
  * name/tagline/description/icon; the listing's endpoint column is a
@@ -64,6 +66,7 @@ import {
   unpublishBuilderTemplate,
   updateBuilderTemplate,
   getBuilderTemplateBySourceAgentId,
+  isListingForOrg,
   canUnpublish,
   toPublicBuilderListing,
 } from "@/lib/catalog/template-store";
@@ -119,6 +122,11 @@ export async function GET(
       { status: 500 },
     );
   }
+  // #439: the lookup is global by source_agent_id — a cross-org agent-id
+  // collision must read as this org's never-published shape.
+  if (listing && !isListingForOrg(listing, existing.orgId)) {
+    listing = null;
+  }
   return NextResponse.json({
     listing: listing ? toPublicBuilderListing(listing) : null,
   });
@@ -148,6 +156,32 @@ export async function POST(
   }
   if (existing.authorUserId !== user.id) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
+
+  // #439: the store's alreadyPublished check resolves the listing
+  // globally by source_agent_id — a cross-org agent-id collision would
+  // leak the foreign listing's name/slug in the 409 copy (or reactivate
+  // its row). The mismatch answers POST's no-existence-oracle posture
+  // instead of reaching the store. The pre-check races the store's own
+  // re-resolve by design: a foreign listing created inside that window
+  // is an accepted residual (closing it fully needs store-level
+  // scoping, declined for this fix — the collision itself is
+  // astronomically unlikely).
+  let colliding;
+  try {
+    colliding = await getBuilderTemplateBySourceAgentId(id);
+  } catch (err) {
+    logError("[builder] publish state read failed", err, {
+      agentId: id,
+      orgId: user.orgId,
+    });
+    return NextResponse.json(
+      { error: "Couldn't publish the agent — please try again." },
+      { status: 500 },
+    );
+  }
+  if (colliding && !isListingForOrg(colliding, existing.orgId)) {
+    return NextResponse.json({ error: "Agent not found" }, { status: 404 });
   }
 
   let body: unknown;
@@ -313,6 +347,16 @@ export async function PATCH(
   }
 
   try {
+    // #439: the update writes by source_agent_id alone — a cross-org
+    // agent-id collision must read as this handler's no-listing posture,
+    // never touch a foreign-org listing's copy.
+    const listing = await getBuilderTemplateBySourceAgentId(id);
+    if (!listing || !isListingForOrg(listing, existing.orgId)) {
+      return NextResponse.json(
+        { error: "This agent has no published listing." },
+        { status: 404 },
+      );
+    }
     const updated = await updateBuilderTemplate(id, parsed.data);
     if (!updated) {
       return NextResponse.json(
@@ -362,7 +406,26 @@ export async function DELETE(
       { status: 500 },
     );
   }
-  if (!listing || !(await canUnpublish(listing, user))) {
+  if (!listing) {
+    return NextResponse.json(
+      { error: "This agent has no published listing." },
+      { status: 404 },
+    );
+  }
+  // #439: the listing is resolved globally by source_agent_id. When the
+  // caller's org DOES hold an agent with the addressed id, the listing
+  // must be that agent's — a cross-org collision answers the same 404.
+  // An org without the agent (the platform admin's takedown path — their
+  // active org doesn't contain the author's agent) falls through to the
+  // listing-side authorities unchanged.
+  const addressed = await getAgent(id, user.orgId);
+  if (addressed && !isListingForOrg(listing, addressed.orgId)) {
+    return NextResponse.json(
+      { error: "This agent has no published listing." },
+      { status: 404 },
+    );
+  }
+  if (!(await canUnpublish(listing, user))) {
     return NextResponse.json(
       { error: "This agent has no published listing." },
       { status: 404 },
