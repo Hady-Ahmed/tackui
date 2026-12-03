@@ -724,6 +724,83 @@ listing stamp is NEWER answers the no-op and only re-bases when the
 author next really edits their config (the badge then fires and the
 sync establishes the correct stamp).
 
+### The /agents update affordance (#435)
+
+The installer's OWN rows (the same `authorUserId === viewer` predicate
+the sync route enforces) show a green "Update available" badge-button on
+both /agents surfaces (the desktop table row and the mobile card) when
+`builderUpdateAvailable` is stamped — an opportunity state, deliberately
+NOT a sidebar chip (the sidebar's Removed > Paused > plan-locked chip
+precedence is for problem states), and colored green (the connected
+chip's family) rather than the problem states' zinc/amber. The flag is
+server-suppressed for paused/removed rows and a missing source, so the
+row's own state surfaces keep explaining themselves.
+
+The badge opens the sync-confirm dialog (`components/
+builder-update-dialog.tsx`), which renders the STRUCTURAL delta the sync
+would pull: `builderUpdatePreview`, computed by
+`annotateAgentTemplateState` alongside `builderUpdateAvailable` (same
+batched read — the source requirements are one more selected column; no
+AgentOS round-trip, the source config is never read). **The seal
+constraint carries into the payload**: it may only hold structural
+facts — model old→new, tool names added/removed, flags, key-contract
+names, all already visible at run time in the chat transcript — never
+instruction text or any config content. Pinned twice: a
+template-store test asserts the preview carries no instruction string
+and performs no config read, and a dialog test asserts no config content
+renders anywhere.
+
+Preview facts and where they come from:
+
+- **Model old→new, tools added/removed** — the diff of the two
+  requirements snapshots the annotate layer already holds (the
+  installer's own + the source agent's current), compared with the
+  knowledge field excluded from both (knowledge never transplants).
+- **"Instructions updated"** — INFERRED, never read: the stamp moved and
+  every requirement-visible part is identical, so the instructions are
+  the only builder-editable change left. No claim when the visible parts
+  changed too — the delta never guesses. Accepted imprecision (the
+  stamp genuinely moved — the badge is #434's own detection): a
+  meta-only author edit (rename/re-description) or the author attaching
+  their own knowledge corpus also satisfies the inference; the sync
+  there lands as an honest no-op ("your copy is up to date").
+- **Knowledge line** — flags the AUTHOR's knowledge contract differing
+  from the copy's, with copy that says the copy keeps its own corpus
+  and embedder: a fact, not an applied change (the sync never
+  transplants knowledge).
+- **Credential needs** — only for tools the sync ADDS, resolved exactly
+  as the run gate resolves contracts (a present `credentials` array is
+  authoritative, else the single `requiresKey` dep; the provider label
+  from the tool's `provider` or derived from the dep key). The gate
+  ignores `platformFallback` (tier dormancy), so a keyed tool is a
+  genuine need either way. Each need renders "adds X, which needs a Y
+  key — Manage keys", linking to /app/credentials; the run gate stays
+  the runtime backstop.
+
+The preview is attached only when BOTH snapshots parse (fail-closed — a
+stale blob degrades to badge-without-preview, the same posture as the
+store's read). Confirm → the sync route: 200 closes with the page-level
+"Your copy is up to date." toast and refetches the list (the stamp
+bumped, so the badge and its preview recompute). The dialog routes
+409s by the route's `code`: only the mid-air conflict (code
+`AGENT_SYNC_CONFLICT` — a concurrent write won the version guard
+between opening the dialog and confirming) surfaces the issue's race
+copy "The author's agent changed since you opened this — review and
+try again."; every OTHER 409 is a state block with the route's own
+actionable copy (source gone, listing paused, the author's model off
+the catalog — the model copy is pinned verbatim by #434) surfaced
+verbatim with the button re-enabled; every non-409 error surfaces the
+route's copy in-dialog (the #431 form pattern); 401 re-enters auth
+(the publish dialog's convention).
+
+One zero-facts confirm state exists and is accepted: a connector-only
+author edit moves the stamp and the connector ids but leaves every
+preview fact unchanged (model identical, tool sets identical —
+connectors are not in the dialog's fact list), so the dialog renders
+headline + trust line + confirm with no facts. Honest (no false
+claim), and the same accepted-imprecision family as the meta-only-edit
+badge above.
+
 ## Run gate — `lib/agents/run-gate.ts`
 
 `checkBuilderRunGate(user, agentId)` is called by the copilotkit route

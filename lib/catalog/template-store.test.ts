@@ -51,6 +51,7 @@ import {
   installTemplate,
   getRunUsage,
   annotateAgentTemplateState,
+  computeBuilderUpdatePreview,
   builderPublishBodySchema,
   deriveTemplateSlug,
   publishBuilderTemplate,
@@ -1538,6 +1539,334 @@ describe("annotateAgentTemplateState — the builder sync badge (#434)", () => {
     // Exactly the builder install (still up to date — no badge either),
     // nothing else.
     expect(badges).toHaveLength(0);
+  });
+});
+
+describe("annotateAgentTemplateState — the builder sync preview (#435)", () => {
+  const INSTALLER = "installer-user-1";
+  const AUTHOR = "author-user-1";
+  const T0 = new Date("2026-12-01T00:00:00Z");
+  const T1 = new Date("2026-12-02T00:00:00Z");
+
+  const modelOf = (id: string): AgentRequirements["model"] => ({
+    provider: "openai",
+    id,
+    platformTier: true,
+    requiresKey: true,
+    depKey: "openai_api_key",
+    name: "OpenAIChat",
+  });
+
+  /** The copy's snapshot at install (the source's, minus knowledge). */
+  const installerRequirements: AgentRequirements = {
+    model: modelOf("gpt-4o-mini"),
+    tools: [
+      {
+        name: "tavily_search",
+        requiresKey: "tavily_api_key",
+        provider: "tavily",
+        platformFallback: false,
+      },
+    ],
+    connectors: [{ id: "conn-1", name: "Search" }],
+  };
+
+  const sourceConfig: Record<string, unknown> = {
+    id: "comp-src-1",
+    component_id: "comp-src-1",
+    component_type: "agent",
+    name: "Source Agent",
+    current_version: 3,
+    // THE SEAL FIXTURE: instructions live ONLY in the platform config —
+    // the preview must never carry this string (asserted below).
+    instructions: ["Be helpful."],
+  };
+
+  async function seedBuilderInstall(
+    sourceRequirements: AgentRequirements,
+  ): Promise<{ sourceId: string; listingId: string }> {
+    const source = await createAgent(
+      {
+        name: "Source Agent",
+        description: "The author's agent",
+        endpoint: "http://agentos.test/agui/comp-src-1",
+        authMode: "jwt",
+        origin: "builder",
+        authorUserId: AUTHOR,
+        remoteAgentId: "comp-src-1",
+        requirements: sourceRequirements,
+      },
+      OTHER_ORG,
+    );
+    await query(`UPDATE agents SET updated_at = $1 WHERE id = $2`, [
+      T0,
+      source.id,
+    ]);
+    const { listing } = await publishBuilderTemplate({
+      sourceAgentId: source.id,
+      authorUserId: AUTHOR,
+      authorOrgId: OTHER_ORG,
+      card: { name: "Weather Pro", tagline: "Live forecasts", description: "Forecasts by city" },
+    });
+    builderMocks.getComponent.mockResolvedValue({
+      id: "comp-src-1",
+      component_id: "comp-src-1",
+      component_type: "agent",
+      name: "Source Agent",
+      current_version: 3,
+      deleted_at: null,
+    });
+    builderMocks.getCurrentConfig.mockResolvedValue(sourceConfig);
+    builderMocks.createComponent.mockResolvedValue({
+      id: "comp-new",
+      component_id: "comp-new",
+      component_type: "agent",
+      name: "Weather Pro",
+      current_version: 1,
+      deleted_at: null,
+    });
+    builderMocks.deleteComponent.mockResolvedValue(undefined);
+    builderMocks.deleteCorpus.mockResolvedValue(undefined);
+    builderMocks.copyCorpus.mockResolvedValue({ target: "kb-copy-target", copied: 0 });
+    builderMocks.fetchKnowledgeList.mockResolvedValue([]);
+    builderMocks.fetchKnowledgeConfig.mockResolvedValue({ enabled: false });
+    await installBuilderTemplate(listing, TEST_ORG, INSTALLER);
+    return { sourceId: source.id, listingId: listing.id };
+  }
+
+  /** The author's config publish, as the builder PATCH leaves it: the
+   *  next requirements snapshot re-derived onto the row + the version
+   *  moment (updated_at) bumped. The INSTALLER's copy keeps its
+   *  install-time snapshot — that asymmetry is exactly the diff the
+   *  preview must reveal. */
+  async function editSourceAgent(
+    sourceId: string,
+    requirements: AgentRequirements,
+  ): Promise<void> {
+    await query(
+      `UPDATE agents SET requirements = $1, updated_at = $2 WHERE id = $3`,
+      [JSON.stringify(requirements), T1, sourceId],
+    );
+  }
+
+  it("carries the structural delta when the author's snapshot moved on", async () => {
+    const { sourceId } = await seedBuilderInstall(installerRequirements);
+    await editSourceAgent(sourceId, {
+      model: modelOf("gpt-5"),
+      tools: [
+        // Unchanged — never a "new" need even though it demands a key.
+        {
+          name: "tavily_search",
+          requiresKey: "tavily_api_key",
+          provider: "tavily",
+          platformFallback: false,
+        },
+        // Added, keyless — no credential need.
+        { name: "web_fetch", platformFallback: false },
+        // Added, keyed via the legacy single-dep field.
+        {
+          name: "slate_search",
+          requiresKey: "slate_api_key",
+          platformFallback: false,
+        },
+      ],
+      connectors: [{ id: "conn-1", name: "Search" }],
+    });
+    const [pub] = await annotateAgentTemplateState(await listAgents(TEST_ORG));
+    expect(pub.builderUpdateAvailable).toBe(true);
+    expect(pub.builderUpdatePreview).toEqual({
+      instructionsUpdated: false,
+      modelFrom: "gpt-4o-mini",
+      modelTo: "gpt-5",
+      toolsAdded: ["web_fetch", "slate_search"],
+      toolsRemoved: [],
+      knowledgeContractChanged: false,
+      newCredentialNeeds: [
+        {
+          tool: "slate_search",
+          providerLabel: "Slate",
+          credentials: [{ depKey: "slate_api_key", label: "API key" }],
+        },
+      ],
+    });
+  });
+
+  it("infers instructions updated only when the requirement-visible parts are identical", async () => {
+    // The stamp moved, nothing in the snapshot did — the instructions are
+    // the only builder-editable change left.
+    const { sourceId: untouchedSource } = await seedBuilderInstall(
+      installerRequirements,
+    );
+    await query(`UPDATE agents SET updated_at = $1 WHERE id = $2`, [
+      T1,
+      untouchedSource,
+    ]);
+    const [untouched] = await annotateAgentTemplateState(
+      await listAgents(TEST_ORG),
+    );
+    expect(untouched.builderUpdatePreview?.instructionsUpdated).toBe(true);
+    expect(untouched.builderUpdatePreview?.modelFrom).toBeUndefined();
+    expect(untouched.builderUpdatePreview?.toolsAdded).toEqual([]);
+
+    // A model change is a known fact — no instructions claim (the
+    // delta never guesses what else moved).
+    const { sourceId: modelSource } = await seedBuilderInstall(
+      installerRequirements,
+    );
+    await editSourceAgent(modelSource, {
+      ...installerRequirements,
+      model: modelOf("gpt-5"),
+    });
+    const pubs = await annotateAgentTemplateState(await listAgents(TEST_ORG));
+    const changed = pubs.find(
+      (p) => p.builderUpdatePreview?.modelTo === "gpt-5",
+    );
+    expect(changed?.builderUpdateAvailable).toBe(true);
+    expect(changed?.builderUpdatePreview?.instructionsUpdated).toBe(false);
+  });
+
+  it("carries no preview when the installer's snapshot is missing — the badge alone fires", async () => {
+    const { sourceId } = await seedBuilderInstall(installerRequirements);
+    await query(`UPDATE agents SET updated_at = $1 WHERE id = $2`, [
+      T1,
+      sourceId,
+    ]);
+    // A stale/legacy row whose blob was dropped by the fail-closed read.
+    const installs = (await listAgents(TEST_ORG)).filter(
+      (a) => a.authorUserId === INSTALLER && a.sourceTemplateId,
+    );
+    expect(installs).toHaveLength(1);
+    await query(`UPDATE agents SET requirements = NULL WHERE id = $1`, [
+      installs[0].id,
+    ]);
+    const [pub] = await annotateAgentTemplateState(await listAgents(TEST_ORG));
+    expect(pub.builderUpdateAvailable).toBe(true);
+    expect(pub.builderUpdatePreview).toBeUndefined();
+  });
+
+  it("carries no preview when the source's snapshot is unparseable", async () => {
+    const { sourceId } = await seedBuilderInstall(installerRequirements);
+    // Corrupt the SOURCE's blob directly — valid JSON, wrong shape (the
+    // fail-closed parse drops it, same as a legacy blob that predates the
+    // schema).
+    await query(`UPDATE agents SET requirements = '{"model": "nope"}' WHERE id = $1`, [
+      sourceId,
+    ]);
+    await query(`UPDATE agents SET updated_at = $1 WHERE id = $2`, [
+      T1,
+      sourceId,
+    ]);
+    const [pub] = await annotateAgentTemplateState(await listAgents(TEST_ORG));
+    expect(pub.builderUpdateAvailable).toBe(true);
+    expect(pub.builderUpdatePreview).toBeUndefined();
+  });
+
+  it("follows the badge's suppression matrix — no preview up to date, paused or removed", async () => {
+    // Up to date: the stamp moved never — nothing to preview.
+    await seedBuilderInstall(installerRequirements);
+    const none = await annotateAgentTemplateState(await listAgents(TEST_ORG));
+    expect(
+      none.every((p) => !p.builderUpdateAvailable && !p.builderUpdatePreview),
+    ).toBe(true);
+
+    // Paused: the badge is suppressed, the preview with it.
+    const paused = await seedBuilderInstall(installerRequirements);
+    await editSourceAgent(paused.sourceId, installerRequirements);
+    await unpublishBuilderTemplate(paused.sourceId);
+    const pausedPubs = await annotateAgentTemplateState(
+      await listAgents(TEST_ORG),
+    );
+    expect(
+      pausedPubs.every(
+        (p) => !p.builderUpdateAvailable && !p.builderUpdatePreview,
+      ),
+    ).toBe(true);
+
+    // Tombstoned: Removed wins, the preview with it.
+    const removed = await seedBuilderInstall(installerRequirements);
+    await editSourceAgent(removed.sourceId, installerRequirements);
+    await deleteTemplate(removed.listingId);
+    const removedPubs = await annotateAgentTemplateState(
+      await listAgents(TEST_ORG),
+    );
+    expect(
+      removedPubs.every(
+        (p) => !p.builderUpdateAvailable && !p.builderUpdatePreview,
+      ),
+    ).toBe(true);
+  });
+
+  it("THE SEAL: the preview carries no instruction text and reads no config", async () => {
+    builderMocks.getCurrentConfig.mockClear();
+    const { sourceId } = await seedBuilderInstall(installerRequirements);
+    builderMocks.getCurrentConfig.mockClear();
+    await query(`UPDATE agents SET updated_at = $1 WHERE id = $2`, [
+      T1,
+      sourceId,
+    ]);
+    const [pub] = await annotateAgentTemplateState(await listAgents(TEST_ORG));
+    expect(pub.builderUpdateAvailable).toBe(true);
+    const preview = pub.builderUpdatePreview;
+    expect(preview).toBeDefined();
+    // No instruction text anywhere in the payload…
+    expect(JSON.stringify(preview)).not.toContain("Be helpful.");
+    // …and no config-content shape: the only instructions field is the
+    // boolean flag, and no model/tool/connector entry carries more than
+    // the structural keys the dialog renders.
+    expect(preview).not.toHaveProperty("instructions");
+    expect(Object.keys(preview!)).toEqual([
+      "instructionsUpdated",
+      "toolsAdded",
+      "toolsRemoved",
+      "knowledgeContractChanged",
+      "newCredentialNeeds",
+    ]);
+    // The preview needs no round-trip: the annotate call performed no
+    // AgentOS reads (the install's own reads were cleared before it).
+    expect(builderMocks.getCurrentConfig).not.toHaveBeenCalled();
+  });
+});
+
+describe("computeBuilderUpdatePreview — knowledge flag presence-awareness (#435)", () => {
+  const baseModel: AgentRequirements["model"] = {
+    provider: "openai",
+    id: "gpt-4o-mini",
+    platformTier: true,
+    requiresKey: true,
+    depKey: "openai_api_key",
+    name: "OpenAIChat",
+  };
+  const bare: AgentRequirements = {
+    model: baseModel,
+    tools: [],
+    connectors: [],
+  };
+
+  it("flags the author's contract differing from the copy's own — presence-aware", () => {
+    // Same contract → no flag.
+    expect(
+      computeBuilderUpdatePreview(
+        { ...bare, knowledge: { provider: "openai", model: "text-embedding-3-small" } },
+        { ...bare, knowledge: { provider: "openai", model: "text-embedding-3-small" } },
+      ).knowledgeContractChanged,
+    ).toBe(false);
+    // One side has none → flag (the sync keeps the copy's own either way).
+    expect(
+      computeBuilderUpdatePreview(
+        bare,
+        { ...bare, knowledge: { provider: "openai", model: "text-embedding-3-small" } },
+      ).knowledgeContractChanged,
+    ).toBe(true);
+    expect(
+      computeBuilderUpdatePreview(
+        { ...bare, knowledge: { provider: "openai", model: "text-embedding-3-small" } },
+        bare,
+      ).knowledgeContractChanged,
+    ).toBe(true);
+    // Neither has one → nothing to flag.
+    expect(
+      computeBuilderUpdatePreview(bare, bare).knowledgeContractChanged,
+    ).toBe(false);
   });
 });
 

@@ -193,6 +193,16 @@ the sync feature: a call that finds an existing install still answers
 `lib/catalog/template-store.ts` is a sibling of `installTemplate()` — the
 platform path is byte-identical.
 
+The sync surfaces in the installer's UI (#435): their /agents row
+carries a green "Update available" badge when the read-path stamp says
+the source is newer, opening a confirm dialog that shows the structural
+delta only (model old→new, tool names, an instructions-updated flag,
+credential needs) — never instruction text or config content, because
+the copy is sealed. The full contract, including the preview's
+server-side computation and its accepted imprecision, is in
+[agent-builder.md](./agent-builder.md) → "The /agents update
+affordance (#435)".
+
 - **Gates** (same order as the platform path): `canManageAgents` →
   `checkTemplateInstall` (builder listings carry no `requiredPlan`, so the
   gate passes — free in v1, BYOK) → `checkAgentCountLimit`, **skipped when

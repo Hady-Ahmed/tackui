@@ -19,6 +19,7 @@ import {
 import { ConnectorsAdmin } from "@/components/connectors-admin";
 import { UpgradeDialog } from "@/components/upgrade-dialog";
 import { PublishDialog } from "@/components/publish-dialog";
+import { BuilderUpdateDialog } from "@/components/builder-update-dialog";
 import type { PublicBuilderListing } from "@/lib/catalog/template-store";
 import { buildAgentDeleteConfirmMessage } from "@/lib/catalog/delete-confirm";
 import { authClient } from "@/lib/auth/auth-client";
@@ -164,6 +165,19 @@ function AgentsPageInner() {
   }, [publishStates]);
   const [publishDialog, setPublishDialog] = useState<PublishDialogTarget | null>(null);
 
+  // The sync dialog (#435) + its success toast. The toast auto-dismisses
+  // on the same clock pattern as platform-admin's saved-catalog notice —
+  // a success line that lingers forever is just noise.
+  const [syncDialog, setSyncDialog] = useState<PublicAgent | null>(null);
+  const [syncToast, setSyncToast] = useState<string | null>(null);
+  const syncToastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    const timer = syncToastTimer;
+    return () => {
+      if (timer.current) clearTimeout(timer.current);
+    };
+  }, []);
+
   const fetchPublishState = useCallback(
     async (agentId: string) => {
       setPublishStates((prev) => ({ ...prev, [agentId]: { kind: "loading" } }));
@@ -274,6 +288,20 @@ function AgentsPageInner() {
 
   useEffect(() => {
     fetchRef.current();
+  }, []);
+
+  /** A confirmed sync (#435) landed: refetch the list (the stamp bumped,
+   *  so the badge and its preview recompute — and a Paused chip the
+   *  sync response wouldn't carry re-annotates too) and toast the
+   *  success copy on the shared auto-dismiss clock. */
+  const handleSynced = useCallback(() => {
+    fetchRef.current();
+    if (syncToastTimer.current) clearTimeout(syncToastTimer.current);
+    syncToastTimer.current = setTimeout(
+      () => setSyncToast(null),
+      6000,
+    );
+    setSyncToast("Your copy is up to date.");
   }, []);
 
   // The two platform catalogs + the user-scoped badge/palette data —
@@ -958,6 +986,7 @@ function AgentsPageInner() {
                         publishState={publishStates[agent.id]}
                         onOpenPublish={(a, initialView) => setPublishDialog({ agent: a, initialView })}
                         onRetryPublish={(id) => void fetchPublishState(id)}
+                        onSync={setSyncDialog}
                       />
                     ))}
                   </tbody>
@@ -981,6 +1010,7 @@ function AgentsPageInner() {
                     publishState={publishStates[agent.id]}
                     onOpenPublish={(a, initialView) => setPublishDialog({ agent: a, initialView })}
                     onRetryPublish={(id) => void fetchPublishState(id)}
+                    onSync={setSyncDialog}
                   />
                 ))}
               </ul>
@@ -1016,6 +1046,30 @@ function AgentsPageInner() {
             }
             onUnauthorized={() => router.push("/login")}
           />
+        )}
+
+        {/* The sync dialog (#435) — the row's Update available affordance
+            opens it; a confirmed sync refetches the list (the badge and
+            its preview recompute) and toasts. */}
+        {syncDialog && (
+          <BuilderUpdateDialog
+            agent={syncDialog}
+            onClose={() => setSyncDialog(null)}
+            onSynced={handleSynced}
+            onUnauthorized={() => router.push("/login")}
+          />
+        )}
+
+        {/* The sync's success toast (#435) — polite live region so screen
+            readers hear it; auto-dismisses on the shared clock pattern. */}
+        {syncToast && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="fixed bottom-4 left-1/2 z-50 -translate-x-1/2 rounded-lg border border-green-200 bg-green-50 px-4 py-2 text-sm font-medium text-green-700 shadow-lg dark:border-green-900 dark:bg-green-950 dark:text-green-300"
+          >
+            {syncToast}
+          </div>
         )}
       </div>
     </div>
@@ -1062,6 +1116,10 @@ type RowActionProps = {
    *  behind. */
   onOpenPublish: (agent: PublicAgent, initialView: "publish" | "unpublish") => void;
   onRetryPublish: (agentId: string) => void;
+  /** Opens the sync dialog (#435) on the row — the "Update available"
+   *  affordance's click target. Author-gated by the same predicate the
+   *  sync route enforces (canEditBuilderRow). */
+  onSync: (agent: PublicAgent) => void;
 };
 
 function canEditBuilderRow(
@@ -1084,6 +1142,7 @@ function AgentRow({
   publishState,
   onOpenPublish,
   onRetryPublish,
+  onSync,
 }: RowActionProps) {
   const managed = Boolean(agent.sourceTemplateId);
   const isBuilder = agent.origin === "builder";
@@ -1095,6 +1154,13 @@ function AgentRow({
       <td className="px-4 py-3 font-medium text-zinc-900 dark:text-zinc-50">
         {agent.name}
         {managed && <CatalogChip removed={removed} paused={paused} />}
+        {/* The sync affordance (#435) — installer's own rows only (the
+            sync route 403s anyone else; the flag is server-suppressed
+            for paused/removed rows already, so the badge alone gates the
+            problem states out). */}
+        {agent.builderUpdateAvailable && canEditBuilderRow(agent, currentUserId) && (
+          <UpdateAvailableControl agent={agent} onSync={onSync} />
+        )}
       </td>
       <td className="px-4 py-3 font-mono text-xs text-zinc-600 dark:text-zinc-400">
         {/* Managed agents carry no endpoint in the API — the curator's
@@ -1212,6 +1278,37 @@ function PublishControl({
   );
 }
 
+/**
+ * The row's sync affordance (#435) — a subtle green badge-button on a
+ * builder INSTALL whose server stamp (`builderUpdateAvailable`, #434)
+ * says the author's agent is newer than the copy's last sync. An
+ * OPPORTUNITY state, not a problem state: green (the connected chip's
+ * color) rather than the sidebar chip precedence's zinc/amber — and
+ * deliberately NOT a sidebar chip. Rendered only for the viewer who
+ * owns the copy (the sync route's own gate); the flag is
+ * server-suppressed for paused/removed rows and a missing source.
+ * Hidden once up to date: the sync bumps the stamp and the refetched
+ * list loses the flag.
+ */
+function UpdateAvailableControl({
+  agent,
+  onSync,
+}: {
+  agent: PublicAgent;
+  onSync: (agent: PublicAgent) => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={() => onSync(agent)}
+      title="The author updated this agent — sync your copy."
+      className="ml-2 rounded-full bg-green-100 px-1.5 py-0.5 text-[10px] font-medium text-green-700 transition-colors hover:bg-green-200 dark:bg-green-950 dark:text-green-300 dark:hover:bg-green-900"
+    >
+      Update available
+    </button>
+  );
+}
+
 function AgentCard({
   agent,
   rowTest,
@@ -1225,6 +1322,7 @@ function AgentCard({
   publishState,
   onOpenPublish,
   onRetryPublish,
+  onSync,
 }: RowActionProps) {
   const managed = Boolean(agent.sourceTemplateId);
   const isBuilder = agent.origin === "builder";
@@ -1238,6 +1336,10 @@ function AgentCard({
           <p className="font-medium text-zinc-900 dark:text-zinc-50">
             {agent.name}
             {managed && <CatalogChip removed={removed} paused={paused} />}
+            {/* Same sync affordance as the desktop row (#435). */}
+            {agent.builderUpdateAvailable && canEditBuilderRow(agent, currentUserId) && (
+              <UpdateAvailableControl agent={agent} onSync={onSync} />
+            )}
           </p>
         </div>
       </div>

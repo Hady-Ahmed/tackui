@@ -71,6 +71,15 @@ vi.mock("@/components/connectors-admin", () => ({
 }));
 vi.mock("@/components/upgrade-dialog", () => ({ UpgradeDialog: () => null }));
 vi.mock("@/components/publish-dialog", () => ({ PublishDialog: () => null }));
+// The sync dialog (#435) is a spy: the badge tests assert the OPEN (the
+// dialog's content is its own test file's subject).
+const builderUpdateDialogSpy = vi.hoisted(() =>
+  vi.fn<(props: { agent: PublicAgent }) => null>(() => null),
+);
+vi.mock("@/components/builder-update-dialog", () => ({
+  BuilderUpdateDialog: (props: { agent: PublicAgent }) =>
+    builderUpdateDialogSpy(props),
+}));
 
 const builderAgent = (): PublicAgent => ({
   id: "a1",
@@ -205,3 +214,73 @@ function within_row_delete(nameCell: HTMLElement): HTMLElement {
   if (!button) throw new Error("no delete control in the row");
   return button as HTMLElement;
 }
+
+describe("AgentsPage — the update-available badge (#435)", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    builderUpdateDialogSpy.mockClear();
+  });
+
+  /** A builder INSTALL (managed row) the current user owns — the sync
+   *  route's own gate (`authorUserId === viewer`) — carrying the
+   *  server-stamped update state. */
+  const installedAgent = (
+    overrides: Partial<PublicAgent> = {},
+  ): PublicAgent => ({
+    id: "a3",
+    name: "Installed Agent",
+    description: "A builder install",
+    orgId: "o1",
+    authMode: "jwt",
+    hasJwtSecret: true,
+    jwtSecretStatus: "set",
+    origin: "builder",
+    sourceTemplateId: "tpl-3",
+    authorUserId: "user-1",
+    builderUpdateAvailable: true,
+    builderUpdatePreview: {
+      instructionsUpdated: true,
+      toolsAdded: [],
+      toolsRemoved: [],
+      knowledgeContractChanged: false,
+      newCredentialNeeds: [],
+    },
+    ...overrides,
+  });
+
+  it("renders the badge on both surfaces for the installer and opens the dialog", async () => {
+    stubPageFetch(liveListing(), [installedAgent()]);
+    render(<AgentsPage />);
+    // The desktop table row AND the mobile card both carry it.
+    const badges = await screen.findAllByText("Update available");
+    expect(badges).toHaveLength(2);
+    fireEvent.click(badges[0]);
+    await waitFor(() => expect(builderUpdateDialogSpy).toHaveBeenCalledTimes(1));
+    const props = builderUpdateDialogSpy.mock.calls[0][0] as {
+      agent: PublicAgent;
+    };
+    expect(props.agent.id).toBe("a3");
+    expect(props.agent.builderUpdatePreview?.instructionsUpdated).toBe(true);
+  });
+
+  it("renders no badge when the copy is up to date", async () => {
+    stubPageFetch(liveListing(), [
+      installedAgent({ builderUpdateAvailable: undefined, builderUpdatePreview: undefined }),
+    ]);
+    render(<AgentsPage />);
+    await screen.findAllByText("Installed Agent");
+    expect(screen.queryAllByText("Update available")).toHaveLength(0);
+    expect(builderUpdateDialogSpy).not.toHaveBeenCalled();
+  });
+
+  it("renders no badge for a non-author viewer — the route would 403 them", async () => {
+    stubPageFetch(liveListing(), [
+      installedAgent({ authorUserId: "someone-else" }),
+    ]);
+    render(<AgentsPage />);
+    await screen.findAllByText("Installed Agent");
+    expect(screen.queryAllByText("Update available")).toHaveLength(0);
+    expect(builderUpdateDialogSpy).not.toHaveBeenCalled();
+  });
+});

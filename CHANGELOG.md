@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Added: an "Update available" badge and sealed-safe sync dialog for
+  builder installs (#435).** When the author's agent is newer than an
+  installed copy, the installer's /agents row shows a green badge
+  opening a dialog with the structural delta only — model old→new,
+  tools added/removed by name, an instructions-updated flag (never the
+  text), credential needs with a Manage keys link, and the line that
+  conversations and the knowledge base stay yours. Confirm syncs via
+  the #434 route: 200 closes with "Your copy is up to date."; a
+  mid-air conflict offers a retry, while state blocks (paused listing,
+  unavailable model) surface their own actionable copy.
 - **Added: installer-initiated config sync for builder installs
   (#434).** An installed copy's sealed recipe can now pull the author's
   current config as a new VERSION via `POST
