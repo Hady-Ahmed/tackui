@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: the update dialog now re-checks the merge option at confirm
+  time (#463).** The checkbox rode the listing snapshot from when the
+  dialog opened, while the sync's fail-closed embedder gate (#450)
+  verifies contracts at sync time — a snapshot drifting in between could
+  turn a confirmed, flagged sync into a refused one. A checked confirm
+  now re-reads the listing first; if the merge is no longer offered,
+  nothing is sent, the box unchecks, and the retry syncs without it. A
+  state-block refusal that still reaches the route unchecks the box
+  too, so the retry converges; the route's 409 remains the backstop for
+  hand-built requests.
 - **Security: publishing an installed copy is now refused (#457).** A
   direct API caller could re-publish their installed copy of a catalog
   agent as their own listing — minting a live listing that carried the

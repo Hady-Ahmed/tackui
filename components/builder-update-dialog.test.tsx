@@ -14,6 +14,16 @@ import { BuilderUpdateDialog } from "./builder-update-dialog";
  * `globals: false` disables auto-cleanup); fetch is stubbed with
  * vi.stubGlobal, the module-boundary seam this dialog reads through.
  * Follows components/builder/builder-form.test.tsx.
+ *
+ * The #463 confirm-time re-check: a checked confirm re-reads the
+ * agent's own row (GET /api/agents/[id]) first — a fresh row that no
+ * longer offers the merge refuses the flagged POST locally (nothing
+ * sent, box unchecked, dialog open), a still-available row rides the
+ * unchanged flagged wire, and a re-check whose own fetch fails opens
+ * into the POST (the route's fail-closed 409 is the backstop). A
+ * state-block 409 that reaches the route with the flag set unchecks the
+ * box so the retry converges; the coded race 409 keeps it (retry the
+ * same flagged request); the unchecked path never re-fetches.
  */
 
 function baseAgent(): PublicAgent {
@@ -320,12 +330,52 @@ describe("BuilderUpdateDialog — merge flag wire (#436)", () => {
     return fetchMock;
   }
 
-  it("checked → the confirm POST carries the merge flag and the JSON header", async () => {
-    const fetchMock = stubSync({
-      ok: true,
-      status: 200,
-      body: { updated: true, agent: {} },
-    });
+  /** #463 — the re-check's row fixture: the fresh GET /api/agents/[id]
+   *  body — the dialog's agent's own row, its preview reporting the
+   *  merge as available or not. */
+  const freshRow = (mergeAvailable: boolean): unknown => ({
+    ...baseAgent(),
+    builderUpdatePreview: {
+      instructionsUpdated: false,
+      toolsAdded: [],
+      toolsRemoved: [],
+      knowledgeContractChanged: false,
+      knowledgeMergeAvailable: mergeAvailable,
+      newCredentialNeeds: [],
+    },
+  });
+
+  /** #463 — route-aware fetch stub: the flagged path now fetches the
+   *  agent's own row BEFORE the sync, so the mock answers each leg —
+   *  the GET /api/agents/a1 re-check with `row`, everything else (the
+   *  sync POST) with `res`. Follows builder-form.test.tsx's stubEditFetch. */
+  function stubListingAndSync(
+    row: { ok: boolean; status: number; body: unknown },
+    res: { ok: boolean; status: number; body: unknown },
+  ): ReturnType<typeof vi.fn> {
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input instanceof Request ? input.url : input);
+        const method = init?.method ?? "GET";
+        if (url === "/api/agents/a1" && method === "GET") {
+          return {
+            ok: row.ok,
+            status: row.status,
+            json: async () => row.body,
+          };
+        }
+        return { ok: res.ok, status: res.status, json: async () => res.body };
+      },
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  }
+
+  it("checked → the confirm re-checks the listing first, then POSTs the flag unchanged (#463)", async () => {
+    const fetchMock = stubListingAndSync(
+      { ok: true, status: 200, body: freshRow(true) },
+      { ok: true, status: 200, body: { updated: true, agent: {} } },
+    );
     render(
       <BuilderUpdateDialog
         agent={mergeAgent()}
@@ -336,8 +386,11 @@ describe("BuilderUpdateDialog — merge flag wire (#436)", () => {
     );
     fireEvent.click(screen.getByRole("checkbox"));
     fireEvent.click(screen.getByRole("button", { name: "Update now" }));
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    // Two legs, in order: the per-agent re-check, then the flagged sync
+    // POST — the re-check adds no wire drift (body + JSON header pinned).
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe("/api/agents/a1");
+    const [url, init] = fetchMock.mock.calls[1] as [string, RequestInit];
     expect(url).toBe("/api/agents/builder/a1/sync");
     expect(init.method).toBe("POST");
     expect((init.headers as Record<string, string>)["Content-Type"]).toBe(
@@ -365,16 +418,25 @@ describe("BuilderUpdateDialog — merge flag wire (#436)", () => {
     const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(init.body).toBeUndefined();
     expect(init.headers).toBeUndefined();
+    // #463: the confirm-time re-check is the FLAGGED path's alone — an
+    // unchecked confirm never re-fetches the row (#434's single-POST
+    // shape, one fetch total, addressed at the sync route).
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
+      "/api/agents/builder/a1/sync",
+    );
   });
 
   it("the embedder-mismatch refusal 409 surfaces the route's copy verbatim with the button re-enabled", async () => {
-    stubSync({
-      ok: false,
-      status: 409,
-      body: {
-        error: "The author switched embedding models — your copy keeps its own.",
+    stubListingAndSync(
+      { ok: true, status: 200, body: freshRow(true) },
+      {
+        ok: false,
+        status: 409,
+        body: {
+          error: "The author switched embedding models — your copy keeps its own.",
+        },
       },
-    });
+    );
     render(
       <BuilderUpdateDialog
         agent={mergeAgent()}
@@ -396,6 +458,139 @@ describe("BuilderUpdateDialog — merge flag wire (#436)", () => {
       (screen.getByRole("button", { name: "Update now" }) as HTMLButtonElement)
         .disabled,
     ).toBe(false);
+  });
+
+  it("a fresh row that no longer offers the merge refuses the flagged POST locally — nothing sent, box unchecked, dialog open (#463)", async () => {
+    const onClose = vi.fn();
+    const onSynced = vi.fn();
+    const fetchMock = stubListingAndSync(
+      { ok: true, status: 200, body: freshRow(false) },
+      { ok: true, status: 200, body: { updated: true, agent: {} } },
+    );
+    render(
+      <BuilderUpdateDialog
+        agent={mergeAgent()}
+        onClose={onClose}
+        onSynced={onSynced}
+        onUnauthorized={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: "Update now" }));
+    await waitFor(() =>
+      expect(
+        screen.getByText(
+          "The author's documents can no longer be merged into this update — nothing was changed. Confirm again to sync without them.",
+        ),
+      ).toBeTruthy(),
+    );
+    // The sync POST never fired — the flagged request went nowhere
+    // (the re-check's row GET was the only call).
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe("/api/agents/a1");
+    // The box is unchecked for the retry, the dialog stays open, and
+    // nothing synced.
+    expect(
+      (screen.getByRole("checkbox") as HTMLInputElement).checked,
+    ).toBe(false);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onSynced).not.toHaveBeenCalled();
+  });
+
+  it("a re-check that itself fails opens into the flagged POST — the route's fail-closed 409 remains the backstop (#463)", async () => {
+    const refusal =
+      "The author's documents couldn't be added — it couldn't be verified that both knowledge bases use the same embedding model. Nothing was changed.";
+    const fetchMock = stubListingAndSync(
+      { ok: false, status: 500, body: { error: "listing exploded" } },
+      { ok: false, status: 409, body: { error: refusal } },
+    );
+    render(
+      <BuilderUpdateDialog
+        agent={mergeAgent()}
+        onClose={() => {}}
+        onSynced={() => {}}
+        onUnauthorized={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: "Update now" }));
+    await waitFor(() => expect(screen.getByText(refusal)).toBeTruthy());
+    // Both legs ran: the failed listing re-check did not block the
+    // confirmed sync (fail-open by design), which rode the flag
+    // unchanged into the route's refusal.
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const post = fetchMock.mock.calls.find(
+      (c) => (c[1]?.method ?? "GET") === "POST",
+    );
+    expect(JSON.parse(String(post?.[1]?.body ?? "null"))).toEqual({
+      mergeDocuments: true,
+    });
+  });
+
+  it("a state-block 409 reached with the flag set unchecks the box so the retry converges (#463)", async () => {
+    const refusal =
+      "The author's documents couldn't be added — it couldn't be verified that both knowledge bases use the same embedding model. Nothing was changed.";
+    stubListingAndSync(
+      { ok: true, status: 200, body: freshRow(true) },
+      { ok: false, status: 409, body: { error: refusal } },
+    );
+    render(
+      <BuilderUpdateDialog
+        agent={mergeAgent()}
+        onClose={() => {}}
+        onSynced={() => {}}
+        onUnauthorized={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: "Update now" }));
+    await waitFor(() => expect(screen.getByText(refusal)).toBeTruthy());
+    // The route's copy surfaced verbatim AND the box is unchecked — the
+    // retry is one confirm away from syncing WITHOUT the merge instead
+    // of re-failing identically, with the button re-enabled.
+    expect(
+      (screen.getByRole("checkbox") as HTMLInputElement).checked,
+    ).toBe(false);
+    expect(
+      (screen.getByRole("button", { name: "Update now" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+  });
+
+  it("a coded race 409 keeps the box checked — that copy's contract is retrying the same flagged request (#463)", async () => {
+    stubListingAndSync(
+      { ok: true, status: 200, body: freshRow(true) },
+      {
+        ok: false,
+        status: 409,
+        body: { error: "raced", code: "AGENT_SYNC_CONFLICT" },
+      },
+    );
+    render(
+      <BuilderUpdateDialog
+        agent={mergeAgent()}
+        onClose={() => {}}
+        onSynced={() => {}}
+        onUnauthorized={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: "Update now" }));
+    await waitFor(() =>
+      expect(
+        screen.getByText(
+          "The author's agent changed since you opened this — review and try again.",
+        ),
+      ).toBeTruthy(),
+    );
+    // The kept arm of the 409 discrimination: the race copy asks the
+    // user to retry the SAME request, so the box STAYS checked — only
+    // state-block 409s (no conflict code) uncheck. A regression that
+    // unchecks on every 409 would silently drop the merge the user
+    // asked for on the retry.
+    expect(
+      (screen.getByRole("checkbox") as HTMLInputElement).checked,
+    ).toBe(true);
   });
 });
 

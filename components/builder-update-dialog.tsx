@@ -38,9 +38,19 @@ import { extractErrorMessage } from "@/components/builder/builder-config";
  * knowledge contract). Checking it makes the confirm POST include
  * `{ mergeDocuments: true }`; unchecked, the POST stays body-less —
  * #434's wire shape unchanged. The dialog renders no new fact for the
- * merge itself (the facts list is the preview; the merge is an action),
- * and the refusal copy needs no dialog change: it is a state-block 409
- * without the conflict code, surfaced verbatim by the existing routing.
+ * merge itself (the facts list is the preview; the merge is an action).
+ *
+ * The confirm-time re-check (#463): the checkbox rides the dialog-open
+ * listing snapshot (presence-only on both requirements snapshots) while
+ * the route's embedder gate (#450) refuses on contract VERIFIABILITY, so
+ * a checked confirm re-reads GET /api/agents first and refuses the
+ * flagged POST locally when the fresh row no longer reports the merge —
+ * this NARROWS the drift window (never closes it: the crash-window
+ * sub-case can still reach the route, whose fail-closed 409 remains the
+ * backstop, as do hand-built requests). A re-check whose own fetch
+ * fails opens into the POST. A state-block 409 that does reach the
+ * route with the flag set unchecks the box before surfacing the route's
+ * copy verbatim — the visible retry converges instead of re-failing.
  */
 const SYNC_RACE_ERROR =
   "The author's agent changed since you opened this — review and try again.";
@@ -54,6 +64,48 @@ const SYNC_RACE_ERROR =
  */
 const MERGE_LABEL =
   "Also add the author's new knowledge-base documents (adds only — never removes yours.)";
+
+/**
+ * The confirm-time re-check's refusal copy (#463): the checkbox rode the
+ * dialog-open listing, and the fresh listing no longer offers the merge.
+ * No flagged request was sent — nothing changed — so the box is
+ * unchecked with this copy and the retry (one more confirm) syncs
+ * without the merge.
+ */
+const MERGE_UNAVAILABLE_COPY =
+  "The author's documents can no longer be merged into this update — nothing was changed. Confirm again to sync without them.";
+
+/**
+ * #463 — the confirm-time merge re-check: is the merge still on offer
+ * according to the server's CURRENT row (the same annotate path the
+ * checkbox's visibility was stamped from)? The dialog-open snapshot is
+ * presence-only, while the sync route's embedder gate (#450) is
+ * fail-closed on contract verifiability — a snapshot that drifted since
+ * the dialog opened would otherwise turn a confirmed, flagged sync into
+ * a refused one. A re-check whose OWN fetch fails (network, 5xx, an
+ * expired session — anything non-ok or thrown) fails OPEN on purpose:
+ * this is a freshness optimization, not a gate, and blocking a
+ * confirmed sync on the re-check's transport would trade one papercut
+ * for another — the route's fail-closed 409 remains the backstop. The
+ * other half is fail-CLOSED on the body: a 200 row whose annotate no
+ * longer stamps a preview reads as not-offered — the same predicate the
+ * checkbox's visibility rode, just fresh. This narrows the drift window
+ * for real users; it does not close it (the crash-window sub-case —
+ * availability still true, contract unverifiable — can still reach the
+ * route), and hand-built requests were always the route's problem.
+ */
+async function mergeStillOffered(agentId: string): Promise<boolean> {
+  try {
+    // The per-agent row runs the same annotate the org listing does
+    // (app/api/agents/[id]/route.ts) — one-row payload, same signal.
+    const fresh = await fetch(`/api/agents/${agentId}`);
+    if (!fresh.ok) return true;
+    const row = (await fresh.json()) as PublicAgent;
+    return Boolean(row.builderUpdatePreview?.knowledgeMergeAvailable);
+  } catch {
+    return true;
+  }
+}
 
 export function BuilderUpdateDialog({
   agent,
@@ -76,6 +128,20 @@ export function BuilderUpdateDialog({
     setSubmitting(true);
     setError(null);
     try {
+      // #463 — the confirm-time re-check, on the flagged path only (the
+      // unchecked confirm keeps #434's single-POST shape). A refusal
+      // here means NO request was sent: nothing changed, and the retry
+      // is one confirm away.
+      if (mergeDocuments && !(await mergeStillOffered(agent.id))) {
+        // Uncheck so the visible retry converges (one more confirm runs
+        // WITHOUT the merge instead of re-failing identically); the
+        // dialog stays open for that retry. The checkbox may still be
+        // rendered (the parent's row hasn't refreshed) — the unchecked
+        // state plus this copy is the UX.
+        setMergeDocuments(false);
+        setError(MERGE_UNAVAILABLE_COPY);
+        return;
+      }
       // The flag rides the body ONLY when checked: the unchecked POST
       // keeps #434's body-less wire shape byte-for-byte (absent, not
       // false — an old route sees an unchanged request).
@@ -94,6 +160,19 @@ export function BuilderUpdateDialog({
       }
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        // #463 — a state-block 409 that DID reach the route with the flag
+        // set (the #450 embedder refusals ride this path): uncheck before
+        // surfacing the route's copy so the visible retry converges —
+        // one more confirm runs without the merge. Transient failures
+        // keep the box: the race 409 and the 429/5xx copies ask the user
+        // to retry the same request.
+        if (
+          mergeDocuments &&
+          res.status === 409 &&
+          data.code !== "AGENT_SYNC_CONFLICT"
+        ) {
+          setMergeDocuments(false);
+        }
         // Only the mid-air conflict (a concurrent write raced the sync)
         // gets the race copy — every other 409 is a STATE block with the
         // route's own actionable copy (paused listing, the author's model
