@@ -185,6 +185,7 @@ interface AgentRow {
   author_user_id: string | null;
   remote_agent_id: string | null;
   requirements: unknown;
+  updated_at: Date | string | null;
 }
 
 function parseRequirements(raw: unknown): AgentRequirements | undefined {
@@ -208,7 +209,7 @@ function parseRequirements(raw: unknown): AgentRequirements | undefined {
 const AGENT_SELECT_COLUMNS =
   `id, name, description, endpoint, org_id, auth_mode, jwt_secret, jwt_scopes,
    source_template_id, installed_template_updated_at, template_deleted_at,
-   origin, author_user_id, remote_agent_id, requirements` as const;
+   origin, author_user_id, remote_agent_id, requirements, updated_at` as const;
 
 function rowToEntry(row: AgentRow): AgentEntry {
   // Presence-only mapping: the raw stored value is carried as-is and
@@ -264,6 +265,19 @@ function rowToEntry(row: AgentRow): AgentEntry {
     ...(
       requirements ? { requirements } : {}
     ),
+    // The row's own change marker (NOT NULL DEFAULT now() — every write
+    // bumps it). For builder rows this is the config's version moment:
+    // the last builder PATCH is the last write to the AgentOS config the
+    // snapshot describes, so the config-sync route stamps installed
+    // copies with the SOURCE's `updatedAt` and the read-path detection
+    // compares the two (#434).
+    ...(row.updated_at
+      ? {
+          updatedAt: row.updated_at instanceof Date
+            ? row.updated_at.toISOString()
+            : new Date(row.updated_at).toISOString(),
+        }
+      : {}),
   };
 }
 

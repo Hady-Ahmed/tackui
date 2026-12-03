@@ -220,6 +220,15 @@ export interface AgentEntry {
    */
   templateRemovedAt?: string;
   /**
+   * The row's own change marker (NOT NULL DEFAULT now(); every write
+   * bumps it). For builder rows this is the config's version moment —
+   * the last builder PATCH is the last write to the AgentOS config the
+   * requirements snapshot describes. Server-side only (never on
+   * PublicAgent): the config-sync route (#434) stamps an installed copy
+   * with the SOURCE's value and the read-path detection compares the two.
+   */
+  updatedAt?: string;
+  /**
    * The template is currently deactivated (`is_active = false`) — the
    * reversible kill switch. The sidebar shows a "Paused" chip; runs 402
    * ("is currently unpublished") until re-shown. Tombstones
@@ -319,4 +328,15 @@ export interface PublicAgent {
    * avatar glyph (catalog-card treatment).
    */
   templateIcon?: string;
+  /**
+   * A config sync is available for this agent (#434) — the source agent's
+   * `updated_at` is newer than the row's `installed_template_updated_at`
+   * (the last-sync stamp). Builder-installed rows only (origin "builder"
+   * with `sourceTemplateId`); suppressed when the listing is paused
+   * (the sync gate refuses paused rows — updating is moot) or tombstoned.
+   * Server-side annotation on GET /api/agents + GET /api/agents/[id]
+   * (batched, same one-query-per-call discipline as the other
+   * annotations) so the UI badges without a new round-trip.
+   */
+  builderUpdateAvailable?: boolean;
 }

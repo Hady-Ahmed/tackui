@@ -1,0 +1,379 @@
+/**
+ * Builder install config-sync route — POST /api/agents/builder/[id]/sync.
+ *
+ * The ONE update channel an installed builder copy gets (#434). Installed
+ * copies are SEALED — the installer cannot read or edit the recipe — and
+ * before this route the only update path was delete + reinstall, which
+ * orphaned their threads (`thread_metadata` is keyed by the dead agent id)
+ * and stranded their curated corpus wiring. The sync publishes the
+ * author's CURRENT component config as the next VERSION on the
+ * installer's EXISTING component (the same version-guard pattern as the
+ * builder PATCH — 409 = a concurrent edit landed first): the agent row and
+ * component id never change, so threads survive, the installer's knowledge
+ * block survives, and old versions remain as history.
+ *
+ * Transplants: the author's instructions/model/tools/connectors.
+ * NEVER transplants: the knowledge block — the config's `knowledge.name`
+ * ref points at the INSTALLER's own corpus and the embedder contract must
+ * stay matched to their existing vectors (switching embedders would
+ * silently corrupt retrieval). The author's ref is stripped and the
+ * installer's own ref re-attached; the local `requirements.knowledge` is
+ * the installer's, byte-identical.
+ *
+ * Also refreshed: the local requirements snapshot (minus knowledge, per
+ * above) and `installed_template_updated_at` bumped to the source's
+ * current `updated_at`. Display metadata (name/description) is untouched
+ * — it already live-tracks the listing card via
+ * `annotateAgentTemplateState`.
+ *
+ * Detection rides the agent read path (annotate-style): `updateAvailable`
+ * = source `updated_at` > the row's stamp, computed in
+ * `annotateAgentTemplateState` — this route is the only writer, always
+ * installer-initiated (never automatic, never background).
+ *
+ * Placement: agent-addressed beside the `[id]/publish` subresource (the
+ * family's house pattern) — the sync is addressed by the INSTALLER's
+ * agent id (the row the update lands on), and the install endpoint stays
+ * untouched: the install flow's "already installed" no-op answers without
+ * touching the row and has no interplay with this route (the operator's
+ * pinned amendment). No SSRF guard: nothing here accepts a backend URL.
+ */
+import { NextResponse } from "next/server";
+import { getAgent, toPublicAgent } from "@/lib/agents/agent-store";
+import {
+  applyBuilderInstallSync,
+  getTemplate,
+  syncRequirementsSnapshot,
+} from "@/lib/catalog/template-store";
+import {
+  AgentosError,
+  agentosErrorResponse,
+  deriveRequirementsFromConfig,
+  fetchAgentosModels,
+  fetchBuilderTools,
+  fetchKnowledgeConfig,
+  getAgentosComponent,
+  getAgentosCurrentConfig,
+  knowledgeRefOf,
+  resolveBuilderModel,
+  updateAgentosConfig,
+  BuilderValidationError,
+} from "@/lib/agents/builder";
+import { getCurrentUser } from "@/lib/auth/context";
+import { checkUserLimit } from "@/lib/ratelimit/middleware";
+import { listConnectors } from "@/lib/connectors/connector-store";
+import { logError } from "@/lib/log/error";
+
+/** The gate copy for every "the source can't be synced" state — the
+ *  issue's "no update available", as 409 (the house posture for
+ *  state-blocked actions with actionable copy; the caller is the row's
+ *  author, so no existence oracle is at stake). */
+const NO_UPDATE_AVAILABLE = "No update is available for this agent.";
+
+export async function POST(
+  _request: Request,
+  { params }: { params: Promise<{ id: string }> },
+) {
+  const user = await getCurrentUser();
+  if (!user) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  const limited = checkUserLimit(user.id, "agentMutate");
+  if (limited) return limited;
+
+  const { id } = await params;
+  const row = await getAgent(id, user.orgId);
+  if (!row) {
+    return NextResponse.json({ error: "Agent not found" }, { status: 404 });
+  }
+  // Builder installs only — the sync acts on an OWNED COPY. The author's
+  // own builder agents (no sourceTemplateId) and every other origin are
+  // not addressable here at all (404, no existence oracle).
+  if (
+    row.origin !== "builder" ||
+    !row.remoteAgentId ||
+    !row.sourceTemplateId
+  ) {
+    return NextResponse.json({ error: "Agent not found" }, { status: 404 });
+  }
+  // The installer's own copy — the SAME predicate as Remove/builder
+  // DELETE (authorUserId === user.id, no admin override): a non-author
+  // learns nothing about the sync state.
+  if (row.authorUserId !== user.id) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
+
+  // ---- Source-side reads (no writes) ----
+  const listing = await getTemplate(row.sourceTemplateId);
+  if (!listing || !listing.sourceAgentId || !listing.authorOrgId) {
+    return NextResponse.json({ error: NO_UPDATE_AVAILABLE }, { status: 409 });
+  }
+  const source = await getAgent(listing.sourceAgentId, listing.authorOrgId);
+  if (!source || source.origin !== "builder" || !source.remoteAgentId) {
+    // The author deleted their agent — no update available.
+    return NextResponse.json({ error: NO_UPDATE_AVAILABLE }, { status: 409 });
+  }
+  let sourceComponent;
+  try {
+    sourceComponent = await getAgentosComponent(source.remoteAgentId);
+  } catch (err) {
+    return agentosErrorResponse(err);
+  }
+  if (sourceComponent.deleted_at) {
+    // The source component is soft-deleted — no update available.
+    return NextResponse.json({ error: NO_UPDATE_AVAILABLE }, { status: 409 });
+  }
+  if (!listing.isActive) {
+    // A paused row is already unusable; updating it is moot.
+    return NextResponse.json(
+      { error: "No update is available — the listing is currently paused." },
+      { status: 409 },
+    );
+  }
+
+  // Up-to-date no-op — the same comparison the read-path detection
+  // (`builderUpdateAvailable`) computes. A missing stamp (legacy row)
+  // proceeds: the sync establishes it. Checked BEFORE the model gate:
+  // an up-to-date row has nothing to pull, so the author's model
+  // leaving the catalog is not the installer's problem to answer.
+  if (
+    source.updatedAt &&
+    row.installedTemplateUpdatedAt &&
+    new Date(source.updatedAt) <= new Date(row.installedTemplateUpdatedAt)
+  ) {
+    return NextResponse.json({
+      updated: false,
+      agent: toPublicAgent(row),
+    });
+  }
+
+  // The author's model must still resolve against the platform catalog —
+  // the sync transplants THEIR model, so a model that left the catalog
+  // can't be pulled. NOT "pick it in the builder" — the installer cannot
+  // edit a sealed copy; only the author can resolve this.
+  let models;
+  try {
+    models = await fetchAgentosModels();
+  } catch (err) {
+    return agentosErrorResponse(err);
+  }
+  if (!source.requirements) {
+    // The publish gate's invariant: every live builder agent carries a
+    // requirements snapshot (the sync transplants it — a snapshot-less
+    // source would write an ungated copy).
+    return NextResponse.json(
+      {
+        error:
+          "The author's agent can't be synced — its saved configuration is incomplete.",
+      },
+      { status: 409 },
+    );
+  }
+  try {
+    resolveBuilderModel(source.requirements.model, models);
+  } catch (err) {
+    if (err instanceof BuilderValidationError) {
+      return NextResponse.json(
+        {
+          error:
+            "The author's latest version uses a model that's no longer available — ask the author to update the listing.",
+        },
+        { status: 409 },
+      );
+    }
+    throw err;
+  }
+
+  // ---- Transplant reads + build ----
+  // The author's CURRENT config — the same read the builder PATCH path
+  // uses for the author's own edits. This is the sync's transplant base.
+  let sourceConfig: Record<string, unknown> | undefined;
+  try {
+    sourceConfig = await getAgentosCurrentConfig(source.remoteAgentId);
+  } catch (err) {
+    return agentosErrorResponse(err);
+  }
+  if (!sourceConfig) {
+    return NextResponse.json({ error: NO_UPDATE_AVAILABLE }, { status: 409 });
+  }
+
+  // The installer's own component: the guard source for the config
+  // publish (same version-guard pattern as the builder PATCH).
+  let installerComponent;
+  try {
+    installerComponent = await getAgentosComponent(row.remoteAgentId);
+  } catch (err) {
+    return agentosErrorResponse(err);
+  }
+  if (installerComponent.deleted_at) {
+    return NextResponse.json({ error: "Agent not found" }, { status: 404 });
+  }
+  // The installer's CURRENT config — the knowledge ref lives ONLY in the
+  // stored config (run truth) and must survive the sync verbatim.
+  let installerConfig: Record<string, unknown> | undefined;
+  try {
+    installerConfig = await getAgentosCurrentConfig(row.remoteAgentId);
+  } catch (err) {
+    return agentosErrorResponse(err);
+  }
+  const installerRef = knowledgeRefOf(installerConfig ?? {});
+
+  // The next config: the author's verbatim, re-stamped for the
+  // installer's component (id + the row's name — the component identity,
+  // exactly what the install created it with) and with the knowledge ref
+  // REWRITTEN to the installer's own (the author's ref would point the
+  // copy at the AUTHOR's corpus — a cross-org leak).
+  const nextConfig: Record<string, unknown> = {
+    ...sourceConfig,
+    id: row.remoteAgentId,
+    name: row.name,
+  };
+  delete nextConfig.knowledge;
+  if (installerRef) {
+    nextConfig.knowledge = installerRef;
+  }
+
+  // The knowledge contract rides the snapshot: the installer's existing
+  // contract, byte-identical, while their config carries the ref. A ref
+  // without a contract — the crash-window divergence — re-freezes the
+  // contract from the capability signal (the builder PATCH's rule); a
+  // disabled signal keeps the ref (run truth) and drops the contract,
+  // one consistent degradation. No ref → the config is the authority and
+  // the contract goes with it (one consistent detach).
+  let knowledge = installerRef ? row.requirements?.knowledge : undefined;
+  if (installerRef && !knowledge) {
+    try {
+      const signal = await fetchKnowledgeConfig();
+      if (signal.enabled) {
+        knowledge = { provider: signal.provider, model: signal.model };
+      }
+    } catch (err) {
+      return agentosErrorResponse(err);
+    }
+  }
+  let nextRequirements;
+  try {
+    nextRequirements = syncRequirementsSnapshot(source.requirements, knowledge);
+  } catch (err) {
+    logError("[builder] sync snapshot validation failed", err, {
+      agentId: id,
+      orgId: user.orgId,
+    });
+    return NextResponse.json(
+      { error: "Couldn't sync this agent — please try again." },
+      { status: 500 },
+    );
+  }
+
+  // ---- Writes: local first, platform second (the builder PATCH's
+  //      posture — the local projection never leads the AgentOS) ----
+  const nextStamp = source.updatedAt
+    ? new Date(source.updatedAt)
+    : new Date(listing.updatedAt);
+  let synced: boolean;
+  try {
+    synced = await applyBuilderInstallSync(
+      row.id,
+      user.orgId,
+      nextRequirements,
+      nextStamp,
+    );
+  } catch (err) {
+    logError("[builder] sync local write failed", err, {
+      agentId: id,
+      orgId: user.orgId,
+    });
+    return NextResponse.json(
+      { error: "Couldn't sync this agent — please try again." },
+      { status: 500 },
+    );
+  }
+  if (!synced) {
+    // The row vanished mid-call — its org deleted the copy.
+    return NextResponse.json({ error: "Agent not found" }, { status: 404 });
+  }
+
+  try {
+    await updateAgentosConfig(
+      row.remoteAgentId,
+      nextConfig,
+      installerComponent.current_version ?? 0,
+    );
+  } catch (err) {
+    // Compensating revert — restore ONLY what this sync wrote locally
+    // (the pre-sync snapshot + stamp), so the local projection never
+    // leads the platform. On a 409 a concurrent edit won the version
+    // race (the installer's own builder PATCH landed first) and the
+    // platform now serves THEIR config — restoring the pre-sync
+    // snapshot would clobber that editor's local write, so the snapshot
+    // is re-derived from the platform's current config (the builder
+    // PATCH's revert rule); the stamp is untouched by a config edit, so
+    // the pre-sync value stays exact. When re-derivation fails
+    // (platform unreachable, odd shape), fall back to the pre-sync
+    // values — the retry-after-reload path heals the row either way.
+    let revertRequirements = row.requirements ?? null;
+    if (err instanceof AgentosError && err.status === 409) {
+      try {
+        const [freshConfig, freshModels, freshTools, connectors] =
+          await Promise.all([
+            getAgentosCurrentConfig(row.remoteAgentId),
+            fetchAgentosModels(),
+            fetchBuilderTools(),
+            listConnectors(user.orgId),
+          ]);
+        const rederived = deriveRequirementsFromConfig(
+          freshConfig,
+          freshModels,
+          freshTools,
+          new Map(connectors.map((c) => [c.id, c.name] as const)),
+          // The ref rides the config; the contract is the row's own
+          // (the concurrent editor's divergence rules are their
+          // PATCH's problem — this derivation only refuses when the
+          // ref lacks a contract, falling back below).
+          row.requirements?.knowledge,
+        );
+        if (rederived) {
+          revertRequirements = rederived;
+        }
+      } catch (rederiveErr) {
+        logError(
+          "[builder] sync revert re-derivation skipped (platform unreachable)",
+          rederiveErr,
+        );
+      }
+    }
+    const revertStamp = row.installedTemplateUpdatedAt
+      ? new Date(row.installedTemplateUpdatedAt)
+      : null;
+    await applyBuilderInstallSync(
+      row.id,
+      user.orgId,
+      revertRequirements,
+      revertStamp,
+    ).catch((revertErr) => {
+      logError("[builder] compensating sync revert failed", revertErr, {
+        agentId: id,
+        orgId: user.orgId,
+      });
+    });
+    if (err instanceof AgentosError && err.status === 409) {
+      return NextResponse.json(
+        { error: "This agent was just updated by someone else — reload and try again." },
+        { status: 409 },
+      );
+    }
+    return agentosErrorResponse(err);
+  }
+
+  const fresh = await getAgent(row.id, user.orgId);
+  if (!fresh) {
+    // The sync landed; the row was deleted before the response read.
+    // The agent is gone — nothing left to describe.
+    return NextResponse.json({ error: "Agent not found" }, { status: 404 });
+  }
+  return NextResponse.json({
+    updated: true,
+    agent: toPublicAgent(fresh),
+  });
+}

@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Added: installer-initiated config sync for builder installs
+  (#434).** An installed copy's sealed recipe can now pull the author's
+  current config as a new VERSION via `POST
+  /api/agents/builder/[id]/sync` — the agent row and component id never
+  change, so threads and the copy's own knowledge block survive
+  (knowledge never transplants: the copy keeps its own corpus ref and
+  embedder contract, byte-identical). Gates: the installer-author only,
+  builder installs only, source alive + listing live, model-gone → 409
+  asking the author to update the listing, up-to-date → 200 no-op.
+  Detection rides the agent read path (`builderUpdateAvailable`), so
+  the UI can badge without a round-trip. Never automatic — the route is
+  the only sync writer.
 - **Changed: the catalog's install promise says "your own copy," not
   "editable copy" (#433).** Builder installs are sealed recipes — the
   installer owns the runtime (their keys, threads, corpus copy when

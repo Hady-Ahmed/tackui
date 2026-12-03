@@ -62,6 +62,7 @@ import {
   installBuilderTemplate,
   getBuilderListingKnowledgeState,
   BuilderSourceUnavailableError,
+  applyBuilderInstallSync,
 } from "./template-store";
 import { toPublicAgent, resolveAgentSecret } from "@/lib/agents/agent-store";
 import type { AgentEntry, AgentRequirements } from "@/lib/agents/agents.config";
@@ -80,7 +81,7 @@ import { runMigrations } from "@/lib/db/migrate";
 import { query, withTransaction } from "@/lib/db/pg";
 import type { PgQueryable } from "@/lib/db/pg";
 import { useRealPostgres } from "@/lib/db/test-postgres";
-import { createAgent, listAgents, deleteAgent } from "@/lib/agents/agent-store";
+import { createAgent, listAgents, deleteAgent, getAgent } from "@/lib/agents/agent-store";
 import type {
   QueryConfigValues,
   QueryResult,
@@ -1381,6 +1382,326 @@ describe("annotateAgentTemplateState (curator-state chips)", () => {
   });
 });
 
+describe("annotateAgentTemplateState — the builder sync badge (#434)", () => {
+  const INSTALLER = "installer-user-1";
+  const AUTHOR = "author-user-1";
+  const T0 = new Date("2026-12-01T00:00:00Z");
+  const T1 = new Date("2026-12-02T00:00:00Z");
+
+  const sourceRequirements: AgentRequirements = {
+    model: {
+      provider: "openai",
+      id: "gpt-4o-mini",
+      platformTier: true,
+      requiresKey: true,
+      depKey: "openai_api_key",
+      name: "OpenAIChat",
+    },
+    tools: [],
+    connectors: [],
+  };
+
+  const sourceConfig: Record<string, unknown> = {
+    id: "comp-src-1",
+    name: "Source Agent",
+    model: { id: "gpt-4o-mini", name: "OpenAIChat" },
+    instructions: ["Be helpful."],
+    add_history_to_context: true,
+    num_history_runs: 10,
+  };
+
+  async function seedBuilderInstall(): Promise<{
+    sourceId: string;
+    listing: AgentTemplate;
+  }> {
+    // The author's builder agent lives in THEIR org; the listing tracks it;
+    // the install puts the owned copy in TEST_ORG. The source's version
+    // moment (T0) is stamped onto the copy at install.
+    const source = await createAgent(
+      {
+        name: "Source Agent",
+        description: "The author's agent",
+        endpoint: "http://agentos.test/agui/comp-src-1",
+        authMode: "jwt",
+        origin: "builder",
+        authorUserId: AUTHOR,
+        remoteAgentId: "comp-src-1",
+        requirements: sourceRequirements,
+      },
+      OTHER_ORG,
+    );
+    await query(`UPDATE agents SET updated_at = $1 WHERE id = $2`, [
+      T0,
+      source.id,
+    ]);
+    const { listing } = await publishBuilderTemplate({
+      sourceAgentId: source.id,
+      authorUserId: AUTHOR,
+      authorOrgId: OTHER_ORG,
+      card: { name: "Weather Pro", tagline: "Live forecasts", description: "Forecasts by city" },
+    });
+    builderMocks.getComponent.mockResolvedValue({
+      id: "comp-src-1",
+      component_id: "comp-src-1",
+      component_type: "agent",
+      name: "Source Agent",
+      current_version: 3,
+      deleted_at: null,
+    });
+    builderMocks.getCurrentConfig.mockResolvedValue(sourceConfig);
+    builderMocks.createComponent.mockResolvedValue({
+      id: "comp-new",
+      component_id: "comp-new",
+      component_type: "agent",
+      name: "Weather Pro",
+      current_version: 1,
+      deleted_at: null,
+    });
+    builderMocks.deleteComponent.mockResolvedValue(undefined);
+    builderMocks.deleteCorpus.mockResolvedValue(undefined);
+    builderMocks.copyCorpus.mockResolvedValue({ target: "kb-copy-target", copied: 0 });
+    builderMocks.fetchKnowledgeList.mockResolvedValue([]);
+    await installBuilderTemplate(listing, TEST_ORG, INSTALLER);
+    return { sourceId: source.id, listing };
+  }
+
+  it("badges a builder install whose source is newer than the last-sync stamp", async () => {
+    const { sourceId } = await seedBuilderInstall();
+    // The author edits their agent after the install.
+    await query(`UPDATE agents SET updated_at = $1 WHERE id = $2`, [
+      T1,
+      sourceId,
+    ]);
+    const [pub] = await annotateAgentTemplateState(
+      await listAgents(TEST_ORG),
+    );
+    expect(pub.builderUpdateAvailable).toBe(true);
+  });
+
+  it("carries no badge when the source is up to date (source updated_at == stamp)", async () => {
+    await seedBuilderInstall();
+    const [pub] = await annotateAgentTemplateState(
+      await listAgents(TEST_ORG),
+    );
+    expect(pub.builderUpdateAvailable).toBeUndefined();
+  });
+
+  it("carries no badge when the listing is paused — the sync gate refuses paused rows", async () => {
+    const { sourceId } = await seedBuilderInstall();
+    await query(`UPDATE agents SET updated_at = $1 WHERE id = $2`, [
+      T1,
+      sourceId,
+    ]);
+    await unpublishBuilderTemplate(sourceId);
+    const [pub] = await annotateAgentTemplateState(
+      await listAgents(TEST_ORG),
+    );
+    expect(pub.templateUnpublished).toBe(true);
+    expect(pub.builderUpdateAvailable).toBeUndefined();
+  });
+
+  it("carries no badge when the source agent is gone — no comparison to offer", async () => {
+    const { sourceId } = await seedBuilderInstall();
+    await query(`UPDATE agents SET updated_at = $1 WHERE id = $2`, [
+      T1,
+      sourceId,
+    ]);
+    await deleteAgent(sourceId, OTHER_ORG);
+    const [pub] = await annotateAgentTemplateState(
+      await listAgents(TEST_ORG),
+    );
+    expect(pub.builderUpdateAvailable).toBeUndefined();
+  });
+
+  it("carries no badge for the author's own builder agents or platform installs", async () => {
+    await seedBuilderInstall();
+    await createAgent(
+      {
+        name: "Own Builder",
+        description: "The caller's builder agent",
+        endpoint: "http://agentos.test/agui/comp-own-1",
+        authMode: "jwt",
+        origin: "builder",
+        authorUserId: INSTALLER,
+        remoteAgentId: "comp-own-1",
+        requirements: sourceRequirements,
+      },
+      TEST_ORG,
+    );
+    const template = await createTemplate({
+      ...validInput,
+      slug: "platform-live",
+    });
+    await installTemplate(template, TEST_ORG);
+    const pubs = await annotateAgentTemplateState(await listAgents(TEST_ORG));
+    const badges = pubs.filter((p) => p.builderUpdateAvailable);
+    // Exactly the builder install (still up to date — no badge either),
+    // nothing else.
+    expect(badges).toHaveLength(0);
+  });
+});
+
+describe("applyBuilderInstallSync (the sync route's local half, #434)", () => {
+  it("writes the synced snapshot and the stamp together and bumps updated_at", async () => {
+    const agent = await createAgent(
+      {
+        name: "Owned Copy",
+        description: "An owned copy",
+        endpoint: "http://agentos.test/agui/comp-sync-1",
+        authMode: "jwt",
+        origin: "builder",
+        authorUserId: "installer-1",
+        remoteAgentId: "comp-sync-1",
+        requirements: {
+          model: {
+            provider: "openai",
+            id: "gpt-4o-mini",
+            platformTier: true,
+            requiresKey: true,
+            depKey: "openai_api_key",
+            name: "OpenAIChat",
+          },
+          tools: [],
+          connectors: [],
+        },
+      },
+      TEST_ORG,
+    );
+    const next: AgentRequirements = {
+      ...agent.requirements!,
+      tools: [
+        {
+          name: "tavily_search",
+          requiresKey: "tavily_api_key",
+          provider: "tavily",
+          platformFallback: false,
+          credentials: [{ depKey: "tavily_api_key", label: "Tavily API Key" }],
+        },
+      ],
+      knowledge: { provider: "openai", model: "text-embedding-3-small" },
+    };
+    const before = await query<{ updated_at: Date | string }>(
+      `SELECT updated_at FROM agents WHERE id = $1`,
+      [agent.id],
+    );
+
+    const wrote = await applyBuilderInstallSync(
+      agent.id,
+      TEST_ORG,
+      next,
+      new Date("2026-12-02T00:00:00Z"),
+    );
+    expect(wrote).toBe(true);
+
+    const row = await getAgent(agent.id, TEST_ORG);
+    expect(row?.requirements).toEqual(next);
+    expect(row?.installedTemplateUpdatedAt).toBe("2026-12-02T00:00:00.000Z");
+    // The row's own change marker moved too (a real row write).
+    const after = await query<{ updated_at: Date | string }>(
+      `SELECT updated_at FROM agents WHERE id = $1`,
+      [agent.id],
+    );
+    expect(
+      new Date(after.rows[0]!.updated_at as unknown as string).getTime(),
+    ).toBeGreaterThan(
+      new Date(before.rows[0]!.updated_at as unknown as string).getTime(),
+    );
+  });
+
+  it("rejects an unparseable snapshot at the write boundary (never writes an ungated row)", async () => {
+    const agent = await createAgent(
+      {
+        name: "Owned Copy",
+        description: "An owned copy",
+        endpoint: "http://agentos.test/agui/comp-sync-2",
+        authMode: "jwt",
+        origin: "builder",
+        authorUserId: "installer-1",
+        remoteAgentId: "comp-sync-2",
+      },
+      TEST_ORG,
+    );
+    const broken = {
+      model: { provider: "", id: "", platformTier: true, depKey: null, name: "" },
+      tools: [],
+      connectors: [],
+    } as unknown as AgentRequirements;
+    await expect(
+      applyBuilderInstallSync(
+        agent.id,
+        TEST_ORG,
+        broken,
+        new Date("2026-12-02T00:00:00Z"),
+      ),
+    ).rejects.toThrow(/inconsistent/);
+    // Nothing landed.
+    const row = await getAgent(agent.id, TEST_ORG);
+    expect(row?.requirements).toBeUndefined();
+    expect(row?.installedTemplateUpdatedAt).toBeUndefined();
+  });
+
+  it("clears the snapshot and stamp on null — the compensating revert's exact-restore shape", async () => {
+    const agent = await createAgent(
+      {
+        name: "Owned Copy",
+        description: "An owned copy",
+        endpoint: "http://agentos.test/agui/comp-sync-3",
+        authMode: "jwt",
+        origin: "builder",
+        authorUserId: "installer-1",
+        remoteAgentId: "comp-sync-3",
+        requirements: {
+          model: {
+            provider: "openai",
+            id: "gpt-4o-mini",
+            platformTier: true,
+            requiresKey: true,
+            depKey: "openai_api_key",
+            name: "OpenAIChat",
+          },
+          tools: [],
+          connectors: [],
+        },
+      },
+      TEST_ORG,
+    );
+    await applyBuilderInstallSync(
+      agent.id,
+      TEST_ORG,
+      agent.requirements!,
+      new Date("2026-12-02T00:00:00Z"),
+    );
+    const wrote = await applyBuilderInstallSync(agent.id, TEST_ORG, null, null);
+    expect(wrote).toBe(true);
+    const row = await getAgent(agent.id, TEST_ORG);
+    expect(row?.requirements).toBeUndefined();
+    expect(row?.installedTemplateUpdatedAt).toBeUndefined();
+  });
+
+  it("returns false when the row vanished mid-call — the route's 404", async () => {
+    const agent = await createAgent(
+      {
+        name: "Owned Copy",
+        description: "An owned copy",
+        endpoint: "http://agentos.test/agui/comp-sync-4",
+        authMode: "jwt",
+        origin: "builder",
+        authorUserId: "installer-1",
+        remoteAgentId: "comp-sync-4",
+      },
+      TEST_ORG,
+    );
+    await deleteAgent(agent.id, TEST_ORG);
+    const wrote = await applyBuilderInstallSync(
+      agent.id,
+      TEST_ORG,
+      null,
+      new Date("2026-12-02T00:00:00Z"),
+    );
+    expect(wrote).toBe(false);
+  });
+});
+
 describe("getRunUsage (rolling 24h window)", () => {
   async function seedRun(opts: {
     threadId: string;
@@ -1996,6 +2317,27 @@ describe("installBuilderTemplate (owned-copy installs)", () => {
     // capability-signal read.
     expect(builderMocks.fetchKnowledgeConfig).not.toHaveBeenCalled();
     expect(builderMocks.copyCorpus).not.toHaveBeenCalled();
+  });
+
+  it("stamps the last-sync stamp with the SOURCE agent's updated_at — the version moment the snapshot pulled (#434)", async () => {
+    await seedSource({ withKnowledge: false });
+    // The source's version moment PRECEDES the listing's updated_at (the
+    // publish — and any card edit — bumps the listing's clock, not the
+    // agent's). The stamp must be the agent's moment, or the sync badge
+    // would fire on a brand-new install whenever the author edited their
+    // agent between publishing and installing.
+    await query(`UPDATE agents SET updated_at = $1 WHERE id = $2`, [
+      new Date("2026-01-01T00:00:00Z"),
+      sourceAgent.id,
+    ]);
+    const listing = await seedListing();
+    expect(listing.updatedAt).not.toBe("2026-01-01T00:00:00.000Z");
+
+    const result = await installBuilderTemplate(listing, OTHER_ORG, INSTALLER);
+
+    expect(result.agent.installedTemplateUpdatedAt).toBe(
+      "2026-01-01T00:00:00.000Z",
+    );
   });
 
   it("snapshots the config verbatim and REWRITES the knowledge ref to the installer's fresh KB (copy flavor)", async () => {
