@@ -34,9 +34,11 @@ import AgentsPage from "./page";
 const mockPush = vi.hoisted(() => vi.fn());
 const mockGet = vi.hoisted(() => vi.fn(() => null));
 // Stable identities for the session/auth-config payloads: real hooks
-// return referentially stable data between renders, and the page's
-// catalog-loader effect keys on `session`/`config` — a fresh object per
-// render would re-run it (and refetch all four catalogs) forever.
+// return referentially stable data between renders. Since #472 the
+// catalog-loader effect keys on value primitives, so identity drift no
+// longer re-runs it — but the stable singletons stay load-bearing for
+// tests that block on assertions (fresh payloads per render used to spin
+// the page's pre-#472 object-deps effects into a 1.4M-fetch loop).
 const stableSession = vi.hoisted(() => ({
   data: { user: { id: "user-1", name: "Ada", role: "member" } },
   isPending: false,

@@ -21,18 +21,32 @@ export default function AdminPage() {
   const { data: session, isPending } = authClient.useSession();
   const { config } = useAuthConfig();
 
+  // The redirect gate below keys on VALUE primitives, not the
+  // session/config objects (#473): whether it re-runs must not depend
+  // on the referential stability of authClient.useSession() or
+  // useAuthConfig() — neither library documents that stability. The
+  // booleans map 1:1 to the truthiness checks the objects previously
+  // fed the guard (isAdmin folds the role check in the same style —
+  // optional chaining is safe under both session shapes, and it is
+  // unreachable while sessionless because the login return above fires
+  // first).
+  const sessionReady = Boolean(session);
+  const configReady = Boolean(config);
+  const authDisabled = config?.authDisabled ?? false;
+  const isAdmin = session?.user?.role === "admin";
+
   useEffect(() => {
-    if (isPending || !config) return;
+    if (isPending || !configReady) return;
     // Solo mode (AUTH_DISABLED=true) — everyone is the platform admin.
-    if (config.authDisabled) return;
-    if (!session) {
+    if (authDisabled) return;
+    if (!sessionReady) {
       router.push("/login");
       return;
     }
-    if (session.user.role !== "admin") {
+    if (!isAdmin) {
       router.push("/app");
     }
-  }, [session, isPending, router, config]);
+  }, [isPending, sessionReady, configReady, authDisabled, isAdmin, router]);
 
   if (
     isPending ||

@@ -38,14 +38,23 @@ export function AccountMenu({ collapsed = false }: { collapsed?: boolean } = {})
     return () => document.removeEventListener("mousedown", onClick);
   }, []);
 
+  // The login-redirect gate keys on VALUE primitives, not the
+  // session/config objects (#473): whether it re-runs must not depend
+  // on the referential stability of authClient.useSession() or
+  // useAuthConfig(). The booleans map 1:1 to the truthiness checks the
+  // objects previously fed the guard (authDisabled hoists the
+  // optional-chained value, making the deps uniform primitives).
+  const sessionReady = Boolean(session);
+  const authDisabled = config?.authDisabled ?? false;
+
   // Only redirect to /login when auth is actually enabled. In solo mode
   // (AUTH_DISABLED=true) there's no real session — render the synthetic
   // admin identity from /api/auth/config instead of bouncing to /login.
   useEffect(() => {
-    if (!isPending && !session && !config?.authDisabled) {
+    if (!isPending && !sessionReady && !authDisabled) {
       router.push("/login");
     }
-  }, [session, isPending, router, config?.authDisabled]);
+  }, [sessionReady, isPending, router, authDisabled]);
 
   if (isPending || (!session && !config?.authDisabled)) {
     return <div className="h-8" />;
