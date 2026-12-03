@@ -517,7 +517,7 @@ snapshots at install; see
 [catalog.md](./catalog.md#two-publication-models-migration-0019--agent_templatesorigin)
 for why installs are owned copies). The store half lives in
 `lib/catalog/template-store.ts` (`publishBuilderTemplate`,
-`unpublishBuilderTemplate`, `canUnpublish`).
+`updateBuilderTemplate`, `unpublishBuilderTemplate`, `canUnpublish`).
 
 ### `POST /api/agents/builder/[id]/publish` — author-only
 
@@ -573,6 +573,24 @@ nothing, but the install flow copies corpora into installer orgs
 (#412) — a storage cap must land before SaaS-mode publishing is
 promoted publicly (deferred with the install batch; see
 [catalog.md](./catalog.md#builder-listing-lifecycle-publish-core-416)).
+
+### `PATCH /api/agents/builder/[id]/publish` — author-editable listing copy (#431)
+
+The card copy is author-authored LISTING metadata, editable while the
+listing is LIVE — live-tracking governs config, not copy, so a one-word
+tagline fix must not impose the unpublish pause on every installer's
+agent. Same gate chain and 403/404 posture as POST (401 → `agentMutate`
+rate limit → agent 404s → the author-only 403, no admin override), the
+same `builderPublishBodySchema` body, applied to the existing row IN
+PLACE by `updateBuilderTemplate`: the **slug stays as first published**
+(the public anchor), `is_active` is untouched, `updated_at` bumps, and
+**the card name never touches the agent's own row** (card copy vs
+config). No listing → 404 with the exact DELETE wording ("This agent
+has no published listing." — the same no-existence-oracle line).
+Deliberately NO publishability re-check: the config-resolution gate is
+POST's create/re-publish bar, not a copy edit's. No SSRF guard (no URLs
+accepted). The publish dialog's published pane routes here via its
+"Edit listing" control.
 
 ### `DELETE /api/agents/builder/[id]/publish` — three authorities
 

@@ -51,13 +51,14 @@ vi.mock("@/lib/catalog/template-store", async (importOriginal) => {
   };
 });
 
-import { POST, DELETE, GET } from "./route";
+import { POST, PATCH, DELETE, GET } from "./route";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import { AgentosError } from "@/lib/agents/builder";
 import {
   createAgent,
   listAgents,
   deleteAgent,
+  getAgent,
 } from "@/lib/agents/agent-store";
 import {
   getBuilderTemplateBySourceAgentId,
@@ -133,6 +134,17 @@ async function unpublish(agentId: string) {
   return DELETE(
     new Request(`http://localhost/api/agents/builder/${agentId}/publish`, {
       method: "DELETE",
+    }),
+    { params: Promise.resolve({ id: agentId }) },
+  );
+}
+
+async function patch(agentId: string, body: unknown) {
+  return PATCH(
+    new Request(`http://localhost/api/agents/builder/${agentId}/publish`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: typeof body === "string" ? body : JSON.stringify(body),
     }),
     { params: Promise.resolve({ id: agentId }) },
   );
@@ -356,6 +368,156 @@ describe("POST /api/agents/builder/[id]/publish", () => {
     );
     const res = await publish(agent.id, card());
     expect(res.status).toBe(503);
+  });
+});
+
+describe("PATCH /api/agents/builder/[id]/publish (author-editable listing copy, #431)", () => {
+  const editCard = (overrides: Record<string, unknown> = {}) => ({
+    name: "Weather Pro Edited",
+    tagline: "Edited tagline",
+    description: "Edited description",
+    ...overrides,
+  });
+
+  // Publishes a listing for an agent owned by someone else, stamped to
+  // the synthetic org so the author gate — not a missing listing — is
+  // what the 403 exercises.
+  async function publishBuilderListingFor(target: AgentEntry) {
+    const { publishBuilderTemplate } = await import("@/lib/catalog/template-store");
+    const synthetic = await getSyntheticAdmin();
+    await publishBuilderTemplate({
+      sourceAgentId: target.id,
+      authorUserId: target.authorUserId ?? "someone-else",
+      authorOrgId: synthetic.orgId,
+      card: { name: "Fixture Listing", tagline: "t", description: "d" },
+    });
+  }
+
+  it("returns 401 when unauthenticated", async () => {
+    mockGetCurrentUser.mockResolvedValue(null);
+    const res = await patch(agent.id, editCard());
+    expect(res.status).toBe(401);
+  });
+
+  it("returns 429 when the agentMutate rate limit refuses", async () => {
+    vi.mocked(checkUserLimit).mockReturnValueOnce(
+      new Response("Rate limited", { status: 429 }) as never,
+    );
+    const res = await patch(agent.id, editCard());
+    expect(res.status).toBe(429);
+  });
+
+  it("returns 404 for an unknown agent", async () => {
+    const res = await patch("nope", editCard());
+    expect(res.status).toBe(404);
+  });
+
+  it("returns 404 for a non-builder agent (not addressable here at all)", async () => {
+    const manual = await createFixture({
+      name: "Manual",
+      origin: "manual",
+      remoteAgentId: undefined,
+      endpoint: "http://backend.example.com",
+      jwtSecret: undefined,
+      authMode: "none",
+      requirements: undefined,
+    });
+    const res = await patch(manual.id, editCard());
+    expect(res.status).toBe(404);
+  });
+
+  it("returns 403 for a non-author member — and never touches the foreign listing (the bypass attempt)", async () => {
+    const notMine = await createFixture({ authorUserId: "someone-else" });
+    await publishBuilderListingFor(notMine);
+    const res = await patch(notMine.id, editCard());
+    expect(res.status).toBe(403);
+    // The author-only gate runs BEFORE any listing write — the foreign
+    // listing's copy is untouched.
+    const listing = await getBuilderTemplateBySourceAgentId(notMine.id);
+    expect(listing?.name).toBe("Fixture Listing");
+    expect(listing?.tagline).toBe("t");
+  });
+
+  it("returns 403 for a platform admin — the author gate outranks the role (no admin override)", async () => {
+    // The synthetic user IS role "admin" and same-org, so the agent
+    // resolves — proving the author gate outranks the platform role.
+    const notMine = await createFixture({ authorUserId: "someone-else" });
+    await publishBuilderListingFor(notMine);
+    const res = await patch(notMine.id, editCard());
+    expect(res.status).toBe(403);
+    expect((await getBuilderTemplateBySourceAgentId(notMine.id))?.name).toBe("Fixture Listing");
+  });
+
+  it("returns 400 for an invalid JSON body", async () => {
+    await publish(agent.id, card());
+    const res = await patch(agent.id, "{not json");
+    expect(res.status).toBe(400);
+  });
+
+  it("returns 400 for a zod-invalid card body (multi-line tagline)", async () => {
+    await publish(agent.id, card());
+    const res = await patch(agent.id, editCard({ tagline: "line one\nline two" }));
+    expect(res.status).toBe(400);
+    // The stored copy is untouched by the rejected body.
+    expect((await getBuilderTemplateBySourceAgentId(agent.id))?.tagline).toBe("Live forecasts");
+  });
+
+  it("answers 404 with the DELETE wording when no listing exists (no existence oracle)", async () => {
+    const denied = await patch(agent.id, editCard());
+    expect(denied.status).toBe(404);
+    const missingDelete = await unpublish("never-published-agent");
+    expect((await denied.json()).error).toBe((await missingDelete.json()).error);
+  });
+
+  it("edits the live listing in place: copy applied, slug + is_active + attribution untouched", async () => {
+    const first = await publish(agent.id, card({ icon: "🌦️" }));
+    const before = await first.json();
+
+    const res = await patch(agent.id, editCard({ icon: "🌦️" }));
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    expect(data.name).toBe("Weather Pro Edited");
+    expect(data.tagline).toBe("Edited tagline");
+    expect(data.description).toBe("Edited description");
+    expect(data.icon).toBe("🌦️");
+    // Immutable anchors: the same row, the same public slug, still live.
+    expect(data.id).toBe(before.id);
+    expect(data.slug).toBe("weather-pro");
+    expect(data.isActive).toBe(true);
+    // updated_at bumps.
+    expect(Date.parse(data.updatedAt)).toBeGreaterThanOrEqual(Date.parse(before.updatedAt));
+
+    // The stored row agrees.
+    const listing = await getBuilderTemplateBySourceAgentId(agent.id);
+    expect(listing?.name).toBe("Weather Pro Edited");
+    expect(listing?.slug).toBe("weather-pro");
+    expect(listing?.isActive).toBe(true);
+    expect(listing?.authorUserId).toBe(authorId);
+    expect(listing?.authorOrgId).toBe(testOrg);
+  });
+
+  it("an absent icon clears a stored icon (wholesale replace — the re-publish semantics)", async () => {
+    await publish(agent.id, card({ icon: "🌦️" }));
+    const res = await patch(agent.id, editCard({ icon: undefined }));
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    expect("icon" in data).toBe(false);
+    expect((await getBuilderTemplateBySourceAgentId(agent.id))?.icon).toBeUndefined();
+  });
+
+  it("PATCH never mutates the source agent row — card name is LISTING metadata, not config", async () => {
+    await publish(agent.id, card());
+    const before = await getAgent(agent.id, testOrg, { bypassOrgScope: true });
+    const res = await patch(agent.id, editCard());
+    expect(res.status).toBe(200);
+    // The agent keeps its own name/description — the edit wrote the
+    // listing row only (card copy vs config, the pinned distinction).
+    const entry = await getAgent(agent.id, testOrg, { bypassOrgScope: true });
+    expect(entry?.name).toBe("Fixture");
+    expect(entry?.description).toBe("A fixture agent");
+    // And the whole mapped row is identical to before the PATCH — no
+    // agent column changed, not just the name/description.
+    expect(entry).toEqual(before);
   });
 });
 

@@ -95,6 +95,8 @@ type StubOptions = {
   attachment?: Route;
   /** POST publish result. */
   publishResult?: Route;
+  /** PATCH (edit-listing save, #431) result. */
+  editResult?: Route;
   /** PATCH /api/kb/[id] result (the shareable toggle). */
   patchResult?: Route;
   /** DELETE (unpublish) result. */
@@ -105,6 +107,7 @@ function stubFetch(options: StubOptions) {
   const calls = {
     patchBodies: [] as Array<{ id: string; body: unknown }>,
     publishPosts: [] as unknown[],
+    publishPatches: [] as unknown[],
     unpublishDeletes: 0,
   };
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -128,6 +131,12 @@ function stubFetch(options: StubOptions) {
       calls.publishPosts.push(init?.body ? JSON.parse(String(init.body)) : null);
       const r = options.publishResult;
       if (!r) return json({ error: "unexpected publish POST in this test" }, 500);
+      return json(r.body, r.status);
+    }
+    if (url === `/api/agents/builder/${AGENT.id}/publish` && method === "PATCH") {
+      calls.publishPatches.push(init?.body ? JSON.parse(String(init.body)) : null);
+      const r = options.editResult;
+      if (!r) return json({ error: "unexpected listing PATCH in this test" }, 500);
       return json(r.body, r.status);
     }
     const kbRoute = url.match(/^\/api\/kb\/([^/]+)$/);
@@ -387,5 +396,114 @@ describe("PublishDialog — the publish flow", () => {
     await waitFor(() => expect(onStateChange).toHaveBeenCalledWith(UNPUBLISHED));
     await screen.findByText("Publish to the catalog");
     expect((screen.getByLabelText(/name/i) as HTMLInputElement).value).toBe("Weather Bot");
+  });
+});
+
+describe("PublishDialog — edit listing copy while published (#431)", () => {
+  // The stored listing copy differs from the agent's own description —
+  // the edit form must prefill from the LISTING, never the agent row.
+  const STORED = { ...LISTING, description: "Stored listing copy" };
+
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it("the published pane offers Edit listing; it opens the form pre-filled with the stored copy", async () => {
+    stubFetch({
+      publishState: { status: 200, body: { listing: STORED } },
+      attachment: { status: 200, body: { kb: null, canCurate: false, kbOwnerName: null } },
+    });
+    renderDialog();
+
+    await screen.findByText("Published");
+    fireEvent.click(screen.getByRole("button", { name: /edit listing/i }));
+
+    // The edit framing (not "Publish to the catalog"), pre-filled with
+    // the STORED card copy — including the description the agent row
+    // doesn't carry.
+    await screen.findByRole("heading", { name: "Edit listing" });
+    expect((screen.getByLabelText(/name/i) as HTMLInputElement).value).toBe("Weather Bot");
+    expect((screen.getByLabelText(/tagline/i) as HTMLInputElement).value).toBe("Live forecasts");
+    expect(
+      (screen.getByLabelText(/description/i) as HTMLTextAreaElement).value,
+    ).toBe("Stored listing copy");
+    expect(screen.getByRole("button", { name: /^save$/i })).toBeTruthy();
+    expect(screen.queryByText("Publish to the catalog")).toBeNull();
+    // The attribution preview is publish-flow framing — not on the edit.
+    expect(screen.queryByText(/by Ada Lovelace/)).toBeNull();
+  });
+
+  it("saving PATCHes the card copy and closes the dialog on 200", async () => {
+    const UPDATED = { ...STORED, tagline: "Updated tagline" };
+    const { calls } = stubFetch({
+      publishState: { status: 200, body: { listing: STORED } },
+      attachment: { status: 200, body: { kb: null, canCurate: false, kbOwnerName: null } },
+      editResult: { status: 200, body: UPDATED },
+    });
+    const { onStateChange, onClose, renderResult } = renderDialog();
+
+    await screen.findByText("Published");
+    fireEvent.click(screen.getByRole("button", { name: /edit listing/i }));
+    await screen.findByRole("heading", { name: "Edit listing" });
+    fireEvent.change(screen.getByLabelText(/tagline/i), {
+      target: { value: "Updated tagline" },
+    });
+    fireEvent.submit(
+      renderResult.container.querySelector("form") as HTMLFormElement,
+    );
+
+    await waitFor(() => expect(calls.publishPatches).toHaveLength(1));
+    expect(calls.publishPatches[0]).toMatchObject({
+      name: "Weather Bot",
+      tagline: "Updated tagline",
+      description: "Stored listing copy",
+    });
+    await waitFor(() => expect(onStateChange).toHaveBeenCalledWith(UPDATED));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+  });
+
+  it("a PATCH error surfaces in-pane, the form stays open for another attempt", async () => {
+    stubFetch({
+      publishState: { status: 200, body: { listing: STORED } },
+      attachment: { status: 200, body: { kb: null, canCurate: false, kbOwnerName: null } },
+      editResult: { status: 400, body: { error: "Tagline is required" } },
+    });
+    const { onStateChange, onClose, renderResult } = renderDialog();
+
+    await screen.findByText("Published");
+    fireEvent.click(screen.getByRole("button", { name: /edit listing/i }));
+    await screen.findByRole("heading", { name: "Edit listing" });
+    fireEvent.submit(
+      renderResult.container.querySelector("form") as HTMLFormElement,
+    );
+
+    await screen.findByText(/tagline is required/i);
+    expect(onStateChange).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(
+        (screen.getByRole("button", { name: /^save$/i }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(false),
+    );
+  });
+
+  it("cancel returns to the published pane without saving", async () => {
+    const { calls } = stubFetch({
+      publishState: { status: 200, body: { listing: STORED } },
+      attachment: { status: 200, body: { kb: null, canCurate: false, kbOwnerName: null } },
+    });
+    const { onStateChange, onClose } = renderDialog();
+
+    await screen.findByText("Published");
+    fireEvent.click(screen.getByRole("button", { name: /edit listing/i }));
+    await screen.findByRole("heading", { name: "Edit listing" });
+    fireEvent.click(screen.getByRole("button", { name: /cancel/i }));
+
+    await screen.findByText("Published");
+    expect(calls.publishPatches).toHaveLength(0);
+    expect(onStateChange).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
   });
 });

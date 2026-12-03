@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Added: published builder listings can be edited without
+  unpublishing (#431).** The publish dialog's published pane gains
+  "Edit listing": the author updates a live catalog listing's card copy
+  (name, tagline, description, icon) in place — the listing stays live,
+  its public link is unchanged, and installed workspaces never pause.
+  The agent's own name and description are untouched.
 - **Added: catalog moderation (#415).** Any member can report a
   builder-origin catalog listing from its card (reason presets +
   optional note). Reports land in a platform-admin open queue with
