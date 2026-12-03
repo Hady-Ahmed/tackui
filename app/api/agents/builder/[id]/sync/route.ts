@@ -359,7 +359,11 @@ export async function POST(
     });
     if (err instanceof AgentosError && err.status === 409) {
       return NextResponse.json(
-        { error: "This agent was just updated by someone else — reload and try again." },
+        {
+          error:
+            "This agent was just updated by someone else — reload and try again.",
+          code: "AGENT_SYNC_CONFLICT",
+        },
         { status: 409 },
       );
     }

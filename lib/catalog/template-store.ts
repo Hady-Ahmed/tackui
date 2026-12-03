@@ -37,6 +37,8 @@ import {
   type KbEntry,
 } from "@/lib/agents/kb-store";
 import { builderEndpoint } from "@/lib/config/agentos";
+import { providerForDepKey } from "@/lib/credentials/catalog";
+import { prettifyProviderLabel } from "@/lib/credentials/label";
 import { resolveOpenReportsForListingIn } from "./report-store";
 import { z } from "zod";
 import type {
@@ -52,6 +54,8 @@ import type {
 import type {
   AgentEntry,
   AgentRequirements,
+  BuilderUpdateCredentialNeed,
+  BuilderUpdatePreview,
   PublicAgent,
 } from "@/lib/agents/agents.config";
 import type { RequestUser } from "@/lib/auth/request-context";
@@ -835,6 +839,109 @@ export interface RunUsage {
 }
 
 /**
+ * The structural delta a builder sync would pull (#435) — the
+ * requirements-snapshot diff the annotate layer computes from the two
+ * snapshots it already holds: the INSTALLER's own (the source's snapshot
+ * at stamp time) and the AUTHOR's current one. What the sync applies is
+ * exactly this diff minus knowledge (knowledge never transplants), so:
+ *
+ * - model/tools/connectors compare on the snapshot WITHOUT either side's
+ *   knowledge field — the sync strips the author's and keeps the copy's.
+ * - `instructionsUpdated` is INFERRED, never read: the source stamp
+ *   moved (that is why the badge fired) and the requirement-visible
+ *   parts are identical — the instructions are the only builder-editable
+ *   change left. When the visible parts changed, no claim (the
+ *   instructions may or may not also have changed — the delta never
+ *   guesses). A meta-only author edit (rename/re-description) or the
+ *   author attaching their own corpus also satisfies the inference —
+ *   accepted imprecision; the sync lands as an honest no-op there.
+ * - `knowledgeContractChanged` flags the AUTHOR's knowledge contract
+ *   differing from the copy's — a fact, not an applied change: the sync
+ *   keeps the copy's own contract, and the dialog says so.
+ * - `newCredentialNeeds` walks the tools the sync ADDS: the same
+ *   contract resolution as the run gate (a present `credentials` array
+ *   is authoritative, else the single `requiresKey` dep; the provider
+ *   label from `tool.provider` or derived from the dep key). The gate
+ *   ignores `platformFallback` (tier dormancy — the platform key serves
+ *   nothing today), so a keyed tool is a genuine need either way.
+ *
+ * Structural facts only — model ids, tool names, flags, key contracts.
+ * Never instruction text: the source's config is not read.
+ */
+export function computeBuilderUpdatePreview(
+  installerRequirements: AgentRequirements,
+  sourceRequirements: AgentRequirements,
+): BuilderUpdatePreview {
+  const modelChanged =
+    installerRequirements.model.id !== sourceRequirements.model.id;
+  const installerToolNames = new Set(
+    installerRequirements.tools.map((t) => t.name),
+  );
+  const sourceToolNames = new Set(sourceRequirements.tools.map((t) => t.name));
+  const toolsAdded = [
+    ...new Set(
+      sourceRequirements.tools
+        .filter((t) => !installerToolNames.has(t.name))
+        .map((t) => t.name),
+    ),
+  ];
+  const toolsRemoved = [
+    ...new Set(
+      installerRequirements.tools
+        .filter((t) => !sourceToolNames.has(t.name))
+        .map((t) => t.name),
+    ),
+  ];
+  const connectorIdsMatch =
+    installerRequirements.connectors.map((c) => c.id).join(",") ===
+    sourceRequirements.connectors.map((c) => c.id).join(",");
+  const knowledgeContractChanged =
+    installerRequirements.knowledge?.provider !==
+      sourceRequirements.knowledge?.provider ||
+    installerRequirements.knowledge?.model !==
+      sourceRequirements.knowledge?.model;
+  const newCredentialNeeds: BuilderUpdateCredentialNeed[] = toolsAdded
+    .map((name) => {
+      const tool = sourceRequirements.tools.find((t) => t.name === name);
+      if (!tool) return undefined;
+      // The run gate's contract resolution, verbatim: a present
+      // `credentials` array is authoritative, else the single
+      // `requiresKey` dep (labelled "API key"), else no demand.
+      const contract = tool.credentials?.length
+        ? tool.credentials
+        : tool.requiresKey
+          ? [{ depKey: tool.requiresKey, label: "API key" }]
+          : [];
+      if (contract.length === 0) return undefined;
+      return {
+        tool: name,
+        providerLabel: prettifyProviderLabel(
+          tool.provider ?? providerForDepKey(contract[0].depKey),
+        ),
+        credentials: contract,
+      };
+    })
+    .filter((need): need is BuilderUpdateCredentialNeed => need !== undefined);
+  return {
+    instructionsUpdated:
+      !modelChanged &&
+      toolsAdded.length === 0 &&
+      toolsRemoved.length === 0 &&
+      connectorIdsMatch,
+    ...(modelChanged
+      ? {
+          modelFrom: installerRequirements.model.id,
+          modelTo: sourceRequirements.model.id,
+        }
+      : {}),
+    toolsAdded,
+    toolsRemoved,
+    knowledgeContractChanged,
+    newCredentialNeeds,
+  };
+}
+
+/**
  * Annotate public agents with curator state for the UI. Batched: one
  * template query per call regardless of agent count.
  *
@@ -869,6 +976,18 @@ export interface RunUsage {
  *   wins, like every other annotation). Batched: ONE agents query per
  *   call for all the source rows, alongside the one template query.
  *
+ * - `builderUpdatePreview` (#435) — rides `builderUpdateAvailable` (never
+ *   present without it): the STRUCTURAL delta the sync would pull,
+ *   computed by `computeBuilderUpdatePreview` from the two requirements
+ *   snapshots the annotate layer already holds (the installer row's own
+ *   + the source agent's, now selected alongside its stamp in the same
+ *   query — still ONE query, one more column). STRUCTURAL FACTS ONLY:
+ *   model ids, tool NAMES, flags, key-contract names — never instruction
+ *   text or any config content (the sealed-copy pin; the source's config
+ *   is never read here — the delta needs no round-trip to the AgentOS).
+ *   Carried only when BOTH snapshots parse; absent otherwise (the badge
+ *   alone still fires — the sync is the source of truth).
+ *
  * Lives here (not agent-store) because it needs the templates table and
  * agent-store must not import template-store (template-store already
  * imports agent-store — a cycle would break the module graph).
@@ -901,6 +1020,7 @@ export async function annotateAgentTemplateState(
     (t) => t.origin === "builder" && t.sourceAgentId && t.authorOrgId,
   );
   const sourceStampByKey = new Map<string, string>();
+  const sourceRequirementsByKey = new Map<string, AgentRequirements>();
   if (builderListings.length) {
     const sourceIds = [
       ...new Set(builderListings.map((l) => l.sourceAgentId as string)),
@@ -909,8 +1029,9 @@ export async function annotateAgentTemplateState(
       id: string;
       org_id: string;
       updated_at: Date | string;
+      requirements: unknown;
     }>(
-      `SELECT id, org_id, updated_at FROM agents
+      `SELECT id, org_id, updated_at, requirements FROM agents
        WHERE id IN (${sourceIds.map((_, i) => `$${i + 1}`).join(", ")})`,
       sourceIds,
     );
@@ -921,6 +1042,16 @@ export async function annotateAgentTemplateState(
           ? row.updated_at.toISOString()
           : new Date(row.updated_at).toISOString(),
       );
+      // The same schema every read applies, fail-closed: an unparseable
+      // blob simply never yields a preview (the badge alone still fires;
+      // the sync route refuses a snapshot-less source with its own 409).
+      const parsed = requirementsSchema.safeParse(row.requirements);
+      if (parsed.success) {
+        sourceRequirementsByKey.set(
+          `${row.org_id}/${row.id}`,
+          parsed.data as AgentRequirements,
+        );
+      }
     }
   }
   return entries.map((entry) => {
@@ -951,15 +1082,25 @@ export async function annotateAgentTemplateState(
           template.isActive &&
           entry.installedTemplateUpdatedAt
         ) {
-          const sourceUpdatedAt = sourceStampByKey.get(
-            `${template.authorOrgId}/${template.sourceAgentId}`,
-          );
+          const key = `${template.authorOrgId}/${template.sourceAgentId}`;
+          const sourceUpdatedAt = sourceStampByKey.get(key);
           if (
             sourceUpdatedAt &&
             new Date(sourceUpdatedAt) >
               new Date(entry.installedTemplateUpdatedAt)
           ) {
             pub.builderUpdateAvailable = true;
+            // The structural delta (#435) — only when both requirements
+            // snapshots parsed (see computeBuilderUpdatePreview). The
+            // source snapshot was already selected; no extra query, no
+            // AgentOS read.
+            const sourceRequirements = sourceRequirementsByKey.get(key);
+            if (sourceRequirements && entry.requirements) {
+              pub.builderUpdatePreview = computeBuilderUpdatePreview(
+                entry.requirements,
+                sourceRequirements,
+              );
+            }
           }
         }
       }

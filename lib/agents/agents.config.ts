@@ -123,6 +123,72 @@ export interface AgentRequirements {
   knowledge?: { provider: string; model: string };
 }
 
+/**
+ * One NEW tool's credential need from an incoming builder sync (#435) —
+ * structural facts only: the tool's name and the credential contract
+ * (dep keys + their display labels) the run gate will demand once the
+ * sync lands. Everything here is already visible at run time in the
+ * chat transcript (tool names, the run gate's 402 copy) — nothing that
+ * reveals the sealed recipe.
+ */
+export interface BuilderUpdateCredentialNeed {
+  /** The incoming tool's name — a name, never its config. */
+  tool: string;
+  /** Display label of the provider whose key the contract demands. */
+  providerLabel: string;
+  /** The tool's credential contract, as the run gate resolves it. */
+  credentials: { depKey: string; label: string }[];
+}
+
+/**
+ * The structural delta a builder-install sync would pull (#435), computed
+ * SERVER-SIDE by `annotateAgentTemplateState` alongside
+ * `builderUpdateAvailable` (same batched read — no round-trip) so the
+ * /agents update dialog renders the change without ever fetching the
+ * source config.
+ *
+ * THE SEAL CONSTRAINT: this payload may only carry structural facts —
+ * model ids, tool NAMES, flags, and key-contract names, all of which are
+ * already visible at run time in the chat transcript. It must NEVER
+ * carry instruction text or any config content: the installer of a
+ * sealed copy cannot read the recipe, and neither may the UI. Pinned in
+ * tests (template-store + the dialog's no-instruction-content test).
+ */
+export interface BuilderUpdatePreview {
+  /**
+   * The author's instructions changed. Never read from the config (the
+   * seal forbids it) — inferred: the source stamp moved and every
+   * requirement-visible part of the snapshot (model, tools, connectors)
+   * is identical, so the instructions are the only builder-editable
+   * change left. No claim when the visible parts changed too (the
+   * instructions may or may not also have changed — the delta never
+   * guesses). Accepted imprecision (documented in docs/agent-builder.md):
+   * a meta-only author edit (rename/re-description) or the author
+   * attaching their own knowledge corpus also moves the stamp without
+   * touching the requirements — the line reads "instructions updated"
+   * and the sync still lands as an honest no-op ("your copy is up to
+   * date").
+   */
+  instructionsUpdated: boolean;
+  /** The model the copy runs today (installer's snapshot). */
+  modelFrom?: string;
+  /** The model the sync would install (author's snapshot). */
+  modelTo?: string;
+  /** Incoming tools by NAME (never their config). */
+  toolsAdded: string[];
+  /** Tools the sync would drop, by NAME. */
+  toolsRemoved: string[];
+  /**
+   * The author's knowledge contract differs from the copy's own. The
+   * sync NEVER transplants knowledge (the copy keeps its own corpus ref
+   * and embedder contract, byte-identical) — the dialog says so rather
+   * than implying a change the sync will not apply.
+   */
+  knowledgeContractChanged: boolean;
+  /** Credential needs the NEW tools bring (see the interface above). */
+  newCredentialNeeds: BuilderUpdateCredentialNeed[];
+}
+
 export interface AgentEntry {
   id: string;
   name: string;
@@ -339,4 +405,14 @@ export interface PublicAgent {
    * annotations) so the UI badges without a new round-trip.
    */
   builderUpdateAvailable?: boolean;
+  /**
+   * The structural delta the sync would pull (#435) — computed alongside
+   * `builderUpdateAvailable` (same batch, no round-trip) and present only
+   * when that flag is. Structural facts only — never instruction text or
+   * config content (the seal constraint, see BuilderUpdatePreview).
+   * Carried only when both requirements snapshots are parseable; absent
+   * previews leave the dialog with the headline, the trust line and the
+   * confirm — the sync itself is the source of truth.
+   */
+  builderUpdatePreview?: BuilderUpdatePreview;
 }
