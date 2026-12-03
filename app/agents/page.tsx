@@ -412,15 +412,29 @@ function AgentsPageInner() {
     }
   }, []);
 
+  // The catalog-loader effect below keys on VALUE primitives, not the
+  // session/config objects (#472): whether the load runs once per visit
+  // must not depend on the referential stability of
+  // authClient.useSession() or useAuthConfig() — neither library
+  // documents that stability (both are stable today by accident), and a
+  // regression would re-run the effect and refetch all four catalogs on
+  // every render. The booleans map 1:1 to the truthiness checks the
+  // objects previously fed the guard.
+  const sessionReady = Boolean(session);
+  const configReady = Boolean(config);
+  const authDisabled = config?.authDisabled ?? false;
+
   useEffect(() => {
     // Same signed-in condition the page renders by (the render gate
     // below): these routes 401 an anonymous visitor, so nothing may fire
     // until the session resolves — or, in solo mode (AUTH_DISABLED), the
-    // auth config confirms authDisabled. Waiting for `config` too keeps
-    // the load one-shot: a signed-in visitor whose config lands after
-    // their session would otherwise re-run this effect and refetch all
-    // four catalogs.
-    if (isPending || !config || (!session && !config.authDisabled)) return;
+    // auth config confirms authDisabled. Waiting for the config to land
+    // too keeps the load one-shot: a signed-in visitor whose config
+    // lands after their session would otherwise re-run this effect and
+    // refetch all four catalogs. The deps are the value primitives
+    // hoisted above precisely so this one-shot load doesn't ride two
+    // libraries' object-identity discipline (#472).
+    if (isPending || !configReady || (!sessionReady && !authDisabled)) return;
     // Wrapper indirection satisfies react-hooks/set-state-in-effect (the
     // loaders set state after their fetches resolve — same pattern as
     // users-admin).
@@ -428,7 +442,7 @@ function AgentsPageInner() {
       await Promise.all([loadCatalog(), loadCredentials(), loadConnectors()]);
     };
     load();
-  }, [isPending, session, config, loadCatalog, loadCredentials, loadConnectors]);
+  }, [isPending, sessionReady, configReady, authDisabled, loadCatalog, loadCredentials, loadConnectors]);
 
   // Bring the panel into view when it opens, when the edit target
   // changes, or when the kind toggle swaps the form.

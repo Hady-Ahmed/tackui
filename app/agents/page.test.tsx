@@ -52,6 +52,24 @@ const stableAuthConfig = vi.hoisted(() => ({
   },
   loading: false,
 }));
+// Overridable handles for the two data hooks (#472): the default
+// implementations return the stable singletons above (the #470 landmine
+// fix — every other test keeps relying on that stability). The
+// identity-drift pin swaps fresh-per-call payloads in; its describe's
+// afterEach re-establishes these defaults.
+const sessionHook = vi.hoisted(() => vi.fn(() => stableSession));
+// Typed to the REAL hook's contract (use-auth-config returns
+// `config: AuthConfig | null` while loading — the inferred-from-singleton
+// shape was narrower than the thing it mocks, which the #472
+// readiness-flip pin's null-config phase exposed).
+const authConfigHook = vi.hoisted(() =>
+  vi.fn<
+    () => {
+      config: { authDisabled: boolean } | null;
+      loading: boolean;
+    }
+  >(() => stableAuthConfig),
+);
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: mockPush }),
   useSearchParams: () => ({ get: mockGet }),
@@ -59,12 +77,12 @@ vi.mock("next/navigation", () => ({
 
 vi.mock("@/lib/auth/auth-client", () => ({
   authClient: {
-    useSession: () => stableSession,
+    useSession: sessionHook,
   },
 }));
 
 vi.mock("@/lib/auth/use-auth-config", () => ({
-  useAuthConfig: () => stableAuthConfig,
+  useAuthConfig: authConfigHook,
 }));
 
 vi.mock("@/lib/auth/use-can-manage-agents", () => ({
@@ -159,6 +177,23 @@ function stubPageFetch(
   });
   vi.stubGlobal("fetch", fetchMock);
   return fetchMock;
+}
+
+/** How many of the catalog-loader's four fetches (/api/models, /api/tools,
+ *  /api/credentials, /api/connectors) the stub has served — the counter
+ *  the #472 identity-drift pin keys on. */
+function catalogFetchCount(
+  fetchMock: ReturnType<typeof stubPageFetch>,
+): number {
+  const catalogPaths = [
+    "/api/models",
+    "/api/tools",
+    "/api/credentials",
+    "/api/connectors",
+  ];
+  return fetchMock.mock.calls.filter((call) =>
+    catalogPaths.includes(String(call[0])),
+  ).length;
 }
 
 describe("AgentsPage — the row delete-confirm's live-listing warning (#432)", () => {
@@ -358,5 +393,92 @@ describe("AgentsPage — the update-available badge (#435)", () => {
     // must never appear (a wiring mutant that passes handleSynced here
     // would toast "Your copy is up to date." on a refusal).
     expect(screen.queryByText("Your copy is up to date.")).toBeNull();
+  });
+});
+
+describe("AgentsPage — the one-shot catalog load's identity discipline (#472)", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    // Re-establish the harness's stable singletons (the #470/#471
+    // landmine fix): the identity-drift pin below swaps fresh-per-call
+    // payloads in, and this reset guarantees the swap never leaks past
+    // its test.
+    sessionHook.mockImplementation(() => stableSession);
+    authConfigHook.mockImplementation(() => stableAuthConfig);
+  });
+
+  it("the one-shot catalog load survives a re-render with NEW hook object identities (same values)", async () => {
+    // The #472 hardening pin: the catalog-loader effect lists VALUE
+    // primitives as deps, so a re-render whose useSession/useAuthConfig
+    // return fresh-but-equal objects (same values, new identity on every
+    // call — the accident the fix removes the load's dependency on) must
+    // NOT re-fire it. Exactly one rerender and a single count-invariance
+    // assertion — deliberately not an assertion that the count grew
+    // (that would validate the mutant instead of pinning the fix).
+    sessionHook.mockImplementation(() => ({
+      data: { ...stableSession.data },
+      isPending: false,
+    }));
+    authConfigHook.mockImplementation(() => ({
+      config: { ...stableAuthConfig.config },
+      loading: false,
+    }));
+    const fetchMock = stubPageFetch(null, []);
+    // rerender comes off render's return (RTL has no standalone export).
+    const { rerender } = render(<AgentsPage />);
+    // Capture BEFORE any await. render/rerender are synchronous acts —
+    // the mount's one-shot load has fired (the sanity check below keeps
+    // this pin from passing vacuously if the load ever stops firing),
+    // while the loaders' promise continuations are still pending. Awaiting
+    // here would let an identity-drift mutant's re-render loop spin inside
+    // React's async act drain — which only resolves once React quiesces,
+    // and a drift mutant never does — turning this pin into a 30s timeout
+    // instead of a clean count-invariance failure.
+    const count = catalogFetchCount(fetchMock);
+    expect(count).toBeGreaterThan(0);
+    rerender(<AgentsPage />);
+    expect(catalogFetchCount(fetchMock)).toBe(count);
+    // Only reached on the fix path: quiesce the initial load inside act so
+    // its setStates don't land outside act (an identity-drift mutant never
+    // gets here — the assertion above already failed it).
+    await act(async () => {
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+    });
+    expect(catalogFetchCount(fetchMock)).toBe(count);
+  });
+
+  it("fires exactly one load when the config lands AFTER the session — the arrival order the one-shot was built for (#472)", async () => {
+    // The readiness-flip pin, complementing the drift pin above: render
+    // with the session resolved and the config still pending (the exact
+    // order the effect's comment documents), assert nothing loaded, then
+    // flip the config to ready and assert EXACTLY one load (the four
+    // catalog endpoints once). A mutant that drops `configReady` from the
+    // deps never re-runs the effect at the flip — the guard is only
+    // re-evaluated on a dep change — so the count stays 0 and this fails
+    // cleanly; the stable singletons are fine here (drift is not under
+    // test), so no override and no spin hazard.
+    authConfigHook.mockImplementation(() => ({
+      config: null,
+      loading: true,
+    }));
+    const fetchMock = stubPageFetch(null, []);
+    const { rerender } = render(<AgentsPage />);
+    // Sync assert before any await (the same act-drain reasoning as the
+    // drift pin above): phase 1's guard blocks on !configReady — nothing
+    // fetched.
+    expect(catalogFetchCount(fetchMock)).toBe(0);
+    // Phase 2: the config lands (the harness's stable singleton — a new
+    // VALUE is what matters here, not a new identity).
+    authConfigHook.mockImplementation(() => stableAuthConfig);
+    rerender(<AgentsPage />);
+    expect(catalogFetchCount(fetchMock)).toBe(4);
+    // Only reached on the fix path: quiesce the load's setStates inside
+    // act (a dropped-`configReady` mutant never gets here — the assertion
+    // above already failed it at 0).
+    await act(async () => {
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+    });
+    expect(catalogFetchCount(fetchMock)).toBe(4);
   });
 });
