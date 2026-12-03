@@ -1004,6 +1004,121 @@ describe("POST /api/agents/builder/[id]/sync", () => {
       expect(row?.installedTemplateUpdatedAt).toBe("2026-12-01T00:00:00.000Z");
     });
 
+    it("an unresolvable INSTALLER contract (no stored contract, capability signal disabled) → 409 fail-closed — the merge never runs unverified (#450)", async () => {
+      // The crash-window divergence with the signal DOWN: the installer's
+      // config references a corpus but their snapshot carries no contract,
+      // and the capability signal can't stand in (disabled). Under the old
+      // gate this merged with NO comparison — the exact mixed-embedder
+      // risk. Fail-closed: its own 409 refusal, nothing copied or written.
+      await bumpSource();
+      await query(`UPDATE agents SET requirements = $1 WHERE id = $2`, [
+        JSON.stringify(sourceRequirementsWithoutKnowledge),
+        installedAgentId,
+      ]);
+      mockFetchKnowledgeConfig.mockResolvedValue({
+        enabled: false,
+        provider: "",
+        model: "",
+      });
+      const res = await syncAgentMerging(installedAgentId, {
+        mergeDocuments: true,
+      });
+      expect(res.status).toBe(409);
+      const body = await res.json();
+      expect(body.error).toBe(
+        "The author's documents couldn't be added — it couldn't be verified that both knowledge bases use the same embedding model. Nothing was changed.",
+      );
+      expect(mockCopyCorpus).not.toHaveBeenCalled();
+      expect(mockUpdateConfig).not.toHaveBeenCalled();
+      const row = await getAgent(installedAgentId, testOrg);
+      expect(row?.requirements).toEqual(sourceRequirementsWithoutKnowledge);
+      expect(row?.installedTemplateUpdatedAt).toBe("2026-12-01T00:00:00.000Z");
+    });
+
+    it("an ABSENT author snapshot contract → the same fail-closed 409 (#450)", async () => {
+      // The author's config still references their corpus (run truth) but
+      // their snapshot lost its knowledge block — what embedded their
+      // vectors is unknowable, so the merge refuses even though the
+      // installer's own contract resolves fine.
+      await bumpSource();
+      await query(`UPDATE agents SET requirements = $1 WHERE id = $2`, [
+        JSON.stringify(sourceRequirementsWithoutKnowledge),
+        sourceAgentId,
+      ]);
+      const res = await syncAgentMerging(installedAgentId, {
+        mergeDocuments: true,
+      });
+      expect(res.status).toBe(409);
+      const body = await res.json();
+      expect(body.error).toBe(
+        "The author's documents couldn't be added — it couldn't be verified that both knowledge bases use the same embedding model. Nothing was changed.",
+      );
+      expect(mockCopyCorpus).not.toHaveBeenCalled();
+      expect(mockUpdateConfig).not.toHaveBeenCalled();
+      const row = await getAgent(installedAgentId, testOrg);
+      expect(row?.requirements).toEqual(sourceRequirements);
+      expect(row?.installedTemplateUpdatedAt).toBe("2026-12-01T00:00:00.000Z");
+    });
+
+    it("a paused listing refuses 409 before the merge runs — even with the flag set (#450 ordering pin)", async () => {
+      await unpublishBuilderTemplate(sourceAgentId);
+      const res = await syncAgentMerging(installedAgentId, {
+        mergeDocuments: true,
+      });
+      expect(res.status).toBe(409);
+      const body = await res.json();
+      expect(body.error).toBe(
+        "No update is available — the listing is currently paused.",
+      );
+      expect(mockCopyCorpus).not.toHaveBeenCalled();
+      expect(mockUpdateConfig).not.toHaveBeenCalled();
+    });
+
+    it("a missing listing refuses 409 before the merge runs — even with the flag set (#450 ordering pin)", async () => {
+      await deleteTemplate(installedListingId);
+      const res = await syncAgentMerging(installedAgentId, {
+        mergeDocuments: true,
+      });
+      expect(res.status).toBe(409);
+      const body = await res.json();
+      expect(body.error).toBe("No update is available for this agent.");
+      expect(mockCopyCorpus).not.toHaveBeenCalled();
+      expect(mockUpdateConfig).not.toHaveBeenCalled();
+    });
+
+    it("a soft-deleted source component refuses 409 before the merge runs — even with the flag set (#450 ordering pin)", async () => {
+      mockGetComponent.mockImplementation(async (componentId: string) =>
+        componentId === "comp-src-1"
+          ? componentFixture("comp-src-1", 7, { deleted_at: 1 })
+          : componentFixture(componentId, 3),
+      );
+      const res = await syncAgentMerging(installedAgentId, {
+        mergeDocuments: true,
+      });
+      expect(res.status).toBe(409);
+      const body = await res.json();
+      expect(body.error).toBe("No update is available for this agent.");
+      expect(mockCopyCorpus).not.toHaveBeenCalled();
+      expect(mockUpdateConfig).not.toHaveBeenCalled();
+    });
+
+    it("a model-gone source refuses 409 before the merge runs — even with the flag set (#450 ordering pin)", async () => {
+      await bumpSource();
+      mockFetchModels.mockResolvedValue([
+        { provider: "other", id: "model-x", platform_tier: true, requires_key: true, dep_key: "other_api_key", name: "Other" },
+      ]);
+      const res = await syncAgentMerging(installedAgentId, {
+        mergeDocuments: true,
+      });
+      expect(res.status).toBe(409);
+      const body = await res.json();
+      expect(body.error).toBe(
+        "The author's latest version uses a model that's no longer available — ask the author to update the listing.",
+      );
+      expect(mockCopyCorpus).not.toHaveBeenCalled();
+      expect(mockUpdateConfig).not.toHaveBeenCalled();
+    });
+
     it("a corpus deleted since the dialog opened → the sync lands without the merge (the refs are run truth)", async () => {
       // The dialog's checkbox visibility rode the snapshots; the
       // installer's ref is gone from their config (they detached). The
@@ -1055,6 +1170,33 @@ describe("POST /api/agents/builder/[id]/sync", () => {
       const row = await getAgent(installedAgentId, testOrg);
       expect(row?.installedTemplateUpdatedAt).toBe("2026-12-01T00:00:00.000Z");
       expect(row?.requirements).toEqual(sourceRequirements);
+    });
+
+    it("a lockstep-stale service's merge 409 maps to the same retryable 503 — the row byte-unchanged (#450)", async () => {
+      // The split-deploy failure shape: an old service IGNORES the dedupe
+      // field and runs the PLAIN copy, whose existing-target 409 lands
+      // here. ANY non-404 merge rejection maps to the retryable 503 —
+      // pinned with the 409 itself (the existing test covers a 5xx
+      // rejection), with the row byte-identical to the read that started
+      // the request (the merge block runs before any write).
+      await bumpSource();
+      mockCopyCorpus.mockRejectedValueOnce(
+        new AgentosError(409, "target exists"),
+      );
+      const before = await getAgent(installedAgentId, testOrg);
+      const res = await syncAgentMerging(installedAgentId, {
+        mergeDocuments: true,
+      });
+      expect(res.status).toBe(503);
+      const body = await res.json();
+      expect(body.error).toBe(
+        "The author's documents couldn't be added — nothing was changed; please try again.",
+      );
+      expect(mockUpdateConfig).not.toHaveBeenCalled();
+      const after = await getAgent(installedAgentId, testOrg);
+      expect(after).toEqual(before);
+      expect(after?.installedTemplateUpdatedAt).toBe("2026-12-01T00:00:00.000Z");
+      expect(after?.installedSourceVersion).toBe(7);
     });
 
     it("a zero-corpus source (404) is the merge's no-op — the sync still lands", async () => {

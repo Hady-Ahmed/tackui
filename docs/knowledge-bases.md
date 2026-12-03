@@ -193,7 +193,13 @@ mode — same endpoint, same session-lock + REPEATABLE-READ discipline,
   The web sync route compares the two contracts before ever calling with
   `dedupe` and refuses with "The author switched embedding models — your
   copy keeps its own." — before any vector row is copied, before any
-  sync write lands.
+  sync write lands. The gate is FAIL-CLOSED (#450): it refuses unless
+  BOTH contracts are known AND matching — either contract unresolvable
+  (the installer's crash-window ref with no stored contract while the
+  capability signal is disabled, or the author's snapshot without its
+  contract) answers its own 409. An unverifiable merge could be the
+  exact mixed-embedder corruption the gate exists to prevent, so
+  unknown means refuse, never proceed unverified.
 - **State drift is a silent no-op** — the checkbox's visibility rides
   the requirements snapshots (a proxy); the sync route re-checks both
   config refs (run truth) and skips the merge when either corpus is gone,
