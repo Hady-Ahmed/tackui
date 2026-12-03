@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: the catalog's install promise says "your own copy," not
+  "editable copy" (#433).** Builder installs are sealed recipes — the
+  installer owns the runtime (their keys, threads, corpus copy when
+  the listing carries one); the recipe stays the author's, config
+  locked. The marketing catalog card and the publish dialog now say
+  so, and the publish dialog adds that unpublishing pauses installed
+  copies until republish.
 - **Fixed: the catalog pause copy no longer names "the curator"
   (#432).** The same unpublished state is reached by the author's own
   unpublish, the auto-unpublish when the author deletes their agent,
@@ -59,8 +66,10 @@ All notable changes to this project will be documented in this file. The format 
   source's orphan vector rows are skipped and reported (`dropped`).
 - **Added: builder agents can be published to the catalog (#416).** The
   author publishes their builder agent as a listing that live-tracks
-  their edits; installing it (when the install flow ships) grants an
-  editable copy, never a managed reference. Unpublishing is reversible
+  their edits; installing it (when the install flow ships) grants a
+  sealed copy — the installer owns their corpus copy (when the listing
+  carries one), keys, and threads while the recipe stays the author's
+  — never a managed reference. Unpublishing is reversible
   (author, platform admin, or authoring-org admins); deleting the
   source agent unpublishes its listing. Knowledge bases gain a
   "shareable on publish" flag (KB owner or org admins) deciding whether

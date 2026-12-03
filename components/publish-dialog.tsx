@@ -606,9 +606,12 @@ function PublishFormPane({
           "You’re editing the published listing’s card copy — your changes go live immediately, without unpublishing. Your agent’s configuration keeps live-tracking."
         ) : (
           <>
-            Anyone browsing the catalog can install their own editable copy of
-            this agent — it runs with their own API keys. The listing copy
-            below is yours to author; your agent&apos;s configuration keeps
+            Anyone browsing the catalog can install their own copy of this
+            agent — it runs with their own API keys in their own workspace,
+            isolated from yours. The recipe stays yours: installed copies
+            are sealed, their configuration locked — and unpublishing the
+            listing pauses them until you republish. The listing copy below
+            is yours to author; your agent&apos;s configuration keeps
             live-tracking.
           </>
         )}
@@ -839,7 +842,9 @@ function PublishedPane({
       <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
         &ldquo;{listing.name}&rdquo; is live in the catalog at{" "}
         <span className="font-mono text-xs">/catalog#{listing.slug}</span>.
-        Workspaces that install it get their own editable copy.
+        Workspaces that install it get their own copy — it runs with their
+        own API keys. The recipe stays yours: installers can&apos;t edit
+        it.
       </p>
       {error && (
         <div className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
