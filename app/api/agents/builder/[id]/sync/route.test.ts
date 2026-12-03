@@ -62,6 +62,7 @@ import {
   publishBuilderTemplate,
   installBuilderTemplate,
   unpublishBuilderTemplate,
+  deleteTemplate,
 } from "@/lib/catalog/template-store";
 import type { AgentRequirements } from "@/lib/agents/agents.config";
 import {
@@ -91,6 +92,12 @@ const TOOLS = [
 ];
 
 const CONTRACT = { provider: "openai", model: "text-embedding-3-small" };
+
+// Deliberately DIFFERENT from the author's CONTRACT: the byte-identity pin
+// must discriminate "the installer's contract was preserved" (correct) from
+// "the author's contract transplanted" (the bug the pin exists to catch) —
+// same-contract fixtures can't tell the two apart.
+const INSTALLER_CONTRACT = { provider: "cohere", model: "embed-english-v3.0" };
 
 const sourceRequirements: AgentRequirements = {
   model: {
@@ -128,6 +135,14 @@ const sourceConfig = (knowledgeRef?: string): Record<string, unknown> => ({
   ...(knowledgeRef ? { knowledge: { name: knowledgeRef } } : {}),
 });
 
+/** The author's snapshot minus its knowledge block — the detached-installer
+ *  row's stored shape, and the shape a knowledge-less sync must land. */
+const sourceRequirementsWithoutKnowledge: AgentRequirements = {
+  model: sourceRequirements.model,
+  tools: sourceRequirements.tools,
+  connectors: sourceRequirements.connectors,
+};
+
 /** The installer's own stored config — exactly what the install published:
  *  the source's config re-stamped with the copy's component identity and
  *  its own knowledge ref (the ref that must survive the sync). */
@@ -163,6 +178,7 @@ const AUTHOR_ORG = "author-org-1";
 
 let installedAgentId: string;
 let installedRemoteId: string | undefined;
+let installedListingId: string;
 let sourceAgentId: string;
 let sourceKbKey: string | undefined;
 let installerKbKey: string | undefined;
@@ -214,6 +230,7 @@ async function seedInstall() {
       },
     })
   ).listing;
+  installedListingId = listing.id;
   const result = await installBuilderTemplate(listing, testOrg, installerId);
   installedAgentId = result.agent.id;
   installedRemoteId = result.agent.remoteAgentId;
@@ -388,6 +405,18 @@ describe("POST /api/agents/builder/[id]/sync", () => {
     expect(res.status).toBe(403);
   });
 
+  it("answers 409 'no update available' when the listing is gone", async () => {
+    // The author deleted their template entirely — the install row dangles
+    // (plain source_template_id column, no FK by design) and there is
+    // nothing to sync from.
+    await deleteTemplate(installedListingId);
+    const res = await syncAgent(installedAgentId);
+    expect(res.status).toBe(409);
+    const body = await res.json();
+    expect(body.error).toBe("No update is available for this agent.");
+    expect(mockUpdateConfig).not.toHaveBeenCalled();
+  });
+
   it("answers 409 'no update available' when the author deleted their agent", async () => {
     await deleteAgent(sourceAgentId, AUTHOR_ORG);
     const res = await syncAgent(installedAgentId);
@@ -419,6 +448,111 @@ describe("POST /api/agents/builder/[id]/sync", () => {
       "No update is available — the listing is currently paused.",
     );
     expect(mockUpdateConfig).not.toHaveBeenCalled();
+  });
+
+  it("answers 409 'saved configuration is incomplete' when the source lost its requirements snapshot", async () => {
+    // The publish gate's invariant: a snapshot-less source would sync an
+    // ungated copy — the route refuses with author-side copy.
+    await query(`UPDATE agents SET requirements = NULL WHERE id = $1`, [
+      sourceAgentId,
+    ]);
+    await query(`UPDATE agents SET updated_at = $1 WHERE id = $2`, [
+      new Date("2026-12-02T00:00:00Z"),
+      sourceAgentId,
+    ]);
+    const res = await syncAgent(installedAgentId);
+    expect(res.status).toBe(409);
+    const body = await res.json();
+    expect(body.error).toBe(
+      "The author's agent can't be synced — its saved configuration is incomplete.",
+    );
+    expect(mockUpdateConfig).not.toHaveBeenCalled();
+  });
+
+  it("answers 409 'no update available' when the author's stored config is empty", async () => {
+    mockGetCurrentConfig.mockImplementation(async (componentId: string) =>
+      componentId === "comp-src-1"
+        ? undefined
+        : installerConfig(installedRemoteId ?? "comp-inst-1", installerKbKey),
+    );
+    await query(`UPDATE agents SET updated_at = $1 WHERE id = $2`, [
+      new Date("2026-12-02T00:00:00Z"),
+      sourceAgentId,
+    ]);
+    const res = await syncAgent(installedAgentId);
+    expect(res.status).toBe(409);
+    const body = await res.json();
+    expect(body.error).toBe("No update is available for this agent.");
+    expect(mockUpdateConfig).not.toHaveBeenCalled();
+  });
+
+  it("returns 404 'Agent not found' when the installer's own component is soft-deleted", async () => {
+    mockGetComponent.mockImplementation(async (componentId: string) =>
+      componentId === "comp-src-1"
+        ? componentFixture("comp-src-1", 7)
+        : componentFixture(componentId, 3, { deleted_at: 1 }),
+    );
+    await query(`UPDATE agents SET updated_at = $1 WHERE id = $2`, [
+      new Date("2026-12-02T00:00:00Z"),
+      sourceAgentId,
+    ]);
+    const res = await syncAgent(installedAgentId);
+    expect(res.status).toBe(404);
+    const body = await res.json();
+    expect(body.error).toBe("Agent not found");
+    expect(mockUpdateConfig).not.toHaveBeenCalled();
+  });
+
+  it("returns 404 'Agent not found' when the row vanishes mid-sync (the store answers false)", async () => {
+    // The org deletes their copy after the route's initial read: the
+    // store's UPDATE matches nothing and answers false, which the route
+    // maps to 404 without publishing any config.
+    mockFetchModels.mockImplementation(async () => {
+      await deleteAgent(installedAgentId, testOrg);
+      return MODELS;
+    });
+    await query(`UPDATE agents SET updated_at = $1 WHERE id = $2`, [
+      new Date("2026-12-02T00:00:00Z"),
+      sourceAgentId,
+    ]);
+    const res = await syncAgent(installedAgentId);
+    expect(res.status).toBe(404);
+    const body = await res.json();
+    expect(body.error).toBe("Agent not found");
+    expect(mockUpdateConfig).not.toHaveBeenCalled();
+    expect(await getAgent(installedAgentId, testOrg)).toBeNull();
+  });
+
+  it("answers 500 and writes nothing when the knowledge contract fails the snapshot boundary", async () => {
+    // The crash-window divergence: the installer's config references a
+    // corpus but their snapshot carries no contract, so the route
+    // re-freezes the contract from the capability signal — and a signal
+    // that names no embedder (enabled + blank, what the service's own
+    // read refuses) must fail the snapshot boundary loudly: 500, no
+    // local write, no config publish.
+    await query(`UPDATE agents SET requirements = $1 WHERE id = $2`, [
+      JSON.stringify(sourceRequirementsWithoutKnowledge),
+      installedAgentId,
+    ]);
+    await query(`UPDATE agents SET updated_at = $1 WHERE id = $2`, [
+      new Date("2026-12-02T00:00:00Z"),
+      sourceAgentId,
+    ]);
+    mockFetchKnowledgeConfig.mockResolvedValueOnce({
+      enabled: true,
+      provider: "",
+      model: "",
+    });
+
+    const res = await syncAgent(installedAgentId);
+
+    expect(res.status).toBe(500);
+    const body = await res.json();
+    expect(body.error).toBe("Couldn't sync this agent — please try again.");
+    expect(mockUpdateConfig).not.toHaveBeenCalled();
+    const fresh = await getAgent(installedAgentId, testOrg);
+    expect(fresh?.requirements).toEqual(sourceRequirementsWithoutKnowledge);
+    expect(fresh?.installedTemplateUpdatedAt).toBe("2026-12-01T00:00:00.000Z");
   });
 
   it("answers 409 with the author-side copy when the author's model left the catalog", async () => {
@@ -468,6 +602,13 @@ describe("POST /api/agents/builder/[id]/sync", () => {
       new Date("2026-12-02T00:00:00Z"),
       sourceAgentId,
     ]);
+    // The installer's row re-frozen with a knowledge contract DISTINCT
+    // from the author's: a pin on a shared contract could not tell a
+    // preserved installer block from a transplanted author block.
+    await query(`UPDATE agents SET requirements = $1 WHERE id = $2`, [
+      JSON.stringify({ ...sourceRequirements, knowledge: INSTALLER_CONTRACT }),
+      installedAgentId,
+    ]);
     // A thread row survives because the agent id never changes.
     await query(
       `INSERT INTO thread_metadata (thread_id, agent_id, user_id, org_id)
@@ -508,15 +649,17 @@ describe("POST /api/agents/builder/[id]/sync", () => {
     expect(config.knowledge).toEqual({ name: installerKbKey });
 
     // The row: same id (threads intact), the requirements snapshot is the
-    // author's EXCEPT the knowledge block, which stays the installer's
-    // byte-identical (the install froze the same contract).
+    // author's EXCEPT the knowledge block, which stays the INSTALLER's
+    // byte-identical — the distinct contract discriminates: a sync that
+    // transplanted the author's block would fail this pin.
     expect(installer?.id).toBe(installedAgentId);
     expect(installer?.requirements?.model).toEqual(sourceRequirements.model);
     expect(installer?.requirements?.tools).toEqual(sourceRequirements.tools);
     expect(installer?.requirements?.connectors).toEqual(
       sourceRequirements.connectors,
     );
-    expect(installer?.requirements?.knowledge).toEqual(
+    expect(installer?.requirements?.knowledge).toEqual(INSTALLER_CONTRACT);
+    expect(installer?.requirements?.knowledge).not.toEqual(
       sourceRequirements.knowledge,
     );
 
@@ -531,6 +674,64 @@ describe("POST /api/agents/builder/[id]/sync", () => {
       [installedAgentId],
     );
     expect(threads.rows[0]?.count).toBe(1);
+  });
+
+  it("strips the knowledge block when the installer detached their corpus — nothing resurrected", async () => {
+    // The installer removed their KB after install: their stored config
+    // no longer references a corpus, but their SNAPSHOT still carries
+    // their former contract (the detach-direction crash window — the
+    // mirror of the re-freeze case). The sync must answer with a
+    // knowledge-LESS snapshot (not the author's block, not their own
+    // stale contract — nothing resurrected) and a config with no ref;
+    // the capability signal is never consulted (the config is the
+    // authority on detach).
+    mockGetCurrentConfig.mockImplementation(async (componentId: string) =>
+      componentId === "comp-src-1"
+        ? sourceConfig(sourceKbKey)
+        : installerConfig(installedRemoteId ?? "comp-inst-1", undefined),
+    );
+    await query(`UPDATE agents SET requirements = $1 WHERE id = $2`, [
+      JSON.stringify({
+        ...sourceRequirementsWithoutKnowledge,
+        knowledge: INSTALLER_CONTRACT,
+      }),
+      installedAgentId,
+    ]);
+    await query(`UPDATE agents SET updated_at = $1 WHERE id = $2`, [
+      new Date("2026-12-02T00:00:00Z"),
+      sourceAgentId,
+    ]);
+
+    const knowledgeCallsBefore = mockFetchKnowledgeConfig.mock.calls.length;
+
+    const res = await syncAgent(installedAgentId);
+
+    // Never consulted on detach — the ref's absence is the authority,
+    // not a reason to re-freeze a contract.
+    expect(mockFetchKnowledgeConfig.mock.calls.length).toBe(
+      knowledgeCallsBefore,
+    );
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.updated).toBe(true);
+    expect(mockUpdateConfig).toHaveBeenCalledTimes(1);
+    const [, config] = mockUpdateConfig.mock.calls[0] as [
+      string,
+      Record<string, unknown>,
+      number,
+    ];
+    // The published config carries no knowledge ref at all — the author's
+    // ref would point the copy at the AUTHOR's corpus.
+    expect(config.knowledge).toBeUndefined();
+    // The snapshot: the stale contract the row still carried is dropped
+    // WITH the ref — no contract resurrected from the author's snapshot
+    // or the capability signal.
+    const fresh = await getAgent(installedAgentId, testOrg);
+    expect(fresh?.requirements?.knowledge).toBeUndefined();
+    expect(fresh?.requirements).toEqual(sourceRequirementsWithoutKnowledge);
+    expect(fresh?.installedTemplateUpdatedAt).toBe(
+      "2026-12-02T00:00:00.000Z",
+    );
   });
 
   it("maps a version-guard 409 to 'just updated — reload and try again' and reverts the local half", async () => {

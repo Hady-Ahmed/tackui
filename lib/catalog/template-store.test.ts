@@ -64,6 +64,7 @@ import {
   getBuilderListingKnowledgeState,
   BuilderSourceUnavailableError,
   applyBuilderInstallSync,
+  syncRequirementsSnapshot,
 } from "./template-store";
 import { toPublicAgent, resolveAgentSecret } from "@/lib/agents/agent-store";
 import type { AgentEntry, AgentRequirements } from "@/lib/agents/agents.config";
@@ -2028,6 +2029,72 @@ describe("applyBuilderInstallSync (the sync route's local half, #434)", () => {
       new Date("2026-12-02T00:00:00Z"),
     );
     expect(wrote).toBe(false);
+  });
+});
+
+describe("syncRequirementsSnapshot (the sync's knowledge-resolving snapshot, #434)", () => {
+  const authorBase: AgentRequirements = {
+    model: {
+      provider: "openai",
+      id: "gpt-4o-mini",
+      platformTier: true,
+      requiresKey: true,
+      depKey: "openai_api_key",
+      name: "OpenAIChat",
+    },
+    tools: [
+      {
+        name: "tavily_search",
+        requiresKey: "tavily_api_key",
+        provider: "tavily",
+        platformFallback: false,
+        credentials: [{ depKey: "tavily_api_key", label: "Tavily API Key" }],
+      },
+    ],
+    connectors: [{ id: "conn-1", name: "Team MCP" }],
+    knowledge: { provider: "openai", model: "text-embedding-3-small" },
+  };
+  // Deliberately distinct from the author's contract: the assertions below
+  // must fail if the author's block were transplanted instead of replaced.
+  const installerContract = { provider: "vertex", model: "gemini-embedding-002" };
+
+  it("replaces the author's knowledge contract with the installer's own", () => {
+    const next = syncRequirementsSnapshot(authorBase, installerContract);
+    expect(next.knowledge).toEqual(installerContract);
+    // The discriminator: the author's block must not survive the swap.
+    expect(next.knowledge).not.toEqual(authorBase.knowledge);
+  });
+
+  it("keeps the author's snapshot byte-identical except the knowledge block (re-attached verbatim)", () => {
+    const next = syncRequirementsSnapshot(authorBase, installerContract);
+    expect(next.model).toEqual(authorBase.model);
+    expect(next.tools).toEqual(authorBase.tools);
+    expect(next.connectors).toEqual(authorBase.connectors);
+    // The whole shape: the author's snapshot minus knowledge, with the
+    // installer's contract re-attached exactly as given.
+    expect(next).toEqual({ ...authorBase, knowledge: installerContract });
+  });
+
+  it("strips the knowledge block when the installer's config references no corpus", () => {
+    const next = syncRequirementsSnapshot(authorBase);
+    expect(next.knowledge).toBeUndefined();
+    expect(next).toEqual({
+      model: authorBase.model,
+      tools: authorBase.tools,
+      connectors: authorBase.connectors,
+    });
+  });
+
+  it("rejects an unparseable snapshot at the boundary (never returns an ungated shape)", () => {
+    // A connector ref lost its name — the same schema every store read
+    // applies; the sync must throw rather than write an ungated row.
+    const broken = {
+      ...authorBase,
+      connectors: [{ id: "conn-1" }],
+    } as unknown as AgentRequirements;
+    expect(() =>
+      syncRequirementsSnapshot(broken, installerContract),
+    ).toThrow(/inconsistent/);
   });
 });
 
