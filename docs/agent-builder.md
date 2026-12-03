@@ -774,8 +774,15 @@ author-documents merge"). Full-mechanics notes:
   way. The drift half is narrowed at the UI (#463): a checked confirm
   re-reads the agent's own row (GET /api/agents/[id] — the same annotate
   the listing runs, one-row payload) and refuses the flagged request
-  locally when the fresh row no longer reports the merge as available —
-  the route's refusal remains the backstop for hand-built requests and
+  locally when the fresh row no longer reports the merge as available;
+  after a local refusal — or a state-block 409 that still reaches the
+  route with the flag set — the dialog also asks the parent to refresh
+  its rows (#470, fire-and-forget, no toast: nothing synced), and the
+  page resolves the open dialog's row against the refetched list, so
+  the dialog re-renders from the FRESH row, a checkbox that is no
+  longer offered clears itself, and the accepted staleness frame
+  completes — the route's refusal
+  remains the backstop for hand-built requests and
   for the crash-window sub-case where the presence signal still reads
   available while the contract is unverifiable.)
 - **The merge runs BEFORE any sync write** — after every refusal gate

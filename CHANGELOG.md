@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: a refused merge confirm now clears the update dialog's stale
+  checkbox (#470).** After the confirm-time re-check refuses the flagged
+  sync locally — or a state-block 409 refuses it at the route — the row
+  behind the dialog refreshes too (no toast: nothing synced), so a
+  checkbox that is no longer offered disappears instead of lingering
+  unchecked under the refusal copy. Success and retryable-failure paths
+  are unchanged.
 - **Fixed: the update dialog now re-checks the merge option at confirm
   time (#463).** The checkbox rode the listing snapshot from when the
   dialog opened, while the sync's fail-closed embedder gate (#450)
