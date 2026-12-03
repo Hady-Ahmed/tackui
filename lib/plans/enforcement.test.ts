@@ -293,6 +293,14 @@ describe("lib/plans/enforcement", () => {
       let data = await res!.json();
       expect(data.code).toBe("AGENT_UNPUBLISHED");
       expect(data.error).toContain("Flight Finder");
+      // Actor-neutral (#432): the same is_active flip is reached by every
+      // unpublish authority (author unpublish, the auto-unpublish on the
+      // author deleting their agent, org governance, platform takedown)
+      // and the gate cannot tell them apart — the refusal names no actor.
+      expect(data.error).toBe(
+        `"Flight Finder" is currently unpublished — it may come back.`,
+      );
+      expect(data.error).not.toContain("curator");
 
       mockGetAgent.mockResolvedValue(catalogAgent);
       mockGetTemplate.mockResolvedValue({ id: "tpl-1", isActive: false, name: "Flight Finder" });

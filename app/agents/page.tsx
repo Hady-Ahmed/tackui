@@ -20,6 +20,7 @@ import { ConnectorsAdmin } from "@/components/connectors-admin";
 import { UpgradeDialog } from "@/components/upgrade-dialog";
 import { PublishDialog } from "@/components/publish-dialog";
 import type { PublicBuilderListing } from "@/lib/catalog/template-store";
+import { buildAgentDeleteConfirmMessage } from "@/lib/catalog/delete-confirm";
 import { authClient } from "@/lib/auth/auth-client";
 import { useAuthConfig } from "@/lib/auth/use-auth-config";
 import { useCanManageAgents } from "@/lib/auth/use-can-manage-agents";
@@ -215,6 +216,17 @@ function AgentsPageInner() {
     },
     [],
   );
+
+  /** The edited agent's #414 listing as the builder form's delete-confirm
+   *  input (#432): the listing only when the row's publish-state read
+   *  landed (ready); undefined while loading/error/absent — the form
+   *  never warns off an unknown state. */
+  const builderFormListing = (
+    agentId: string,
+  ): PublicBuilderListing | null | undefined => {
+    const state = publishStates[agentId];
+    return state?.kind === "ready" ? state.listing : undefined;
+  };
 
   useEffect(() => {
     if (isPending || !config) return;
@@ -524,7 +536,22 @@ function AgentsPageInner() {
     // Managed agents keep their config on the server (the catalog row is
     // a reference), so removal is just "this workspace stops having it".
     const label = name ?? id;
-    if (!confirm(`Delete agent "${label}"? This cannot be undone.`)) return;
+    // The live-listing warning (#432) rides the #414 publish-state read:
+    // deleting a builder agent whose catalog listing is live also
+    // unpublishes it (#416), pausing every installer's runs — the
+    // confirm says so only when the read landed and answers live. The
+    // read is author-gated, so an org admin deleting another member's
+    // builder agent gets the plain confirm (the state was never
+    // fetched; silence is not a false claim).
+    const row = agents.find((a) => a.id === id);
+    const state = publishStates[id];
+    const message = buildAgentDeleteConfirmMessage(label, {
+      liveCatalogListing:
+        row?.origin === "builder" &&
+        state?.kind === "ready" &&
+        (state.listing?.isActive ?? false),
+    });
+    if (!confirm(message)) return;
     try {
       const res = await fetch(`/api/agents/${id}`, { method: "DELETE" });
       if (!res.ok) {
@@ -653,6 +680,11 @@ function AgentsPageInner() {
                   key={editing?.id ?? "create"}
                   mode={editing?.kind === "builder" ? "edit" : "create"}
                   agentId={editing?.kind === "builder" ? editing.id : undefined}
+                  publishListing={
+                    editing && editing.kind === "builder"
+                      ? builderFormListing(editing.id)
+                      : undefined
+                  }
                   models={models}
                   modelsError={modelsError}
                   tools={tools}
@@ -1264,7 +1296,7 @@ function CatalogChip({
 }) {
   // Mirrors the sidebar's chip treatment: zinc = tombstoned (removed
   // from the catalog, past chats stay viewable — inactive, not an
-  // error), amber = paused by the curator (reversible kill switch),
+  // error), amber = paused (reversible kill switch),
   // blue = live catalog install.
   const state = removed
     ? {

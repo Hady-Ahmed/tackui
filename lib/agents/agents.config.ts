@@ -221,8 +221,8 @@ export interface AgentEntry {
   templateRemovedAt?: string;
   /**
    * The template is currently deactivated (`is_active = false`) — the
-   * reversible curator kill switch. The sidebar shows a "Paused" chip;
-   * runs 402 ("unpublished by the curator") until re-shown. Tombstones
+   * reversible kill switch. The sidebar shows a "Paused" chip; runs 402
+   * ("is currently unpublished") until re-shown. Tombstones
    * (templateRemovedAt) never carry this — Removed wins. Server-side
    * annotation on GET /api/agents (batch template lookup).
    */
@@ -281,8 +281,8 @@ export interface PublicAgent {
   templateRemovedAt?: string;
   /**
    * The template is currently deactivated (`is_active = false`) — the
-   * reversible curator kill switch. The sidebar shows a "Paused" chip;
-   * runs 402 ("unpublished by the curator") until re-shown. Tombstones
+   * reversible kill switch. The sidebar shows a "Paused" chip; runs 402
+   * ("is currently unpublished") until re-shown. Tombstones
    * (templateRemovedAt) never carry this — Removed wins. Server-side
    * annotation on GET /api/agents (batch template lookup).
    */

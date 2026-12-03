@@ -324,7 +324,8 @@ platform path is byte-identical.
   never gates; plan is null without billing). Covers gated-after-install
   AND downgrade-after-install (same run-time gate state). Sidebar chip
   precedence: Removed > Paused > plan-locked; plan-locked rows are NOT
-  muted (recoverable by upgrading — Paused/Removed are curator actions),
+  muted (recoverable by upgrading — Paused/Removed are listing-side
+  states the installer can't lift),
   past chats stay viewable, and the run 402 ("Upgrade to keep using it")
   remains the explainer when they try.
 - **Usage-limit copy policy (three rules):**
@@ -372,7 +373,13 @@ SaaS-only:
    request. There is no ungated-orphan path: a run needs a live
    template or it's blocked.
 2. **Deactivated template** (`is_active = false`) → 402
-   `AGENT_UNPUBLISHED` — "unpublished by the curator." The reversible
+   `AGENT_UNPUBLISHED` — "is currently unpublished." Actor-neutral
+   (#432): the same flip is reached by every unpublish authority (the
+   author's own unpublish, the auto-unpublish when the author deletes
+   their agent, source-org governance, platform takedown) and the run
+   path cannot tell them apart — the copy names no actor, so an
+   author-caused pause doesn't send the installer appealing to
+   platform admins. The reversible
    kill switch: re-show restores, history stays viewable throughout.
 3. Then the SaaS-only plan + quota gates (above).
 
@@ -457,7 +464,15 @@ SaaS-only:
   step first: a failure is a retryable 500, never a live listing behind
   a dead source). The listing row stays (attribution preserved) and
   re-publishing requires a live agent, so a deleted source is not
-  resurrectable through the listing.
+  resurrectable through the listing. The author-facing delete confirms
+  (#432) warn when the listing is live — `buildAgentDeleteConfirmMessage`
+  appends "Its catalog listing will also be unpublished; workspaces
+  that installed it keep their copy but their agents pause." only on
+  the #414 publish-state read's live answer, never on an unknown state.
+  The read is author-gated, so the plain confirm stands when an org
+  admin deletes another member's published builder agent (a known
+  silence — extending the read's gate is a behavior change, out of the
+  copy-only fix's scope).
 - **Storage-caps flag (operator decision — deferred)** — installing a
   builder listing copies the source corpus into the installer's org
   (#412), so published listings make per-org vector-storage consumption

@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: the catalog pause copy no longer names "the curator"
+  (#432).** The same unpublished state is reached by the author's own
+  unpublish, the auto-unpublish when the author deletes their agent,
+  org-admin governance, and platform takedown — the installer's row
+  cannot tell them apart, so the sidebar chip, the run refusal, and
+  every paused-row hint are actor-neutral ("this listing is currently
+  unpublished — it may come back"). Deleting an agent whose listing is
+  live now warns in the confirm that the listing goes down and
+  installers pause, when the #414 publish-state read says it is live.
 - **Added: published builder listings can be edited without
   unpublishing (#431).** The publish dialog's published pane gains
   "Edit listing": the author updates a live catalog listing's card copy
