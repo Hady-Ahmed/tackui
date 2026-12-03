@@ -705,6 +705,74 @@ identity fields are re-stamped for the copy (`id` = the installer's
 `remoteAgentId`, `name` = the row's name — the component identity the
 install created it with).
 
+### The optional author-documents merge (#436)
+
+The request body may carry `{ mergeDocuments: true }` — the update
+dialog's checkbox (default UNCHECKED: the corpus is the installer's
+property; additions to it are opt-in per update even though they are
+additive). When the flag is set and BOTH sides hold a knowledge corpus
+ref at sync time, the sync additionally pulls the AUTHOR's current
+corpus into the INSTALLER's existing one — the SAME service call the
+install-time copy uses (`copyKnowledgeCorpus`), with the dedupe mode
+set: adds-only rows whose derived `content_hash` identity is already in
+the target skip, `linked_to` stays the installer's storage key (no new
+KB entity, no ref change), and the same session-lock +
+REPEATABLE-READ discipline serializes the merge against every other
+writer (full semantics in
+[knowledge-bases.md](./knowledge-bases.md), "The sync-time
+author-documents merge"). Full-mechanics notes:
+
+- **The embedder-mismatch gate is WEB-side, before any copy.** The two
+  knowledge contracts the gate compares are both knowable only here: the
+  installer's RESOLVED contract (the row's stored snapshot, or the
+  capability-signal re-freeze in the crash-window case) and the author's
+  snapshot contract. The service owns the vectors but cannot verify
+  either corpus's embedder — vector rows carry no model stamp — so there
+  is deliberately NO service-side backstop and no invented heuristic. A
+  mismatched pair answers `409 "The author switched embedding models —
+  your copy keeps its own."` before any vector row is copied AND before
+  any sync write lands; the dialog surfaces the copy verbatim (the
+  state-block 409 path) and the installer can retry with the box
+  unchecked.
+- **The merge runs BEFORE any sync write** — after every refusal gate
+  (the up-to-date no-op, the listing/author/model gates, the embedder
+  gate), before the local snapshot write and the config publish. A failed
+  merge therefore answers 503 ("nothing was changed") with NOTHING
+  landed — no half-merge stranded behind a bumped stamp (a merge that ran
+  after the sync's writes could never be retried: the bump makes the
+  next sync answer the up-to-date no-op). The merge is idempotent
+  service-side, so the one inherited window — merge landed, then the
+  config publish 409s on a concurrent edit — leaves the installer's own
+  corpus correctly richer and the retried sync converges with nothing
+  double-copied.
+- **A state drift is a silent no-op**: the checkbox visibility rides the
+  requirements snapshots (a proxy for corpus presence); the route
+  re-checks both config refs (run truth). A corpus deleted since the
+  dialog opened — or a zero-row source corpus (the service's 404) —
+  merges nothing while the sync still lands.
+- **Rate limiting**: the existing `agentMutate` bucket covers the
+  route — no new limiter (the merge is part of the same request).
+
+**DEPLOY LOCKSTEP**: this feature spans the SERVICE (`agent-builder` —
+the dedupe mode on the corpus-copy machinery) and the web half
+(checkbox + route). A web deploy shipping the merge flag against a
+service predating it breaks the merge: the old service IGNORES the
+unknown `dedupe` field and runs the PLAIN copy, whose existing-target
+409 surfaces as the merge-failure 503. Service + web deploy together —
+per the standing ops note, never split this release.
+
+Dialog contract (#435 + #436): the checkbox renders below the
+structural-facts list — unchecked by default, labeled "Also add the
+author's new knowledge-base documents (adds only — never removes
+yours.)", shown ONLY when `knowledgeMergeAvailable` (BOTH snapshots
+carry a knowledge contract — presence, not equality: a mismatched pair
+is exactly the merge request the route refuses with the embedder copy;
+no corpus on either side → no checkbox). The facts list does NOT change
+— the merge is an action, not a preview fact. Checking it makes the
+confirm POST include `{ mergeDocuments: true }` (with the JSON header);
+unchecked, the POST stays body-less — #434's wire shape, absent not
+false, so an old route sees an unchanged request.
+
 Detection (the read path): `builderUpdateAvailable` is stamped by
 `annotateAgentTemplateState` on GET /api/agents and
 GET /api/agents/[id] — `updateAvailable` = the source agent's
@@ -1382,7 +1450,7 @@ catch-alls; the inventory is pinned in `tests/test_auth_lockdown.py`):
 | `POST /platform/knowledge/{component_id}/content` | Multipart: exactly one of `file`/`text_content`/`url` + required `embedding_key` + optional `name`/`chunk_size`/`chunk_overlap`; `202 {id, name, status: "processing"}`; a changed-bytes file/text re-upload under the same display name lands as a second row (#307 — delete the superseded one; URL ingest keeps its URL identity — see #337); processing runs as a background task OFF the event loop (agno's PDF/DOCX parsing must not stall concurrently streaming runs). URL uploads are https-only, single-page, hardened-transport only (#251 — see the validation list below) |
 | `DELETE /platform/knowledge/{component_id}/content/{content_id}` | Idempotent (`{ok: true}` on unknown ids); a foreign-corpus id is 404 |
 | `DELETE /platform/knowledge/{component_id}` | Deletes the ENTIRE corpus (every content row + vectors) — the KB delete cascade's service-side step; idempotent the same way (unknown/empty corpus = `{ok: true}`); a 503 means rows were kept as retry anchors. Detach NEVER calls this — a corpus survives its agents' detaches; only the KB's own deletion removes it |
-| `POST /platform/knowledge/copy` | Body `{source, target}`: copies every contents + vector row of `source` into `target` in ONE transaction — zero embedding calls; rows copy verbatim except identity, `linked_to`, and the contents rows' corpus stamp (the shared tables' content-hash PKs forbid verbatim ids; the copy re-derives them per target). `source == target` 422; missing `source` 404 (a corpus exists only as its rows); existing `target` 409; DB failure 503 with nothing written. Response `{"target", "copied", "dropped"}` — `copied` = vector rows moved; `dropped` = source-side orphan vector rows skipped (chunks whose `content_id` matches no contents row — reported, never synthesized; pathological sources only, the service's own writes can't produce them) (#420) |
+| `POST /platform/knowledge/copy` | Body `{source, target, dedupe?}`: copies every contents + vector row of `source` into `target` in ONE transaction — zero embedding calls; rows copy verbatim except identity, `linked_to`, and the contents rows' corpus stamp (the shared tables' content-hash PKs forbid verbatim ids; the copy re-derives them per target). `source == target` 422; missing `source` 404 (a corpus exists only as its rows); existing `target` 409 in the plain mode; DB failure 503 with nothing written. Response `{"target", "copied", "dropped"}` — `copied` = vector rows moved; `dropped` = source-side orphan vector rows skipped (chunks whose `content_id` matches no contents row — reported, never synthesized; pathological sources only, the service's own writes can't produce them) (#420). `dedupe: true` (#436) is the builder-sync MERGE: `target` is the INSTALLER's existing corpus (allowed to exist — even an empty-slot name), rows whose derived identity (the same `_copied_identity` derivation the install copy ran) is already present skip by the target contents id OR the vector `content_hash`, adds-only (nothing in the target is ever removed), `dropped` stays the exact orphan count (the deduped rows are subtracted separately); the same advisory lock + enforced REPEATABLE READ discipline — the dedupe probes are the merge transaction's first, post-grant reads. The embedder contracts are NOT verified service-side (vector rows carry no model stamp — the web sync route gates the mismatch before calling). Deploy lockstep: an old service ignores the field and runs the plain copy (existing-target 409) |
 
 Upload validation is fail-closed at the route: no/|>1 sources, missing or
 blank `embedding_key`, unsupported format (allowlist

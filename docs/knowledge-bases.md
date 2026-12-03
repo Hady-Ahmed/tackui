@@ -159,6 +159,47 @@ id and lets the config ref alone decide. (The attach-direction
 divergence, contract-WITHOUT-ref, resolves correctly as "not used" in
 both scopes once the config is read.)
 
+### The sync-time author-documents merge (#436)
+
+The builder sync's optional merge (the update dialog's checkbox, default
+UNCHECKED) pulls the AUTHOR's current corpus into the INSTALLER's
+existing one through the service's corpus-copy machinery in a dedupe
+mode — same endpoint, same session-lock + REPEATABLE-READ discipline,
+`dedupe: true` on the body:
+
+- **Adds only** — nothing in the installer's corpus is ever deleted or
+  rewritten. Their curated documents (their own uploads, and the author's
+  docs the install copied) are untouchable; deletion propagation does not
+  exist, on purpose. The author deleting a document since install removes
+  it from the author's corpus, never from the copy's.
+- **Dedupe by identity, not by name** — the skip key is the copied row's
+  DERIVED content hash (`_copied_identity`: a digest of the source row's
+  id and the INSTALLER's storage key — the same derivation the
+  install-time copy ran). Deterministic per (source row, target): the
+  author's surviving documents re-derive the hashes they landed with, so
+  re-running the merge adds nothing, and only documents the author added
+  since install copy. Both stores dedupe as a unit (the contents-id twin
+  is checked too, so a partially-vectorless corpus still skips whole).
+  A source document deleted AND re-uploaded has a new contents id → a
+  new hash → it copies again: adds-only, exactly as advertised.
+- **No ref change, no new KB entity** — merged rows carry the
+  INSTALLER's `linked_to` (their storage key); the config's ref, the KB
+  row, and the embedder contract are untouched.
+- **Embedder-mismatch gate is caller-side, by necessity** — vector rows
+  carry no model stamp (embeddings are opaque vectors; the embedder is
+  platform-fixed per deployment and the per-corpus contracts live only
+  in the two requirements snapshots the web route holds), so the service
+  cannot verify what embedded either corpus and invents no heuristic.
+  The web sync route compares the two contracts before ever calling with
+  `dedupe` and refuses with "The author switched embedding models — your
+  copy keeps its own." — before any vector row is copied, before any
+  sync write lands.
+- **State drift is a silent no-op** — the checkbox's visibility rides
+  the requirements snapshots (a proxy); the sync route re-checks both
+  config refs (run truth) and skips the merge when either corpus is gone,
+  while the sync itself still lands (the merge is an opt-in addition,
+  never the primary action).
+
 ## Migration / backfill behavior
 
 Migration 0018 backfills **one KB row per DISTINCT legacy corpus

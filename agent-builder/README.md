@@ -431,6 +431,38 @@ hashes — reusing the source's true hash would break isolation, since
 agno's hash deletes are unfiltered by corpus), and deletions in the source
 never propagate.
 
+### `POST /platform/knowledge/copy` with `dedupe: true` — the builder-sync merge (#436)
+
+The same endpoint, ONE more optional field: `dedupe: true` turns the copy
+into the builder-sync MERGE — the target is the INSTALLER's EXISTING
+corpus (their own storage key; the target-exists checks are skipped, and
+an empty-slot name with no rows merges as a full copy). Rows whose
+derived identity (the SAME deterministic derivation the install copy ran
+with this target name) is already in the target SKIP — keyed by the
+target contents-table id OR the vector table's `content_hash` (either
+half alone is enough, so a partially-vectorless corpus skips whole and
+no primary key can ever collide). The merge is ADDS-ONLY — nothing in
+the target is ever deleted or rewritten (the installer's curated
+documents are untouchable; deletion propagation does not exist on
+purpose) — and idempotent for present hashes: the author's surviving
+documents re-derive the hashes they landed with, so only rows the author
+added since install copy, and a re-run adds nothing. `copied` counts
+only the NEWLY moved vector rows; `dropped` stays the exact source-side
+orphan count (the deduped rows are subtracted separately, so the plain
+`total − copied` arithmetic cannot misread them as orphans). The lock
+discipline is the copy's own — the session-level exclusive lock granted
+pre-BEGIN, the enforced REPEATABLE READ, the bounded wait — and in merge
+mode the dedupe presence probes are the transaction's FIRST reads (born
+post-grant): a merge that queued behind another writer skips exactly the
+winner's committed rows. The embedder contracts are NOT verified here —
+vector rows carry no model stamp (embeddings are opaque vectors; the
+model is platform-fixed per deployment and the per-corpus contracts live
+only caller-side), so the mismatch refusal is the WEB sync route's gate,
+before this route is ever called with `dedupe`. DEPLOY LOCKSTEP: a
+caller sending `dedupe: true` against a service predating #436 gets the
+field IGNORED and the plain copy's target-exists 409 — service and web
+deploy together.
+
 ### Run-time attach (the dispatcher)
 
 A stored config references its corpus **by name**:

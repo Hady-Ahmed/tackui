@@ -42,6 +42,7 @@ function sealedPreviewAgent(): PublicAgent {
       toolsAdded: [],
       toolsRemoved: [],
       knowledgeContractChanged: false,
+      knowledgeMergeAvailable: false,
       newCredentialNeeds: [],
     },
     // The installer's own snapshot — config content the dialog must
@@ -83,6 +84,7 @@ describe("BuilderUpdateDialog — structural facts (#435)", () => {
             toolsAdded: ["slate_search"],
             toolsRemoved: ["web_fetch"],
             knowledgeContractChanged: true,
+            knowledgeMergeAvailable: true,
             newCredentialNeeds: [],
           },
         }}
@@ -162,6 +164,7 @@ describe("BuilderUpdateDialog — credential needs (#435)", () => {
             toolsAdded: [],
             toolsRemoved: [],
             knowledgeContractChanged: false,
+            knowledgeMergeAvailable: false,
             newCredentialNeeds: [
               {
                 tool: "slate_search",
@@ -195,6 +198,7 @@ describe("BuilderUpdateDialog — credential needs (#435)", () => {
             toolsAdded: ["web_fetch"],
             toolsRemoved: [],
             knowledgeContractChanged: false,
+            knowledgeMergeAvailable: false,
             newCredentialNeeds: [],
           },
         }}
@@ -206,6 +210,192 @@ describe("BuilderUpdateDialog — credential needs (#435)", () => {
     expect(screen.getByText("Adds tools: web_fetch")).toBeTruthy();
     expect(screen.queryByText(/needs a/)).toBeNull();
     expect(screen.queryByRole("link")).toBeNull();
+  });
+});
+
+describe("BuilderUpdateDialog — the author-documents merge checkbox (#436)", () => {
+  afterEach(cleanup);
+
+  const mergePreviewAgent = (
+    mergeAvailable: boolean,
+  ): PublicAgent => ({
+    ...baseAgent(),
+    builderUpdatePreview: {
+      instructionsUpdated: false,
+      toolsAdded: [],
+      toolsRemoved: [],
+      knowledgeContractChanged: false,
+      knowledgeMergeAvailable: mergeAvailable,
+      newCredentialNeeds: [],
+    },
+  });
+
+  it("shows the checkbox only when both sides carry knowledge contracts", () => {
+    const { unmount } = render(
+      <BuilderUpdateDialog
+        agent={mergePreviewAgent(true)}
+        onClose={() => {}}
+        onSynced={() => {}}
+        onUnauthorized={() => {}}
+      />,
+    );
+    expect(screen.getByRole("checkbox")).toBeTruthy();
+    unmount();
+    // False — or the field absent (a legacy/edge preview) — shows none.
+    render(
+      <BuilderUpdateDialog
+        agent={mergePreviewAgent(false)}
+        onClose={() => {}}
+        onSynced={() => {}}
+        onUnauthorized={() => {}}
+      />,
+    );
+    expect(screen.queryByRole("checkbox")).toBeNull();
+  });
+
+  it("the checkbox is UNCHECKED by default and carries the exact label", () => {
+    render(
+      <BuilderUpdateDialog
+        agent={mergePreviewAgent(true)}
+        onClose={() => {}}
+        onSynced={() => {}}
+        onUnauthorized={() => {}}
+      />,
+    );
+    const box = screen.getByRole("checkbox") as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    // The issue's exact label, verbatim.
+    expect(
+      screen.getByText(
+        "Also add the author's new knowledge-base documents (adds only — never removes yours.)",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("the facts list does not change with the merge — the checkbox is an action, not a preview fact", () => {
+    render(
+      <BuilderUpdateDialog
+        agent={mergePreviewAgent(true)}
+        onClose={() => {}}
+        onSynced={() => {}}
+        onUnauthorized={() => {}}
+      />,
+    );
+    // No knowledge line renders (the contracts match here), and no
+    // merge status text — only the checkbox's own label.
+    expect(screen.queryByText(/knowledge setup/)).toBeNull();
+    expect(
+      screen.getByText("Your conversations and knowledge base stay yours."),
+    ).toBeTruthy();
+  });
+});
+
+describe("BuilderUpdateDialog — merge flag wire (#436)", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  const mergeAgent = (): PublicAgent => ({
+    ...baseAgent(),
+    builderUpdatePreview: {
+      instructionsUpdated: false,
+      toolsAdded: [],
+      toolsRemoved: [],
+      knowledgeContractChanged: false,
+      knowledgeMergeAvailable: true,
+      newCredentialNeeds: [],
+    },
+  });
+
+  function stubSync(
+    res: { ok: boolean; status: number; body: unknown },
+  ): ReturnType<typeof vi.fn> {
+    const fetchMock = vi.fn(async () => ({
+      ok: res.ok,
+      status: res.status,
+      json: async () => res.body,
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  }
+
+  it("checked → the confirm POST carries the merge flag and the JSON header", async () => {
+    const fetchMock = stubSync({
+      ok: true,
+      status: 200,
+      body: { updated: true, agent: {} },
+    });
+    render(
+      <BuilderUpdateDialog
+        agent={mergeAgent()}
+        onClose={() => {}}
+        onSynced={() => {}}
+        onUnauthorized={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: "Update now" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("/api/agents/builder/a1/sync");
+    expect(init.method).toBe("POST");
+    expect((init.headers as Record<string, string>)["Content-Type"]).toBe(
+      "application/json",
+    );
+    expect(JSON.parse(init.body as string)).toEqual({ mergeDocuments: true });
+  });
+
+  it("unchecked → the POST stays body-less — #434's wire shape, absent not false", async () => {
+    const fetchMock = stubSync({
+      ok: true,
+      status: 200,
+      body: { updated: true, agent: {} },
+    });
+    render(
+      <BuilderUpdateDialog
+        agent={mergeAgent()}
+        onClose={() => {}}
+        onSynced={() => {}}
+        onUnauthorized={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Update now" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(init.body).toBeUndefined();
+    expect(init.headers).toBeUndefined();
+  });
+
+  it("the embedder-mismatch refusal 409 surfaces the route's copy verbatim with the button re-enabled", async () => {
+    stubSync({
+      ok: false,
+      status: 409,
+      body: {
+        error: "The author switched embedding models — your copy keeps its own.",
+      },
+    });
+    render(
+      <BuilderUpdateDialog
+        agent={mergeAgent()}
+        onClose={() => {}}
+        onSynced={() => {}}
+        onUnauthorized={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: "Update now" }));
+    await waitFor(() =>
+      expect(
+        screen.getByText(
+          "The author switched embedding models — your copy keeps its own.",
+        ),
+      ).toBeTruthy(),
+    );
+    expect(
+      (screen.getByRole("button", { name: "Update now" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
   });
 });
 

@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Added: an optional author-documents merge on the builder sync
+  (#436).** The #435 update dialog gains an opt-in checkbox (unchecked
+  by default, shown only when both sides carry knowledge contracts)
+  that makes the sync pull the author's current corpus into the
+  installer's own — adds-only, deduped by derived `content_hash`,
+  `linked_to` never re-pointed, nothing the installer owns removed. A
+  mismatched embedder contract refuses before any row copies. The
+  merge runs before any sync write: a failure answers 503 with nothing
+  landed. Service + web deploy together.
 - **Added: an "Update available" badge and sealed-safe sync dialog for
   builder installs (#435).** When the author's agent is newer than an
   installed copy, the installer's /agents row shows a green badge
