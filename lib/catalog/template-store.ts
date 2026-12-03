@@ -858,6 +858,15 @@ export interface RunUsage {
  * - `knowledgeContractChanged` flags the AUTHOR's knowledge contract
  *   differing from the copy's — a fact, not an applied change: the sync
  *   keeps the copy's own contract, and the dialog says so.
+ * - `knowledgeMergeAvailable` (#436) — BOTH snapshots carry a knowledge
+ *   contract, i.e. there are corpora the sync's optional author-documents
+ *   merge could pull between: the dialog's merge checkbox shows only when
+ *   this is true (no corpus on either side → no checkbox). Presence in the
+ *   snapshots is the dialog's proxy for corpus presence; the sync route
+ *   re-checks both refs (run truth) and skips the merge when the state
+ *   drifted. Contract EQUALITY is deliberately not part of the signal —
+ *   a mismatched pair is exactly the merge request the route refuses with
+ *   the embedder copy.
  * - `newCredentialNeeds` walks the tools the sync ADDS: the same
  *   contract resolution as the run gate (a present `credentials` array
  *   is authoritative, else the single `requiresKey` dep; the provider
@@ -900,6 +909,13 @@ export function computeBuilderUpdatePreview(
       sourceRequirements.knowledge?.provider ||
     installerRequirements.knowledge?.model !==
       sourceRequirements.knowledge?.model;
+  // The merge checkbox's visibility (#436): both snapshots carry a
+  // knowledge contract — there are corpora to pull between. Contract
+  // equality is not part of the signal (a mismatched pair is the merge
+  // request the sync route refuses with the embedder copy).
+  const knowledgeMergeAvailable =
+    Boolean(installerRequirements.knowledge) &&
+    Boolean(sourceRequirements.knowledge);
   const newCredentialNeeds: BuilderUpdateCredentialNeed[] = toolsAdded
     .map((name) => {
       const tool = sourceRequirements.tools.find((t) => t.name === name);
@@ -937,6 +953,7 @@ export function computeBuilderUpdatePreview(
     toolsAdded,
     toolsRemoved,
     knowledgeContractChanged,
+    knowledgeMergeAvailable,
     newCredentialNeeds,
   };
 }

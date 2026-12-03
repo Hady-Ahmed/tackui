@@ -120,10 +120,26 @@ class CopyCorpusRequest(BaseModel):
     same columns (``linked_to``, the metadata stamps), so an unbounded body
     string would write an unbounded value into every copied row. A shape
     bound, never a rewrite — the names attach verbatim.
+
+    ``dedupe`` (#436) — the builder-sync merge mode: when true, ``target``
+    is the INSTALLER's existing corpus and rows whose derived identity is
+    already present skip instead of colliding (adds-only, never removes).
+    Default false — the plain copy, byte-for-byte. Deployment lockstep:
+    a caller that sends ``dedupe: true`` against a service predating #436
+    gets the field IGNORED and the plain copy's target-exists 409 — service
+    and web must deploy together.
     """
 
     source: str = Field(..., min_length=1, max_length=MAX_NAME_CHARS)
     target: str = Field(..., min_length=1, max_length=MAX_NAME_CHARS)
+    dedupe: bool = Field(
+        default=False,
+        description=(
+            "Merge mode (#436): skip rows whose derived identity already "
+            "exists in the target; the target may be the installer's own "
+            "corpus."
+        ),
+    )
 
 
 def _db_url(request: Request) -> str:
@@ -783,8 +799,18 @@ def attach_knowledge_routes(app: FastAPI) -> None:
         model. The caller (tackui's install flow) always picks a fresh
         ``kb-<id>`` target, so a collision is a caller bug, not a retry case.
 
+        With ``dedupe: true`` (#436) the call is the builder-sync MERGE
+        instead: ``target`` is the INSTALLER's own corpus, rows whose
+        derived identity is already there skip (adds-only — nothing in the
+        target is ever removed), and the same session-level advisory lock +
+        enforced REPEATABLE READ discipline serializes the merge against
+        every other writer. The embedder contracts are NOT verified here —
+        the caller (the web sync route) gates the mismatch before calling;
+        vector rows carry no model stamp this service could check.
+
         The response is ``{"target", "copied", "dropped"}``: ``copied`` is the
-        count of vector rows moved, ``dropped`` the count of source-side
+        count of vector rows moved (in merge mode: the rows that were NEW —
+        the deduped ones do not count), ``dropped`` the count of source-side
         ORPHAN vector rows the copy skipped — chunks carrying the source's
         ``linked_to`` containment whose ``content_id`` matches no contents
         row (this service's own write paths never produce them, but a
@@ -799,13 +825,15 @@ def attach_knowledge_routes(app: FastAPI) -> None:
             HTTPException: 422 when ``source == target``; 404 when the source
                 addresses no rows (a corpus exists only as its rows — see
                 ``knowledge.SourceCorpusMissing``); 409 when the target
-                already does (or raced into existence mid-copy); 503 when the
-                store is unreachable, when the bounded wait for the target's
-                advisory write lock expired under contention (a retryable
-                transient — ``knowledge.CorpusLockWaitTimeout``, the same
-                disposition the TS keyed-lock gives bounded-wait contention),
-                or the copy failed otherwise — the transaction has already
-                rolled back, so a retry is safe.
+                already does in plain mode (or raced into existence
+                mid-copy) — merge mode does not raise it from the checks;
+                503 when the store is unreachable, when the bounded wait
+                for the target's advisory write lock expired under
+                contention (a retryable transient —
+                ``knowledge.CorpusLockWaitTimeout``, the same disposition
+                the TS keyed-lock gives bounded-wait contention), or the
+                copy failed otherwise — the transaction has already rolled
+                back, so a retry is safe.
         """
         import psycopg
 
@@ -813,7 +841,9 @@ def attach_knowledge_routes(app: FastAPI) -> None:
             raise HTTPException(status_code=422, detail="source and target must be different corpora.")
         url = _db_url(request)
         try:
-            result = knowledge_store.copy_corpus(payload.source, payload.target, db_url=url)
+            result = knowledge_store.copy_corpus(
+                payload.source, payload.target, db_url=url, dedupe=payload.dedupe
+            )
         except knowledge_store.SourceCorpusMissing:
             raise HTTPException(status_code=404, detail=f"Source corpus '{payload.source}' not found.")
         except knowledge_store.TargetCorpusExists:

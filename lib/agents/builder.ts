@@ -625,15 +625,27 @@ export async function deleteKnowledgeCorpus(corpusName: string): Promise<void> {
  * zero-row copy and proceeds); 409 = the target already exists — a caller
  * bug (the target must be a fresh `kb-<id>` name), never a retry; 422 =
  * source == target.
+ *
+ * `opts.dedupe` (#436) — the builder-sync MERGE instead of a fresh copy:
+ * the target is the INSTALLER's own corpus, rows whose derived identity
+ * is already present skip (adds-only, never removes), and the same
+ * advisory-lock + REPEATABLE READ discipline serializes the merge. The
+ * field rides the body ONLY when set — a caller that omits it sends the
+ * byte-identical #412 body. DEPLOY LOCKSTEP: an old service IGNORES the
+ * unknown field and runs the plain copy, whose existing-target 409 is the
+ * split-deploy failure shape — the service and web halves must deploy
+ * together (the WEB SYNC ROUTE maps that stale 409 to the retryable
+ * merge-failure 503; `agentosErrorResponse` never sees it).
  */
 export async function copyKnowledgeCorpus(
   source: string,
   target: string,
+  opts?: { dedupe?: boolean },
 ): Promise<{ target: string; copied: number }> {
   const body = await agentosRequest<unknown>(
     "POST",
     "/platform/knowledge/copy",
-    { source, target },
+    { source, target, ...(opts?.dedupe ? { dedupe: true } : {}) },
   );
   const parsed = z
     .object({ target: z.string().min(1), copied: z.number() })

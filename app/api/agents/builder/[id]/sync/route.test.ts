@@ -249,6 +249,23 @@ async function syncAgent(agentId: string) {
   );
 }
 
+/** The #436 shape: the checked dialog POSTs a JSON body carrying the
+ *  merge flag; `undefined` sends the body-less #434 shape. */
+function syncAgentMerging(agentId: string, body?: unknown) {
+  return POST(
+    new Request(`http://localhost/api/agents/builder/${agentId}`, {
+      method: "POST",
+      ...(body === undefined
+        ? {}
+        : {
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(body),
+          }),
+    }),
+    { params: Promise.resolve({ id: agentId }) },
+  );
+}
+
 beforeEach(async () => {
   vi.clearAllMocks();
   await runMigrations();
@@ -770,5 +787,177 @@ describe("POST /api/agents/builder/[id]/sync", () => {
     const row = await getAgent(installedAgentId, testOrg);
     expect(row?.installedTemplateUpdatedAt).toBe("2026-12-01T00:00:00.000Z");
     expect(row?.requirements).toEqual(sourceRequirements);
+  });
+
+  describe("the author-documents merge (#436)", () => {
+    /** The gate precondition the badge stands for: the source moved after
+     *  the install, so the sync is gated in at all. */
+    async function bumpSource() {
+      await query(`UPDATE agents SET updated_at = $1 WHERE id = $2`, [
+        new Date("2026-12-02T00:00:00Z"),
+        sourceAgentId,
+      ]);
+    }
+
+    beforeEach(() => {
+      // The FIXTURE's own service calls (the install's corpus copy,
+      // component create) must not count against these assertions —
+      // each test measures the SYNC's calls only.
+      mockCopyCorpus.mockClear();
+      mockDeleteCorpus.mockClear();
+      mockUpdateConfig.mockClear();
+    });
+
+    it("flag true → the merge is invoked on the success path with the dedupe mode, and the sync lands", async () => {
+      await bumpSource();
+      const res = await syncAgentMerging(installedAgentId, {
+        mergeDocuments: true,
+      });
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(body.updated).toBe(true);
+      // The SAME client the install uses — composed, not duplicated —
+      // with the dedupe mode set: source = the author's corpus, target =
+      // the INSTALLER's own storage key.
+      expect(mockCopyCorpus).toHaveBeenCalledTimes(1);
+      expect(mockCopyCorpus).toHaveBeenCalledWith(sourceKbKey, installerKbKey, {
+        dedupe: true,
+      });
+      // The sync's own writes still land.
+      expect(mockUpdateConfig).toHaveBeenCalledTimes(1);
+      const row = await getAgent(installedAgentId, testOrg);
+      expect(row?.installedTemplateUpdatedAt).toBe("2026-12-02T00:00:00.000Z");
+    });
+
+    it("flag absent → no merge call (the #434 shape unchanged)", async () => {
+      await bumpSource();
+      const res = await syncAgentMerging(installedAgentId);
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(body.updated).toBe(true);
+      expect(mockCopyCorpus).not.toHaveBeenCalled();
+    });
+
+    it("the up-to-date no-op does not merge — even with the flag set", async () => {
+      const res = await syncAgentMerging(installedAgentId, {
+        mergeDocuments: true,
+      });
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(body.updated).toBe(false);
+      expect(mockCopyCorpus).not.toHaveBeenCalled();
+      expect(mockUpdateConfig).not.toHaveBeenCalled();
+    });
+
+    it("embedder mismatch → 409 with the issue's copy, before any vector row is copied or any write lands", async () => {
+      await bumpSource();
+      // The installer's contract differs from the author's — the
+      // "author switched embedders" shape (the fixture's INSTALLER_CONTRACT
+      // is deliberately distinct).
+      await query(`UPDATE agents SET requirements = $1 WHERE id = $2`, [
+        JSON.stringify({ ...sourceRequirements, knowledge: INSTALLER_CONTRACT }),
+        installedAgentId,
+      ]);
+      const res = await syncAgentMerging(installedAgentId, {
+        mergeDocuments: true,
+      });
+      expect(res.status).toBe(409);
+      const body = await res.json();
+      expect(body.error).toBe(
+        "The author switched embedding models — your copy keeps its own.",
+      );
+      // Never reached the service, and nothing was written.
+      expect(mockCopyCorpus).not.toHaveBeenCalled();
+      expect(mockUpdateConfig).not.toHaveBeenCalled();
+      const row = await getAgent(installedAgentId, testOrg);
+      expect(row?.installedTemplateUpdatedAt).toBe("2026-12-01T00:00:00.000Z");
+    });
+
+    it("a corpus deleted since the dialog opened → the sync lands without the merge (the refs are run truth)", async () => {
+      // The dialog's checkbox visibility rode the snapshots; the
+      // installer's ref is gone from their config (they detached). The
+      // sync — the primary action — still lands; the merge skips.
+      mockGetCurrentConfig.mockImplementation(async (componentId: string) =>
+        componentId === "comp-src-1"
+          ? sourceConfig(sourceKbKey)
+          : installerConfig(installedRemoteId ?? "comp-inst-1", undefined),
+      );
+      await bumpSource();
+      const res = await syncAgentMerging(installedAgentId, {
+        mergeDocuments: true,
+      });
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(body.updated).toBe(true);
+      expect(mockCopyCorpus).not.toHaveBeenCalled();
+    });
+
+    it("the author's corpus ref gone from their config → no merge, sync lands", async () => {
+      mockGetCurrentConfig.mockImplementation(async (componentId: string) =>
+        componentId === "comp-src-1"
+          ? sourceConfig(undefined)
+          : installerConfig(installedRemoteId ?? "comp-inst-1", installerKbKey),
+      );
+      await bumpSource();
+      const res = await syncAgentMerging(installedAgentId, {
+        mergeDocuments: true,
+      });
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(body.updated).toBe(true);
+      expect(mockCopyCorpus).not.toHaveBeenCalled();
+    });
+
+    it("a failing merge answers 503 with nothing landed — no half-merge behind a bumped stamp", async () => {
+      await bumpSource();
+      mockCopyCorpus.mockRejectedValueOnce(new AgentosError(503, "down"));
+      const res = await syncAgentMerging(installedAgentId, {
+        mergeDocuments: true,
+      });
+      expect(res.status).toBe(503);
+      const body = await res.json();
+      expect(body.error).toBe(
+        "The author's documents couldn't be added — nothing was changed; please try again.",
+      );
+      // Nothing landed: no local write, no config publish.
+      expect(mockUpdateConfig).not.toHaveBeenCalled();
+      const row = await getAgent(installedAgentId, testOrg);
+      expect(row?.installedTemplateUpdatedAt).toBe("2026-12-01T00:00:00.000Z");
+      expect(row?.requirements).toEqual(sourceRequirements);
+    });
+
+    it("a zero-corpus source (404) is the merge's no-op — the sync still lands", async () => {
+      await bumpSource();
+      mockCopyCorpus.mockRejectedValueOnce(new AgentosError(404, "not found"));
+      const res = await syncAgentMerging(installedAgentId, {
+        mergeDocuments: true,
+      });
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(body.updated).toBe(true);
+      expect(mockUpdateConfig).toHaveBeenCalledTimes(1);
+    });
+
+    it("a body that cannot be parsed as the merge request is a clean 400", async () => {
+      const garbage = await POST(
+        new Request(`http://localhost/api/agents/builder/${installedAgentId}`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: "{{{ not json",
+        }),
+        { params: Promise.resolve({ id: installedAgentId }) },
+      );
+      expect(garbage.status).toBe(400);
+      expect((await garbage.json()).error).toBe(
+        "The merge request couldn't be read — please try again.",
+      );
+      const wrongShape = await syncAgentMerging(installedAgentId, {
+        mergeDocuments: "yes",
+      });
+      expect(wrongShape.status).toBe(400);
+      // Nothing ran.
+      expect(mockCopyCorpus).not.toHaveBeenCalled();
+      expect(mockUpdateConfig).not.toHaveBeenCalled();
+    });
   });
 });

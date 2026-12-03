@@ -1682,6 +1682,7 @@ describe("annotateAgentTemplateState — the builder sync preview (#435)", () =>
       toolsAdded: ["web_fetch", "slate_search"],
       toolsRemoved: [],
       knowledgeContractChanged: false,
+      knowledgeMergeAvailable: false,
       newCredentialNeeds: [
         {
           tool: "slate_search",
@@ -1820,6 +1821,7 @@ describe("annotateAgentTemplateState — the builder sync preview (#435)", () =>
       "toolsAdded",
       "toolsRemoved",
       "knowledgeContractChanged",
+      "knowledgeMergeAvailable",
       "newCredentialNeeds",
     ]);
     // The preview needs no round-trip: the annotate call performed no
@@ -1867,6 +1869,39 @@ describe("computeBuilderUpdatePreview — knowledge flag presence-awareness (#43
     // Neither has one → nothing to flag.
     expect(
       computeBuilderUpdatePreview(bare, bare).knowledgeContractChanged,
+    ).toBe(false);
+  });
+
+  it("gates the #436 merge checkbox on BOTH sides carrying a contract — presence, not equality", () => {
+    const withKnowledge = {
+      ...bare,
+      knowledge: { provider: "openai", model: "text-embedding-3-small" },
+    };
+    // Both sides → the checkbox shows (even when the contracts are
+    // IDENTICAL — the merge adds documents, it does not change the
+    // embedder).
+    expect(
+      computeBuilderUpdatePreview(withKnowledge, withKnowledge)
+        .knowledgeMergeAvailable,
+    ).toBe(true);
+    // A MISMATCHED pair still shows it — the mismatch is exactly the
+    // merge request the sync route refuses with the embedder copy.
+    expect(
+      computeBuilderUpdatePreview(
+        withKnowledge,
+        { ...bare, knowledge: { provider: "cohere", model: "embed-english-v3.0" } },
+      ).knowledgeMergeAvailable,
+    ).toBe(true);
+    // Either side without one → no checkbox (no corpus on that side to
+    // pull into or from).
+    expect(
+      computeBuilderUpdatePreview(bare, withKnowledge).knowledgeMergeAvailable,
+    ).toBe(false);
+    expect(
+      computeBuilderUpdatePreview(withKnowledge, bare).knowledgeMergeAvailable,
+    ).toBe(false);
+    expect(
+      computeBuilderUpdatePreview(bare, bare).knowledgeMergeAvailable,
     ).toBe(false);
   });
 });

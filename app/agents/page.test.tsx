@@ -244,6 +244,7 @@ describe("AgentsPage — the update-available badge (#435)", () => {
       toolsAdded: [],
       toolsRemoved: [],
       knowledgeContractChanged: false,
+      knowledgeMergeAvailable: false,
       newCredentialNeeds: [],
     },
     ...overrides,

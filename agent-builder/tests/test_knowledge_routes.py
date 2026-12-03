@@ -1722,6 +1722,301 @@ def test_copy_racing_a_different_source_into_one_target_never_merges(client, off
     assert len(_raw_vector_rows(postgres_dsn, COPY_TARGET)) == len(_raw_vector_rows(postgres_dsn, winner))
 
 
+# -- the dedupe merge mode (#436) -----------------------------------------------
+#
+# ``POST /platform/knowledge/copy`` with ``dedupe: true`` is the builder
+# sync's "bring in the author's new documents" merge: the TARGET is the
+# INSTALLER's own corpus (their storage key — ``linked_to`` never changes,
+# no new KB entity, no ref change), rows whose derived identity is already
+# in the target SKIP (the issue's dedupe key is the vector table's
+# ``content_hash``; the contents-id twin is the same derivation, checked
+# too so a partially-vectorless target skips whole), nothing in the target
+# is ever removed, and the SAME session-lock + enforced-REPEATABLE-READ
+# discipline serializes the merge against every other writer. The merge is
+# ADDS-ONLY and idempotent for present hashes: because the derived
+# identity is deterministic per (source row, target), an install-copied
+# corpus and its re-merge dedupe EXACTLY — only rows the author added
+# since install copy. The embedder contracts are NOT (and cannot be)
+# verified here — vector rows carry no model stamp — so the mismatch
+# refusal lives caller-side (the web sync route) and is pinned there.
+
+
+def _merge_corpus(client, source=COPY_SOURCE, target=COPY_TARGET):
+    """POST the copy with ``dedupe: true`` — the sync merge, standard auth."""
+    return client.post(
+        "/platform/knowledge/copy",
+        headers=admin_headers(),
+        json={"source": source, "target": target, "dedupe": True},
+    )
+
+
+def test_merge_into_an_empty_target_copies_dedupes_and_grows(client, offline_embedder, agno_db, postgres_dsn):
+    """The empty-slot corpus merge and the dedupe idempotence, end to end:
+    the installer's corpus may exist only as their KB row (an empty slot —
+    the service has no rows for it yet), so the FIRST merge is a full
+    copy; the author's new documents merge on top; and RE-running the
+    merge adds NOTHING for already-present hashes. The derived identity is
+    pinned to :func:`knowledge._copied_identity` — the SAME derivation the
+    install copy ran with this target name, which is what makes the
+    install corpus and its re-merge dedupe exactly."""
+    _seed_source_corpus(client)
+    source_vectors = _raw_vector_rows(postgres_dsn, COPY_SOURCE)
+
+    # FIRST merge into the empty slot: a full copy, the same contract as
+    # the plain copy modulo the target pre-existing as a name.
+    res = _merge_corpus(client)
+    assert res.status_code == 200
+    assert res.json() == {"target": COPY_TARGET, "copied": len(source_vectors), "dropped": 0}
+
+    target_vectors = _raw_vector_rows(postgres_dsn, COPY_TARGET)
+    assert len(target_vectors) == len(source_vectors)
+    # The dedupe KEY derivation, pinned: every merged row's content_hash
+    # is exactly the install copy's derivation for (source contents id,
+    # installer storage key) — and the contents rows carry the matching
+    # generate_id twin, so both tables dedupe as a unit.
+    source_contents_ids = {r["id"] for r in _raw_contents_rows(postgres_dsn, COPY_SOURCE)}
+    derived = {knowledge_store._copied_identity(old_id, COPY_TARGET) for old_id in source_contents_ids}
+    assert {r["content_hash"] for r in target_vectors} == {h for _, h in derived}
+    assert {r["content_id"] for r in target_vectors} == {i for i, _ in derived}
+    # `linked_to` stays the INSTALLER's storage key — the merge adds rows
+    # to their corpus, it does not re-point anything.
+    assert all(r["meta_data"]["linked_to"] == COPY_TARGET for r in target_vectors)
+    # The merged corpus is functional: it retrieves (the control).
+    target_corpus = build_fake_knowledge(COPY_TARGET, agno_db, postgres_dsn)
+    hits = target_corpus.search("banana harvest orchard", max_results=5)
+    assert hits and "banana" in hits[0].content
+
+    # The author ADDS a document since install — exactly the merge's case.
+    QUASAR = "The quasar pulse echoes across the silence."
+    assert (
+        _post_text(client, component_id=COPY_SOURCE, text=QUASAR, name="Quasar").status_code
+        == 202
+    )
+    added_vectors = [
+        r for r in _raw_vector_rows(postgres_dsn, COPY_SOURCE) if r not in source_vectors
+    ]
+    assert added_vectors
+
+    # SECOND merge: only the new document's vectors copy.
+    res2 = _merge_corpus(client)
+    assert res2.status_code == 200
+    assert res2.json() == {"target": COPY_TARGET, "copied": len(added_vectors), "dropped": 0}
+    assert len(_raw_vector_rows(postgres_dsn, COPY_TARGET)) == len(source_vectors) + len(added_vectors)
+
+    # RE-run with nothing new: ZERO rows added — the issue's dedupe
+    # idempotence, and the counts stay exact (no orphan misreads: the
+    # deduped rows are not reported as `dropped`).
+    res3 = _merge_corpus(client)
+    assert res3.status_code == 200
+    assert res3.json() == {"target": COPY_TARGET, "copied": 0, "dropped": 0}
+    assert len(_raw_vector_rows(postgres_dsn, COPY_TARGET)) == len(source_vectors) + len(added_vectors)
+    assert len(_raw_contents_rows(postgres_dsn, COPY_TARGET)) == 3
+
+
+def test_merge_never_removes_the_installer_documents(client, offline_embedder, postgres_dsn):
+    """NEVER removes: the installer's own uploads — and the author's
+    documents the installer already merged — are untouchable. The author
+    DELETING one of their documents since install propagates NOTHING: the
+    merged copy keeps the deleted document (deletion propagation does not
+    exist, on purpose), and the merge still adds the author's new one."""
+    _seed_source_corpus(client)
+    assert _merge_corpus(client).status_code == 200
+    before = _raw_vector_rows(postgres_dsn, COPY_TARGET)
+
+    # The installer curates their own corpus: one new document.
+    INSTALLER_DOC = "The installer document persists through every merge."
+    assert (
+        _post_text(client, component_id=COPY_TARGET, text=INSTALLER_DOC, name="Mine").status_code
+        == 202
+    )
+    installer_rows = len(_raw_vector_rows(postgres_dsn, COPY_TARGET)) - len(before)
+    assert installer_rows, "the installer's own upload must exist before the merge"
+
+    # The author deletes one of THEIR documents and adds another.
+    rockets_id = next(
+        r["id"] for r in _raw_contents_rows(postgres_dsn, COPY_SOURCE) if r["name"] == "Rockets"
+    )
+    assert (
+        client.delete(
+            f"/platform/knowledge/{COPY_SOURCE}/content/{rockets_id}", headers=admin_headers()
+        ).status_code
+        == 200
+    )
+    COMET = "The comet tail shimmers against the dark."
+    assert (
+        _post_text(client, component_id=COPY_SOURCE, text=COMET, name="Comet").status_code
+        == 202
+    )
+
+    res = _merge_corpus(client)
+    assert res.status_code == 200
+    # Only the Comet's vectors copy; the deleted Rockets dedupes nothing
+    # (it is GONE from the source) and its merged copy survives.
+    assert res.json()["copied"] == len(
+        [r for r in _raw_vector_rows(postgres_dsn, COPY_SOURCE) if "comet" in r["content"]]
+    )
+    assert res.json()["dropped"] == 0
+
+    target_contents = _raw_contents_rows(postgres_dsn, COPY_TARGET)
+    target_vectors = _raw_vector_rows(postgres_dsn, COPY_TARGET)
+    names = sorted(r["name"] for r in target_contents)
+    # The deleted author document STAYS (never removes); the installer's
+    # own document stays; the new one arrived.
+    assert names == ["Bananas", "Comet", "Mine", "Rockets"]
+    # Vector parity: the installer's doc + the pre-merge author copy are
+    # exactly as they were, plus the Comet's vectors.
+    rockets_twin = next(r for r in target_contents if r["name"] == "Rockets")
+    assert rockets_twin["id"] in {r["content_id"] for r in target_vectors}
+    assert len(target_vectors) == len(before) + installer_rows + len(
+        [r for r in _raw_vector_rows(postgres_dsn, COPY_SOURCE) if "comet" in r["content"]]
+    )
+    # The installer's own row is untouched byte-for-byte (the merge is a
+    # pure addition to their corpus).
+    mine_vectors = [r for r in target_vectors if "installer document" in r["content"]]
+    assert len(mine_vectors) == installer_rows
+
+
+def test_merge_concurrent_with_copy_under_the_target_lock(client, offline_embedder, postgres_dsn, monkeypatch):
+    """Concurrent merge vs. plain copy under the SAME advisory lock (the
+    #420 proof-test pattern): the merge takes the target's session-EXCLUSIVE
+    lock and is held mid-transaction at its dedupe read (the choreography
+    seam — the helper is merge-only, so the patch is unambiguous), the
+    plain copy BLOCKS behind it (proven via pg_locks, not hoped), and when
+    the merge commits and releases, the copy's under-lock re-check — the
+    RR snapshot born post-grant — answers 409 with nothing written. The
+    target ends as exactly the merge's rows: one writer's outcome each,
+    no corruption either way."""
+    import psycopg
+
+    _seed_source_corpus(client)
+    source_vectors = _raw_vector_rows(postgres_dsn, COPY_SOURCE)
+
+    real_ids = knowledge_store._corpus_contents_ids
+    merge_in_txn = threading.Event()
+    copy_queued = threading.Event()
+
+    def pausing_ids(conn, corpus):
+        """The merge's dedupe read — the snapshot's birth point. Held open
+        until the copy has provably queued on the lock the merge holds.
+        The helper is merge-only (the plain path never calls it), so the
+        corpus check is the unambiguous discriminator — no thread
+        identity needed."""
+        if corpus == COPY_TARGET:
+            merge_in_txn.set()
+            assert copy_queued.wait(timeout=30), "the copy never queued"
+        return real_ids(conn, corpus)
+
+    monkeypatch.setattr(knowledge_store, "_corpus_contents_ids", pausing_ids)
+
+    result = {}
+
+    def merge_runner():
+        result["merge"] = _merge_corpus(client)
+
+    def copy_runner():
+        result["copy"] = _copy_corpus(client)
+
+    merge_thread = threading.Thread(target=merge_runner)
+    merge_thread.start()
+    assert merge_in_txn.wait(timeout=30), "the merge never reached its dedupe read"
+
+    copy_thread = threading.Thread(target=copy_runner)
+    copy_thread.start()
+
+    # Deterministic block-proof: the copy's advisory lock request, queued —
+    # the merge HOLDS the target's session-exclusive lock mid-transaction.
+    with psycopg.connect(postgres_dsn, autocommit=True) as poll:
+        deadline = time.monotonic() + 30
+        waiters = 0
+        while time.monotonic() < deadline:
+            (waiters,) = poll.execute(
+                "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
+            ).fetchone()
+            if waiters or not copy_thread.is_alive():
+                break
+            time.sleep(0.05)
+    assert waiters, "the copy never blocked on the target's advisory lock"
+    copy_queued.set()
+
+    merge_thread.join(timeout=30)
+    copy_thread.join(timeout=30)
+    assert not merge_thread.is_alive() and not copy_thread.is_alive()
+
+    merge_res, copy_res = result["merge"], result["copy"]
+    assert merge_res.status_code == 200
+    assert merge_res.json() == {"target": COPY_TARGET, "copied": len(source_vectors), "dropped": 0}
+    assert copy_res.status_code == 409
+    assert "already exists" in copy_res.json()["detail"]
+    # The target is exactly the merge's rows — the copy wrote NOTHING.
+    assert len(_raw_vector_rows(postgres_dsn, COPY_TARGET)) == len(source_vectors)
+    assert sorted(r["name"] for r in _raw_contents_rows(postgres_dsn, COPY_TARGET)) == [
+        "Bananas",
+        "Rockets",
+    ]
+    # The source is intact.
+    assert len(_raw_vector_rows(postgres_dsn, COPY_SOURCE)) == len(source_vectors)
+
+
+def test_concurrent_merges_of_one_source_into_one_target_serialize(
+    client, offline_embedder, postgres_dsn
+):
+    """Two REAL ``copy_corpus`` merges (dedupe mode) racing into one target:
+    the advisory lock serializes them, and the LOSER's dedupe read — its
+    transaction's FIRST read, the REPEATABLE READ snapshot born post-grant —
+    sees the winner's committed rows and skips every one (copied 0). The
+    union is exactly ONE copy's rows: no double-copy, no unique violation,
+    under any interleaving or scheduling."""
+    _seed_source_corpus(client)
+    source_vectors = _raw_vector_rows(postgres_dsn, COPY_SOURCE)
+
+    outcomes = {}
+
+    def run():
+        try:
+            outcomes[threading.current_thread().name] = knowledge_store.copy_corpus(
+                COPY_SOURCE, COPY_TARGET, db_url=postgres_dsn, dedupe=True
+            )
+        except Exception as e:  # noqa: BLE001 — the assertion shapes the failure below
+            outcomes[threading.current_thread().name] = e
+
+    threads = [
+        threading.Thread(target=run, name=f"merge-{i}", daemon=True) for i in range(2)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+    assert all(not thread.is_alive() for thread in threads), "a merge never finished"
+
+    counts = sorted(
+        outcome.copied if isinstance(outcome, knowledge_store.CopyCorpusResult) else str(outcome)
+        for outcome in outcomes.values()
+    )
+    assert counts == [0, len(source_vectors)], outcomes
+    # Every outcome was a clean result — no exception, no lock wait timeout.
+    assert all(isinstance(o, knowledge_store.CopyCorpusResult) for o in outcomes.values()), outcomes
+    # Exactly one copy's rows in the target.
+    assert len(_raw_vector_rows(postgres_dsn, COPY_TARGET)) == len(source_vectors)
+    assert sorted(r["name"] for r in _raw_contents_rows(postgres_dsn, COPY_TARGET)) == [
+        "Bananas",
+        "Rockets",
+    ]
+
+
+def test_merge_of_a_missing_source_is_404_and_of_self_is_422(client, offline_embedder):
+    """The merge's refusals mirror the plain copy's: a source with no rows
+    anywhere is 404 (the web sync route treats it as the zero-corpus
+    no-op — nothing to add), and ``source == target`` stays 422 before any
+    store round-trip (a self-merge would dedupe everything away anyway —
+    and the 422 is the honest answer)."""
+    res = _merge_corpus(client, source="never-a-corpus")
+    assert res.status_code == 404
+    assert "not found" in res.json()["detail"]
+    assert client.get(f"/platform/knowledge/{COPY_TARGET}", headers=admin_headers()).json() == []
+    self_res = _merge_corpus(client, source=COPY_TARGET, target=COPY_TARGET)
+    assert self_res.status_code == 422
+
+
 # -- the upload side of the corpus write lock (#426 item 1) ---------------------
 #
 # #419 left one residual on the copy route: an UPLOAD (the add-documents

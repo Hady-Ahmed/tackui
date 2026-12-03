@@ -26,6 +26,17 @@
  * — it already live-tracks the listing card via
  * `annotateAgentTemplateState`.
  *
+ * Optional author-documents merge (#436): the body may carry
+ * `{ mergeDocuments: true }` (the update dialog's checkbox); the merge
+ * pulls the AUTHOR's current corpus into the INSTALLER's existing one
+ * through the SAME service call the install-time copy uses, with the
+ * dedupe mode set — adds-only, content_hash dedupe, the installer's
+ * storage key unchanged. The embedder-mismatch gate refuses with the
+ * issue's copy when the two sides' knowledge contracts differ. Runs only
+ * on a gated-in sync (never on the up-to-date no-op, never on a 409
+ * refusal) — and BEFORE any write, so a failed merge answers 503 with
+ * nothing landed and no half-merge stranded behind a bumped stamp.
+ *
  * Detection rides the agent read path (annotate-style): `updateAvailable`
  * = source `updated_at` > the row's stamp, computed in
  * `annotateAgentTemplateState` — this route is the only writer, always
@@ -39,6 +50,7 @@
  * pinned amendment). No SSRF guard: nothing here accepts a backend URL.
  */
 import { NextResponse } from "next/server";
+import { z } from "zod";
 import { getAgent, toPublicAgent } from "@/lib/agents/agent-store";
 import {
   applyBuilderInstallSync,
@@ -48,6 +60,7 @@ import {
 import {
   AgentosError,
   agentosErrorResponse,
+  copyKnowledgeCorpus,
   deriveRequirementsFromConfig,
   fetchAgentosModels,
   fetchBuilderTools,
@@ -70,6 +83,27 @@ import { logError } from "@/lib/log/error";
  *  author, so no existence oracle is at stake). */
 const NO_UPDATE_AVAILABLE = "No update is available for this agent.";
 
+/** The embedder-mismatch gate's refusal copy (#436): the author's corpus
+ *  was embedded with a different model than the copy's own contract —
+ *  mixed-embedder corpora corrupt retrieval and there is no filtering
+ *  halfway. The dialog surfaces it verbatim (the state-block 409 path —
+ *  no dialog change for the copy itself). */
+const EMBEDDER_MISMATCH_COPY =
+  "The author switched embedding models — your copy keeps its own.";
+
+/** The merge-failure copy (#436): the merge runs BEFORE any sync write, so
+ *  this is literally true — nothing was changed. */
+const MERGE_FAILED_COPY =
+  "The author's documents couldn't be added — nothing was changed; please try again.";
+
+/** The optional merge request (#436): the unchecked dialog POSTs NO body
+ *  (byte-identical to #434's wire shape — absent, not false, so the schema
+ *  is unchanged for every existing caller); a checked confirm POSTs
+ *  `{"mergeDocuments": true}`. */
+const syncMergeSchema = z.object({
+  mergeDocuments: z.boolean().optional(),
+});
+
 export async function POST(
   _request: Request,
   { params }: { params: Promise<{ id: string }> },
@@ -83,6 +117,33 @@ export async function POST(
   if (limited) return limited;
 
   const { id } = await params;
+
+  // The optional merge flag (#436). The unchecked dialog sends NO body —
+  // the empty read is the flag-absent default (today's behavior,
+  // byte-for-byte). A NON-EMPTY body that simply omits the flag parses
+  // clean and syncs without merging (zod strips unknown keys) — forward-
+  // compatible and harmless for the sole caller (the dialog sends either
+  // nothing or exactly `{ mergeDocuments: true }`); a body that isn't
+  // valid JSON, or whose `mergeDocuments` fails validation, answers 400.
+  let mergeDocuments = false;
+  const rawBody = await _request.text();
+  if (rawBody.trim().length > 0) {
+    let candidate: unknown;
+    try {
+      candidate = JSON.parse(rawBody);
+    } catch {
+      candidate = null;
+    }
+    const parsedMerge = syncMergeSchema.safeParse(candidate);
+    if (!parsedMerge.success) {
+      return NextResponse.json(
+        { error: "The merge request couldn't be read — please try again." },
+        { status: 400 },
+      );
+    }
+    mergeDocuments = parsedMerge.data.mergeDocuments === true;
+  }
+
   const row = await getAgent(id, user.orgId);
   if (!row) {
     return NextResponse.json({ error: "Agent not found" }, { status: 404 });
@@ -218,6 +279,10 @@ export async function POST(
     return agentosErrorResponse(err);
   }
   const installerRef = knowledgeRefOf(installerConfig ?? {});
+  // The AUTHOR's corpus ref — their config's run-truth knowledge name.
+  // The merge's SOURCE corpus (the sync itself never transplants it: the
+  // next config below strips it).
+  const sourceRef = knowledgeRefOf(sourceConfig ?? {});
 
   // The next config: the author's verbatim, re-stamped for the
   // installer's component (id + the row's name — the component identity,
@@ -264,6 +329,85 @@ export async function POST(
       { error: "Couldn't sync this agent — please try again." },
       { status: 500 },
     );
+  }
+
+  // ---- Optional author-documents merge (#436) ----
+  // Gated in by the request flag and BOTH corpus refs existing at sync
+  // time (the dialog's checkbox visibility rides the requirements
+  // snapshots — a proxy; here the refs are run truth, so a state drifted
+  // between opening the dialog and confirming — a corpus deleted since —
+  // merges nothing and the sync still lands; the merge is an opt-in
+  // ADDITION to the sync, and no rows can be half-moved). Runs BEFORE any
+  // write, on purpose: every refusal path (the up-to-date no-op, the
+  // listing/author/model gates, the embedder gate below) has answered by
+  // the time this block is reached, so a FAILED merge answers 503 with
+  // NOTHING landed — no half-merge stranded behind a bumped stamp (a
+  // merge that ran after the sync's writes could never be retried: the
+  // bump makes the next sync answer the up-to-date no-op). The merge is
+  // idempotent service-side (content_hash dedupe), so the one inherited
+  // window — merge landed, then the config transplant 409s on a
+  // concurrent edit — leaves the installer's own corpus correctly richer
+  // and the retried sync converges with nothing double-copied.
+  if (
+    mergeDocuments &&
+    sourceRef &&
+    installerRef &&
+    sourceRef.name !== installerRef.name
+  ) {
+    // The embedder-mismatch gate: the author's corpus was embedded with a
+    // different model than the copy's own contract. The comparison is the
+    // sync's RESOLVED installer contract (`knowledge` — the row's stored
+    // contract, or the re-frozen capability signal in the crash-window
+    // case: the only knowable stand-in for what embedded the copy's
+    // vectors) against the author's snapshot contract. Refuses BEFORE any
+    // vector row is copied — and before any sync write — with the issue's
+    // copy; the dialog surfaces it verbatim. The SERVICE cannot gate this
+    // as a backstop: vector rows carry no model stamp (embeddings are
+    // opaque vectors; the embedder is platform-fixed per deployment and
+    // the per-corpus contracts live only in these snapshots), so the web
+    // contract comparison is the only knowable gate — no heuristic is
+    // invented server-side.
+    const authorContract = source.requirements?.knowledge;
+    if (
+      knowledge &&
+      authorContract &&
+      (knowledge.provider !== authorContract.provider ||
+        knowledge.model !== authorContract.model)
+    ) {
+      return NextResponse.json(
+        { error: EMBEDDER_MISMATCH_COPY },
+        { status: 409 },
+      );
+    }
+    try {
+      // The SAME service call the install-time copy uses — the dedupe
+      // mode set, never a second client. A missing SOURCE corpus (the
+      // author's KB deleted, or never uploaded to) is the zero-corpus
+      // no-op — the same state the install treats as a zero-row copy.
+      await copyKnowledgeCorpus(sourceRef.name, installerRef.name, {
+        dedupe: true,
+      });
+    } catch (err) {
+      if (err instanceof AgentosError && err.status === 404) {
+        // Nothing to add — the merge is an adds-only pull; an empty
+        // source adds an empty set. The sync proceeds.
+      } else {
+        // Anything else (a 5xx, the transport, a lockstep-stale service's
+        // 409) — nothing has landed (this block runs before any write),
+        // so the honest answer is a retryable 503. Logged loudly: a
+        // lockstep split (a web deploy shipping the flag against a
+        // service without the dedupe mode) surfaces here as the plain
+        // copy's target-exists 409.
+        logError("[builder] sync author-documents merge failed", err, {
+          agentId: id,
+          orgId: user.orgId,
+        });
+        return NextResponse.json(
+          { error: MERGE_FAILED_COPY },
+          { status: 503 },
+        );
+      }
+    }
   }
 
   // ---- Writes: local first, platform second (the builder PATCH's

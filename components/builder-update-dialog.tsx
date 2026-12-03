@@ -27,13 +27,33 @@ import { extractErrorMessage } from "@/components/builder/builder-config";
  * race (a concurrent write won the version guard between opening the
  * dialog and confirming) → the issue's race copy; every OTHER 409 is a
  * state block with the route's own actionable copy (paused listing, the
- * author's model gone, no update available) surfaced verbatim — both
+ * author's model gone, no update available — and the #436 embedder
+ * refusal, which rides this path verbatim) surfaced verbatim — both
  * with the button re-enabled (the #431 form pattern); 401 re-enters
  * auth (the publish dialog's convention); transport failures surface
  * the network copy.
+ *
+ * The merge checkbox (#436): unchecked by default, below the facts list,
+ * visible only when `knowledgeMergeAvailable` (both snapshots carry a
+ * knowledge contract). Checking it makes the confirm POST include
+ * `{ mergeDocuments: true }`; unchecked, the POST stays body-less —
+ * #434's wire shape unchanged. The dialog renders no new fact for the
+ * merge itself (the facts list is the preview; the merge is an action),
+ * and the refusal copy needs no dialog change: it is a state-block 409
+ * without the conflict code, surfaced verbatim by the existing routing.
  */
 const SYNC_RACE_ERROR =
   "The author's agent changed since you opened this — review and try again.";
+
+/**
+ * The optional author-documents merge (#436): the checkbox's exact label —
+ * adds-only by contract, default UNCHECKED (the corpus is the installer's
+ * property; additions to it are opt-in per update even though they're
+ * additive). Shown only when both sides carry knowledge contracts
+ * (`knowledgeMergeAvailable` — no corpus on either side → no checkbox).
+ */
+const MERGE_LABEL =
+  "Also add the author's new knowledge-base documents (adds only — never removes yours.)";
 
 export function BuilderUpdateDialog({
   agent,
@@ -49,14 +69,24 @@ export function BuilderUpdateDialog({
 }) {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [mergeDocuments, setMergeDocuments] = useState(false);
   const preview = agent.builderUpdatePreview;
 
   async function sync() {
     setSubmitting(true);
     setError(null);
     try {
+      // The flag rides the body ONLY when checked: the unchecked POST
+      // keeps #434's body-less wire shape byte-for-byte (absent, not
+      // false — an old route sees an unchanged request).
       const res = await fetch(`/api/agents/builder/${agent.id}/sync`, {
         method: "POST",
+        ...(mergeDocuments
+          ? {
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ mergeDocuments: true }),
+            }
+          : {}),
       });
       if (res.status === 401) {
         onUnauthorized();
@@ -129,6 +159,24 @@ export function BuilderUpdateDialog({
               </li>
             )}
           </ul>
+        )}
+
+        {/* The optional author-documents merge (#436) — an ACTION, not a
+            preview fact: the facts list above does not change. Opt-in per
+            update, unchecked by default (the corpus is the installer's
+            property), and shown only when both sides carry knowledge
+            contracts to merge. */}
+        {preview?.knowledgeMergeAvailable && (
+          <label className="mt-4 flex items-start gap-2.5 text-sm text-zinc-700 dark:text-zinc-300">
+            <input
+              type="checkbox"
+              checked={mergeDocuments}
+              onChange={(e) => setMergeDocuments(e.target.checked)}
+              disabled={submitting}
+              className="mt-0.5 h-4 w-4 shrink-0 accent-blue-600"
+            />
+            <span>{MERGE_LABEL}</span>
+          </label>
         )}
 
         {preview?.newCredentialNeeds.map((need) => (

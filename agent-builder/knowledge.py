@@ -40,7 +40,7 @@ import hashlib
 import os
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Tuple
 
 # The isolation enum for the copy transaction's enforced level (``COPY_TXN_ISOLATION``
 # below). The package import is deliberately narrow — the module's other psycopg
@@ -876,7 +876,67 @@ def _copied_identity(old_contents_id: str, target: str) -> Tuple[str, str]:
     return generate_id(new_hash), new_hash
 
 
-def _copy_contents_rows(conn, source: str, target: str) -> List[Tuple[str, str, str]]:
+def _corpus_contents_ids(conn, corpus: str) -> set:
+    """The corpus's own contents-row ids (its ``ai.agno_knowledge`` half).
+
+    The dedupe merge's presence probe: a source contents row whose DERIVED
+    id (:func:`_copied_identity`) is already here was copied (or merged)
+    before — its re-merge must skip it, contents row and vectors alike.
+    Table-existence guarded (the stores are lazy first-use creations): a
+    corpus whose table does not exist yet has no ids.
+    """
+    if not _table_exists(conn, KNOWLEDGE_CONTENTS_SCHEMA, KNOWLEDGE_CONTENTS_TABLE):
+        return set()
+    rows = conn.execute(
+        f"SELECT id FROM {KNOWLEDGE_CONTENTS_SCHEMA}.{KNOWLEDGE_CONTENTS_TABLE} WHERE linked_to = %s",
+        (corpus,),
+    ).fetchall()
+    return {row[0] for row in rows}
+
+
+def _corpus_vector_hashes(conn, corpus: str) -> set:
+    """The corpus's own vector rows' ``content_hash`` values.
+
+    The dedupe merge's other presence probe — the issue's named dedupe key
+    (``content_hash`` is a column on ``builder_knowledge``): a source vector
+    row whose DERIVED hash (:func:`_copied_identity`) is already here was
+    copied (or merged) before. Table-existence guarded like the ids probe.
+    """
+    if not _table_exists(conn, KNOWLEDGE_SCHEMA, KNOWLEDGE_TABLE):
+        return set()
+    rows = conn.execute(
+        f"SELECT content_hash FROM {KNOWLEDGE_SCHEMA}.{KNOWLEDGE_TABLE}"
+        " WHERE meta_data @> jsonb_build_object('linked_to', %s::text)",
+        (corpus,),
+    ).fetchall()
+    return {row[0] for row in rows}
+
+
+def _source_vector_count_for_contents(conn, source: str, old_ids: List[str]) -> int:
+    """The source's vector rows whose ``content_id`` is in ``old_ids``.
+
+    The dedupe merge's ``dropped`` correction: a merge's ``copied`` count
+    only covers the KEPT rows' vectors, so the plain copy's orphan
+    arithmetic (``total - copied``) would misread the DEDUPED rows — whose
+    contents rows exist in the source — as orphans. This counts them
+    separately so ``dropped`` stays exactly the source-side orphan count.
+    Vector-table-existence is implied: nonempty ``old_ids`` means the
+    source's contents query returned rows, and a contents row exists only
+    where the table does.
+    """
+    if not old_ids:
+        return 0
+    row = conn.execute(
+        f"SELECT count(*) FROM {KNOWLEDGE_SCHEMA}.{KNOWLEDGE_TABLE}"
+        " WHERE meta_data @> jsonb_build_object('linked_to', %s::text) AND content_id = ANY(%s::text[])",
+        (source, old_ids),
+    ).fetchone()
+    return int(row[0])
+
+
+def _copy_contents_rows(
+    conn, source: str, target: str, *, skip: Optional[FrozenSet[str]] = None
+) -> List[Tuple[str, str, str]]:
     """Copy the source corpus's contents rows into the target; return the id map.
 
     Every column copies verbatim except ``linked_to`` (the target's) and the
@@ -885,11 +945,18 @@ def _copy_contents_rows(conn, source: str, target: str) -> List[Tuple[str, str, 
     target's own delete-route foreign-corpus check). Returns one
     ``(old_contents_id, new_contents_id, new_content_hash)`` tuple per copied
     row — the vector copy joins on it.
+
+    ``skip`` (the dedupe merge's partition, #436): old contents ids whose
+    derived identity is already in the target — their rows copy NOTHING
+    (contents and vectors skip together; the mapping is the single skip
+    point). ``None`` — the plain copy — is the unchanged behavior.
     """
     rows = conn.execute(
         f"SELECT id FROM {KNOWLEDGE_CONTENTS_SCHEMA}.{KNOWLEDGE_CONTENTS_TABLE} WHERE linked_to = %s",
         (source,),
     ).fetchall()
+    if skip is not None:
+        rows = [row for row in rows if row[0] not in skip]
     mapping = [(row[0], *_copied_identity(row[0], target)) for row in rows]
     if not mapping:
         return []
@@ -967,7 +1034,9 @@ def _copy_vector_rows(conn, source: str, target: str, mapping: List[Tuple[str, s
     return cursor.rowcount
 
 
-def copy_corpus(source: str, target: str, *, db_url: str) -> CopyCorpusResult:
+def copy_corpus(
+    source: str, target: str, *, db_url: str, dedupe: bool = False
+) -> CopyCorpusResult:
     """Row-copy the ``source`` corpus into the ``target`` corpus — no re-embedding.
 
     The install-time KB copy (catalog templates whose knowledge base is
@@ -980,6 +1049,48 @@ def copy_corpus(source: str, target: str, *, db_url: str) -> CopyCorpusResult:
     re-chunks. The one exception is a source-side ORPHAN vector row (a chunk
     carrying the source's containment but matching no contents row): it is
     skipped and REPORTED in the result's ``dropped`` — see ORPHANS below.
+
+    MERGE MODE — ``dedupe=True`` (#436), the builder-sync "bring in the
+    author's new documents" merge. The target is NOT required to be fresh:
+    it is the INSTALLER's existing corpus (their own storage key — the
+    ``linked_to`` every merged row carries; no ref changes, no new KB
+    entity). Rows whose derived identity (:func:`_copied_identity`, the SAME
+    derivation the install copy ran with this very target name) is already
+    in the target SKIP — keyed by the target contents-table id OR the
+    target vector table's ``content_hash`` (the issue's dedupe key), either
+    half alone being enough, so a partially-vectorless target still skips
+    exactly its already-merged rows and never violates a primary key.
+    Because the derivation is deterministic per (source row, target), an
+    install-copied corpus and its re-merge dedupe EXACTLY: surviving source
+    rows re-derive the same hashes they landed with, so only rows the
+    author added since install copy. The merge is ADDS-ONLY by construction
+    — nothing in the target is ever deleted or rewritten (the installer's
+    own documents are untouchable; deletion propagation does not exist on
+    purpose) — and re-running it converges (idempotent for present hashes).
+    A target with no rows (or none at all — the empty-slot copy) merges as
+    a full copy. ``dropped`` stays the source-side ORPHAN count: the
+    deduped rows (whose source contents rows exist) are subtracted
+    separately (:func:`_source_vector_count_for_contents`), so the plain
+    arithmetic ``total - copied`` cannot misread them as orphans. The
+    embedder question is deliberately NOT verified here: vector rows carry
+    no model stamp (embeddings are opaque vectors; the model is
+    platform-fixed per deployment and the per-corpus contracts live
+    caller-side in the requirements snapshots), so this store cannot know
+    what embedded either corpus — the refusal gate is the CALLER's (the web
+    sync route compares the two contracts before ever calling with
+    ``dedupe``), and a merge that arrives here trusts it. No heuristic is
+    invented server-side.
+
+    The lock discipline is the copy's own, unchanged: the session-level
+    EXCLUSIVE advisory lock on the target name is granted BEFORE the
+    transaction begins, the transaction is ENFORCED REPEATABLE READ, and in
+    merge mode the dedupe presence probes are the transaction's FIRST
+    reads — the RR snapshot is born there, post-grant, so a writer that
+    queued behind this merge sees the just-committed rows of the winner
+    exactly as the plain copy's re-check does (the same #419 ordering
+    argument, re-proven for the dedupe read): two concurrent merges of one
+    source into one target therefore serialize into exactly one copy's
+    rows, and a merge racing a plain copy converges without corruption.
 
     ORPHANS — the drop is kept and made OBSERVABLE (#420's operator decision).
     The vector copy's join (:func:`_copy_vector_rows`) copies only the rows
@@ -1094,10 +1205,16 @@ def copy_corpus(source: str, target: str, *, db_url: str) -> CopyCorpusResult:
 
     Args:
         source: The corpus to copy (addressed verbatim, as everywhere here).
-        target: The fresh corpus to create (must not exist; the caller always
-            picks a never-used name).
+        target: The corpus to copy INTO. Plain mode requires it to be FRESH
+            (the caller always picks a never-used name); merge mode
+            (``dedupe``) allows — and usually requires — it to be the
+            INSTALLER's own, already-populated corpus.
         db_url: The Postgres DSN (the route resolves it via ``_db_url`` — the
             same DSN the vector store and contents db live in).
+        dedupe: Merge mode (#436) — skip rows whose derived identity is
+            already in the target, never remove anything, and allow an
+            existing (or empty-slot) target. Default ``False``: the plain
+            copy's behavior is byte-for-byte unchanged.
 
     Returns:
         :class:`CopyCorpusResult` — ``copied`` (the vector rows moved) and
@@ -1107,8 +1224,11 @@ def copy_corpus(source: str, target: str, *, db_url: str) -> CopyCorpusResult:
 
     Raises:
         SourceCorpusMissing: The source addresses no rows (404 at the route).
-        TargetCorpusExists: The target already does — or raced into existence
-            mid-copy (409 at the route).
+        TargetCorpusExists: Plain mode — the target already does, or raced
+            into existence mid-copy (409 at the route). Merge mode never
+            raises it from the checks (the target may exist); the unique-
+            violation backstop remains defense in depth for a writer that
+            never took the lock.
         CorpusLockWaitTimeout: The bounded advisory-lock wait expired (503
             retryable at the route).
         psycopg errors: Propagate untouched (the route degrades 503; the
@@ -1122,14 +1242,16 @@ def copy_corpus(source: str, target: str, *, db_url: str) -> CopyCorpusResult:
     try:
         # Sequential fast paths, PRE-LOCK, in autocommit on this dedicated
         # connection (#418's zero-lock-round-trip discipline preserved): the
-        # source check answers 404 and the target check 409 with no lock
-        # round-trip at all, 404-before-409. Autocommit statements take no
+        # source check answers 404 with no lock round-trip at all. In merge
+        # mode the TARGET check is skipped — the target may (and usually
+        # does) exist; that is the merge. Autocommit statements take no
         # lasting snapshot, so nothing here constrains the transaction's
-        # REPEATABLE READ snapshot below. Fast paths only — the under-lock
-        # re-check remains the authoritative target check.
+        # REPEATABLE READ snapshot below. Fast paths only — the plain
+        # mode's authoritative target check remains the under-lock
+        # re-check, and 404-before-409 precedence is unchanged.
         if not _corpus_exists(conn, source):
             raise SourceCorpusMissing(f"corpus {source!r} addresses no rows")
-        if _corpus_exists(conn, target):
+        if not dedupe and _corpus_exists(conn, target):
             raise TargetCorpusExists(f"corpus {target!r} already addresses rows")
         # Bounded wait (#426 item 2), SESSION-level: ``SET`` is a utility
         # statement — it takes no snapshot and cannot take bind parameters,
@@ -1172,25 +1294,73 @@ def copy_corpus(source: str, target: str, *, db_url: str) -> CopyCorpusResult:
         # autocommit mode, so the unlock below runs outside any transaction.
         with conn.transaction():
             # The transaction's FIRST read (including the information-schema
-            # probe inside _corpus_exists) — the REPEATABLE READ snapshot is
-            # born HERE, post-grant, so this re-check sees the previous
-            # lock holder's just-committed rows and exits as
-            # TargetCorpusExists with nothing written. Genuinely
-            # "created concurrently": the pre-lock fast path above already
-            # answered the sequential case. Every later statement (the id
-            # map, the vector-row count, both INSERT..SELECTs) reads the
-            # same frozen snapshot — a source row deleted mid-copy cannot
-            # strand the copy.
-            if _corpus_exists(conn, target):
-                raise TargetCorpusExists(f"corpus {target!r} was created concurrently")
-            mapping = _copy_contents_rows(conn, source, target)
+            # probes inside the helpers) — the REPEATABLE READ snapshot is
+            # born HERE, post-grant, so it sees the previous lock holder's
+            # just-committed rows. In plain mode that first read is the
+            # under-lock target re-check, which exits as
+            # TargetCorpusExists with nothing written when a concurrent
+            # creator won. In MERGE mode it is the dedupe presence probes
+            # below — the same post-grant truthfulness applies: a writer
+            # that queued behind this merge reads its committed rows and
+            # skips them (no double-copy under any isolation). Every later
+            # statement (the id map, the vector-row count, both
+            # INSERT..SELECTs) reads the same frozen snapshot — a source
+            # row deleted mid-copy cannot strand the copy.
+            if dedupe:
+                # MERGE (#436): the presence probes are the snapshot's birth
+                # point. A row skips when EITHER half of its derived
+                # identity is present — the contents id (the copied row's
+                # join key) or the vector table's content_hash (the issue's
+                # named dedupe key) — so a prior merge's rows skip as a
+                # whole and a primary-key collision is impossible by
+                # construction.
+                target_contents_ids = _corpus_contents_ids(conn, target)
+                target_vector_hashes = _corpus_vector_hashes(conn, target)
+            else:
+                if _corpus_exists(conn, target):
+                    raise TargetCorpusExists(f"corpus {target!r} was created concurrently")
+            # The dedupe partition (merge mode only): each source row's
+            # derived identity (old id → new id, new hash — the SAME
+            # derivation the install copy ran with this target name) is
+            # checked against the target's presence sets. Plain mode skips
+            # nothing and the call below stays the bare shape — unchanged
+            # behavior, and the test monkeypatches that wrap the contents
+            # helper keep their signature.
+            skip_ids: Optional[FrozenSet[str]] = None
+            if dedupe:
+                skip_ids = frozenset(
+                    old_id
+                    for old_id, new_id, new_hash in (
+                        (old_id, *_copied_identity(old_id, target))
+                        for old_id in (
+                            row[0]
+                            for row in conn.execute(
+                                f"SELECT id FROM {KNOWLEDGE_CONTENTS_SCHEMA}.{KNOWLEDGE_CONTENTS_TABLE} WHERE linked_to = %s",
+                                (source,),
+                            ).fetchall()
+                        )
+                    )
+                    if new_id in target_contents_ids or new_hash in target_vector_hashes
+                )
+            if skip_ids is None:
+                mapping = _copy_contents_rows(conn, source, target)
+            else:
+                mapping = _copy_contents_rows(conn, source, target, skip=skip_ids)
             # The dropped arithmetic (#420) reads the SAME frozen snapshot the
             # copy body reads: the source's containment-scoped vector rows,
             # counted here, minus the rows the join below copies — see the
-            # ORPHANS paragraph in the docstring for why that is exact.
+            # ORPHANS paragraph in the docstring for why that is exact. In
+            # merge mode the DEDUPED rows (whose source contents rows exist
+            # — they are not orphans) are subtracted separately, so
+            # ``dropped`` stays the orphan count exactly.
             source_vector_total = _corpus_vector_count(conn, source)
             copied = _copy_vector_rows(conn, source, target, mapping)
-            dropped = source_vector_total - copied
+            deduped = (
+                _source_vector_count_for_contents(conn, source, sorted(skip_ids))
+                if skip_ids is not None
+                else 0
+            )
+            dropped = source_vector_total - copied - deduped
         # The transaction committed; the result rides past the release below.
         return CopyCorpusResult(copied=copied, dropped=dropped)
     except psycopg.errors.IntegrityError as e:

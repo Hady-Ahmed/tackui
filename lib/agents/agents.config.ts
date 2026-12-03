@@ -185,6 +185,19 @@ export interface BuilderUpdatePreview {
    * than implying a change the sync will not apply.
    */
   knowledgeContractChanged: boolean;
+  /**
+   * BOTH sides carry a knowledge contract — the copy's own snapshot and
+   * the author's — i.e. there are corpora the sync's optional
+   * author-documents merge (#436) could pull between. The update dialog
+   * shows its merge checkbox only when this is true (no corpus on
+   * either side → no checkbox). A structural fact, presence only:
+   * contract presence is already visible via `knowledgeContractChanged`,
+   * and no corpus name or config content rides the payload. Presence in
+   * the snapshots is the dialog's proxy for corpus presence — the sync
+   * route re-checks the refs (run truth) and skips the merge when the
+   * state drifted.
+   */
+  knowledgeMergeAvailable: boolean;
   /** Credential needs the NEW tools bring (see the interface above). */
   newCredentialNeeds: BuilderUpdateCredentialNeed[];
 }
