@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Security: builder installs are now sealed at the API layer, not just
+  the UI (#442).** A direct API caller could read and edit an installed
+  copy's recipe — the installer is the copy row's author, so the builder
+  routes' author-only gate passed them. Both builder routes now refuse
+  installed copies (400 `AGENT_BUILDER_MANAGED`): the listing's sync
+  stays the only config writer, and removal via the agents page still
+  works. Agent reads also omit installed copies' instructions for every
+  viewer; author originals keep their edit-form prefill.
 - **Security: builder listing routes are org-scoped against agent-id
   collisions (#439).** Agent ids are server-generated random hex, but
   the composite `(id, org_id)` key permits the same id in two orgs, and

@@ -20,11 +20,13 @@ vi.mock("@/lib/ratelimit/middleware", () => ({
 
 // Mock every AgentOS round trip in the builder service; the pure helpers
 // (schemas, buildComponentConfig, buildRequirements, resolveBuilderModel)
-// and the error classes stay real via importOriginal.
+// and the error classes stay real via importOriginal. createAgentosComponent
+// is here for the sealed-install fixture's real installBuilderTemplate run.
 const mockGetComponent = vi.fn();
 const mockGetCurrentConfig = vi.fn();
 const mockUpdateMeta = vi.fn();
 const mockUpdateConfig = vi.fn();
+const mockCreateComponent = vi.fn();
 const mockDeleteComponent = vi.fn();
 const mockFetchModels = vi.fn();
 const mockFetchToolFns = vi.fn();
@@ -37,6 +39,7 @@ vi.mock("@/lib/agents/builder", async (importOriginal) => {
     getAgentosCurrentConfig: (...a: unknown[]) => mockGetCurrentConfig(...a),
     updateAgentosComponentMeta: (...a: unknown[]) => mockUpdateMeta(...a),
     updateAgentosConfig: (...a: unknown[]) => mockUpdateConfig(...a),
+    createAgentosComponent: (...a: unknown[]) => mockCreateComponent(...a),
     deleteAgentosComponent: (...a: unknown[]) => mockDeleteComponent(...a),
     fetchAgentosModels: (...a: unknown[]) => mockFetchModels(...a),
     fetchBuilderTools: (...a: unknown[]) => mockFetchToolFns(...a),
@@ -61,6 +64,10 @@ import {
   deleteAgent,
 } from "@/lib/agents/agent-store";
 import { upsertConnector } from "@/lib/connectors/connector-store";
+import {
+  publishBuilderTemplate,
+  installBuilderTemplate,
+} from "@/lib/catalog/template-store";
 import type { AgentEntry } from "@/lib/agents/agents.config";
 import { getSyntheticAdmin } from "@/lib/auth/context";
 import { runMigrations } from "@/lib/db/migrate";
@@ -69,6 +76,11 @@ import { query } from "@/lib/db/pg";
 const MODELS = [
   { provider: "openai", id: "gpt-4o-mini", platform_tier: true, requires_key: true, dep_key: "openai_api_key", name: "OpenAIChat" },
 ];
+
+// The sealed-install fixture's source lives in a second org (the listing
+// author's) — its rows need the same wipe as testOrg's.
+const AUTHOR = "author-user-442";
+const AUTHOR_ORG = "author-org-442";
 
 let testOrg: string;
 let authorId: string;
@@ -127,6 +139,40 @@ async function deleteAgentById(agentId: string) {
   }), { params: Promise.resolve({ id: agentId }) });
 }
 
+/** An installed copy (#412) built by the REAL publish + install flow
+ *  against the mocked platform: lands in testOrg with the session user
+ *  (the synthetic admin) stamped as its author — exactly the row a
+ *  bypassing API caller would address, passing the author gate by
+ *  construction. The source config is knowledge-less, so the install
+ *  takes the "none" KB flavor (no corpus/KB work). */
+async function createInstalledFixture(): Promise<AgentEntry> {
+  const source = await createAgent(
+    {
+      name: "Source Agent",
+      description: "The author's agent",
+      endpoint: "http://agentos.test/agui/comp-src-442",
+      authMode: "jwt",
+      origin: "builder",
+      authorUserId: AUTHOR,
+      remoteAgentId: "comp-src-442",
+      requirements: {
+        model: { provider: "openai", id: "gpt-4o-mini", platformTier: true, depKey: "openai_api_key", name: "OpenAIChat" },
+        tools: [],
+        connectors: [],
+      },
+    },
+    AUTHOR_ORG,
+  );
+  const { listing } = await publishBuilderTemplate({
+    sourceAgentId: source.id,
+    authorUserId: AUTHOR,
+    authorOrgId: AUTHOR_ORG,
+    card: { name: "Installed Copy", tagline: "t", description: "d" },
+  });
+  const result = await installBuilderTemplate(listing, testOrg, authorId);
+  return result.agent;
+}
+
 beforeEach(async () => {
   vi.clearAllMocks();
   await runMigrations();
@@ -138,6 +184,7 @@ beforeEach(async () => {
   mockGetCurrentConfig.mockResolvedValue({ instructions: ["base prompt"] });
   mockUpdateMeta.mockResolvedValue(undefined);
   mockUpdateConfig.mockResolvedValue(undefined);
+  mockCreateComponent.mockResolvedValue(componentFixture(1));
   mockDeleteComponent.mockResolvedValue(undefined);
   mockFetchModels.mockResolvedValue(MODELS);
   mockFetchToolFns.mockResolvedValue([]);
@@ -145,16 +192,20 @@ beforeEach(async () => {
   // may make (ref present, snapshot contract lost) — only that state reads
   // it; the enabled default keeps unrelated PATCHes on the no-read path.
   mockFetchKnowledgeConfig.mockResolvedValue({ enabled: true, provider: "openai", model: "text-embedding-3-small" });
-  for (const a of await listAgents(testOrg, { bypassOrgScope: true })) {
-    await deleteAgent(a.id, testOrg, { bypassOrgScope: true });
+  for (const org of [testOrg, AUTHOR_ORG]) {
+    for (const a of await listAgents(org, { bypassOrgScope: true })) {
+      await deleteAgent(a.id, org, { bypassOrgScope: true });
+    }
   }
   await query(`DELETE FROM agent_templates`);
   agent = await createFixture();
 });
 
 afterEach(async () => {
-  for (const a of await listAgents(testOrg, { bypassOrgScope: true })) {
-    await deleteAgent(a.id, testOrg, { bypassOrgScope: true });
+  for (const org of [testOrg, AUTHOR_ORG]) {
+    for (const a of await listAgents(org, { bypassOrgScope: true })) {
+      await deleteAgent(a.id, org, { bypassOrgScope: true });
+    }
   }
   await query(`DELETE FROM agent_templates`);
 });
@@ -717,5 +768,65 @@ describe("PATCH — component-meta re-revert after a failed config publish", () 
     await patchAgent(agent.id, { name: "Renamed" });
     expect(mockUpdateMeta).toHaveBeenCalledTimes(1);
     expect(mockUpdateConfig).not.toHaveBeenCalled();
+  });
+});
+
+describe("sealed installed copies (#442) — the API-level seal", () => {
+  // The bypass attempt, per the security-critical test convention: the
+  // attacker is the authenticated INSTALLER on their OWN row — installs
+  // stamp author_user_id = the installer, so the author gate passes them
+  // by construction. Only the sourceTemplateId seal stands in the way.
+  let installed: AgentEntry;
+
+  beforeEach(async () => {
+    installed = await createInstalledFixture();
+    // The FIXTURE's own platform calls (the install's source reads and
+    // component create) must not count against these assertions — each
+    // test measures the ROUTE's calls only.
+    mockGetComponent.mockClear();
+    mockUpdateMeta.mockClear();
+    mockUpdateConfig.mockClear();
+    mockDeleteComponent.mockClear();
+  });
+
+  it("PATCH by the installer (the copy's own author) is refused — no AgentOS write, the recipe is byte-untouched", async () => {
+    const res = await patchAgent(installed.id, {
+      instructions: "Installer-rewritten prompt",
+    });
+    expect(res.status).toBe(400);
+    const body = await res.json();
+    expect(body.code).toBe("AGENT_BUILDER_MANAGED");
+    // The refusal precedes the component read and every write: no config
+    // publish, no meta write — the sealed recipe on the copy's component
+    // is byte-untouched.
+    expect(mockGetComponent).not.toHaveBeenCalled();
+    expect(mockUpdateConfig).not.toHaveBeenCalled();
+    expect(mockUpdateMeta).not.toHaveBeenCalled();
+    // Nothing landed locally either — the row is exactly the install left.
+    const stored = await getAgent(installed.id, testOrg);
+    expect(stored?.name).toBe("Installed Copy");
+    expect(stored?.sourceTemplateId).toBeTruthy();
+  });
+
+  it("PATCH refusal precedes body parsing — an invalid-JSON body on an installed row still gets the seal, not a parse error", async () => {
+    const res = await patchAgent(installed.id, "not json{");
+    expect(res.status).toBe(400);
+    const body = await res.json();
+    expect(body.code).toBe("AGENT_BUILDER_MANAGED");
+    expect(mockGetComponent).not.toHaveBeenCalled();
+    expect(mockUpdateConfig).not.toHaveBeenCalled();
+    expect(mockUpdateMeta).not.toHaveBeenCalled();
+  });
+
+  it("DELETE on the builder route is refused — the copy and its component are untouched", async () => {
+    const res = await deleteAgentById(installed.id);
+    expect(res.status).toBe(400);
+    const body = await res.json();
+    expect(body.code).toBe("AGENT_BUILDER_MANAGED");
+    // The refusal precedes the auto-unpublish cascade and the component
+    // delete — nothing ran, the copy survives. Removal goes through the
+    // standard route (the agents page's Remove flow) instead.
+    expect(mockDeleteComponent).not.toHaveBeenCalled();
+    expect(await getAgent(installed.id, testOrg)).not.toBeNull();
   });
 });

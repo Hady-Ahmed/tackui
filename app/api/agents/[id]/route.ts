@@ -34,12 +34,25 @@ export async function GET(
   const limited = checkUserLimit(user.id, "agentRead");
   if (limited) return limited;
   // Builder agents' instructions live in the AgentOS component config —
-  // read them back so the edit form can prefill (they're the owner's
-  // tweakable system prompt, not a secret). Best-effort: an unreachable
-  // platform omits the field and the form falls back to blank-preserve
-  // (the same PATCH contract), so nothing breaks.
+  // read them back so the author's edit form can prefill. Installed
+  // copies (source_template_id set) are sealed (#442): the recipe is the
+  // listing author's, so the config read is skipped entirely (no
+  // AgentOS round trip) and the instructions key is dropped from the
+  // response for EVERY caller — every viewer of an installed row is in
+  // the installing org by construction. The rest of the row stays
+  // visible: name/description/origin and the requirements' model/tools/
+  // knowledge contract are runtime-visible anyway (tool calls render in
+  // chat, the model is named in the 402 demand line), and #435's
+  // structural diff depends on them being non-secret. Best-effort for
+  // author originals: an unreachable platform omits the field and the
+  // form falls back to blank-preserve (the same PATCH contract), so
+  // nothing breaks.
   let instructions: string | undefined;
-  if (agent.origin === "builder" && agent.remoteAgentId) {
+  if (
+    agent.origin === "builder" &&
+    agent.remoteAgentId &&
+    !agent.sourceTemplateId
+  ) {
     try {
       const config = await getAgentosCurrentConfig(agent.remoteAgentId);
       const entries = config?.instructions;
