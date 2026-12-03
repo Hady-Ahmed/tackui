@@ -240,7 +240,7 @@ export async function POST(
       // (reactivates + applies the submitted card copy).
       return NextResponse.json(
         {
-          error: `This agent is already published as "${result.listing.name}" (/catalog#${result.listing.slug}). Unpublish it first if you want to change the listing.`,
+          error: `This agent is already published as "${result.listing.name}" (/catalog#${result.listing.slug}). Use Edit listing to change its card copy — the slug stays as first published.`,
           listing: toPublicBuilderListing(result.listing),
         },
         { status: 409 },
