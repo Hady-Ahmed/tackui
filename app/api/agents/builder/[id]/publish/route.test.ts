@@ -300,6 +300,10 @@ describe("POST /api/agents/builder/[id]/publish", () => {
     const data = await res.json();
     expect(data.error).toContain("weather-pro");
     expect(data.error).toContain("already published");
+    // The 409's pointer is the Edit listing affordance (#431) — card copy
+    // needs no unpublish — not the stale "unpublish it first" instruction.
+    expect(data.error).toContain("Edit listing");
+    expect(data.error).not.toContain("Unpublish it first");
     expect(data.listing.slug).toBe("weather-pro");
     // No second row, and the original card copy is untouched.
     const rows = await query<{ count: number }>(
