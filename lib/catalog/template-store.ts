@@ -105,7 +105,11 @@ const fieldShapes = {
     .refine((v) => !/[\r\n]/.test(v), "Tagline must be a single line"),
   description: z.string().trim().min(1, "Description is required").max(2000),
   // Clearable optional fields: `null` clears the stored value, absent
-  // key preserves it (partial-update semantics).
+  // key preserves it (partial-update semantics) — that contract holds
+  // for the platform template path (updateTemplateBodySchema). The
+  // builder publish body (builderPublishBodySchema) reuses `icon` with
+  // the OPPOSITE rule: re-publish/edit is wholesale replace — an absent
+  // icon clears the stored one.
   category: z.string().max(50).nullable().optional(),
   icon: iconSchema.nullable().optional(),
   endpoint: z.url(),
@@ -1172,6 +1176,38 @@ export async function unpublishBuilderTemplate(
     );
     return rowToTemplate(result.rows[0]);
   });
+}
+
+/**
+ * Update the card copy (name/tagline/description/icon) of the listing
+ * that tracks a builder agent — the store half of the publish route's
+ * PATCH (#431). Applied IN PLACE to the existing row: the slug is NOT
+ * touched (it is the public /catalog#slug anchor, stable from first
+ * publication even when the name changes) and is_active is NOT touched
+ * (live-tracking governs CONFIG, not copy — editing the card must never
+ * impose the unpublish pause on installed copies). updated_at bumps
+ * (the row's own change marker). Icon absent → null (the card falls
+ * back to the first-letter placeholder, same as re-publish). Null when
+ * the agent has no listing — the route maps that to the same 404
+ * no-existence-oracle wording as unpublish.
+ *
+ * Deliberately takes NO agent-row fields: the card name is LISTING
+ * metadata — the source agent's own name/description are never written
+ * here (card copy vs config, per the pinned design decision).
+ */
+export async function updateBuilderTemplate(
+  sourceAgentId: string,
+  card: BuilderPublishInput,
+): Promise<AgentTemplate | null> {
+  const result = await query<TemplateRow>(
+    `UPDATE agent_templates
+     SET name = $1, tagline = $2, description = $3, icon = $4,
+         updated_at = now()
+     WHERE source_agent_id = $5
+     RETURNING ${TEMPLATE_COLUMNS}`,
+    [card.name, card.tagline, card.description, card.icon ?? null, sourceAgentId],
+  );
+  return result.rows[0] ? rowToTemplate(result.rows[0]) : null;
 }
 
 /**

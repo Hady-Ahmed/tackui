@@ -1,5 +1,5 @@
 /**
- * Builder publish routes — GET / POST / DELETE on
+ * Builder publish routes — GET / POST / PATCH / DELETE on
  * /api/agents/builder/[id]/publish.
  *
  * GET is the author's publish STATE (#414): `{ listing: <public listing
@@ -24,6 +24,16 @@
  * installed copies 402 AGENT_UNPUBLISHED until re-published, history stays
  * viewable) and never touches installed copies (the rows are never
  * tombstoned). The author re-publishes via POST.
+ *
+ * Edit listing copy (PATCH, #431) — the author-only update of the card
+ * copy (name/tagline/description/icon) on the EXISTING listing row,
+ * applied in place: slug immutable (the public /catalog#slug anchor),
+ * is_active untouched (live-tracking governs CONFIG, not copy — a
+ * one-word tagline fix must never impose the unpublish pause on every
+ * installer's agent), updated_at bumps. Same body schema as POST
+ * (builderPublishBodySchema). The card name is listing metadata: the
+ * agent's own row is never written here (card copy vs config). 404 with
+ * the same no-existence-oracle wording as DELETE when no listing exists.
  *
  * The route is addressed by the AGENT id (the publish subresource of the
  * builder agent), not by listing id: the author-side surface is the agent,
@@ -52,6 +62,7 @@ import {
   builderPublishBodySchema,
   publishBuilderTemplate,
   unpublishBuilderTemplate,
+  updateBuilderTemplate,
   getBuilderTemplateBySourceAgentId,
   canUnpublish,
   toPublicBuilderListing,
@@ -245,6 +256,78 @@ export async function POST(
     });
     return NextResponse.json(
       { error: "Couldn't publish the agent — please try again." },
+      { status: 500 },
+    );
+  }
+}
+
+/**
+ * PATCH — the author edits the LIVE listing's card copy (#431): same
+ * body schema as POST, applied to the existing row IN PLACE by
+ * updateBuilderTemplate (slug immutable, is_active untouched,
+ * updated_at bumps). Same author-only gate + 403/404 posture as POST —
+ * a non-builder or foreign agent is 404 (no existence oracle), a
+ * non-author 403 (no admin override, exactly as POST). No listing →
+ * the DELETE wording ("This agent has no published listing." — same
+ * no-existence-oracle line, so a non-author can't distinguish either).
+ * Deliberately NO publishability re-check (the config-resolution gate
+ * is POST's create/re-publish bar): editing copy doesn't re-run it.
+ * The card name is listing metadata — the source agent's row is never
+ * written here.
+ */
+export async function PATCH(
+  request: Request,
+  { params }: { params: Promise<{ id: string }> },
+) {
+  const user = await getCurrentUser();
+  if (!user) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  const limited = checkUserLimit(user.id, "agentMutate");
+  if (limited) return limited;
+
+  const { id } = await params;
+  const existing = await getAgent(id, user.orgId);
+  if (!existing) {
+    return NextResponse.json({ error: "Agent not found" }, { status: 404 });
+  }
+  // Author-only edit; non-builder agents are not addressable here at
+  // all (same 404/403 posture as POST — a non-author learns nothing).
+  if (existing.origin !== "builder" || !existing.remoteAgentId) {
+    return NextResponse.json({ error: "Agent not found" }, { status: 404 });
+  }
+  if (existing.authorUserId !== user.id) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+  }
+  const parsed = builderPublishBodySchema.safeParse(body);
+  if (!parsed.success) {
+    return validationFailedResponse(parsed.error);
+  }
+
+  try {
+    const updated = await updateBuilderTemplate(id, parsed.data);
+    if (!updated) {
+      return NextResponse.json(
+        { error: "This agent has no published listing." },
+        { status: 404 },
+      );
+    }
+    return NextResponse.json(toPublicBuilderListing(updated));
+  } catch (err) {
+    logError("[builder] listing update failed", err, {
+      agentId: id,
+      orgId: user.orgId,
+    });
+    return NextResponse.json(
+      { error: "Couldn't update the listing — please try again." },
       { status: 500 },
     );
   }

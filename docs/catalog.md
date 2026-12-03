@@ -438,6 +438,17 @@ SaaS-only:
   SAME row and applies the submitted card copy; the slug stays as first
   published (it's the public `/catalog#slug` anchor). POSTing while
   already live is 409 naming the existing listing.
+- **Edit listing copy while published (PATCH, #431)** — `PATCH
+  /api/agents/builder/[id]/publish`, author-only (same gate + 403/404
+  posture as POST, `agentMutate` bucket): the same card-copy body,
+  applied to the existing listing row IN PLACE — the slug stays as
+  first published (the public anchor), `is_active` is untouched, and
+  `updated_at` bumps. Editing copy never unpublishes: live-tracking
+  governs CONFIG, not copy, so a one-word tagline fix doesn't impose
+  the unpublish pause on installed copies. The card name is listing
+  metadata — the source agent's own row is never written (card copy vs
+  config). No listing → 404 with the same no-existence-oracle wording
+  as unpublish.
 - **Agent deleted → the listing auto-unpublishes** — BOTH delete paths
   do this: the builder DELETE route and the standard
   `/api/agents/[id]` DELETE (an org admin deleting a member's builder
@@ -495,18 +506,25 @@ agents table.
 - **The publish dialog** (`components/publish-dialog.tsx`) — opened
   from the row, it fetches the publish state and the attachment GET
   (`{ kb, canCurate, kbOwnerName }`) in parallel and renders: the
-  publish form, the published pane (`/catalog#slug` link +
-  Unpublish), and the unpublish confirm. The form's prefill priority:
-  an existing (possibly unpublished) listing's stored card copy — an
-  unpublish cycle preserves the author's copy — else the agent's own
-  name/description. The attribution preview "by \<you\> · \<org\>" is
-  the session user + active org (both client-side facts on the
-  author's own surface). The confirm copy states the truth: the
-  listing leaves the catalog and new installs stop, installed
-  workspaces keep their copy (nothing is deleted) but their agents
-  pause until republish (installed copies 402 `AGENT_UNPUBLISHED`
-  while unpublished), and republishing turns it back on. 409 "already
-  published" lands on the published pane (the response names the listing).
+  publish form, the published pane (`/catalog#slug` link + Edit
+  listing + Unpublish), and the unpublish confirm. The form's prefill
+  priority: an existing (possibly unpublished) listing's stored card
+  copy — an unpublish cycle preserves the author's copy — else the
+  agent's own name/description. The published pane's **Edit listing**
+  opens that same form pre-filled with the stored copy and saves via
+  PATCH (#431) — the card copy is author-authored listing metadata,
+  editable while published; 200 closes the dialog and updates the row
+  from the response, errors surface in-pane like the form's. The form
+  mode is derived from the listing state: a LIVE listing's form PATCHes
+  the edit, an unpublished one POSTs the re-publish. The attribution
+  preview "by \<you\> · \<org\>" is the session user + active org
+  (both client-side facts on the author's own surface). The confirm
+  copy states the truth: the listing leaves the catalog and new
+  installs stop, installed workspaces keep their copy (nothing is
+  deleted) but their agents pause until republish (installed copies
+  402 `AGENT_UNPUBLISHED` while unpublished), and republishing turns
+  it back on. 409 "already published" lands on the published pane (the
+  response names the listing).
   Rate-limit bodies surface as-is (retryable); network/5xx failures
   surface the "please try again" copy. The KB section rides the form:
   - no KB attached → no section at all;

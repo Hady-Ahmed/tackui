@@ -55,6 +55,7 @@ import {
   deriveTemplateSlug,
   publishBuilderTemplate,
   unpublishBuilderTemplate,
+  updateBuilderTemplate,
   getBuilderTemplateBySourceAgentId,
   canUnpublish,
   toPublicBuilderListing,
@@ -1656,6 +1657,91 @@ describe("publishBuilderTemplate / unpublishBuilderTemplate (builder-origin list
     expect("authorUserId" in pub).toBe(false);
     expect("authorOrgId" in pub).toBe(false);
     expect("sourceAgentId" in pub).toBe(false);
+  });
+});
+
+describe("updateBuilderTemplate (author-editable card copy, #431)", () => {
+  const editCard = (
+    overrides: Partial<Parameters<typeof updateBuilderTemplate>[1]> = {},
+  ) => ({
+    name: "Weather Pro Renamed",
+    tagline: "New tagline",
+    description: "New description",
+    ...overrides,
+  });
+  const publishAs = (
+    sourceAgentId: string,
+    card: Parameters<typeof publishBuilderTemplate>[0]["card"],
+  ) =>
+    publishBuilderTemplate({
+      sourceAgentId,
+      authorUserId: "author-user-1",
+      authorOrgId: TEST_ORG,
+      card,
+    });
+
+  it("updates the card copy IN PLACE — id, slug, provenance and is_active untouched", async () => {
+    const { listing } = await publishAs("builder-agent-1", {
+      name: "Weather Pro",
+      tagline: "Live forecasts",
+      description: "Forecasts by city",
+      icon: "🌦️",
+    });
+    const updated = await updateBuilderTemplate(
+      "builder-agent-1",
+      editCard({ icon: "🌤️" }),
+    );
+    expect(updated).not.toBeNull();
+    expect(updated!.id).toBe(listing.id);
+    // The slug is the public /catalog#slug anchor — immutable on a copy edit.
+    expect(updated!.slug).toBe("weather-pro");
+    expect(updated!.name).toBe("Weather Pro Renamed");
+    expect(updated!.tagline).toBe("New tagline");
+    expect(updated!.description).toBe("New description");
+    expect(updated!.icon).toBe("🌤️");
+    // Live-tracking governs config, not copy: a LIVE listing stays live
+    // through the edit (no AGENT_UNPUBLISHED pause for installers).
+    expect(updated!.isActive).toBe(true);
+    // Attribution is stamped at publish and survives the edit.
+    expect(updated!.authorUserId).toBe("author-user-1");
+    expect(updated!.authorOrgId).toBe(TEST_ORG);
+    expect(updated!.sourceAgentId).toBe("builder-agent-1");
+    expect(updated!.endpoint).toBe("");
+    expect(updated!.authMode).toBe("none");
+    // updated_at bumps (monotonic — same-millisecond writes stay >=).
+    expect(Date.parse(updated!.updatedAt)).toBeGreaterThanOrEqual(
+      Date.parse(listing.updatedAt),
+    );
+  });
+
+  it("leaves an UNPUBLISHED listing inactive — the copy edit is not a state flip", async () => {
+    await publishAs("builder-agent-1", {
+      name: "Weather Pro",
+      tagline: "t",
+      description: "d",
+    });
+    await unpublishBuilderTemplate("builder-agent-1");
+    const updated = await updateBuilderTemplate("builder-agent-1", editCard());
+    expect(updated?.isActive).toBe(false);
+    expect(updated?.name).toBe("Weather Pro Renamed");
+  });
+
+  it("absent icon clears a stored icon (wholesale replace — the same re-publish semantics)", async () => {
+    await publishAs("builder-agent-1", {
+      name: "Iconed",
+      tagline: "t",
+      description: "d",
+      icon: "🌦️",
+    });
+    const updated = await updateBuilderTemplate(
+      "builder-agent-1",
+      editCard({ name: "Iconed" }),
+    );
+    expect(updated?.icon).toBeUndefined();
+  });
+
+  it("returns null for an agent with no listing — the route's 404", async () => {
+    expect(await updateBuilderTemplate("never-published", editCard())).toBeNull();
   });
 });
 

@@ -22,16 +22,25 @@
  *     `kbOwnerName` — ids never leave the server), per the pinned
  *     author==owner-only toggle contract.
  *
- * Panes: the publish form, the published state (listing link + the
- * unpublish entry), and the unpublish confirm (copy notes that installed
- * copies keep their copy — nothing is deleted — though their agents
- * pause until republish; the listing just leaves the catalog). Publish
- * POST answers are handled per the route's
- * documented semantics: 201/200 close the dialog; 409 "already published"
- * switches to the published pane (the response names the listing, so the
- * author lands on the unpublish control); 409 state errors, 429s and
- * 5xx/transport failures surface as retryable/exitable error copy per the
- * form conventions (extractErrorMessage, network → "please try again").
+ * Panes: the publish form (also the EDIT-LISTING form when the listing
+ * is live — #431: same fields, saving via PATCH on the publish
+ * subresource, no unpublish pause), the published state (listing link +
+ * Edit listing + the unpublish entry), and the unpublish confirm (copy
+ * notes that installed copies keep their copy — nothing is deleted —
+ * though their agents pause until republish; the listing just leaves
+ * the catalog). Publish POST answers are handled per the route's
+ * documented semantics: 201/200 close the dialog; 409 "already
+ * published" switches to the published pane (the response names the
+ * listing, so the author lands on the unpublish control); 409 state
+ * errors, 429s and 5xx/transport failures surface as retryable/exitable
+ * error copy per the form conventions (extractErrorMessage, network →
+ * "please try again"). PATCH answers: 200 closes the dialog (the row
+ * updates from the response); errors surface in-pane like the form's.
+ * The form MODE is derived from the listing state: a LIVE listing's form
+ * is the edit form (PATCH — POST on a live listing is the 409 path);
+ * an unpublished/never-published listing's form is the publish form
+ * (POST). Editing stays author-copy only — the agent's own row is
+ * never written from here.
  *
  * The authz posture mirrors the routes: the dialog is only opened for
  * author-owned rows; a stale render (role revoked, listing changed
@@ -334,6 +343,47 @@ export function PublishDialog({
     }
   };
 
+  /**
+   * Edit-listing save (#431) — PATCH on the publish subresource applies
+   * the submitted card copy to the LIVE listing without unpublishing.
+   * Same wire body as the publish POST (icon absent clears it); 200
+   * closes the dialog with the row updated from the response; errors
+   * surface in-pane exactly like the publish form's.
+   */
+  const handleEditListing = async (card: PublishCard) => {
+    setSubmitting(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/agents/builder/${agent.id}/publish`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: card.name,
+          tagline: card.tagline,
+          description: card.description,
+          // Icon optional → absent clears it (the card falls back to the
+          // first-letter placeholder).
+          ...(card.icon ? { icon: card.icon } : {}),
+        }),
+      });
+      if (res.status === 401) {
+        onUnauthorized();
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(extractErrorMessage(data, `Listing update failed (${res.status})`));
+        return;
+      }
+      onStateChange(data as PublicBuilderListing);
+      onClose();
+    } catch {
+      setError("Couldn't reach the server — please try again.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handleUnpublish = async () => {
     if (!listing) return;
     setSubmitting(true);
@@ -366,6 +416,15 @@ export function PublishDialog({
   };
 
   const busy = submitting || toggling;
+
+  /**
+   * The form's mode (#431): a LIVE listing's form is the edit-listing
+   * form (PATCH — POST on a live listing is the documented 409 path);
+   * an unpublished/never-published listing's form is the publish form
+   * (POST). One derivation for the submit handler, the labels and the
+   * cancel behavior — they can't drift apart.
+   */
+  const editing = Boolean(listing?.isActive);
 
   return (
     <div
@@ -406,6 +465,7 @@ export function PublishDialog({
             key={listing?.id ?? "new"}
             agent={agent}
             listing={listing}
+            editing={editing}
             authorName={authorName}
             orgName={orgName}
             kbState={kbState}
@@ -415,14 +475,25 @@ export function PublishDialog({
             error={error}
             onToggleShareable={toggleShareable}
             onRetryKb={() => void loadKb()}
-            onSubmit={handlePublish}
-            onCancel={onClose}
+            onSubmit={editing ? handleEditListing : handlePublish}
+            onCancel={
+              editing
+                ? () => {
+                    setError(null);
+                    setPaneOverride("published");
+                  }
+                : onClose
+            }
           />
         ) : pane === "published" && listing ? (
           <PublishedPane
             listing={listing}
             error={error}
             submitting={submitting}
+            onEdit={() => {
+              setError(null);
+              setPaneOverride("form");
+            }}
             onUnpublish={() => {
               setError(null);
               setPaneOverride("confirm");
@@ -459,15 +530,19 @@ function isListing(value: unknown): value is PublicBuilderListing {
 /* ---------------------------------------------------------------------- */
 
 /**
- * The publish form. Prefill priority: an existing (possibly unpublished)
- * listing's stored card copy — the author already authored it — else the
- * agent's own name/description as the starting point. Keyed by listing id
- * so a state change (e.g. the 409 → published → unpublish → form flow)
- * remounts with the fresh copy.
+ * The publish form — also the edit-listing form when the listing is
+ * live (#431): same fields, prefill priority and KB section; `editing`
+ * switches the framing (heading, intro, submit label) and routes the
+ * save through the dialog's PATCH handler. Prefill priority: an
+ * existing (possibly unpublished) listing's stored card copy — the
+ * author already authored it — else the agent's own name/description as
+ * the starting point. Keyed by listing id so a state change (e.g. the
+ * 409 → published → unpublish → form flow) remounts with the fresh copy.
  */
 function PublishFormPane({
   agent,
   listing,
+  editing,
   authorName,
   orgName,
   kbState,
@@ -482,6 +557,9 @@ function PublishFormPane({
 }: {
   agent: PublicAgent;
   listing: PublicBuilderListing | null;
+  /** Live-listing edit mode (#431): the save PATCHes instead of
+   *  publishing, and the copy frames the edit, not a first publish. */
+  editing: boolean;
   authorName: string | null;
   orgName: string | null;
   kbState: KbSectionState;
@@ -519,17 +597,27 @@ function PublishFormPane({
       }}
     >
       <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50">
-        Publish to the catalog
+        {editing ? "Edit listing" : "Publish to the catalog"}
       </h2>
       <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
-        Anyone browsing the catalog can install their own editable copy of
-        this agent — it runs with their own API keys. The listing copy below
-        is yours to author; your agent&apos;s configuration keeps
-        live-tracking.
+        {editing ? (
+          // #431: the copy is author-authored listing metadata, editable
+          // while published — no unpublish, no pause for installers.
+          "You’re editing the published listing’s card copy — your changes go live immediately, without unpublishing. Your agent’s configuration keeps live-tracking."
+        ) : (
+          <>
+            Anyone browsing the catalog can install their own editable copy of
+            this agent — it runs with their own API keys. The listing copy
+            below is yours to author; your agent&apos;s configuration keeps
+            live-tracking.
+          </>
+        )}
       </p>
-      <p className="mt-2 text-xs font-medium text-zinc-600 dark:text-zinc-300">
-        {attributionPreview(authorName, orgName)}
-      </p>
+      {!editing && (
+        <p className="mt-2 text-xs font-medium text-zinc-600 dark:text-zinc-300">
+          {attributionPreview(authorName, orgName)}
+        </p>
+      )}
 
       {error && (
         <div className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
@@ -621,7 +709,13 @@ function PublishFormPane({
           disabled={submitting}
           className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
         >
-          {submitting ? "Publishing…" : "Publish"}
+          {submitting
+            ? editing
+              ? "Saving…"
+              : "Publishing…"
+            : editing
+              ? "Save"
+              : "Publish"}
         </button>
       </div>
     </form>
@@ -724,12 +818,16 @@ function PublishedPane({
   listing,
   error,
   submitting,
+  onEdit,
   onUnpublish,
   onClose,
 }: {
   listing: PublicBuilderListing;
   error: string | null;
   submitting: boolean;
+  /** Opens the edit-listing form (#431) — the card copy is author-
+   *  authored listing metadata, editable while published. */
+  onEdit: () => void;
   onUnpublish: () => void;
   onClose: () => void;
 }) {
@@ -762,6 +860,13 @@ function PublishedPane({
         >
           View listing
         </a>
+        <button
+          type="button"
+          onClick={onEdit}
+          className="rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+        >
+          Edit listing
+        </button>
         <button
           type="button"
           onClick={onUnpublish}
