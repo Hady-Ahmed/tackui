@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Security: POSTs to the anonymous Sentry tunnel relay are now under
+  the same per-IP flood cap as /api/* (#494).** The /sentry-tunnel
+  cookie-gate bypass restored browser telemetry but left the endpoint
+  with no rate control — any anonymous client could make the server
+  forward arbitrary POST bodies to Sentry's ingest. Tunnel POSTs now
+  share the `globalIp` flood bucket (300/min, `GLOBAL_IP_RATE_MAX`-
+  overridable): an attacker burning tunnel quota also burns its API
+  quota, and batched SDK telemetry is nowhere near the cap. The
+  auth-free bypass stands; non-POST methods are uncounted.
+
 - **Fixed: paying for an upgrade at Stripe checkout now lands on a
   visible success confirmation (#482).** The checkout redirect carried
   the chosen plan back to /app as a `?upgraded=` param that nothing

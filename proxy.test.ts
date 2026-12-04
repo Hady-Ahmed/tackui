@@ -244,6 +244,112 @@ describe("proxy — per-IP rate limiting (AUTH_DISABLED=false)", () => {
   });
 });
 
+describe("proxy — /sentry-tunnel flood cap (AUTH_DISABLED=false)", () => {
+  let proxy: (req: NextRequest) => Promise<NextResponse>;
+
+  beforeEach(async () => {
+    const orig = process.env.AUTH_DISABLED;
+    process.env.AUTH_DISABLED = "false";
+    proxy = await importProxy();
+    process.env.AUTH_DISABLED = orig;
+  });
+
+  it("caps POST /sentry-tunnel with the same 429 shape as /api/*", async () => {
+    // Exhaust the shared globalIp bucket (300/min) with relay POSTs.
+    for (let i = 0; i < 300; i++) {
+      await proxy(
+        makeRequest("/sentry-tunnel?o=123456&p=789", {
+          ip: "1.2.3.4",
+          method: "POST",
+        }),
+      );
+    }
+    const res = await proxy(
+      makeRequest("/sentry-tunnel?o=123456&p=789", {
+        ip: "1.2.3.4",
+        method: "POST",
+      }),
+    );
+    expect(res.status).toBe(429);
+    const data = await res.json();
+    expect(data.error).toContain("Too many requests");
+    expect(res.headers.get("X-RateLimit-Limit")).toBe("300");
+    expect(res.headers.get("X-RateLimit-Remaining")).toBe("0");
+    expect(res.headers.get("X-RateLimit-Reset")).toBeTruthy();
+    expect(res.headers.get("Retry-After")).toBeTruthy();
+    // The exhausted bucket is the SHARED one — /api/* for the same IP is
+    // blocked too, not just the tunnel.
+    const api = await proxy(makeRequest("/api/agents", { ip: "1.2.3.4" }));
+    expect(api.status).toBe(429);
+  });
+
+  it("lets cookie-less envelope bursts under the cap pass through", async () => {
+    // The bypass composes with the cap: no session cookie anywhere (the
+    // SDK sends credentials: "omit"), yet POSTs under the cap reach the
+    // rewrite — 200 pass-through, never a 401, 307 or 429. This is the
+    // bypass attempt the cap must NOT break: the cookie gate stays off
+    // the tunnel, only the flood counter extends to it.
+    mockGetSessionCookie.mockReturnValue(null);
+    for (let i = 0; i < 30; i++) {
+      const res = await proxy(
+        makeRequest("/sentry-tunnel?o=123456&p=789", {
+          ip: "1.2.3.4",
+          method: "POST",
+        }),
+      );
+      expect(res.status).toBe(200);
+    }
+  });
+
+  it("does not count GET /sentry-tunnel — a GET flood never 429s nor eats the POST budget", async () => {
+    // 350 GETs blow past the 300/min cap without a single 429.
+    for (let i = 0; i < 350; i++) {
+      const res = await proxy(
+        makeRequest("/sentry-tunnel?o=123456&p=789", { ip: "1.2.3.4" }),
+      );
+      expect(res.status).toBe(200);
+    }
+    // ...and the GET flood left the POST budget intact — the forwarding
+    // exposure is the POST; a GET to the pinned rewrite is a harmless
+    // no-op (Sentry 405s it).
+    const post = await proxy(
+      makeRequest("/sentry-tunnel?o=123456&p=789", {
+        ip: "1.2.3.4",
+        method: "POST",
+      }),
+    );
+    expect(post.status).toBe(200);
+  });
+
+  it("shares the globalIp bucket with /api/* — tunnel and API POSTs sum into one cap", async () => {
+    // 150 relay POSTs + 150 API POSTs from one IP = 300 consumed across
+    // both surfaces; the 301st — taken from the tunnel side — must 429.
+    // A tunnel-private bucket key would leave the API count at 150 and
+    // let this through; an uncounted tunnel would leave the relay at
+    // 150. Only the shared `globalIp:${ip}` key produces this 429.
+    for (let i = 0; i < 150; i++) {
+      await proxy(
+        makeRequest("/sentry-tunnel?o=123456&p=789", {
+          ip: "1.2.3.4",
+          method: "POST",
+        }),
+      );
+    }
+    for (let i = 0; i < 150; i++) {
+      await proxy(
+        makeRequest("/api/agents", { ip: "1.2.3.4", method: "POST" }),
+      );
+    }
+    const res = await proxy(
+      makeRequest("/sentry-tunnel?o=123456&p=789", {
+        ip: "1.2.3.4",
+        method: "POST",
+      }),
+    );
+    expect(res.status).toBe(429);
+  });
+});
+
 describe("proxy — cookie gate (AUTH_DISABLED=false)", () => {
   let proxy: (req: NextRequest) => Promise<NextResponse>;
 
@@ -288,9 +394,12 @@ describe("proxy — cookie gate (AUTH_DISABLED=false)", () => {
     // The browser Sentry SDK posts envelopes to the tunnel with
     // credentials: "omit" — no session cookie is ever present, even for
     // signed-in users. The gate must not 307 them to /login (a POST to a
-    // page route 405s), or all browser-side telemetry dies. The query
-    // params (?o=&p=) that identify a real envelope ride along and are
-    // irrelevant to the gate.
+    // page route 405s), or all browser-side telemetry dies. This POST
+    // also passes through the per-IP global flood counter — the bypass
+    // and the cap compose (pinned in the rate-limiting suite below); a
+    // single envelope is far under the cap. The query params (?o=&p=)
+    // that identify a real envelope ride along and are irrelevant to
+    // the gate.
     mockGetSessionCookie.mockReturnValue(null);
     const res = await proxy(
       makeRequest("/sentry-tunnel?o=123456&p=789", {
@@ -301,13 +410,14 @@ describe("proxy — cookie gate (AUTH_DISABLED=false)", () => {
     expect(res.status).toBe(200);
   });
 
-  it("passes through non-POST /sentry-tunnel too (the bypass is pathname-exact, not method-scoped)", async () => {
-    // The rewrite matching /sentry-tunnel cannot key on the HTTP method, so
-    // the gate exemption is deliberately pathname-only: a GET to the tunnel
-    // falls through to the pinned rewrite (Sentry 405s it) or the app 404s
-    // without envelope params — either way harmless, and never a 307 to
-    // /login. Documenting the intent so a future method-scoped narrowing
-    // doesn't get cargo-culted in.
+  it("passes through non-POST /sentry-tunnel too (the cookie-gate bypass is pathname-exact, not method-scoped)", async () => {
+    // The cookie-gate exemption is deliberately pathname-only: both GET
+    // and POST pass the gate (a gated POST to a page route 405s; a GET
+    // falls through to the pinned rewrite, which Sentry 405s, or the app
+    // 404s without envelope params — either way harmless, and never a
+    // 307 to /login). The flood cap layered on top IS method-scoped —
+    // only the POST relay is counted against the globalIp bucket — but
+    // that narrows the accounting, not the pass-through.
     mockGetSessionCookie.mockReturnValue(null);
     const res = await proxy(
       makeRequest("/sentry-tunnel?o=123456&p=789", { ip: "1.2.3.4" }),

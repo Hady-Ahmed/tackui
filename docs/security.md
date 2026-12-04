@@ -349,10 +349,14 @@ Other hardening in the same spirit:
   gate by exact path: the SDK posts envelopes with `credentials: "omit"`
   (deliberately cookie-less, so the envelope proxy never forwards session
   data), and a gated POST would 307 to `/login`, which 405s it — silently
-  killing all browser-side telemetry. Not under `/api/*`, so the per-IP
-  flood limiter never applied to it. The rewrite that carries the envelope
-  is pinned to Sentry's ingest host (derived from the org/project ids in
-  the envelope query params), so the path is not an open proxy.
+  killing all browser-side telemetry. The auth-free bypass stands, and
+  POSTs to the tunnel are counted against the same per-IP global flood
+  bucket as `/api/*` (the shared `globalIp` key — one conservative budget
+  per IP across all anonymous traffic; non-POST methods are uncounted, a
+  GET to the pinned rewrite is a harmless no-op that Sentry 405s). The
+  rewrite that carries the envelope is pinned to Sentry's ingest host
+  (derived from the org/project ids in the envelope query params), so the
+  path is not an open proxy.
 - **Session-cookie `secure` flag** pinned to `NODE_ENV === "production"`.
 
 ## Rate limiting
@@ -362,7 +366,9 @@ Two-layer rate limiting protects the server from abuse and floods.
 ### Layer 1 — Per-IP global flood protection (`proxy.ts`)
 
 - 300 requests/min per IP on all `/api/*` routes (except `/api/health` which
-  is unlimited, and `/api/auth/*` which has its own Better Auth limiter).
+  is unlimited, and `/api/auth/*` which has its own Better Auth limiter) and
+  on `POST /sentry-tunnel` — the anonymous envelope relay shares this same
+  bucket (see the tunnel note above).
   The 300 preset is overridable at boot with `GLOBAL_IP_RATE_MAX` (a positive
   integer; see `lib/ratelimit/limits.ts` `maxFromEnv`) — for deployments where
   many humans share one public IP and the bucket sees the aggregate of all
