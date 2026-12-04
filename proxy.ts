@@ -53,6 +53,38 @@ function getClientIp(request: NextRequest): string {
   return getClientIpFromHeaders((name) => request.headers.get(name));
 }
 
+/**
+ * The per-IP global flood bucket — `globalIp:${ip}`, the 300/min
+ * GLOBAL_IP_RATE_MAX-overridable preset — shared by /api/* routes and the
+ * /sentry-tunnel POST relay. One conservative budget per IP across all
+ * anonymous/relay traffic: an attacker burning tunnel quota also burns
+ * its API quota, and legit telemetry (batched SDK envelopes) is nowhere
+ * near the cap. Returns the 429 response when the bucket is exhausted,
+ * null when the request may proceed — one helper so both call sites
+ * share the key string and the exact 429 response shape.
+ */
+function globalIpFloodCheck(request: NextRequest): NextResponse | null {
+  const result = checkLimit(
+    `globalIp:${getClientIp(request)}`,
+    LIMITS.globalIp.max,
+    LIMITS.globalIp.windowMs,
+  );
+  if (result.allowed) return null;
+  const retryAfter = Math.ceil((result.resetAt - Date.now()) / 1000);
+  return NextResponse.json(
+    { error: "Too many requests. Try again later." },
+    {
+      status: 429,
+      headers: {
+        "X-RateLimit-Limit": String(LIMITS.globalIp.max),
+        "X-RateLimit-Remaining": "0",
+        "X-RateLimit-Reset": String(Math.floor(result.resetAt / 1000)),
+        "Retry-After": String(Math.max(1, retryAfter)),
+      },
+    },
+  );
+}
+
 export async function proxy(request: NextRequest) {
   if (AUTH_DISABLED) return NextResponse.next();
 
@@ -60,42 +92,36 @@ export async function proxy(request: NextRequest) {
 
   // /api/health is always unlimited (orchestrator probes have no session).
   // /api/billing/webhook is verified by Stripe signature, not a session.
-  // /sentry-tunnel is first-party JS posting cookie-less envelopes (the
-  // request is not under /api/, so the per-IP limiter below never applied
-  // to it either — this bypass changes only the cookie gate).
   if (
     pathname.startsWith(HEALTH_PREFIX) ||
-    pathname.startsWith(WEBHOOK_PREFIX) ||
-    pathname === SENTRY_TUNNEL_ROUTE
+    pathname.startsWith(WEBHOOK_PREFIX)
   ) {
+    return NextResponse.next();
+  }
+
+  // /sentry-tunnel stays auth-free (see SENTRY_TUNNEL_ROUTE above): the
+  // cookie-gate bypass stands, and a POST that survives the flood check
+  // still reaches the rewrite with no session — bypass and cap compose
+  // because the count fires after the pass-through decision. The cap
+  // applies to the POST relay only: the envelope POST is a server-side
+  // forward of arbitrary caller-supplied bytes, so it is counted against
+  // the SAME per-IP global flood bucket as /api/* (shared `globalIp:${ip}`
+  // key — see globalIpFloodCheck). Non-POST methods are uncounted: a GET
+  // to the pinned rewrite is a harmless no-op (Sentry 405s it).
+  if (pathname === SENTRY_TUNNEL_ROUTE) {
+    if (request.method !== "POST") return NextResponse.next();
+    const blocked = globalIpFloodCheck(request);
+    if (blocked) return blocked;
     return NextResponse.next();
   }
 
   // Per-IP global flood protection on all /api/* routes (except the
   // bypassed health + billing webhook routes, and /api/auth which has its
-  // own Better Auth rate limiter configured in lib/auth/auth.ts).
+  // own Better Auth rate limiter configured in lib/auth/auth.ts). POST
+  // /sentry-tunnel shares this same bucket — see the tunnel block above.
   if (pathname.startsWith("/api/") && !pathname.startsWith(AUTH_API_PREFIX)) {
-    const ip = getClientIp(request);
-    const result = checkLimit(
-      `globalIp:${ip}`,
-      LIMITS.globalIp.max,
-      LIMITS.globalIp.windowMs,
-    );
-    if (!result.allowed) {
-      const retryAfter = Math.ceil((result.resetAt - Date.now()) / 1000);
-      return NextResponse.json(
-        { error: "Too many requests. Try again later." },
-        {
-          status: 429,
-          headers: {
-            "X-RateLimit-Limit": String(LIMITS.globalIp.max),
-            "X-RateLimit-Remaining": "0",
-            "X-RateLimit-Reset": String(Math.floor(result.resetAt / 1000)),
-            "Retry-After": String(Math.max(1, retryAfter)),
-          },
-        },
-      );
-    }
+    const blocked = globalIpFloodCheck(request);
+    if (blocked) return blocked;
   }
 
   if (
