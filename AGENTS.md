@@ -43,7 +43,7 @@ boot and does not hot-reload env vars. Module-level consts in `proxy.ts`,
 
 When adding new functionality, add tests alongside it. The suite uses
 [vitest](https://vitest.dev) with an in-memory Postgres emulator (`pg-mem`) —
-no Docker required, no cleanup between runs (see `vitest.config.ts`).
+no Docker required, no cleanup between runs (see `vitest.config.mjs`).
 
 - **API routes** — test each exported handler (`GET`, `POST`, `PATCH`,
   `DELETE`) for success, not-found, and validation-failure cases. Construct
