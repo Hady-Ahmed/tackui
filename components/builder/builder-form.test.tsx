@@ -1569,9 +1569,10 @@ describe("BuilderForm — the Knowledge section", () => {
     );
   });
 
-  it("delete-confirm: a LIVE listing appends the unpublish + installer-pause warning (#432)", async () => {
+  it("delete-confirm: a LIVE listing appends the Removed-tombstone warning (#432)", async () => {
     // Deleting a published builder agent auto-unpublishes its listing
-    // (#416), pausing every installer's runs — the confirm must say so.
+    // (#416) and tombstones every installer's copy into the Removed
+    // state (#481) — the confirm must say so.
     // The warning rides the parent's #414 publish-state read (the
     // publishListing prop), which the form never fetches itself.
     stubKnowledgeFetch({ attached: () => KB_ONE, list: () => [kbRow()] });
@@ -1582,7 +1583,7 @@ describe("BuilderForm — the Knowledge section", () => {
     fireEvent.click(screen.getByRole("button", { name: "Delete agent" }));
     await waitFor(() => expect(confirmFn).toHaveBeenCalledTimes(1));
     expect(confirmFn.mock.calls[0][0]).toBe(
-      `Delete agent "Knowledge agent"? This cannot be undone. Its catalog listing will also be unpublished; workspaces that installed it keep their copy but their agents pause.`,
+      `Delete agent "Knowledge agent"? This cannot be undone. Its catalog listing will also be unpublished; workspaces that installed it keep their copy in a removed state — their agents stop (past conversations stay viewable) and nothing can restore them.`,
     );
   });
 

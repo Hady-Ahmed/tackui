@@ -19,9 +19,9 @@
  * 3. Test connection — the form's Test connection button runs the real
  *    reachability probe (POST /api/agents/reachability-probe) against
  *    the typed endpoint — not a stub.
- * 4. Delete — the confirm-guarded delete removes the agent from the
- *    list, and only that agent: the seeded agent the smoke suite reads
- *    is untouched.
+ * 4. Delete — the styled confirm dialog (#484)-guarded delete removes
+ *    the agent from the list, and only that agent: the seeded agent the
+ *    smoke suite reads is untouched.
  *
  * Auth budget: better-auth caps sign-in at 10/min per IP
  * (lib/auth/auth.ts), and the suite spends one login per real page flow.
@@ -46,7 +46,6 @@ import {
   test,
   expect,
   type BrowserContext,
-  type Dialog,
   type Page,
 } from "@playwright/test";
 import { MOCK_AGENT_PORT } from "./mock-agent.mjs";
@@ -196,33 +195,22 @@ async function openEdit(page: Page, name: string) {
 }
 
 /**
- * Delete one agent through the UI: row Delete → the real confirm()
- * dialog → accept → row gone. The dialog is awaited as an EVENT
- * (waitForEvent), not asserted from a once-listener's side effect:
- * `await click()` resolves when the input was dispatched, before the
- * renderer's confirm() has necessarily emitted the dialog event, so a
- * same-tick assert races the dialog (observed under full-suite load —
- * the message read null). Both invariants of the listener shape still
- * hold: the promise is registered BEFORE the click — a modal-opening
- * click does not resolve until the dialog is handled, so awaiting the
- * click first and the dialog after deadlocks both (until the test
- * timeout — observed) — and the acceptance happens inside the .then,
- * because Playwright without a listener auto-dismisses — CANCEL, which
- * would silently abort the delete.
+ * Delete one agent through the UI: row Delete → the styled confirm
+ * dialog (#484) → its destructive Delete → row gone. The native
+ * `confirm()` is gone — the dialog is a real element (role="dialog")
+ * rendering the single-sourced copy, so it is asserted and accepted
+ * with locators scoped by that role; the row's own Delete control is
+ * outside the dialog, so the in-dialog name resolution can't hit it.
  */
 async function deleteOwnAgent(page: Page, name: string) {
   const row = agentRow(page, name);
-  const dialogPromise = page
-    .waitForEvent("dialog", { timeout: 10_000 })
-    .then((dialog: Dialog) => {
-      const message = dialog.message();
-      void dialog.accept();
-      return message;
-    });
   await row.getByRole("button", { name: "Delete", exact: true }).click();
-  expect(await dialogPromise).toBe(
+  const dialog = page.getByRole("dialog", { name: `Delete agent "${name}"` });
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText(
     `Delete agent "${name}"? This cannot be undone.`,
   );
+  await dialog.getByRole("button", { name: "Delete", exact: true }).click();
   await expect(row).toHaveCount(0);
 }
 

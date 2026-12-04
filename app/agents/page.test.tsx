@@ -7,27 +7,32 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import type { PublicAgent } from "@/lib/agents/agents.config";
 import type { PublicBuilderListing } from "@/lib/catalog/template-store";
 import AgentsPage from "./page";
 
 /**
- * Component wiring of the /agents row delete-confirm's live-listing
- * warning (#432): deleting a builder agent whose catalog listing is
- * live auto-unpublishes it (#416), pausing every installer's runs —
- * the confirm appends that blast radius ONLY when the row's #414
- * publish-state read (lazy, author-gated) landed and answers live.
- * Unknown states (never fetched — the read is author-gated, or a
- * failed read) and no-listing states keep the plain confirm: silence
- * is not a false claim.
+ * Component wiring of the /agents row delete-confirm dialog (#484, copy
+ * single-sourced in lib/catalog/delete-confirm.ts since #432): the row's
+ * Delete/Remove opens the styled confirm (the unpublish dialog's
+ * pattern) instead of the native `confirm()`, rendering that function's
+ * message verbatim. The blast-radius line — since #481, the installer
+ * copies tombstone into the Removed state (agents stop, past chats stay
+ * viewable) — fires ONLY when the row's #414 publish-state read (lazy,
+ * author-gated) landed and answers live. Unknown states (never fetched —
+ * the read is author-gated, or a failed read) and no-listing states keep
+ * the plain confirm: silence is not a false claim. Cancel and Escape
+ * dismiss without deleting; the dialog's Delete fires the SAME DELETE
+ * the native confirm used to gate, exactly once.
  *
  * The page's data hooks (session, auth config, can-manage, billing)
  * are mocked at the module boundary and the heavy children (builder
  * form, publish dialog, connectors admin, upgrade dialog, back-to-chat)
- * are stubbed — the surface under test is the table row + the composed
- * confirm message. RTL cleanup in afterEach (vitest's `globals: false`
- * disables auto-cleanup). Follows the repo's component-test template
+ * are stubbed — the surface under test is the table row + the confirm
+ * dialog. RTL cleanup in afterEach (vitest's `globals: false` disables
+ * auto-cleanup). Follows the repo's component-test template
  * (components/builder/builder-form.test.tsx).
  */
 
@@ -154,32 +159,208 @@ const liveListing = (): PublicBuilderListing => ({
   updatedAt: "2026-01-01T00:00:00.000Z",
 });
 
+/** The delete-confirm dialog's copy, as the single-sourced function
+ *  composes it (#432 branch, #481 Removed wording on the live branch). */
+const BASE_MESSAGE = (name: string) =>
+  `Delete agent "${name}"? This cannot be undone.`;
+const LIVE_MESSAGE = (name: string) =>
+  `${BASE_MESSAGE(name)} Its catalog listing will also be unpublished; workspaces that installed it keep their copy in a removed state — their agents stop (past conversations stay viewable) and nothing can restore them.`;
+
 function stubPageFetch(
   publishListing: PublicBuilderListing | null | undefined,
   agents: PublicAgent[],
+  opts: { publishStatus?: number; deleteStatus?: number } = {},
 ) {
-  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-    const url = String(input instanceof Request ? input.url : input);
-    const jsonRes = (body: unknown) => ({
-      ok: true,
-      status: 200,
-      json: async () => body,
-    });
-    if (url === "/api/agents") return jsonRes(agents);
-    if (/^\/api\/agents\/builder\/[^/]+\/publish$/.test(url)) {
-      return jsonRes({ listing: publishListing ?? null });
-    }
-    if (url === "/api/models") return jsonRes({ models: [] });
-    if (url === "/api/tools") return jsonRes({ tools: [] });
-    if (url === "/api/credentials") {
-      return jsonRes({ credentials: [], catalog: {} });
-    }
-    if (url === "/api/connectors") return jsonRes({ connectors: [] });
-    return { ok: false, status: 404, json: async () => ({}) };
-  });
+  const fetchMock = vi.fn(
+    async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      const method = init?.method ?? "GET";
+      const jsonRes = (body: unknown, status = 200) => ({
+        ok: status >= 200 && status < 300,
+        status,
+        json: async () => body,
+      });
+      if (url === "/api/agents") return jsonRes(agents);
+      if (/^\/api\/agents\/builder\/[^/]+\/publish$/.test(url)) {
+        if (opts.publishStatus) {
+          return jsonRes({ error: "read failed" }, opts.publishStatus);
+        }
+        return jsonRes({ listing: publishListing ?? null });
+      }
+      if (method === "DELETE" && /^\/api\/agents\/[^/]+$/.test(url)) {
+        const status = opts.deleteStatus ?? 200;
+        return jsonRes(status === 200 ? {} : { error: "Delete failed" }, status);
+      }
+      if (url === "/api/models") return jsonRes({ models: [] });
+      if (url === "/api/tools") return jsonRes({ tools: [] });
+      if (url === "/api/credentials") {
+        return jsonRes({ credentials: [], catalog: {} });
+      }
+      if (url === "/api/connectors") return jsonRes({ connectors: [] });
+      return jsonRes({}, 404);
+    },
+  );
   vi.stubGlobal("fetch", fetchMock);
   return fetchMock;
 }
+
+/** How many DELETE /api/agents/[id] calls the stub has served — the
+ *  "the delete fired exactly once" counter. */
+function deleteCallCount(
+  fetchMock: ReturnType<typeof stubPageFetch>,
+): number {
+  return fetchMock.mock.calls.filter(
+    (call) =>
+      String(call[0]).match(/^\/api\/agents\/[^/]+$/) &&
+      (call[1]?.method ?? "GET") === "DELETE",
+  ).length;
+}
+
+/** Opens the dialog from a row: the row's Delete/Remove control, scoped
+ *  by the row containing the agent's name cell (RTL context scoping). */
+async function openRowConfirm(nameCell: HTMLElement) {
+  const row = nameCell.closest("tr");
+  if (!row) throw new Error("the name cell is not inside a table row");
+  const button = Array.from(row.querySelectorAll("button")).find(
+    (b) => b.textContent === "Delete" || b.textContent === "Remove",
+  );
+  if (!button) throw new Error("no delete control in the row");
+  fireEvent.click(button as HTMLElement);
+  return await screen.findByRole("dialog");
+}
+
+describe("AgentsPage — the row delete-confirm dialog (#484)", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it("a builder agent with a LIVE listing shows the Removed-semantics blast-radius line; its Delete fires the DELETE once", async () => {
+    const fetchMock = stubPageFetch(liveListing(), [builderAgent()]);
+    render(<AgentsPage />);
+    // The agent renders in the desktop table AND the mobile card list —
+    // either affordance opens the same dialog.
+    const cells = await screen.findAllByText("Research Agent");
+    // The lazy #414 publish-state read must have LANDED before the
+    // click — the "Published" chip renders exactly when the ready state
+    // answers live. Without this wait the confirm races the read and
+    // falls back to the base message (the unknown-state branch).
+    await screen.findAllByText("Published");
+    const dialog = await openRowConfirm(cells[0]);
+    // The dialog renders the single-sourced message verbatim — with the
+    // #481-reconciled blast radius (tombstoned into Removed, not
+    // "paused").
+    expect(within(dialog).getByText(LIVE_MESSAGE("Research Agent"))).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeTruthy();
+    const confirmButton = within(dialog).getByRole("button", { name: "Delete" });
+    expect(deleteCallCount(fetchMock)).toBe(0);
+    fireEvent.click(confirmButton);
+    await waitFor(() => expect(deleteCallCount(fetchMock)).toBe(1));
+    // One click, one DELETE — and the dialog closed on the success.
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(deleteCallCount(fetchMock)).toBe(1);
+  });
+
+  it("a builder agent whose publish-state read answers no listing shows only the base copy; Cancel dismisses without deleting", async () => {
+    const fetchMock = stubPageFetch(null, [builderAgent()]);
+    render(<AgentsPage />);
+    const cells = await screen.findAllByText("Research Agent");
+    const dialog = await openRowConfirm(cells[0]);
+    expect(within(dialog).getByText(BASE_MESSAGE("Research Agent"))).toBeTruthy();
+    // ONLY the base line — the blast radius must never render on a
+    // no-listing state.
+    expect(within(dialog).queryByText(/removed state/)).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(deleteCallCount(fetchMock)).toBe(0);
+  });
+
+  it("Escape dismisses the confirm without deleting", async () => {
+    const fetchMock = stubPageFetch(null, [builderAgent()]);
+    render(<AgentsPage />);
+    const cells = await screen.findAllByText("Research Agent");
+    await openRowConfirm(cells[0]);
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(deleteCallCount(fetchMock)).toBe(0);
+  });
+
+  it("an in-flight DELETE locks the dialog: no second delete, no mid-flight cancel", async () => {
+    const fetchMock = stubPageFetch(liveListing(), [builderAgent()]);
+    render(<AgentsPage />);
+    const cells = await screen.findAllByText("Research Agent");
+    await screen.findAllByText("Published");
+    const dialog = await openRowConfirm(cells[0]);
+    // Defer the DELETE: the first click starts an in-flight round-trip
+    // that nothing resolves until the test says so.
+    let resolveDelete: (value: {
+      ok: boolean;
+      status: number;
+      json: () => Promise<Record<string, never>>;
+    }) => void = () => {};
+    const okRes = {
+      ok: true,
+      status: 200,
+      json: async () => ({} as Record<string, never>),
+    };
+    fetchMock.mockImplementationOnce((input, init) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (
+        /^\/api\/agents\/[^/]+$/.test(url) &&
+        (init?.method ?? "GET") === "DELETE"
+      ) {
+        return new Promise<typeof okRes>((resolve) => {
+          resolveDelete = resolve;
+        });
+      }
+      const base = fetchMock.getMockImplementation();
+      return base ? base(input, init) : Promise.resolve(okRes);
+    });
+    const confirmButton = within(dialog).getByRole("button", { name: "Delete" });
+    fireEvent.click(confirmButton);
+    await waitFor(() => expect(deleteCallCount(fetchMock)).toBe(1));
+    // While the DELETE is in flight: a second click and an Escape both
+    // no-op — the busy lock — so the delete fires exactly once and the
+    // dialog cannot be dismissed mid-flight.
+    fireEvent.click(confirmButton);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeTruthy();
+    expect(deleteCallCount(fetchMock)).toBe(1);
+    resolveDelete(okRes);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("a FAILED publish-state read falls back to the base copy — the ask is never blocked on the read", async () => {
+    stubPageFetch(liveListing(), [builderAgent()], { publishStatus: 500 });
+    render(<AgentsPage />);
+    const cells = await screen.findAllByText("Research Agent");
+    // The read ERRORED before the ask: the row shows the muted
+    // Publish-unavailable affordance, so the dialog below is provably
+    // opened from the error branch — not from a read still in flight.
+    await screen.findAllByText("Publish unavailable");
+    const dialog = await openRowConfirm(cells[0]);
+    // The dialog keeps the plain confirm: silence is not a false claim,
+    // and the delete stays one click away.
+    expect(within(dialog).getByText(BASE_MESSAGE("Research Agent"))).toBeTruthy();
+    expect(within(dialog).queryByText(/removed state/)).toBeNull();
+  });
+
+  it("a manual agent never fetches a publish state and shows only the base copy", async () => {
+    const fetchMock = stubPageFetch(liveListing(), [manualAgent()]);
+    render(<AgentsPage />);
+    const cells = await screen.findAllByText("Manual Agent");
+    const dialog = await openRowConfirm(cells[0]);
+    expect(within(dialog).getByText(BASE_MESSAGE("Manual Agent"))).toBeTruthy();
+    // The #414 read is builder-only — a manual row's delete cannot be
+    // warned off a listing that does not exist.
+    expect(
+      fetchMock.mock.calls.filter((c) => String(c[0]).endsWith("/publish")),
+    ).toHaveLength(0);
+    // Confirming the manual agent's delete still goes through the dialog.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(deleteCallCount(fetchMock)).toBe(1));
+  });
+});
 
 /** How many of the catalog-loader's four fetches (/api/models, /api/tools,
  *  /api/credentials, /api/connectors) the stub has served — the counter
@@ -196,76 +377,6 @@ function catalogFetchCount(
   return fetchMock.mock.calls.filter((call) =>
     catalogPaths.includes(String(call[0])),
   ).length;
-}
-
-describe("AgentsPage — the row delete-confirm's live-listing warning (#432)", () => {
-  afterEach(() => {
-    cleanup();
-    vi.unstubAllGlobals();
-  });
-
-  it("a builder agent with a LIVE listing appends the unpublish + installer-pause warning", async () => {
-    stubPageFetch(liveListing(), [builderAgent()]);
-    const confirmFn = vi.fn<(message: string) => boolean>(() => false);
-    vi.stubGlobal("confirm", confirmFn);
-    render(<AgentsPage />);
-    // The agent renders in the desktop table AND the mobile card list —
-    // either affordance composes the same confirm.
-    const cells = await screen.findAllByText("Research Agent");
-    // The lazy #414 publish-state read must have LANDED before the
-    // click — the "Published" chip renders exactly when the ready state
-    // answers live. Without this wait the confirm races the read and
-    // falls back to the plain message (the unknown-state branch).
-    await screen.findAllByText("Published");
-    fireEvent.click(within_row_delete(cells[0]));
-    await waitFor(() => expect(confirmFn).toHaveBeenCalledTimes(1));
-    expect(confirmFn.mock.calls[0][0]).toBe(
-      `Delete agent "Research Agent"? This cannot be undone. Its catalog listing will also be unpublished; workspaces that installed it keep their copy but their agents pause.`,
-    );
-  });
-
-  it("a builder agent whose publish-state read answers no listing keeps the plain confirm", async () => {
-    stubPageFetch(null, [builderAgent()]);
-    const confirmFn = vi.fn<(message: string) => boolean>(() => false);
-    vi.stubGlobal("confirm", confirmFn);
-    render(<AgentsPage />);
-    const cells = await screen.findAllByText("Research Agent");
-    fireEvent.click(within_row_delete(cells[0]));
-    await waitFor(() => expect(confirmFn).toHaveBeenCalledTimes(1));
-    expect(confirmFn.mock.calls[0][0]).toBe(
-      `Delete agent "Research Agent"? This cannot be undone.`,
-    );
-  });
-
-  it("a manual agent never fetches a publish state and keeps the plain confirm", async () => {
-    const fetchMock = stubPageFetch(liveListing(), [manualAgent()]);
-    const confirmFn = vi.fn<(message: string) => boolean>(() => false);
-    vi.stubGlobal("confirm", confirmFn);
-    render(<AgentsPage />);
-    const cells = await screen.findAllByText("Manual Agent");
-    fireEvent.click(within_row_delete(cells[0]));
-    await waitFor(() => expect(confirmFn).toHaveBeenCalledTimes(1));
-    expect(confirmFn.mock.calls[0][0]).toBe(
-      `Delete agent "Manual Agent"? This cannot be undone.`,
-    );
-    // The #414 read is builder-only — a manual row's delete cannot be
-    // warned off a listing that does not exist.
-    expect(
-      fetchMock.mock.calls.filter((c) => String(c[0]).endsWith("/publish")),
-    ).toHaveLength(0);
-  });
-});
-
-/** The row's Delete control lives in the row containing the agent's
- *  name (RTL context scoping by the name cell). */
-function within_row_delete(nameCell: HTMLElement): HTMLElement {
-  const row = nameCell.closest("tr");
-  if (!row) throw new Error("the name cell is not inside a table row");
-  const button = Array.from(row.querySelectorAll("button")).find(
-    (b) => b.textContent === "Delete" || b.textContent === "Remove",
-  );
-  if (!button) throw new Error("no delete control in the row");
-  return button as HTMLElement;
 }
 
 describe("AgentsPage — the update-available badge (#435)", () => {

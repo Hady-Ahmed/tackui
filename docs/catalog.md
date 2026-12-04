@@ -528,10 +528,12 @@ SaaS-only:
   unpublish route never passes the flag — a paused listing may still
   return, so ITS installs stay pausable-and-resumable (the reversible
   kill-switch semantics above are unchanged). The author-facing delete
-  confirms (#432) warn when the listing is live —
-  `buildAgentDeleteConfirmMessage` appends "Its catalog listing will
-  also be unpublished; workspaces that installed it keep their copy but
-  their agents pause." only on the #414 publish-state read's live
+  confirms (#432) warn when the listing is live — the row's styled
+  confirm dialog (#484) renders `buildAgentDeleteConfirmMessage`
+  verbatim, which appends "Its catalog listing will also be unpublished;
+  workspaces that installed it keep their copy in a removed state —
+  their agents stop (past conversations stay viewable) and nothing can
+  restore them." only on the #414 publish-state read's live
   answer, never on an unknown state.
   The read is author-gated, so the plain confirm stands when an org
   admin deletes another member's published builder agent (a known

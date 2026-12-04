@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: agent deletion now asks through the app's styled confirm
+  dialog instead of a raw browser `confirm()` — and, when the agent is
+  published, tells the author what happens to installers' copies
+  (#484).** The row's Delete/Remove opens the same styled dialog the
+  unpublish flow uses (real Cancel/Delete buttons, Escape and backdrop
+  dismiss = cancel), rendering the single-sourced confirm copy. When
+  the row's publish-state read answers a live listing, the copy
+  discloses the blast radius in #481's terms — the listing is
+  unpublished and every installer's copy lands in the Removed state
+  (their agents stop; past conversations stay viewable) — instead of
+  the stale "their agents pause" line.
+
 - **Fixed: agents installed from a catalog listing whose author deleted
   the agent now show Removed and refuse runs honestly, instead of
   promising the listing may come back (#481).** An author's agent delete
