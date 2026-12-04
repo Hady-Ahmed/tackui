@@ -21,6 +21,7 @@ import type {
 } from "./builder-config";
 import type { PublicAgent } from "@/lib/agents/agents.config";
 import type { PublicBuilderListing } from "@/lib/catalog/template-store";
+import { buildAgentDeleteConfirmMessage } from "@/lib/catalog/delete-confirm";
 
 /**
  * Component-level wiring of the key-aware defaulting effect
@@ -733,6 +734,10 @@ type KbFetchOptions = {
   deleteAttachResult?: { ok: boolean; status: number; body: unknown };
   /** POST /api/agents/builder — the create flow's canned result. */
   createResult?: { ok: boolean; status: number; body: unknown };
+  /** DELETE /api/agents/builder/b9 — the edit-panel delete-confirm's
+   *  canned result (#501: the dialog's confirmed round-trip; the KB
+   *  routes above own the doc-row deletes). */
+  agentDeleteResult?: { ok: boolean; status: number; body: unknown };
 };
 
 /**
@@ -741,8 +746,9 @@ type KbFetchOptions = {
  * deployment-level route in create mode — both end in /knowledge/config),
  * the attachment lifecycle (GET/PUT/DELETE on …/knowledge/attachment),
  * the org KB list (GET /api/kb), the KB-addressed content routes
- * (GET/POST /api/kb/[id]/content, DELETE …/[contentId]), and the create
- * flow's POST /api/agents/builder. Unguarded POSTs 500 loudly — only
+ * (GET/POST /api/kb/[id]/content, DELETE …/[contentId]), the create
+ * flow's POST /api/agents/builder, and the edit-panel delete-confirm's
+ * DELETE /api/agents/builder/b9 (#501). Unguarded POSTs 500 loudly — only
  * tests that pass the matching results exercise them.
  */
 function stubKnowledgeFetch(options: KbFetchOptions) {
@@ -751,6 +757,7 @@ function stubKnowledgeFetch(options: KbFetchOptions) {
   const putAttachCalls: Array<Record<string, unknown>> = [];
   const deleteAttachCalls: number[] = [];
   const createCalls: number[] = [];
+  const agentDeleteCalls: string[] = [];
   let attachmentGetCalls = 0;
   let capabilityGetCalls = 0;
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -862,13 +869,21 @@ function stubKnowledgeFetch(options: KbFetchOptions) {
       };
       return jsonRes(result.body, result.status);
     }
+    if (url === `/api/agents/builder/${KB_AGENT.id}` && method === "DELETE") {
+      // The edit-panel delete's confirmed round-trip (#501) — the
+      // dialog's confirmDelete; the /content route above owns the
+      // doc-row deletes.
+      agentDeleteCalls.push(url);
+      const result = options.agentDeleteResult ?? { ok: true, status: 200, body: {} };
+      return jsonRes(result.body, result.status);
+    }
     if (url === "/api/agents/b9") {
       return jsonRes(KB_AGENT);
     }
     return jsonRes({ error: `unrouted fetch: ${method} ${url}` }, 500);
   });
   vi.stubGlobal("fetch", fetchMock);
-  return { fetchMock, contentDeleteCalls, postContentCalls, putAttachCalls, deleteAttachCalls, createCalls };
+  return { fetchMock, contentDeleteCalls, postContentCalls, putAttachCalls, deleteAttachCalls, createCalls, agentDeleteCalls };
 }
 
 function editProps(overrides: Partial<BuilderFormProps> = {}): BuilderFormProps {
@@ -1633,51 +1648,6 @@ describe("BuilderForm — the Knowledge section", () => {
           (c) => String(c[0]).endsWith("/content") && (c[1]?.method ?? "GET") === "GET",
         ).length,
       ).toBeGreaterThanOrEqual(2),
-    );
-  });
-
-  it("delete-confirm: a LIVE listing appends the Removed-tombstone warning (#432)", async () => {
-    // Deleting a published builder agent auto-unpublishes its listing
-    // (#416) and tombstones every installer's copy into the Removed
-    // state (#481) — the confirm must say so.
-    // The warning rides the parent's #414 publish-state read (the
-    // publishListing prop), which the form never fetches itself.
-    stubKnowledgeFetch({ attached: () => KB_ONE, list: () => [kbRow()] });
-    const confirmFn = vi.fn<(message: string) => boolean>(() => false);
-    vi.stubGlobal("confirm", confirmFn);
-    render(<BuilderForm {...editProps({ publishListing: liveListing() })} />);
-    await screen.findByText("Handbook.pdf");
-    fireEvent.click(screen.getByRole("button", { name: "Delete agent" }));
-    await waitFor(() => expect(confirmFn).toHaveBeenCalledTimes(1));
-    expect(confirmFn.mock.calls[0][0]).toBe(
-      `Delete agent "Knowledge agent"? This cannot be undone. Its catalog listing will also be unpublished; workspaces that installed it keep their copy in a removed state — their agents stop (past conversations stay viewable) and nothing can restore them.`,
-    );
-  });
-
-  it("delete-confirm: no listing (null) or an unknown state — the plain confirm stands (#432)", async () => {
-    // A never-published (or already-unpublished) agent's delete touches
-    // no installers, and an unknown state must never claim a live
-    // listing — both get the base message the knowledge flow already
-    // gated on.
-    stubKnowledgeFetch({ attached: () => KB_ONE, list: () => [kbRow()] });
-    const confirmFn = vi.fn<(message: string) => boolean>(() => false);
-    vi.stubGlobal("confirm", confirmFn);
-    const view = render(<BuilderForm {...editProps({ publishListing: null })} />);
-    await screen.findByText("Handbook.pdf");
-    fireEvent.click(screen.getByRole("button", { name: "Delete agent" }));
-    await waitFor(() => expect(confirmFn).toHaveBeenCalledTimes(1));
-    expect(confirmFn.mock.calls[0][0]).toBe(
-      `Delete agent "Knowledge agent"? This cannot be undone.`,
-    );
-
-    // The unknown state — no prop at all (the read in flight/failed) —
-    // composes the same plain confirm.
-    confirmFn.mockClear();
-    view.rerender(<BuilderForm {...editProps()} />);
-    fireEvent.click(screen.getByRole("button", { name: "Delete agent" }));
-    await waitFor(() => expect(confirmFn).toHaveBeenCalledTimes(1));
-    expect(confirmFn.mock.calls[0][0]).toBe(
-      `Delete agent "Knowledge agent"? This cannot be undone.`,
     );
   });
 
@@ -2639,5 +2609,200 @@ describe("BuilderForm — the Knowledge section", () => {
     const bareCard = screen.getByText("Pasted text").closest("div.rounded-lg");
     expect(describedCard?.childElementCount).toBe(2);
     expect(bareCard?.childElementCount).toBe(1);
+  });
+});
+
+/* ---------------------------------------------------------------------- */
+/* The edit-panel delete-confirm dialog (#501) — the styled ask shared      */
+/* with the /agents row action's dialog (#484), extracted to                */
+/* components/delete-confirm-dialog.tsx. The copy is single-sourced         */
+/* (buildAgentDeleteConfirmMessage — asserted via the function itself, so   */
+/* a forked render fails); the blast-radius branch rides the parent's       */
+/* #414 publishListing prop.                                                */
+/* ------------------------------------------------------------------------ */
+
+describe("BuilderForm — the edit-panel delete-confirm dialog (#501)", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it("a LIVE listing shows the Removed-tombstone warning; the dialog's Delete fires the DELETE once and calls onDeleted", async () => {
+    // Deleting a published builder agent auto-unpublishes its listing
+    // (#416) and tombstones every installer's copy into the Removed
+    // state (#481) — the dialog must say so, from the parent's #414
+    // publish-state read (the publishListing prop; the form never
+    // fetches a listing itself).
+    const { agentDeleteCalls } = stubKnowledgeFetch({
+      attached: () => KB_ONE,
+      list: () => [kbRow()],
+    });
+    const onDeleted = vi.fn();
+    render(
+      <BuilderForm {...editProps({ publishListing: liveListing(), onDeleted })} />,
+    );
+    await screen.findByText("Handbook.pdf");
+    fireEvent.click(screen.getByRole("button", { name: "Delete agent" }));
+    const dialog = await screen.findByRole("dialog");
+    // The dialog renders the single-sourced message verbatim — with the
+    // #481-reconciled blast radius (tombstoned into Removed, not
+    // "paused"), exactly the message the old native confirm composed.
+    expect(
+      within(dialog).getByText(
+        buildAgentDeleteConfirmMessage("Knowledge agent", {
+          liveCatalogListing: true,
+        }),
+      ),
+    ).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeTruthy();
+    expect(agentDeleteCalls).toHaveLength(0);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(agentDeleteCalls).toHaveLength(1));
+    expect(agentDeleteCalls[0]).toBe("/api/agents/builder/b9");
+    expect(onDeleted).toHaveBeenCalledTimes(1);
+    // One click, one DELETE — and the dialog closed on the success.
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("no listing (null) or an unknown state shows only the base copy; Cancel dismisses without deleting (#432)", async () => {
+    // A never-published (or already-unpublished) agent's delete touches
+    // no installers, and an unknown state must never claim a live
+    // listing — both get the base message alone.
+    const { agentDeleteCalls } = stubKnowledgeFetch({
+      attached: () => KB_ONE,
+      list: () => [kbRow()],
+    });
+    const view = render(<BuilderForm {...editProps({ publishListing: null })} />);
+    await screen.findByText("Handbook.pdf");
+    fireEvent.click(screen.getByRole("button", { name: "Delete agent" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByText(
+        buildAgentDeleteConfirmMessage("Knowledge agent", {
+          liveCatalogListing: false,
+        }),
+      ),
+    ).toBeTruthy();
+    // ONLY the base line — the blast radius must never render on a
+    // no-listing state.
+    expect(within(dialog).queryByText(/removed state/)).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(agentDeleteCalls).toHaveLength(0);
+
+    // The unknown state — no prop at all (the read in flight/failed) —
+    // composes the same plain ask.
+    view.rerender(<BuilderForm {...editProps()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Delete agent" }));
+    const unknownDialog = await screen.findByRole("dialog");
+    expect(
+      within(unknownDialog).getByText(
+        buildAgentDeleteConfirmMessage("Knowledge agent", {
+          liveCatalogListing: false,
+        }),
+      ),
+    ).toBeTruthy();
+    expect(within(unknownDialog).queryByText(/removed state/)).toBeNull();
+    expect(agentDeleteCalls).toHaveLength(0);
+  });
+
+  it("Escape dismisses the confirm without deleting", async () => {
+    const { agentDeleteCalls } = stubKnowledgeFetch({
+      attached: () => KB_ONE,
+      list: () => [kbRow()],
+    });
+    const onDeleted = vi.fn();
+    render(<BuilderForm {...editProps({ onDeleted })} />);
+    await screen.findByText("Handbook.pdf");
+    fireEvent.click(screen.getByRole("button", { name: "Delete agent" }));
+    await screen.findByRole("dialog");
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(agentDeleteCalls).toHaveLength(0);
+    expect(onDeleted).not.toHaveBeenCalled();
+  });
+
+  it("an in-flight DELETE locks the dialog: no second delete, no mid-flight cancel", async () => {
+    const { fetchMock } = stubKnowledgeFetch({
+      attached: () => KB_ONE,
+      list: () => [kbRow()],
+    });
+    const onDeleted = vi.fn();
+    render(<BuilderForm {...editProps({ publishListing: liveListing(), onDeleted })} />);
+    await screen.findByText("Handbook.pdf");
+    fireEvent.click(screen.getByRole("button", { name: "Delete agent" }));
+    const askDialog = await screen.findByRole("dialog");
+    // Defer the DELETE: the first click starts an in-flight round-trip
+    // that nothing resolves until the test says so.
+    let resolveDelete: (value: {
+      ok: boolean;
+      status: number;
+      json: () => Promise<Record<string, never>>;
+    }) => void = () => {};
+    const okRes = {
+      ok: true,
+      status: 200,
+      json: async () => ({} as Record<string, never>),
+    };
+    fetchMock.mockImplementationOnce((input, init) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (
+        url === "/api/agents/builder/b9" &&
+        (init?.method ?? "GET") === "DELETE"
+      ) {
+        return new Promise<typeof okRes>((resolve) => {
+          resolveDelete = resolve;
+        });
+      }
+      const base = fetchMock.getMockImplementation();
+      return base ? base(input, init) : Promise.resolve(okRes);
+    });
+    const confirmButton = within(askDialog).getByRole("button", { name: "Delete" });
+    fireEvent.click(confirmButton);
+    // While the DELETE is in flight: the busy posture — the confirm
+    // button flips to "Deleting…" and both buttons disable — and a
+    // second click plus an Escape both no-op, so the delete fires
+    // exactly once and the dialog cannot be dismissed mid-flight.
+    await waitFor(() =>
+      expect(
+        within(askDialog).getByRole("button", { name: "Deleting…" }),
+      ).toBeTruthy(),
+    );
+    const cancelButton = within(askDialog).getByRole("button", {
+      name: "Cancel",
+    }) as HTMLButtonElement;
+    expect(cancelButton.disabled).toBe(true);
+    fireEvent.click(within(askDialog).getByRole("button", { name: "Deleting…" }));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeTruthy();
+    expect(onDeleted).not.toHaveBeenCalled();
+    resolveDelete(okRes);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(onDeleted).toHaveBeenCalledTimes(1);
+  });
+
+  it("a failed delete surfaces the route's error on the form's banner and closes the dialog (the page's close-on-any-outcome posture)", async () => {
+    const { agentDeleteCalls } = stubKnowledgeFetch({
+      attached: () => KB_ONE,
+      list: () => [kbRow()],
+      agentDeleteResult: {
+        ok: false,
+        status: 502,
+        body: { error: "The agent builder is unavailable right now — please try again shortly." },
+      },
+    });
+    const onDeleted = vi.fn();
+    render(<BuilderForm {...editProps({ onDeleted })} />);
+    await screen.findByText("Handbook.pdf");
+    fireEvent.click(screen.getByRole("button", { name: "Delete agent" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("please try again shortly");
+    // The dialog closed on the failure too — the error is visible on the
+    // form's banner behind it, and no success callback fired.
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(agentDeleteCalls).toHaveLength(1);
+    expect(onDeleted).not.toHaveBeenCalled();
   });
 });
