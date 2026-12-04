@@ -514,7 +514,15 @@ entirely by simply not setting the env vars.
 - `next.config.ts` — wrapped in `withSentryConfig()` (source map upload,
   tree-shaking) + `tunnelRoute: "/sentry-tunnel"` (proxies client envelopes
   through a same-origin endpoint so ad blockers — which filter-list Sentry's
-  ingest domain — don't block them).
+  ingest domain — don't block them). With no `app/sentry-tunnel/route.ts`
+  handler file, the SDK wires this in "rewrite" mode: it injects a rewrite
+  (matching the `?o=&p=` query params it appends to the transport URL) that
+  proxies envelopes straight to Sentry's ingest — there is no route handler
+  to emit in the standalone build, and a POST without envelope params
+  404s. `proxy.ts` exempts the exact path from the cookie gate because the
+  SDK posts envelopes with `credentials: "omit"` (no session cookie by
+  design — see docs/security.md); a gated POST 307ed to `/login`, which
+  405ed it, so every envelope died before reaching the rewrite.
 - `SENTRY_TRACES_SAMPLE_RATE` / `NEXT_PUBLIC_SENTRY_TRACES_SAMPLE_RATE` —
   transaction trace sampling (default: 0.1 = 10%). Set to 0 to disable
   performance traces.

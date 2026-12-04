@@ -29,6 +29,14 @@ const HEALTH_PREFIX = "/api/health";
 // Bypass the cookie gate + per-IP rate limit so Stripe's retries aren't
 // throttled. Auth-disabled mode already returns next() before this runs.
 const WEBHOOK_PREFIX = "/api/billing/webhook";
+// The Sentry tunnel (tunnelRoute in next.config.ts) receives the browser
+// SDK's envelope POSTs, which the SDK sends with `credentials: "omit"` —
+// deliberately cookie-less, so the envelope proxy never forwards session
+// data to Sentry. The cookie gate would 307 those POSTs to /login, which
+// 405s them and silently kills all browser-side telemetry. Bypassed by
+// exact path, not a prefix — the tunnel is a single endpoint, and a prefix
+// match would also open /sentry-tunnelXYZ lookalikes.
+const SENTRY_TUNNEL_ROUTE = "/sentry-tunnel";
 
 // The proxy always runs on Node.js in Next.js 16 (it was the default for
 // middleware too, but now it's the only option). The in-memory rate-limit
@@ -52,7 +60,14 @@ export async function proxy(request: NextRequest) {
 
   // /api/health is always unlimited (orchestrator probes have no session).
   // /api/billing/webhook is verified by Stripe signature, not a session.
-  if (pathname.startsWith(HEALTH_PREFIX) || pathname.startsWith(WEBHOOK_PREFIX)) {
+  // /sentry-tunnel is first-party JS posting cookie-less envelopes (the
+  // request is not under /api/, so the per-IP limiter below never applied
+  // to it either — this bypass changes only the cookie gate).
+  if (
+    pathname.startsWith(HEALTH_PREFIX) ||
+    pathname.startsWith(WEBHOOK_PREFIX) ||
+    pathname === SENTRY_TUNNEL_ROUTE
+  ) {
     return NextResponse.next();
   }
 

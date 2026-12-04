@@ -14,13 +14,18 @@ import { _resetForTests } from "@/lib/ratelimit/store";
 
 function makeRequest(
   pathname: string,
-  opts: { ip?: string; cookie?: string; headers?: Record<string, string> } = {},
+  opts: {
+    ip?: string;
+    cookie?: string;
+    method?: string;
+    headers?: Record<string, string>;
+  } = {},
 ) {
   const url = `http://localhost${pathname}`;
   const headers = new Headers(opts.headers);
   if (opts.ip) headers.set("x-forwarded-for", opts.ip);
   if (opts.cookie) headers.set("cookie", opts.cookie);
-  return new NextRequest(url, { headers });
+  return new NextRequest(url, { method: opts.method ?? "GET", headers });
 }
 
 async function importProxy() {
@@ -277,5 +282,67 @@ describe("proxy — cookie gate (AUTH_DISABLED=false)", () => {
       const res = await proxy(makeRequest(route, { ip: "1.2.3.4" }));
       expect(res.status).toBe(200);
     }
+  });
+
+  it("passes through a POST /sentry-tunnel without a session (Sentry envelopes are sent cookie-less)", async () => {
+    // The browser Sentry SDK posts envelopes to the tunnel with
+    // credentials: "omit" — no session cookie is ever present, even for
+    // signed-in users. The gate must not 307 them to /login (a POST to a
+    // page route 405s), or all browser-side telemetry dies. The query
+    // params (?o=&p=) that identify a real envelope ride along and are
+    // irrelevant to the gate.
+    mockGetSessionCookie.mockReturnValue(null);
+    const res = await proxy(
+      makeRequest("/sentry-tunnel?o=123456&p=789", {
+        ip: "1.2.3.4",
+        method: "POST",
+      }),
+    );
+    expect(res.status).toBe(200);
+  });
+
+  it("passes through non-POST /sentry-tunnel too (the bypass is pathname-exact, not method-scoped)", async () => {
+    // The rewrite matching /sentry-tunnel cannot key on the HTTP method, so
+    // the gate exemption is deliberately pathname-only: a GET to the tunnel
+    // falls through to the pinned rewrite (Sentry 405s it) or the app 404s
+    // without envelope params — either way harmless, and never a 307 to
+    // /login. Documenting the intent so a future method-scoped narrowing
+    // doesn't get cargo-culted in.
+    mockGetSessionCookie.mockReturnValue(null);
+    const res = await proxy(
+      makeRequest("/sentry-tunnel?o=123456&p=789", { ip: "1.2.3.4" }),
+    );
+    expect(res.status).toBe(200);
+  });
+
+  it("passes through /sentry-tunnel under SAAS_MODE too", async () => {
+    // The bypass is mode-independent; pin the re-import so PUBLIC_ROUTES
+    // takes the SaaS branch while the tunnel still passes.
+    const orig = process.env.SAAS_MODE;
+    process.env.SAAS_MODE = "true";
+    try {
+      proxy = await importProxy();
+    } finally {
+      process.env.SAAS_MODE = orig;
+    }
+    mockGetSessionCookie.mockReturnValue(null);
+    const res = await proxy(
+      makeRequest("/sentry-tunnel", { ip: "1.2.3.4", method: "POST" }),
+    );
+    expect(res.status).toBe(200);
+  });
+
+  it("does not prefix-match the Sentry tunnel bypass (/sentry-tunnelXYZ stays gated)", async () => {
+    // The bypass is an exact-path match on purpose — a prefix match would
+    // also open /sentry-tunnelXYZ lookalikes to anonymous traffic.
+    mockGetSessionCookie.mockReturnValue(null);
+    const res = await proxy(
+      makeRequest("/sentry-tunnelXYZ", { ip: "1.2.3.4", method: "POST" }),
+    );
+    expect(res.status).toBe(307);
+    expect(res.headers.get("Location")).toContain("/login");
+    expect(res.headers.get("Location")).toContain(
+      "redirect=%2Fsentry-tunnelXYZ",
+    );
   });
 });

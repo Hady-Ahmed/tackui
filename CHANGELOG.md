@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: browser-side Sentry telemetry works again (#479).** Every page
+  fired two `405` console errors instead of envelopes reaching Sentry: the
+  Sentry tunnel's envelope POSTs are sent without cookies by design, so
+  the cookie gate redirected them to `/login`, which rejects POST.
+  `POST /sentry-tunnel` now bypasses that gate and reaches Sentry on every
+  deployment — no more console errors, and client-side error/perf events
+  actually arrive. Self-hosters who don't set `NEXT_PUBLIC_SENTRY_DSN` are
+  unaffected (client Sentry stays off).
 - **Fixed: `npm run test` no longer prints the Vite `configLoader:
   'native'` CJS warning (#464).** The suite config now loads as ESM
   (`vitest.config.mjs`), ahead of the future Vite major that would have
