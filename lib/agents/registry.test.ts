@@ -79,10 +79,16 @@ vi.hoisted(() => {
 });
 
 import { getAgents } from "./registry";
+import { AGENT_CREDENTIAL_UNDECRYPTABLE_MESSAGE } from "./run-failure-copy";
 import { listAgents } from "./agent-store";
 import { getTemplatesByIds } from "@/lib/catalog/template-store";
 import { getRequestUser } from "@/lib/auth/context";
-import { assertSafeUrl, fetchGuardedRedirects } from "@/lib/net/safe-fetch";
+import {
+  assertSafeUrl,
+  fetchGuardedRedirects,
+  UnsafeUrlError,
+} from "@/lib/net/safe-fetch";
+import { AGENT_ENDPOINT_UNREACHABLE_MESSAGE } from "./run-failure-copy";
 
 const aguiEntry = (overrides: Partial<AgentEntry> = {}): AgentEntry => ({
   id: "ag1",
@@ -216,6 +222,62 @@ describe("getAgents", () => {
         { method: "POST" },
       );
       expect(globalFetch).not.toHaveBeenCalled();
+    });
+
+    it("maps a guard rejection to the author-actionable copy, preserving the cause", async () => {
+      // Every UnsafeUrlError cause (invalid URL, missing hostname,
+      // private-address block, unresolvable hostname) is an
+      // endpoint-configuration problem no retry can fix (#490) — the run
+      // must carry the constant the chat classifier exact-matches, while
+      // the raw guard reason never leaves the server.
+      const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+      vi.mocked(listAgents).mockResolvedValue([aguiEntry({ id: "m1" })]);
+      const map = await getAgents(new Request("http://localhost"));
+      const fetchFn = storedFetch(map["m1"]);
+      vi.mocked(fetchGuardedRedirects).mockRejectedValueOnce(
+        new UnsafeUrlError("hostname could not be resolved"),
+      );
+      try {
+        const err = await fetchFn("http://localhost:8001/agent", {
+          method: "POST",
+        }).then(
+          () => null,
+          (e: unknown) => e,
+        );
+        expect(err).toBeInstanceOf(Error);
+        expect((err as Error).message).toBe(AGENT_ENDPOINT_UNREACHABLE_MESSAGE);
+        expect((err as { cause?: unknown }).cause).toBeInstanceOf(
+          UnsafeUrlError,
+        );
+        // The original reason is logged at the rethrow site — logError
+        // renders only `.message`, so the `cause` chain alone would not
+        // reach the log's error field.
+        expect(errSpy).toHaveBeenCalledWith(
+          "[registry] agent fetch failed the SSRF guard",
+          { agentId: "m1", error: "hostname could not be resolved" },
+        );
+      } finally {
+        errSpy.mockRestore();
+      }
+    });
+
+    it("passes non-UnsafeUrlError fetch failures through unchanged", async () => {
+      // Aborts, connection refused/timeout TypeErrors, HTTP 5xx from the
+      // backend — transient failures classify as generic; no remapping.
+      vi.mocked(listAgents).mockResolvedValue([aguiEntry({ id: "m1" })]);
+      const map = await getAgents(new Request("http://localhost"));
+      const fetchFn = storedFetch(map["m1"]);
+      vi.mocked(fetchGuardedRedirects).mockRejectedValueOnce(
+        new TypeError("fetch failed"),
+      );
+      const err = await fetchFn("http://localhost:8001/agent", {
+        method: "POST",
+      }).then(
+        () => null,
+        (e: unknown) => e,
+      );
+      expect(err).toBeInstanceOf(TypeError);
+      expect((err as Error).message).toBe("fetch failed");
     });
   });
 
@@ -580,7 +642,10 @@ describe("getAgents", () => {
           },
           { run: () => ({ subscribe: () => {} }) } as never,
         ),
-      ).toThrow(/can't be decrypted[\s\S]*re-save/);
+      ).toThrow(AGENT_CREDENTIAL_UNDECRYPTABLE_MESSAGE);
+      // The exact-match pin: the classifier (classifyRunFailure) fires on
+      // THIS constant — if the constant and the throw drift apart, the
+      // author-actionable banner silently stops working (#490 class).
     });
   });
 

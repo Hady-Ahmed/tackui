@@ -9,6 +9,7 @@ import { HitlHandlers } from "./hitl/approval-card";
 import { ToolRenders } from "./tools/tool-renders";
 import { useBilling } from "@/lib/billing/use-billing";
 import { UpgradeDialog } from "./upgrade-dialog";
+import { classifyRunFailure } from "@/lib/agents/run-failure-copy";
 import type { PublicAgent } from "@/lib/agents/agents.config";
 
 export function ChatShell() {
@@ -369,26 +370,18 @@ function AgentChat({
         // error code is forwarded so the parent can decide banner styling
         // and whether an Upgrade affordance applies (it needs the org's
         // plan for that, which lives here as billing state in the parent).
-        if (status === 429 || status === 402 || status === 410) {
-          // Status-specific fallbacks — a bare 402 isn't "too many
-          // requests" and a 410 isn't a rate limit. (The server's own
-          // message usually wins; these cover a missing payload.)
-          onRunError(
-            serverMsg ||
-              (status === 410
-                ? "This agent is no longer available."
-                : status === 402
-                  ? "This agent can't run right now."
-                  : "Too many requests. Try again shortly."),
-            status === 402 ? code : undefined,
-          );
-          return;
-        }
-        // Everything else (backend down, bad template endpoint, protocol
-        // failure) used to fail silently — surface a generic banner.
-        // Deliberately NOT the raw error message: non-HTTP errors can
+        // Server-minted author-actionable copies (unreachable backend,
+        // undecryptable credential) exact-match the shared constants and
+        // pass through verbatim; everything else gets the generic banner
+        // — deliberately NOT the raw error message: non-HTTP errors can
         // carry internal details (URLs, stack fragments).
-        onRunError("Agent failed to respond — try again shortly.");
+        const failure = classifyRunFailure({
+          status,
+          serverMsg,
+          code,
+          errorMessage: msg,
+        });
+        onRunError(failure.message, failure.code);
       }}
     />
   );

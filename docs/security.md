@@ -30,7 +30,11 @@ cloud-metadata endpoints.
   deliberately does NOT re-check — an agent whose endpoint became
   unresolvable must fail that run with an honest error, not vanish from
   the runtime's agent list (which crashed CopilotKit's `useAgent` on the
-  whole chat page).
+  whole chat page). In the chat, that failure surfaces as
+  author-actionable copy ("This agent's backend isn't responding. The
+  author may need to fix it.") — the raw guard reason never leaves the
+  server; it rides the rethrown error's `cause` into the bounded log
+  seam.
 - **Builder agents are exempt from the run-time guard — by trust, not
   oversight.** The SSRF guard defends against TENANT-supplied URLs; a
   builder agent's endpoint is recomputed from `AGENTOS_BASE_URL` at
