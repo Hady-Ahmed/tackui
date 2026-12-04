@@ -17,11 +17,11 @@ import {
   type PlatformModel,
 } from "@/components/builder/builder-config";
 import { ConnectorsAdmin } from "@/components/connectors-admin";
+import { DeleteConfirmDialog } from "@/components/delete-confirm-dialog";
 import { UpgradeDialog } from "@/components/upgrade-dialog";
 import { PublishDialog } from "@/components/publish-dialog";
 import { BuilderUpdateDialog } from "@/components/builder-update-dialog";
 import type { PublicBuilderListing } from "@/lib/catalog/template-store";
-import { buildAgentDeleteConfirmMessage } from "@/lib/catalog/delete-confirm";
 import { authClient } from "@/lib/auth/auth-client";
 import { useAuthConfig } from "@/lib/auth/use-auth-config";
 import { useCanManageAgents } from "@/lib/auth/use-can-manage-agents";
@@ -114,7 +114,10 @@ type RowPublishState =
 /** The row delete-confirm dialog's captured target (#484): which agent
  *  the dialog is asking about, and whether the ask-time #414
  *  publish-state read answered a live listing — the blast-radius line
- *  fires only on that answer (unknown states never claim one). */
+ *  fires only on that answer (unknown states never claim one). The
+ *  shared dialog renders only `name` + `liveCatalogListing`
+ *  (its own minimal DeleteConfirmTarget); `id` is page-business —
+ *  the DELETE call the confirm gates addresses it. */
 type DeleteConfirmTarget = {
   id: string;
   name: string;
@@ -1100,9 +1103,11 @@ function AgentsPageInner() {
         <UpgradeDialog open={upgradeOpen} onClose={() => setUpgradeOpen(false)} />
 
         {/* The row delete confirm (#484) — the styled replacement for the
-            native `confirm()`: same single-sourced copy
-            (lib/catalog/delete-confirm.ts), same delete mechanics, real
-            Cancel/Delete buttons, Escape and backdrop dismiss = cancel. */}
+            native `confirm()`: the shared components/delete-confirm-dialog
+            (since #501 also the builder form's edit-panel delete), single-
+            sourced copy (lib/catalog/delete-confirm.ts), same delete
+            mechanics, real Cancel/Delete buttons, Escape and backdrop
+            dismiss = cancel. */}
         {deleteConfirm && (
           <DeleteConfirmDialog
             target={deleteConfirm}
@@ -1506,78 +1511,6 @@ function CatalogChip({
     >
       {state.label}
     </span>
-  );
-}
-
-/**
- * The row delete-confirm dialog (#484) — the styled replacement for the
- * row action's native `confirm()`, mirroring the publish dialog's
- * unpublish confirm (same overlay, panel and destructive-button
- * treatment). The paragraph IS the single-sourced message
- * (`buildAgentDeleteConfirmMessage`) rendered verbatim — the copy is
- * never forked into this component, so both delete surfaces stay
- * word-for-word aligned. Escape and a backdrop click both dismiss =
- * cancel; while the DELETE round-trip is in flight the buttons and
- * dismissals lock (the publish dialog's busy posture), so a
- * double-click can't fire the delete twice.
- */
-function DeleteConfirmDialog({
-  target,
-  deleting,
-  onConfirm,
-  onCancel,
-}: {
-  target: DeleteConfirmTarget;
-  deleting: boolean;
-  onConfirm: () => void;
-  onCancel: () => void;
-}) {
-  useEffect(() => {
-    if (deleting) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onCancel();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [deleting, onCancel]);
-
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
-      onClick={deleting ? undefined : onCancel}
-    >
-      <div
-        className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border border-zinc-200 bg-white p-6 shadow-xl dark:border-zinc-800 dark:bg-zinc-950"
-        onClick={(e) => e.stopPropagation()}
-        role="dialog"
-        aria-modal="true"
-        aria-label={`Delete agent "${target.name}"`}
-      >
-        <p className="text-sm text-zinc-600 dark:text-zinc-300">
-          {buildAgentDeleteConfirmMessage(target.name, {
-            liveCatalogListing: target.liveCatalogListing,
-          })}
-        </p>
-        <div className="mt-5 flex justify-end gap-2">
-          <button
-            type="button"
-            onClick={onCancel}
-            disabled={deleting}
-            className="rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            onClick={onConfirm}
-            disabled={deleting}
-            className="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-red-700 disabled:opacity-50"
-          >
-            {deleting ? "Deleting…" : "Delete"}
-          </button>
-        </div>
-      </div>
-    </div>
   );
 }
 

@@ -40,7 +40,10 @@ import Link from "next/link";
 import type { PublicAgent } from "@/lib/agents/agents.config";
 import type { PublicConnector } from "@/lib/connectors/connector-store";
 import type { PublicBuilderListing } from "@/lib/catalog/template-store";
-import { buildAgentDeleteConfirmMessage } from "@/lib/catalog/delete-confirm";
+import {
+  DeleteConfirmDialog,
+  type DeleteConfirmTarget,
+} from "@/components/delete-confirm-dialog";
 import { UpgradeDialog } from "@/components/upgrade-dialog";
 import { ExpandableText } from "@/components/expandable-text";
 import { authClient } from "@/lib/auth/auth-client";
@@ -220,6 +223,13 @@ export function BuilderForm({
   const [error, setError] = useState<string | null>(null);
   const [planCap, setPlanCap] = useState(false);
   const [saving, setSaving] = useState(false);
+  // The edit-panel delete's confirm dialog (#501) — the styled ask
+  // shared with the /agents row action (#484). The target is captured
+  // at ask time (name + blast-radius branch, see requestDelete);
+  // `deleting` locks the dialog's buttons and dismissals while the
+  // DELETE round-trip is in flight.
+  const [deleteConfirm, setDeleteConfirm] = useState<DeleteConfirmTarget | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [upgradeOpen, setUpgradeOpen] = useState(false);
   const [keyProvider, setKeyProvider] = useState<string | null>(null);
   const [keySaving, setKeySaving] = useState(false);
@@ -1296,27 +1306,51 @@ export function BuilderForm({
     }
   };
 
-  const handleDelete = async () => {
+  /** The edit-panel "Delete agent" click (#501): opens the same styled
+   *  confirm dialog as the /agents row action (#484) instead of the old
+   *  native `confirm()`. The blast-radius branch is resolved HERE, at
+   *  ask time, and captured into the dialog's target — from the
+   *  parent's #414 publish-state read (publishListing), so a re-render
+   *  can't flip the copy the user is reading; unknown states never
+   *  claim a listing (#432). */
+  const requestDelete = () => {
     if (!agentId) return;
-    // The listing is live only when the parent's #414 publish-state read
-    // says so — unknown states never claim one (#432). The backend fires
-    // the auto-unpublish (#416) only for a live listing; the appended
-    // warning matches exactly that blast radius.
-    const message = buildAgentDeleteConfirmMessage(agent?.name ?? agentId, {
+    setDeleteConfirm({
+      name: agent?.name ?? agentId,
       liveCatalogListing: publishListing?.isActive === true,
     });
-    if (!confirm(message)) return;
+  };
+
+  /** The dialog's confirmed Delete — the SAME delete mechanics the
+   *  native confirm used to gate (#501 changes the ask, not the
+   *  delete): the route, the error strings and the onDeleted callback
+   *  are untouched. The dialog closes on any outcome — an error
+   *  surfaces on the form's error banner (the surface this flow always
+   *  used), now visible behind the dismissed dialog. Same posture as
+   *  the /agents row delete's confirmDelete (#484). */
+  const confirmDelete = async () => {
+    if (!agentId || deleting) return;
+    setDeleting(true);
     try {
       const res = await fetch(`/api/agents/builder/${agentId}`, { method: "DELETE" });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
         setError(extractErrorMessage(data, "Delete failed"));
+        setDeleteConfirm(null);
         return;
       }
+      setDeleteConfirm(null);
       onDeleted?.();
     } catch {
       setError("Couldn't reach the server — please try again.");
+      setDeleteConfirm(null);
+    } finally {
+      setDeleting(false);
     }
+  };
+
+  const cancelDelete = () => {
+    if (!deleting) setDeleteConfirm(null);
   };
 
   /* -------------------------------------------------------------------- */
@@ -2304,7 +2338,7 @@ export function BuilderForm({
           {mode === "edit" && (
             <button
               type="button"
-              onClick={handleDelete}
+              onClick={requestDelete}
               // A delete firing mid-PATCH would race the save's own
               // compensations — same mutual exclusion as save/delete on
               // the credentials page.
@@ -2336,6 +2370,19 @@ export function BuilderForm({
 
       {billing && canManage && (
         <UpgradeDialog open={upgradeOpen} onClose={() => setUpgradeOpen(false)} />
+      )}
+
+      {/* The edit-panel delete confirm (#501) — the same styled dialog the
+          /agents row action uses (#484): single-sourced copy, real
+          Cancel/Delete buttons, Escape and backdrop dismiss = cancel, and
+          the buttons lock while the DELETE round-trip is in flight. */}
+      {deleteConfirm && (
+        <DeleteConfirmDialog
+          target={deleteConfirm}
+          deleting={deleting}
+          onConfirm={() => void confirmDelete()}
+          onCancel={cancelDelete}
+        />
       )}
     </div>
   );

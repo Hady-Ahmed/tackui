@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: the builder form's edit-panel delete now asks through the
+  same styled dialog as the /agents row action (#501).** The "Delete
+  agent" button no longer pops the browser's native `confirm()` chrome
+  on its second surface: real Cancel/Delete buttons, Escape and
+  backdrop dismiss = cancel, and the buttons lock while the delete is
+  in flight — the row action's dialog, now extracted to a shared
+  component both surfaces render. The confirm copy stays
+  single-sourced, so the live-listing Removed-tombstone warning appears
+  here too.
+
 - **Fixed: the marketing /catalog page and the landing's catalog
   section no longer promise "No endpoints, no config" (#504).** The
   clause sat above cards that show what each agent needs —
