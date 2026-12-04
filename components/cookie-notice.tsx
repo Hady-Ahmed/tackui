@@ -13,6 +13,10 @@ const STORAGE_KEY = "cookie-notice-dismissed";
  *
  * Rendered conditionally by the root layout (`{SAAS_MODE && <CookieNotice/>}`)
  * so self-host deployments never see it.
+ *
+ * Positioned top-center of the viewport (#480): the bottom of the chat
+ * surface belongs to the composer at every viewport — a bottom-center
+ * notice overlapped it and intercepted the user's first click/keystroke.
  */
 export function CookieNotice() {
   const [show, setShow] = useState(false);
@@ -41,7 +45,7 @@ export function CookieNotice() {
   }
 
   return (
-    <div className="fixed bottom-4 left-1/2 z-50 w-[calc(100%-2rem)] max-w-xl -translate-x-1/2 rounded-lg border border-zinc-200 bg-white p-3 shadow-lg dark:border-zinc-800 dark:bg-zinc-950">
+    <div className="fixed top-4 left-1/2 z-50 w-[calc(100%-2rem)] max-w-xl -translate-x-1/2 rounded-lg border border-zinc-200 bg-white p-3 shadow-lg dark:border-zinc-800 dark:bg-zinc-950">
       <div className="flex items-start gap-3">
         <p className="flex-1 text-xs text-zinc-600 dark:text-zinc-400">
           We use essential cookies for authentication. No advertising or
