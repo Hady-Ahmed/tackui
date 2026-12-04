@@ -624,6 +624,11 @@ the listing's `author_org_id` must match that agent's org
 authorities are the LISTING's and a cross-org id collision must not put
 the caller's in-org agent's identity behind them. An org without the
 agent (the platform-admin takedown case above) falls through unchanged.
+That skip is the takedown's constraint too: a platform admin whose
+ACTIVE org holds a twin of the addressed id is denied 404 before
+`canUnpublish` is consulted — the documented fail-closed posture (under
+a collision the source agent's identity is ambiguous, and taking the
+foreign listing down waits until the collision is resolved manually).
 
 `canUnpublish(listing, user)` (exported from the template store so the
 takedown surface #415 derives from the same predicate) allows exactly:
@@ -866,7 +871,12 @@ route reads at the top of the request). A sync whose platform read
 comes back with NO version on a live component refuses with 502 before
 any write — recording the neutral floor there would pin the row's
 recorded stamp below its real position forever (the badge could never
-clear); the retry re-reads. A fresh install never badges on day one.
+clear); the retry re-reads. A fresh install never badges on day one —
+the one exception is an install under a versionless platform read
+(`current_version: null` on a live component — a platform contract
+violation): the install floors the captured version to 0 and may show
+one false "update available" badge; it self-heals on the first sync,
+which records the real value.
 The `installed_template_updated_at` timestamp stamp is STILL maintained
 at install and sync — the sync route's compensating revert restores it —
 but no detection reads it anymore.

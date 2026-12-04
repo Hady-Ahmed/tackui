@@ -64,12 +64,13 @@ All notable changes to this project will be documented in this file. The format 
   collisions (#439).** Agent ids are server-generated random hex, but
   the composite `(id, org_id)` key permits the same id in two orgs, and
   the publish/sync routes resolved catalog listings globally by source
-  agent id. Every route now re-proves the listing's org against the
-  addressed agent's before reading or writing it: a collision reads as
-  the honest "no listing" / "no update" answer for the caller's own
-  org, and a foreign-org listing's name or slug can no longer surface.
-  No change for same-org authors, installers, or platform-admin
-  takedowns.
+  agent id. Under a collision the routes now answer their honest "no
+  listing" / "no update" posture for the caller's own org, and a
+  foreign-org listing's name or slug can no longer surface. A
+  platform-admin takedown from an org holding a twin of the addressed
+  id is denied 404 until the collision is resolved; from an org
+  holding no twin, takedowns are unchanged. Same-org authors and
+  installers see no change.
 - **Added: an optional author-documents merge on the builder sync
   (#436).** The #435 update dialog gains an opt-in checkbox (unchecked
   by default, shown only when both sides carry knowledge contracts)

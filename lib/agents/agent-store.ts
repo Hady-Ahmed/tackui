@@ -473,6 +473,11 @@ export async function getAgent(
   opts?: { bypassOrgScope?: boolean },
 ): Promise<AgentEntry | null> {
   if (opts?.bypassOrgScope) {
+    // #454: the bypass resolves by id ALONE (`WHERE id = $1` +
+    // `rows[0]`), so under a cross-org id collision — two rows sharing
+    // the id across the `(id, org_id)` composite PK — which row comes
+    // back is arbitrary. A caller passing this flag must gate in-org
+    // (or otherwise disambiguate the twin) before acting on the row.
     const result = await query<AgentRow>(
       `SELECT ${AGENT_SELECT_COLUMNS}
        FROM agents WHERE id = $1`,
