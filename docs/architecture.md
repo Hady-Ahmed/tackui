@@ -45,7 +45,14 @@ value — route handlers across `app/api/` and the `lib/` stores/runner — is
 bounded to the shared 300-char slice via the `lib/log/error.ts` helpers:
 `logError` (`console.error`) or its warn-level companion `logWarn` (same
 shape and bounding at `console.warn` — the zod/rejection-reason/skip
-guards). Seams that log selected fields instead of a thrown value apply
+guards). Both helpers also walk the thrown value's `cause` chain
+additively (#520): a bounded (`CAUSE_DEPTH` = five cause levels),
+cycle-safe walk renders each level's `Name: message` (stringified when it
+isn't an Error) into a `causeChain` field plus the deepest level's
+head-kept stack in `causeStack` (the stack rides only when the deepest
+rendered level is an Error carrying one) — both fields absent when
+there's no chain, so a cause-less seam logs exactly the pre-chain shape. Seams that
+log selected fields instead of a thrown value apply
 the same inline `TEXT_LIMIT` bound (the fail-fast FATAL detail, the
 billing webhook's Stripe-side org-id guards, the runner's
 client-controlled threadId/runId fields, the email failure seam's
