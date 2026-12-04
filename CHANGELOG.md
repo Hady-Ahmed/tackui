@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: the builder's Tools rows no longer stack tool names
+  vertically on phone-width screens (#483).** The toolkit header's
+  count + key badge + expand chevron squeezed the name span into a
+  one-character-per-line letter stack; the toolkit and tool-name spans
+  now ellipsize (truncate) instead — visual only, the full label stays
+  in the DOM for screen readers.
+
 - **Fixed: the knowledge-base detail panel no longer shows the raw
   storage key as its subtitle (#486).** Opening a KB on /knowledge
   printed the internal `kb-…` key under the title — meaningless to a

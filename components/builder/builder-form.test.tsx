@@ -12,6 +12,7 @@ import {
 import type { ReactNode } from "react";
 import { BuilderForm } from "./builder-form";
 import type {
+  BuilderToolOption,
   CredentialCatalog,
   CredentialsState,
   KnowledgeCapability,
@@ -518,6 +519,72 @@ describe("BuilderForm — the catalog-error banner (the disabled builder)", () =
       />,
     );
     await waitFor(() => expect(screen.queryByText(CATALOG_ERROR)).toBeNull());
+  });
+});
+
+/* ---------------------------------------------------------------------- */
+/* The Tools palette name spans (#483) — at phone widths the toolkit        */
+/* header row's count + key badge + chevron squeeze the label, and          */
+/* `break-words` stacked it one glyph per line ("Tavily" read vertically).  */
+/* jsdom has no layout engine, so this is the established class-level pin   */
+/* (the cookie-notice placement pin from #480): both name spans carry       */
+/* `truncate` and never `break-words`, and the DOM text stays full —        */
+/* truncation is visual-only, so screen readers lose nothing.               */
+/* ------------------------------------------------------------------------ */
+
+/** One keyed toolkit as GET /api/tools returns it — enough to render a
+ *  toolkit header (the label "Tavily" via prettySlug) and, expanded, its
+ *  individual tool rows. */
+const TOOLKIT_TOOLS: BuilderToolOption[] = [
+  {
+    name: "tavily_extract",
+    label: "Extract (Tavily)",
+    requiresKey: "tavily_api_key",
+    platformFallback: true,
+    toolkit: "tavily",
+    credentials: [{ depKey: "tavily_api_key", label: "Tavily api key" }],
+  },
+  {
+    name: "tavily_search",
+    label: "Web search (Tavily)",
+    requiresKey: "tavily_api_key",
+    platformFallback: true,
+    toolkit: "tavily",
+    credentials: [{ depKey: "tavily_api_key", label: "Tavily api key" }],
+  },
+];
+
+describe("BuilderForm — the Tools palette name spans (#483)", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it("toolkit header and tool-row names truncate instead of stacking per-glyph — the full label stays in the DOM", () => {
+    render(<BuilderForm {...builderProps({ tools: TOOLKIT_TOOLS })} />);
+    // The collapsed toolkit header: the span whose whole text is the
+    // toolkit label (the key badge reads the longer "Needs your Tavily
+    // key" phrase, so the exact match lands on the name span).
+    const header = screen.getByText("Tavily");
+    expect(header.className).toContain("truncate");
+    expect(header.className).not.toContain("break-words");
+    // The individual tool rows render only once the toolkit is expanded.
+    fireEvent.click(screen.getByRole("button", { name: "Expand Tavily" }));
+    const row = screen.getByText("Web search (Tavily)");
+    expect(row.className).toContain("truncate");
+    expect(row.className).not.toContain("break-words");
+    // The a11y guarantee: truncation is visual-only — the spans' DOM text
+    // is the full label and the row checkbox's accessible name rides the
+    // unchanged aria-label.
+    expect(header.textContent).toBe("Tavily");
+    expect(row.textContent).toBe("Web search (Tavily)");
+    expect(
+      (
+        screen.getByRole("checkbox", {
+          name: "Web search (Tavily)",
+        }) as HTMLInputElement
+      ).getAttribute("aria-label"),
+    ).toBe("Web search (Tavily)");
   });
 });
 
