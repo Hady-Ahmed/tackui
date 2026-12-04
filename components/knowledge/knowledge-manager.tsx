@@ -37,9 +37,11 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import {
   buildKnowledgeUploadForm,
   extractErrorMessage,
+  hasKbEmbeddingKeyMissingCode,
   hasProcessingDocs,
   KNOWLEDGE_FAILED_HINT,
   KNOWLEDGE_FILE_ACCEPT,
@@ -837,7 +839,8 @@ function KbCurationPanel({
 }) {
   const [docs, setDocs] = useState<KnowledgeDocRow[] | null>(null);
   const [docsError, setDocsError] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionError, setActionErrorState] = useState<string | null>(null);
+  const [actionErrorNeedsKeyLink, setActionErrorNeedsKeyLinkState] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [pasteName, setPasteName] = useState("");
@@ -846,6 +849,16 @@ function KbCurationPanel({
   const [chunkSizeText, setChunkSizeText] = useState("");
   const [chunkOverlapText, setChunkOverlapText] = useState("");
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  /** Every action error flows through here so the "Manage keys →" flag
+   *  can only ride the error that earned it: the upload's key-gate 400
+   *  (its body carries the route's structured code). Any other error —
+   *  client-side validation, a delete failure, a network blip — clears
+   *  the flag, so the link never renders beside an unrelated message. */
+  const setActionError = (message: string | null, needsKeyLink = false) => {
+    setActionErrorState(message);
+    setActionErrorNeedsKeyLinkState(needsKeyLink);
+  };
 
   const loadDocs = useCallback(async (): Promise<KnowledgeDocRow[] | null> => {
     try {
@@ -943,7 +956,12 @@ function KbCurationPanel({
       }
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setActionError(extractErrorMessage(data, `Upload failed (${res.status})`));
+        // The key-gate 400's structured code earns the banner its
+        // "Manage keys →" link; every other status renders plain.
+        setActionError(
+          extractErrorMessage(data, `Upload failed (${res.status})`),
+          hasKbEmbeddingKeyMissingCode(data),
+        );
         // 403 = the viewer's curatable-ness changed (stale render);
         // 404 = the KB is gone. The parent's re-fetch heals the list.
         if (res.status === 403 || res.status === 404) onAuthzStale();
@@ -1122,6 +1140,21 @@ function KbCurationPanel({
       {actionError && (
         <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
           {actionError}
+          {actionErrorNeedsKeyLink && (
+            // The banner names what's missing; this closes the loop with
+            // the fix — the same affordance the chat 402 banner uses. The
+            // leading space rides the flag so plain errors render
+            // byte-identical to before.
+            <>
+              {" "}
+              <Link
+                href="/app/credentials"
+                className="font-medium underline underline-offset-2 hover:opacity-80"
+              >
+                Manage keys →
+              </Link>
+            </>
+          )}
         </div>
       )}
 

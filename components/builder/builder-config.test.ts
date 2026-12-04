@@ -11,6 +11,7 @@ import {
   catalogErrorCopy,
   createBlockedByEmptyModels,
   extractErrorMessage,
+  hasKbEmbeddingKeyMissingCode,
   filterTools,
   findModel,
   groupModelsByProvider,
@@ -855,6 +856,29 @@ describe("extractErrorMessage", () => {
   it("falls back when the shape is unrecognized", () => {
     expect(extractErrorMessage({}, "fallback")).toBe("fallback");
     expect(extractErrorMessage(null, "fallback")).toBe("fallback");
+  });
+});
+
+describe("hasKbEmbeddingKeyMissingCode — the KB key-gate discriminator (#485)", () => {
+  it("true only for the exact key-missing code", () => {
+    expect(
+      hasKbEmbeddingKeyMissingCode({
+        error: "This knowledge base embeds with your own OpenAI key",
+        code: "KB_EMBEDDING_KEY_MISSING",
+      }),
+    ).toBe(true);
+  });
+
+  it("false for every other body shape — the link must ride nothing else", () => {
+    expect(hasKbEmbeddingKeyMissingCode({ error: "plain failure" })).toBe(false);
+    expect(hasKbEmbeddingKeyMissingCode({ code: "OTHER" })).toBe(false);
+    expect(hasKbEmbeddingKeyMissingCode({ code: 123 })).toBe(false);
+    expect(hasKbEmbeddingKeyMissingCode({ code: ["KB_EMBEDDING_KEY_MISSING"] })).toBe(false);
+    expect(hasKbEmbeddingKeyMissingCode({})).toBe(false);
+    expect(hasKbEmbeddingKeyMissingCode(null)).toBe(false);
+    expect(hasKbEmbeddingKeyMissingCode(undefined)).toBe(false);
+    expect(hasKbEmbeddingKeyMissingCode([])).toBe(false);
+    expect(hasKbEmbeddingKeyMissingCode("KB_EMBEDDING_KEY_MISSING")).toBe(false);
   });
 });
 

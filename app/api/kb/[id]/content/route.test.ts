@@ -48,6 +48,23 @@ vi.mock("@/lib/agents/builder", async (importOriginal) => {
   };
 });
 
+// getCredentialSecrets is wrapped but delegates to the real store by
+// default (the tests seed credentials through it); the credential-read
+// failure test rejects once to exercise the route's 500 branch without
+// losing the store for every other test. The test reaches the wrapper
+// through vi.mocked — factories run before module-body statements, so
+// no handle is captured here.
+vi.mock("@/lib/credentials/credential-store", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/credentials/credential-store")>();
+  const real = actual.getCredentialSecrets;
+  return {
+    ...actual,
+    getCredentialSecrets: vi.fn(
+      (...a: Parameters<typeof real>) => real(...a),
+    ),
+  };
+});
+
 import { GET, POST } from "./route";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import { UnsafeUrlError } from "@/lib/net/safe-fetch";
@@ -57,7 +74,11 @@ import {
   listKnowledgeBases,
   type KbEntry,
 } from "@/lib/agents/kb-store";
-import { setCredential, deleteCredential } from "@/lib/credentials/credential-store";
+import {
+  setCredential,
+  deleteCredential,
+  getCredentialSecrets,
+} from "@/lib/credentials/credential-store";
 import { getSyntheticAdmin, type RequestUser } from "@/lib/auth/context";
 import { runMigrations } from "@/lib/db/migrate";
 import { query } from "@/lib/db/pg";
@@ -211,9 +232,12 @@ describe("POST /api/kb/[id]/content — authz and forwarding", () => {
     expect(res.status).toBe(403);
     // The body names the gate and the remedy — never a bare "Forbidden"
     // (#384: the offered-but-always-403 affordance had a one-word error).
-    const body = (await res.json()) as { error: string };
+    const body = (await res.json()) as { error: string; code?: string };
     expect(body.error).toContain("owner and org admins");
     expect(body.error).toContain("ask the owner or an org admin");
+    // No structured code — the credentials-page link is keyed on the
+    // key-gate 400 alone (#485).
+    expect(body.code).toBeUndefined();
     expect(mockUploadKnowledgeContent).not.toHaveBeenCalled();
   });
 
@@ -272,9 +296,24 @@ describe("POST /api/kb/[id]/content — authz and forwarding", () => {
     await deleteCredential(owner.id, "openai");
     const res = await postDoc(kb.id, textForm({ text: "hello" }));
     expect(res.status).toBe(400);
-    const body = (await res.json()) as { error: string };
+    const body = (await res.json()) as { error: string; code?: string };
     expect(body.error).toContain("OpenAI");
     expect(body.error).toContain("API keys");
+    // The structured code is the clients' discriminator for the banner's
+    // "Manage keys →" link (/app/credentials) — the ONLY coded response
+    // this route issues (#485).
+    expect(body.code).toBe("KB_EMBEDDING_KEY_MISSING");
+    expect(mockUploadKnowledgeContent).not.toHaveBeenCalled();
+  });
+
+  it("the credential-read failure (500) carries NO code — the key link never rides it", async () => {
+    await setCredential({ userId: owner.id, provider: "openai", kind: "llm", fields: { api_key: "sk-owner-1" } });
+    vi.mocked(getCredentialSecrets).mockRejectedValueOnce(new Error("credential store read failed"));
+    const res = await postDoc(kb.id, textForm({ text: "hello" }));
+    expect(res.status).toBe(500);
+    const body = (await res.json()) as { error: string; code?: string };
+    expect(body.error).toContain("Couldn't read your saved keys");
+    expect(body.code).toBeUndefined();
     expect(mockUploadKnowledgeContent).not.toHaveBeenCalled();
   });
 });
@@ -296,10 +335,16 @@ describe("POST /api/kb/[id]/content — gates (moved verbatim)", () => {
   it("returns 400 for a body with no source and for more than one source", async () => {
     const none = await postDoc(kb.id, textForm({ name: "just a name" }));
     expect(none.status).toBe(400);
-    expect(((await none.json()) as { error: string }).error).toContain("Provide a file, text, or url");
+    const noneBody = (await none.json()) as { error: string; code?: string };
+    expect(noneBody.error).toContain("Provide a file, text, or url");
+    // Validation failures are code-less — the banner link is keyed on the
+    // key-gate 400's structured code alone (#485).
+    expect(noneBody.code).toBeUndefined();
     const both = await postDoc(kb.id, textForm({ text: "hello", url: "https://example.com/doc" }));
     expect(both.status).toBe(400);
-    expect(((await both.json()) as { error: string }).error).toContain("exactly ONE");
+    const bothBody = (await both.json()) as { error: string; code?: string };
+    expect(bothBody.error).toContain("exactly ONE");
+    expect(bothBody.code).toBeUndefined();
     expect(mockUploadKnowledgeContent).not.toHaveBeenCalled();
   });
 

@@ -60,6 +60,7 @@ import {
   findModel,
   groupModelsByProvider,
   groupToolsByToolkit,
+  hasKbEmbeddingKeyMissingCode,
   hasProcessingDocs,
   KNOWLEDGE_ATTACHMENT_ACTION_LABEL,
   KNOWLEDGE_ATTACHMENT_MALFORMED_ERROR,
@@ -301,7 +302,8 @@ export function BuilderForm({
   // Upload/delete errors render INSIDE the section (the page-level banner
   // is far from the user's cursor here — same rule as the KeyForm's
   // inline error).
-  const [knowledgeActionError, setKnowledgeActionError] = useState<string | null>(null);
+  const [knowledgeActionError, setKnowledgeActionErrorState] = useState<string | null>(null);
+  const [knowledgeActionErrorNeedsKeyLink, setKnowledgeActionErrorNeedsKeyLinkState] = useState(false);
   const [knowledgeUploading, setKnowledgeUploading] = useState(false);
   const [knowledgeDeletingId, setKnowledgeDeletingId] = useState<string | null>(null);
   // The paste-text row + URL row + Advanced disclosure inputs.
@@ -315,6 +317,21 @@ export function BuilderForm({
   // The file picker is uncontrolled; clearing `.value` after each round
   // lets the same file be re-picked after an error.
   const knowledgeFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  /** Every knowledge-action error flows through here so the "Manage keys
+   *  →" flag can only ride the error that earned it: the upload's
+   *  key-gate 400 (its body carries the route's structured code). Any
+   *  other error — client-side validation, a delete/attach failure, a
+   *  network blip — clears the flag, so the link never renders beside an
+   *  unrelated message. */
+  const setKnowledgeActionError = (
+    message: string | null,
+    needsKeyLink = false,
+  ) => {
+    setKnowledgeActionErrorState(message);
+    setKnowledgeActionErrorNeedsKeyLinkState(needsKeyLink);
+  };
+
   // Opens the connect form and clears any stale inline error — the error
   // belongs to the (provider-keyed) form, not the page.
   const openKeyForm = (provider: string) => {
@@ -959,8 +976,11 @@ export function BuilderForm({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        // The key-gate 400's structured code earns the banner its
+        // "Manage keys →" link; every other status renders plain.
         setKnowledgeActionError(
           extractErrorMessage(data, `Upload failed (${res.status})`),
+          hasKbEmbeddingKeyMissingCode(data),
         );
         return false;
       }
@@ -1862,6 +1882,21 @@ export function BuilderForm({
                 {knowledgeActionError && (
                   <p role="alert" className="text-xs text-red-600 dark:text-red-400">
                     {knowledgeActionError}
+                    {knowledgeActionErrorNeedsKeyLink && (
+                      // The banner names what's missing; this closes the
+                      // loop with the fix — the same affordance the chat
+                      // 402 banner uses. The leading space rides the flag
+                      // so plain errors render byte-identical to before.
+                      <>
+                        {" "}
+                        <Link
+                          href="/app/credentials"
+                          className="font-medium underline underline-offset-2 hover:opacity-80"
+                        >
+                          Manage keys →
+                        </Link>
+                      </>
+                    )}
                   </p>
                 )}
                 {createdAgent && (
@@ -1967,6 +2002,21 @@ export function BuilderForm({
                 {knowledgeActionError && (
                   <p role="alert" className="text-xs text-red-600 dark:text-red-400">
                     {knowledgeActionError}
+                    {knowledgeActionErrorNeedsKeyLink && (
+                      // The banner names what's missing; this closes the
+                      // loop with the fix — the same affordance the chat
+                      // 402 banner uses. The leading space rides the flag
+                      // so plain errors render byte-identical to before.
+                      <>
+                        {" "}
+                        <Link
+                          href="/app/credentials"
+                          className="font-medium underline underline-offset-2 hover:opacity-80"
+                        >
+                          Manage keys →
+                        </Link>
+                      </>
+                    )}
                   </p>
                 )}
 
