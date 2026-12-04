@@ -2322,8 +2322,72 @@ describe("BuilderForm — the Knowledge section", () => {
     // refreshes (unconditional) instead of leaving file 1 invisible.
     await waitFor(() => expect(listCalls).toBeGreaterThanOrEqual(2));
     expect(screen.getByText(/Unsupported format/)).toBeTruthy();
+    // A plain route error carries no structured code — no Manage keys
+    // link may ride it (#485).
+    expect(screen.queryByRole("link", { name: "Manage keys →" })).toBeNull();
   });
 
+  it("a key-gate 400 carries the Manage keys link to /app/credentials; a later client-side failure clears it (#485)", async () => {
+    stubKnowledgeFetch({
+      attached: () => KB_ONE,
+      list: () => [kbRow()],
+      postResults: [
+        {
+          ok: false,
+          status: 400,
+          body: {
+            error: "This knowledge base embeds with your own OpenAI key — connect one in API keys and try again.",
+            code: "KB_EMBEDDING_KEY_MISSING",
+          },
+        },
+      ],
+    });
+    render(<BuilderForm {...editProps()} />);
+    await screen.findByText("Handbook.pdf");
+    const input = screen.getByLabelText("Upload files") as HTMLInputElement;
+    fireEvent.change(input, {
+      target: { files: [new File(["a"], "a.md", { type: "text/markdown" })] },
+    });
+    await waitFor(() =>
+      expect(screen.getByText(/embeds with your own OpenAI key/)).toBeTruthy(),
+    );
+    expect(screen.getByRole("link", { name: "Manage keys →" }).getAttribute("href")).toBe("/app/credentials");
+
+    // A client-side validation failure (a refused extension — no fetch
+    // fires) replaces the message — the link must not survive it.
+    fireEvent.change(input, { target: { files: [new File(["b"], "b.exe")] } });
+    await waitFor(() =>
+      expect(screen.getByText(/isn't a supported format/)).toBeTruthy(),
+    );
+    expect(screen.queryByRole("link", { name: "Manage keys →" })).toBeNull();
+  });
+
+  it("create mode's only error-bearing KB flows (no upload surface there) stay link-free: a failed staged attach renders the plain message (#485)", async () => {
+    // Create mode has NO upload surface (curation lives on the KB page),
+    // so its banner spots can never receive the key-gate code — only the
+    // flag-less attach/delete errors. This pins the create-mode spot's
+    // suffix staying flag-gated: a plain staged-attach failure shows the
+    // message with no Manage keys link.
+    const onSaved = vi.fn();
+    stubKnowledgeFetch({
+      kbs: () => [KB_ONE],
+      putAttachResults: [
+        { ok: false, status: 503, body: { error: "Couldn't update this agent's knowledge — please try again." } },
+      ],
+    });
+    render(
+      <BuilderForm
+        {...builderProps({ mode: "create", agentId: undefined, onSaved })}
+      />,
+    );
+    await waitFor(() => expect(pickerSelect().value).toBe(""));
+    await waitForPickerReady();
+    fireEvent.change(pickerSelect(), { target: { value: "kb-1" } });
+    fillRequiredCreateFields();
+    fireEvent.click(screen.getByRole("button", { name: "Create agent" }));
+    await screen.findByText(/please try again/);
+    expect(screen.queryByRole("link", { name: "Manage keys →" })).toBeNull();
+  });
   it("the picker disables while an upload batch is in flight — no switch can redirect the remaining files (#385)", async () => {
     // File 1's POST is held mid-batch: the batch is in flight, so the
     // picker must refuse interaction until it drains (the upload helper

@@ -584,6 +584,20 @@ export function extractErrorMessage(data: unknown, fallback: string): string {
   return typeof record.error === "string" && record.error ? record.error : fallback;
 }
 
+/** The KB content route's upload 400 carries this code when and only when
+ *  the actor lacks the capability-named embedder's key — the one coded
+ *  response on that route. Both upload banners (the /knowledge page's
+ *  curation panel and the builder form's knowledge section) pair the
+ *  route's copy with a "Manage keys →" link to /app/credentials on it,
+ *  mirroring the chat 402 banner; every other error renders plain. */
+export function hasKbEmbeddingKeyMissingCode(data: unknown): boolean {
+  return (
+    typeof data === "object" &&
+    data !== null &&
+    (data as { code?: unknown }).code === "KB_EMBEDDING_KEY_MISSING"
+  );
+}
+
 /* ---------------------------------------------------------------------- */
 /* Knowledge — the corpus management half of the builder form (#236)       */
 /*                                                                        */

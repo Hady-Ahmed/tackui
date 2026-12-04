@@ -642,6 +642,67 @@ describe("KnowledgeManager — the curation panel", () => {
       expect(screen.getByText("Only the knowledge base's owner and org admins can manage it — ask the owner or an org admin.")).toBeTruthy(),
     );
     await waitFor(() => expect(calls.listGets).toBeGreaterThanOrEqual(2));
+    // A plain route error carries no structured code — no Manage keys
+    // link may ride it (#485).
+    expect(screen.queryByRole("link", { name: "Manage keys →" })).toBeNull();
+  });
+
+  it("a key-gate 400 (the route's structured code) pairs the copy with the Manage keys link to /app/credentials (#485)", async () => {
+    stubKbFetch({
+      kbs: () => [OWN],
+      docsByKb: { "kb-own": [] },
+      uploadResults: [{
+        status: 400,
+        body: {
+          error: "This knowledge base embeds with your own OpenAI key — connect one in API keys and try again.",
+          code: "KB_EMBEDDING_KEY_MISSING",
+        },
+      }],
+    });
+    renderManager({ currentUserId: "user-1", canManage: false });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Open" }));
+    await waitFor(() => expect(screen.getByText("Choose files…")).toBeTruthy());
+
+    fireEvent.change(screen.getByLabelText("Pasted text document name"), { target: { value: "X" } });
+    fireEvent.change(screen.getByLabelText("Paste text to add as a document"), { target: { value: "text" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add text" }));
+
+    await waitFor(() =>
+      expect(screen.getByText(/embeds with your own OpenAI key/)).toBeTruthy(),
+    );
+    expect(screen.getByRole("link", { name: "Manage keys →" }).getAttribute("href")).toBe("/app/credentials");
+  });
+
+  it("a later plain error clears the Manage keys link — it only rides the key-gate error (#485)", async () => {
+    stubKbFetch({
+      kbs: () => [OWN],
+      docsByKb: { "kb-own": [] },
+      uploadResults: [{
+        status: 400,
+        body: {
+          error: "This knowledge base embeds with your own OpenAI key — connect one in API keys and try again.",
+          code: "KB_EMBEDDING_KEY_MISSING",
+        },
+      }],
+    });
+    renderManager({ currentUserId: "user-1", canManage: false });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Open" }));
+    await waitFor(() => expect(screen.getByText("Choose files…")).toBeTruthy());
+    fireEvent.change(screen.getByLabelText("Pasted text document name"), { target: { value: "X" } });
+    fireEvent.change(screen.getByLabelText("Paste text to add as a document"), { target: { value: "text" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add text" }));
+    await screen.findByRole("link", { name: "Manage keys →" });
+
+    // A client-side validation failure (no fetch fires) replaces the
+    // message — the link must not survive it.
+    fireEvent.change(screen.getByLabelText("Pasted text document name"), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add text" }));
+    await waitFor(() =>
+      expect(screen.getByText("Name the document so it's findable in the list.")).toBeTruthy(),
+    );
+    expect(screen.queryByRole("link", { name: "Manage keys →" })).toBeNull();
   });
 
   it("doc delete confirms, DELETEs the KB-addressed route, and the reload is the truth", async () => {

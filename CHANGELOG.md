@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: the knowledge-base upload key-gate banner now links "Manage
+  keys →" straight to /app/credentials, matching the chat banner
+  (#485).** Uploading a document without the embedding provider's key
+  showed the route's red copy as plain text — "connect one in API keys"
+  was unclickable while the parallel 402 requirements banner in chat
+  already linked the fix. The upload 400 now carries the structured
+  `KB_EMBEDDING_KEY_MISSING` code, and both upload surfaces (the
+  /knowledge page and the builder form's knowledge panel) pair the copy
+  with the same link; every other upload error stays plain.
+
 - **Fixed: the in-app catalog header no longer promises "No
   configuration needed" (#487).** The one-click subtitle now points at
   the per-card requirement hints — "…Cards show what they need to run."
