@@ -597,11 +597,19 @@ export async function DELETE(
   // row, 404 once deleted, so the orphaned listing would sit live with
   // no way to correct it). Unpublishing an already-unpublished listing
   // is a no-op; no listing at all skips the write.
+  // tombstoneInstalls (#481): the author's agent is being DELETED, so the
+  // listing can never be re-published — installed copies must not sit in
+  // the recoverable "Paused — it may come back" state forever. The stamp
+  // lands them in the existing Removed state (deleteTemplate's machinery,
+  // atomic with the flip) while the listing row survives for attribution.
   try {
     // The deleting actor rides along for the report queue's bookkeeping
     // (#415): the flip auto-resolves the listing's open reports as
     // 'taken_down', stamped with whoever deleted the agent.
-    await unpublishBuilderTemplate(id, { actorUserId: user.id });
+    await unpublishBuilderTemplate(id, {
+      actorUserId: user.id,
+      tombstoneInstalls: true,
+    });
   } catch (err) {
     logError("[builder] listing auto-unpublish failed", err, {
       agentId: id,

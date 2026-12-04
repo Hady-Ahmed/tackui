@@ -766,6 +766,27 @@ describe("DELETE /api/agents/builder/[id]/publish (three-authority unpublish)", 
     expect(again.status).toBe(200);
   });
 
+  it("an unpublish does NOT tombstone installed copies (#481) — the pause stays reversible", async () => {
+    // The #481 negative at the route seam: only the AUTHOR-DELETE cascades
+    // opt into the tombstone stamp. The unpublish route — and every
+    // reversible authority behind it — leaves installed copies in the
+    // recoverable Paused state (402 until re-publication), never Removed.
+    const { listing } = await publishBuilderTemplate({
+      sourceAgentId: agent.id,
+      authorUserId: authorId,
+      authorOrgId: testOrg,
+      card: { name: "Fixture Listing", tagline: "t", description: "d" },
+    });
+    const install = await installBuilderTemplate(listing, OTHER_ORG, "installer-user-481");
+    const res = await unpublish(agent.id);
+    expect(res.status).toBe(200);
+    expect((await getBuilderTemplateBySourceAgentId(agent.id))?.isActive).toBe(false);
+    // The copy is untouched — no tombstone.
+    const copy = await getAgent(install.agent.id, OTHER_ORG);
+    expect(copy).not.toBeNull();
+    expect(copy!.templateRemovedAt).toBeUndefined();
+  });
+
   it("the platform admin can unpublish someone else's listing (moderation branch)", async () => {
     // The synthetic user is role "admin" and NOT the author of this listing.
     const notMine = await createFixture({ authorUserId: "someone-else" });

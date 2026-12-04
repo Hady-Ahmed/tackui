@@ -476,6 +476,97 @@ describe("DELETE /api/agents/[id]", () => {
     expect(res.status).toBe(204);
     expect(await getAgent(builderAgent.id, testOrg)).toBeNull();
   });
+
+  it("author delete also tombstones installed copies into the Removed state (#481)", async () => {
+    // The listing survives (attribution) but its installer copies must
+    // not promise "it may come back" forever: the author is gone, so the
+    // cascade stamps them template_deleted_at — the existing Removed
+    // state (gray chip, past chats viewable, runs 410) the platform-
+    // template delete already produces. Mirrors the auto-unpublish
+    // fixture above plus a real owned-copy install into a second org.
+    const { createAgent, getAgent, toPublicAgent } = await import(
+      "@/lib/agents/agent-store"
+    );
+    const {
+      publishBuilderTemplate,
+      installBuilderTemplate,
+      getBuilderTemplateBySourceAgentId,
+    } = await import("@/lib/catalog/template-store");
+    const builderAgent = await createAgent(
+      {
+        name: "Built",
+        description: "A builder agent",
+        endpoint: "http://localhost:8000/agent",
+        authMode: "none",
+        origin: "builder",
+        authorUserId: "user-1",
+        remoteAgentId: "remote-del-481",
+        requirements: {
+          model: {
+            provider: "openai",
+            id: "gpt-4o-mini",
+            platformTier: false,
+            requiresKey: true,
+            depKey: "openai_api_key",
+            name: "OpenAIChat",
+          },
+          tools: [],
+          connectors: [],
+        },
+      },
+      testOrg,
+    );
+    const { listing } = await publishBuilderTemplate({
+      sourceAgentId: builderAgent.id,
+      authorUserId: "user-1",
+      authorOrgId: testOrg,
+      card: { name: "Fixture Listing", tagline: "t", description: "d" },
+    });
+    // Arm the platform mocks the real install composes (knowledge-less
+    // config → the "none" KB state, no capability read).
+    const { getAgentosComponent, getAgentosCurrentConfig, createAgentosComponent } =
+      await import("@/lib/agents/builder");
+    vi.mocked(getAgentosComponent).mockResolvedValue({
+      component_id: "remote-del-481",
+      component_type: "agent",
+      name: "Built",
+      description: "A builder agent",
+      current_version: 3,
+      deleted_at: null,
+    });
+    vi.mocked(getAgentosCurrentConfig).mockResolvedValue({
+      instructions: ["Be helpful."],
+    });
+    vi.mocked(createAgentosComponent).mockResolvedValue({
+      component_id: "remote-del-481-copy",
+      component_type: "agent",
+      name: "Fixture Listing",
+      description: "d",
+      current_version: 1,
+      deleted_at: null,
+    });
+    const install = await installBuilderTemplate(listing, AUTHOR_ORG, "installer-user-481");
+
+    const res = await DELETE(
+      new Request(`http://localhost/api/agents/${builderAgent.id}`, {
+        method: "DELETE",
+      }),
+      makeParams(builderAgent.id),
+    );
+    expect(res.status).toBe(204);
+    expect(await getAgent(builderAgent.id, testOrg)).toBeNull();
+    // The listing row survives (attribution) but is unpublished — the
+    // unchanged #416 contract.
+    const listingAfter = await getBuilderTemplateBySourceAgentId(builderAgent.id);
+    expect(listingAfter?.isActive).toBe(false);
+    // NEW (#481): the installer's copy landed in the Removed state, not
+    // the recoverable Paused state — on the store read and the public
+    // shape the sidebar/run gate both read.
+    const copy = await getAgent(install.agent.id, AUTHOR_ORG);
+    expect(copy).not.toBeNull();
+    expect(copy!.templateRemovedAt).toBeTruthy();
+    expect(toPublicAgent(copy!).templateRemovedAt).toBeTruthy();
+  });
 });
 
 describe("managed agents (catalog installs) — fully locked", () => {

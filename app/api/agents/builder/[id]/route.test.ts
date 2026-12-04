@@ -746,6 +746,41 @@ describe("DELETE /api/agents/builder/[id]", () => {
     expect(res.status).toBe(200);
     expect(await getAgent(agent.id, testOrg)).toBeNull();
   });
+
+  it("author delete also tombstones the installed copy into the Removed state (#481)", async () => {
+    // The author is deleting their agent, so the listing can never be
+    // re-published — the cascade must not leave installer copies in the
+    // recoverable "Paused — it may come back" state forever. Mirrors the
+    // auto-unpublish fixture above plus a real owned-copy install into a
+    // second org (the beforeEach-armed platform mocks cover the install:
+    // knowledge-less config → the "none" KB state).
+    const {
+      publishBuilderTemplate,
+      installBuilderTemplate,
+      getBuilderTemplateBySourceAgentId,
+    } = await import("@/lib/catalog/template-store");
+    const { listing } = await publishBuilderTemplate({
+      sourceAgentId: agent.id,
+      authorUserId: authorId,
+      authorOrgId: testOrg,
+      card: { name: "Fixture Listing", tagline: "t", description: "d" },
+    });
+    const install = await installBuilderTemplate(listing, AUTHOR_ORG, "installer-user-481");
+
+    const res = await deleteAgentById(agent.id);
+    expect(res.status).toBe(200);
+    expect((await res.json()).ok).toBe(true);
+    expect(await getAgent(agent.id, testOrg)).toBeNull();
+    // The listing row survives (attribution) but is unpublished — the
+    // unchanged #416 contract.
+    const listingAfter = await getBuilderTemplateBySourceAgentId(agent.id);
+    expect(listingAfter?.isActive).toBe(false);
+    // NEW (#481): the installer's copy landed in the Removed state, not
+    // the recoverable Paused state.
+    const copy = await getAgent(install.agent.id, AUTHOR_ORG);
+    expect(copy).not.toBeNull();
+    expect(copy!.templateRemovedAt).toBeTruthy();
+  });
 });
 
 describe("PATCH — component-meta re-revert after a failed config publish", () => {

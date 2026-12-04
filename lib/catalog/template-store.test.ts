@@ -2597,6 +2597,135 @@ describe("publishBuilderTemplate / unpublishBuilderTemplate (builder-origin list
   });
 });
 
+describe("unpublishBuilderTemplate tombstoneInstalls (#481 — the author-delete cascade)", () => {
+  const INSTALLER = "installer-user-481";
+  const AUTHOR = "author-user-481";
+
+  /** Seed the full owned-copy fixture: the author's agent in OTHER_ORG →
+   *  published listing → real installBuilderTemplate into TEST_ORG
+   *  (mocked platform, knowledge-less config → the "none" KB state).
+   *  Returns the source id, the listing, and the installer's copy. */
+  async function seedInstalledListing(): Promise<{
+    sourceId: string;
+    listing: AgentTemplate;
+    copy: AgentEntry;
+  }> {
+    builderMocks.getComponent.mockResolvedValue({
+      id: "comp-481",
+      component_id: "comp-481",
+      component_type: "agent",
+      name: "Source Agent",
+      current_version: 3,
+      deleted_at: null,
+    });
+    builderMocks.getCurrentConfig.mockResolvedValue({
+      id: "comp-481",
+      name: "Source Agent",
+      model: { id: "gpt-4o-mini", name: "OpenAIChat" },
+      instructions: ["Be helpful."],
+      add_history_to_context: true,
+      num_history_runs: 10,
+      tools: [],
+      connectors: [],
+    });
+    builderMocks.createComponent.mockResolvedValue({
+      id: "comp-481-copy",
+      component_id: "comp-481-copy",
+      component_type: "agent",
+      name: "Weather Pro",
+      current_version: 1,
+      deleted_at: null,
+    });
+    builderMocks.deleteComponent.mockResolvedValue(undefined);
+    builderMocks.deleteCorpus.mockResolvedValue(undefined);
+    builderMocks.copyCorpus.mockResolvedValue({ target: "kb-copy-target", copied: 0 });
+    builderMocks.fetchKnowledgeList.mockResolvedValue([]);
+    builderMocks.fetchKnowledgeConfig.mockResolvedValue({ enabled: false });
+
+    const source = await createAgent(
+      {
+        name: "Source Agent",
+        description: "The author's agent",
+        endpoint: "http://agentos.test/agui/comp-481",
+        authMode: "jwt",
+        origin: "builder",
+        authorUserId: AUTHOR,
+        remoteAgentId: "comp-481",
+        requirements: {
+          model: {
+            provider: "openai",
+            id: "gpt-4o-mini",
+            platformTier: true,
+            requiresKey: true,
+            depKey: "openai_api_key",
+            name: "OpenAIChat",
+          },
+          tools: [],
+          connectors: [],
+        },
+      },
+      OTHER_ORG,
+    );
+    const { listing } = await publishBuilderTemplate({
+      sourceAgentId: source.id,
+      authorUserId: AUTHOR,
+      authorOrgId: OTHER_ORG,
+      card: { name: "Weather Pro", tagline: "Live forecasts", description: "Forecasts by city" },
+    });
+    const { agent: copy } = await installBuilderTemplate(listing, TEST_ORG, INSTALLER);
+    return { sourceId: source.id, listing, copy };
+  }
+
+  it("a plain unpublish does NOT tombstone installed copies — the reversible kill switch keeps them resumable", async () => {
+    // The #481 negative: only the author-DELETE cascade opts into the
+    // stamp. A paused listing may still return, so its installs must sit
+    // in the recoverable Paused state, never Removed.
+    const { sourceId, copy } = await seedInstalledListing();
+    const unpublished = await unpublishBuilderTemplate(sourceId);
+    // The flip itself ran (the 402 machinery is armed).
+    expect(unpublished?.isActive).toBe(false);
+    // …but the copy is untouched — no tombstone.
+    const after = await getAgent(copy.id, TEST_ORG);
+    expect(after?.templateRemovedAt).toBeUndefined();
+  });
+
+  it("tombstoneInstalls stamps the installer copy into the existing Removed state — and the run gate answers 410 AGENT_REMOVED", async () => {
+    const { sourceId, copy } = await seedInstalledListing();
+    const unpublished = await unpublishBuilderTemplate(sourceId, {
+      tombstoneInstalls: true,
+    });
+    // The listing row survives (attribution) — only the installer copies
+    // tombstone.
+    expect(unpublished?.isActive).toBe(false);
+    expect(await getTemplate(unpublished!.id)).not.toBeNull();
+    // The copy lands in the existing Removed state — the same machinery a
+    // platform-template delete uses (template_deleted_at stamped).
+    const after = await getAgent(copy.id, TEST_ORG);
+    expect(after?.templateRemovedAt).toBeTruthy();
+    // And the gate reads that state: 410 AGENT_REMOVED — never the 402
+    // "it may come back" the plain unpublish would answer.
+    const { checkCatalogRunGates } = await import("@/lib/plans/enforcement");
+    const res = await checkCatalogRunGates(
+      { id: INSTALLER, role: "admin", name: "Installer", email: null, orgId: TEST_ORG },
+      copy.id,
+    );
+    expect(res).not.toBeNull();
+    expect(res!.status).toBe(410);
+    expect((await res!.json()).code).toBe("AGENT_REMOVED");
+  });
+
+  it("stamps an already-unpublished listing too — the author deletes behind an earlier pause", async () => {
+    // The listing was paused (reversibly) before the author deleted the
+    // agent. The delete's flip re-fires as a state no-op, but the stamp
+    // must still land: the pause can now never be lifted.
+    const { sourceId, copy } = await seedInstalledListing();
+    await unpublishBuilderTemplate(sourceId);
+    await unpublishBuilderTemplate(sourceId, { tombstoneInstalls: true });
+    const after = await getAgent(copy.id, TEST_ORG);
+    expect(after?.templateRemovedAt).toBeTruthy();
+  });
+});
+
 describe("updateBuilderTemplate (author-editable card copy, #431)", () => {
   const editCard = (
     overrides: Partial<Parameters<typeof updateBuilderTemplate>[1]> = {},
