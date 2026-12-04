@@ -159,8 +159,11 @@ providers are exposed to the login UI via `GET /api/auth/config`
   Refreshes the `useInvitations` cache on accept/reject so the
   account-menu badge updates immediately.
 - `app/app/members/page.tsx` — workspace member management (org
-  owners/admins). Roster via `listMembers` with role badges; remove a
-  member (inline confirm) via `removeMember`; change a member's role
+  owners/admins). Roster via `listMembers` — one role indicator per
+  row: the role select for viewers who can change the role, a static
+  badge otherwise (read-only viewers, self rows, owner rows seen by
+  non-owner managers). Remove a member (inline confirm) via
+  `removeMember`; change a member's role
   (member↔admin↔owner) via `updateMemberRole` — the Owner option
   appears in the dropdown only when the viewer is an owner, enabling
   ownership transfer: promote someone to owner, then Leave (the Leave

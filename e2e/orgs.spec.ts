@@ -406,7 +406,13 @@ test("membership is visible to the owner; threads stay scoped to their creator",
   await expect(ownerRow.getByText("owner", { exact: true })).toBeVisible();
   const memberRow = page.locator("ul li").filter({ hasText: "E2E Member" });
   await expect(memberRow).toBeVisible();
-  await expect(memberRow.getByText("member", { exact: true })).toBeVisible();
+  // One role indicator per row (#491): a viewer who can manage the role
+  // sees the select preselected to the member's role — the static badge
+  // renders only for read-only viewers, so the role is pinned here via
+  // the select's value (option values are lowercase; labels capitalize).
+  const memberRole = memberRow.getByRole("combobox");
+  await expect(memberRole).toBeVisible();
+  await expect(memberRole).toHaveValue("member");
   await expect(
     page.getByRole("heading", { name: "Pending invitations", exact: true }),
   ).toHaveCount(0);
