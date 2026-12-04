@@ -1,4 +1,4 @@
-import { query, withTransaction } from "@/lib/db/pg";
+import { query, withTransaction, type PgQueryable } from "@/lib/db/pg";
 import { withKeyedLock } from "@/lib/db/keyed-lock";
 import { decryptSecret, encryptSecret } from "@/lib/crypto/encrypt";
 import { logError } from "@/lib/log/error";
@@ -582,6 +582,30 @@ export async function updateTemplate(
 }
 
 /**
+ * Stamp every installed copy of a template `template_deleted_at` — the
+ * tombstone machinery `deleteTemplate()` and the author-delete cascade
+ * (#481, via unpublishBuilderTemplate's tombstoneInstalls option) share,
+ * so the two stamping sites can't drift. The rows are NOT hard-deleted:
+ * they stay listed (with the "Removed" chip), past conversations remain
+ * browsable, and runs die at the 410 AGENT_REMOVED gate. Idempotent (the
+ * `IS NULL` guard never re-stamps). MUST run on the caller's transaction
+ * client: both call sites need the stamp atomic with the lifecycle write
+ * that justifies it (the template's DELETE / the listing's author-delete
+ * unpublish) — a crash between them would leave installer copies pinned
+ * to a source that can never come back while they still promise "it may
+ * come back".
+ */
+async function tombstoneInstalledCopiesIn(
+  client: PgQueryable,
+  templateId: string,
+): Promise<void> {
+  await client.query(
+    `UPDATE agents SET template_deleted_at = now() WHERE source_template_id = $1 AND template_deleted_at IS NULL`,
+    [templateId],
+  );
+}
+
+/**
  * Delete a template and tombstone its installed copies.
  *
  * The installed agent rows are NOT hard-deleted: they're stamped with
@@ -602,10 +626,7 @@ export async function deleteTemplate(id: string): Promise<boolean> {
     const result = await client.query(`DELETE FROM agent_templates WHERE id = $1`, [id]);
     deleted = (result.rowCount ?? 0) > 0;
     if (deleted) {
-      await client.query(
-        `UPDATE agents SET template_deleted_at = now() WHERE source_template_id = $1 AND template_deleted_at IS NULL`,
-        [id],
-      );
+      await tombstoneInstalledCopiesIn(client, id);
     }
   });
   return deleted;
@@ -1412,8 +1433,22 @@ export async function publishBuilderTemplate(
  * catalog run gate reads: installed copies 402 until re-published, while
  * history stays viewable). Null when the agent has no listing. Idempotent
  * on an already-unpublished listing (the write re-stamps updated_at, the
- * state doesn't change). Installed copies are deliberately untouched —
- * the rows are never tombstoned, but their runs 402 until re-publication.
+ * state doesn't change — and the tombstoneInstalls stamp below still
+ * fires, so an author deleting an agent behind an already-paused listing
+ * still lands the copies in Removed). Installed copies are deliberately
+ * untouched BY DEFAULT — the rows are never tombstoned, but their runs
+ * 402 until re-publication.
+ *
+ * `opts.tombstoneInstalls` (#481) is for the AUTHOR-DELETE cascades only
+ * (both agent DELETE routes): the source agent is gone, so nobody can
+ * ever re-publish and the pause would be permanent — the copies must not
+ * promise "it may come back" forever. With the flag, every installed copy
+ * of the listing is ALSO stamped `template_deleted_at` in the SAME
+ * transaction (tombstoneInstalledCopiesIn — the deleteTemplate machinery):
+ * the existing Removed state — gray chip, past chats viewable, runs 410
+ * AGENT_REMOVED. The plain unpublish route (and every reversible
+ * authority behind it) never passes the flag: a paused listing can still
+ * return, so its installs stay pausable-and-resumable.
  *
  * Moderation tail (#415): a successful flip is also the TAKEDOWN the
  * report queue was waiting on, whatever authority performed it (the
@@ -1429,7 +1464,7 @@ export async function publishBuilderTemplate(
  */
 export async function unpublishBuilderTemplate(
   sourceAgentId: string,
-  opts?: { actorUserId?: string },
+  opts?: { actorUserId?: string; tombstoneInstalls?: boolean },
 ): Promise<AgentTemplate | null> {
   return withTransaction(async (client) => {
     const result = await client.query<TemplateRow>(
@@ -1445,6 +1480,14 @@ export async function unpublishBuilderTemplate(
       result.rows[0].id,
       opts?.actorUserId ?? null,
     );
+    if (opts?.tombstoneInstalls) {
+      // #481: the flip is the author-delete cascade's auto-unpublish — the
+      // source agent is being deleted, so the listing can never return.
+      // Stamp the installer copies into the existing Removed state, atomic
+      // with the flip: a crash between them would leave copies promising
+      // "it may come back" behind a source that never will.
+      await tombstoneInstalledCopiesIn(client, result.rows[0].id);
+    }
     return rowToTemplate(result.rows[0]);
   });
 }

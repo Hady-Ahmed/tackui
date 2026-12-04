@@ -483,7 +483,8 @@ SaaS-only:
   `is_active = FALSE` — the exact machinery the run gate reads, so
   installed copies 402 `AGENT_UNPUBLISHED` until re-published while
   history stays viewable. Installed copies are NOT touched (the rows
-  are never tombstoned, unlike the platform delete — but their runs
+  are never tombstoned here — only the author-DELETE cascade stamps
+  them, see "Agent deleted" below — but their runs
   402 until re-publication). THREE authorities via `canUnpublish()` in
   `lib/catalog/template-store.ts`: the author (`author_user_id`,
   ownership — survives membership changes), the platform admin
@@ -507,19 +508,31 @@ SaaS-only:
   metadata — the source agent's own row is never written (card copy vs
   config). No listing → 404 with the same no-existence-oracle wording
   as unpublish.
-- **Agent deleted → the listing auto-unpublishes** — BOTH delete paths
-  do this: the builder DELETE route and the standard
-  `/api/agents/[id]` DELETE (an org admin deleting a member's builder
-  agent from the agents page goes through the latter). The flip runs
-  `is_active = FALSE` BEFORE the AgentOS + local deletes (the abortable
-  step first: a failure is a retryable 500, never a live listing behind
-  a dead source). The listing row stays (attribution preserved) and
-  re-publishing requires a live agent, so a deleted source is not
-  resurrectable through the listing. The author-facing delete confirms
-  (#432) warn when the listing is live — `buildAgentDeleteConfirmMessage`
-  appends "Its catalog listing will also be unpublished; workspaces
-  that installed it keep their copy but their agents pause." only on
-  the #414 publish-state read's live answer, never on an unknown state.
+- **Agent deleted → the listing auto-unpublishes AND the installed
+  copies tombstone (#481)** — BOTH delete paths do this: the builder
+  DELETE route and the standard `/api/agents/[id]` DELETE (an org admin
+  deleting a member's builder agent from the agents page goes through
+  the latter). The flip runs `is_active = FALSE` BEFORE the AgentOS +
+  local deletes (the abortable step first: a failure is a retryable 500,
+  never a live listing behind a dead source), and the SAME transaction
+  stamps every installed copy `template_deleted_at` (#481 — the
+  `deleteTemplate()` tombstone machinery, shared through
+  `unpublishBuilderTemplate`'s `tombstoneInstalls` option). The stamp is
+  delete-path-only: the author is gone, so nobody can ever re-publish
+  and an installer copy left "Paused — it may come back" would promise a
+  return that can never happen — it lands in the existing Removed state
+  instead (same gray chip and copy as a platform-template delete, past
+  chats stay viewable, runs 410 `AGENT_REMOVED`). The listing row stays
+  (attribution preserved) and re-publishing requires a live agent, so a
+  deleted source is not resurrectable through the listing. The plain
+  unpublish route never passes the flag — a paused listing may still
+  return, so ITS installs stay pausable-and-resumable (the reversible
+  kill-switch semantics above are unchanged). The author-facing delete
+  confirms (#432) warn when the listing is live —
+  `buildAgentDeleteConfirmMessage` appends "Its catalog listing will
+  also be unpublished; workspaces that installed it keep their copy but
+  their agents pause." only on the #414 publish-state read's live
+  answer, never on an unknown state.
   The read is author-gated, so the plain confirm stands when an org
   admin deletes another member's published builder agent (a known
   silence — extending the read's gate is a behavior change, out of the

@@ -181,12 +181,23 @@ export async function DELETE(
   // Unpublishing an already-unpublished listing is a no-op; no listing at
   // all skips the write. Fires for every builder-origin row — the listing
   // tracks source_agent_id, which exists even when remoteAgentId doesn't.
+  //
+  // tombstoneInstalls (#481): the source is being DELETED, so nobody can
+  // ever re-publish and the copies' pause would be permanent — they must
+  // not promise "it may come back" forever. In the same transaction, the
+  // installer copies are stamped into the existing Removed state (the
+  // deleteTemplate machinery: gray chip, past chats viewable, runs 410),
+  // while the listing row itself survives for attribution. The plain
+  // unpublish route keeps the reversible posture (no stamp).
   if (agent?.origin === "builder") {
     try {
       // The deleting actor rides along for the report queue's bookkeeping
       // (#415): the flip auto-resolves the listing's open reports as
       // 'taken_down', stamped with whoever deleted the agent.
-      await unpublishBuilderTemplate(id, { actorUserId: user.id });
+      await unpublishBuilderTemplate(id, {
+        actorUserId: user.id,
+        tombstoneInstalls: true,
+      });
     } catch (err) {
       logError("[agents] listing auto-unpublish failed", err, {
         agentId: id,

@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: agents installed from a catalog listing whose author deleted
+  the agent now show Removed and refuse runs honestly, instead of
+  promising the listing may come back (#481).** An author's agent delete
+  auto-unpublished the listing but left every installer's copy in the
+  recoverable "Paused — it may come back" state forever — yet no author
+  exists to ever re-publish. Both delete paths now also stamp the
+  installed copies `template_deleted_at` in the same transaction (the
+  platform-template-delete machinery), landing them in the existing
+  Removed state: gray chip, past chats stay viewable, runs answer 410.
+  The plain unpublish (and every reversible takedown authority) is
+  unchanged — its installs still pause and resume.
+
 - **Fixed: the cookie notice no longer covers the chat composer (#480).**
   The first-visit notice rendered bottom-center — exactly where the chat
   composer sits — and intercepted the first click a new user attempted on
