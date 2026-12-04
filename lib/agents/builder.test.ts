@@ -27,6 +27,7 @@ import {
   buildRequirements,
   builderCreateBodySchema,
   BuilderValidationError,
+  copyKnowledgeCorpus,
   deleteKnowledgeContent,
   deleteKnowledgeCorpus,
   deriveRequirementsFromConfig,
@@ -637,6 +638,41 @@ describe("knowledge clients", () => {
     vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ unexpected: true })));
     const err = await rejection(deleteKnowledgeCorpus("kb-abc123def456"));
     expect(err.status).toBe(502);
+  });
+
+  it("copyKnowledgeCorpus with no opts sends the byte-identical #412 body — no dedupe key reaches the wire (#450)", async () => {
+    // DEPLOY LOCKSTEP pin: the install path calls this with no opts, and
+    // the wire body must stay exactly {source, target} — a renamed field,
+    // an unconditionally-included key, any drift at all would break the
+    // byte-identical #412 shape the old-service copy relies on. Pinned on
+    // the raw JSON string fetch is handed (the exact string + the hasOwn
+    // probe — the fetch seam sees post-stringify bytes, where an absent
+    // key and a dropped-undefined key are indistinguishable, so the raw
+    // string is the real guarantee).
+    const fetchSpy = vi.fn(async () =>
+      jsonResponse({ target: "kb-tgt", copied: 3 }),
+    );
+    vi.stubGlobal("fetch", fetchSpy);
+    const result = await copyKnowledgeCorpus("kb-src", "kb-tgt");
+    expect(result).toEqual({ target: "kb-tgt", copied: 3 });
+    const [url, init] = fetchSpy.mock.calls[0] as unknown as [
+      string,
+      RequestInit,
+    ];
+    expect(url).toBe("http://agent-os.test/platform/knowledge/copy");
+    expect(init.method).toBe("POST");
+    expect(String(init.body)).toBe('{"source":"kb-src","target":"kb-tgt"}');
+    const parsed = JSON.parse(String(init.body)) as Record<string, unknown>;
+    expect(Object.hasOwn(parsed, "dedupe")).toBe(false);
+    // Contrast half of the same lockstep: the merge mode sets the field —
+    // it rides the body ONLY when set.
+    await copyKnowledgeCorpus("kb-src", "kb-tgt", { dedupe: true });
+    const mergeInit = (fetchSpy.mock.calls[1] as unknown as [string, RequestInit])[1];
+    expect(JSON.parse(String(mergeInit.body))).toEqual({
+      source: "kb-src",
+      target: "kb-tgt",
+      dedupe: true,
+    });
   });
 });
 

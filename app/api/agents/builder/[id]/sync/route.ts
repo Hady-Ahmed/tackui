@@ -32,11 +32,14 @@
  * pulls the AUTHOR's current corpus into the INSTALLER's existing one
  * through the SAME service call the install-time copy uses, with the
  * dedupe mode set — adds-only, content_hash dedupe, the installer's
- * storage key unchanged. The embedder-mismatch gate refuses with the
- * issue's copy when the two sides' knowledge contracts differ. Runs only
- * on a gated-in sync (never on the up-to-date no-op, never on a 409
- * refusal) — and BEFORE any write, so a failed merge answers 503 with
- * nothing landed and no half-merge stranded behind a bumped stamp.
+ * storage key unchanged. The embedder gate is fail-closed (#450): the
+ * merge refuses with a 409 unless BOTH sides' knowledge contracts are
+ * known AND matching — mixed-embedder corpora corrupt retrieval, so an
+ * unresolvable contract is refused like a mismatched one, never merged
+ * unverified. Runs only on a gated-in sync (never on the up-to-date
+ * no-op, never on a 409 refusal) — and BEFORE any write, so a failed
+ * merge answers 503 with nothing landed and no half-merge stranded
+ * behind a bumped stamp.
  *
  * Detection rides the agent read path (annotate-style): `updateAvailable`
  * = the source row's stamped `componentVersion` newer than the row's
@@ -93,6 +96,17 @@ const NO_UPDATE_AVAILABLE = "No update is available for this agent.";
  *  no dialog change for the copy itself). */
 const EMBEDDER_MISMATCH_COPY =
   "The author switched embedding models — your copy keeps its own.";
+
+/** The embedder-unknown gate's refusal copy (#450): fail-closed. When
+ *  either side's embedder contract can't be resolved at all, the merge
+ *  cannot be verified safe — the exact mixed-embedder corruption the gate
+ *  exists to prevent — so it refuses with its own copy instead of
+ *  proceeding unverified. The dialog gates on both snapshots, so an
+ *  unknown contract reaches the route only from a hand-built request or a
+ *  snapshot drift since the dialog opened; refused either way, with
+ *  nothing changed (this block runs before any write). */
+const EMBEDDER_UNKNOWN_COPY =
+  "The author's documents couldn't be added — it couldn't be verified that both knowledge bases use the same embedding model. Nothing was changed.";
 
 /** The merge-failure copy (#436): the merge runs BEFORE any sync write, so
  *  this is literally true — nothing was changed. */
@@ -375,25 +389,36 @@ export async function POST(
     installerRef &&
     sourceRef.name !== installerRef.name
   ) {
-    // The embedder-mismatch gate: the author's corpus was embedded with a
-    // different model than the copy's own contract. The comparison is the
-    // sync's RESOLVED installer contract (`knowledge` — the row's stored
-    // contract, or the re-frozen capability signal in the crash-window
-    // case: the only knowable stand-in for what embedded the copy's
-    // vectors) against the author's snapshot contract. Refuses BEFORE any
-    // vector row is copied — and before any sync write — with the issue's
-    // copy; the dialog surfaces it verbatim. The SERVICE cannot gate this
-    // as a backstop: vector rows carry no model stamp (embeddings are
-    // opaque vectors; the embedder is platform-fixed per deployment and
-    // the per-corpus contracts live only in these snapshots), so the web
-    // contract comparison is the only knowable gate — no heuristic is
-    // invented server-side.
+    // The embedder gate: refuse unless BOTH contracts are known AND
+    // matching. The comparison is the sync's RESOLVED installer contract
+    // (`knowledge` — the row's stored contract, or the re-frozen
+    // capability signal in the crash-window case: the only knowable
+    // stand-in for what embedded the copy's vectors) against the author's
+    // snapshot contract. Fail-closed (#450): a KNOWN mismatch refuses
+    // with the mismatch copy; EITHER contract unresolvable (the
+    // installer's ref whose snapshot carries no contract while the
+    // capability signal is disabled, or the author's snapshot without
+    // its contract) refuses with the unknown copy — a merge that cannot
+    // be verified safe is the mixed-embedder risk itself, so unknown
+    // means refuse, never proceed unverified. Both refusals answer
+    // BEFORE any vector row is copied — and before any sync write — with
+    // copy the dialog surfaces verbatim; the installer can retry with
+    // the box unchecked. The SERVICE cannot gate this as a backstop:
+    // vector rows carry no model stamp (embeddings are opaque vectors;
+    // the embedder is platform-fixed per deployment and the per-corpus
+    // contracts live only in these snapshots), so the web contract
+    // comparison is the only knowable gate — no heuristic is invented
+    // server-side.
     const authorContract = source.requirements?.knowledge;
+    if (!knowledge || !authorContract) {
+      return NextResponse.json(
+        { error: EMBEDDER_UNKNOWN_COPY },
+        { status: 409 },
+      );
+    }
     if (
-      knowledge &&
-      authorContract &&
-      (knowledge.provider !== authorContract.provider ||
-        knowledge.model !== authorContract.model)
+      knowledge.provider !== authorContract.provider ||
+      knowledge.model !== authorContract.model
     ) {
       return NextResponse.json(
         { error: EMBEDDER_MISMATCH_COPY },

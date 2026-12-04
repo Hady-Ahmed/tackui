@@ -741,18 +741,28 @@ writer (full semantics in
 [knowledge-bases.md](./knowledge-bases.md), "The sync-time
 author-documents merge"). Full-mechanics notes:
 
-- **The embedder-mismatch gate is WEB-side, before any copy.** The two
-  knowledge contracts the gate compares are both knowable only here: the
-  installer's RESOLVED contract (the row's stored snapshot, or the
-  capability-signal re-freeze in the crash-window case) and the author's
-  snapshot contract. The service owns the vectors but cannot verify
-  either corpus's embedder — vector rows carry no model stamp — so there
-  is deliberately NO service-side backstop and no invented heuristic. A
-  mismatched pair answers `409 "The author switched embedding models —
-  your copy keeps its own."` before any vector row is copied AND before
-  any sync write lands; the dialog surfaces the copy verbatim (the
-  state-block 409 path) and the installer can retry with the box
-  unchecked.
+- **The embedder gate is WEB-side, before any copy — and FAIL-CLOSED
+  (#450).** The two knowledge contracts the gate compares are both
+  knowable only here: the installer's RESOLVED contract (the row's stored
+  snapshot, or the capability-signal re-freeze in the crash-window case)
+  and the author's snapshot contract. The service owns the vectors but
+  cannot verify either corpus's embedder — vector rows carry no model
+  stamp — so there is deliberately NO service-side backstop and no
+  invented heuristic. The gate refuses unless BOTH contracts are known
+  AND matching: a KNOWN mismatched pair answers `409 "The author switched
+  embedding models — your copy keeps its own."`, while EITHER contract
+  unresolvable (the installer's ref whose snapshot carries no contract
+  while the capability signal is disabled, or the author's snapshot
+  without its contract) answers its own `409` — an unverifiable merge
+  could be the exact mixed-embedder corruption the gate exists to
+  prevent, so unknown means refuse, never proceed unverified. Both 409s
+  answer before any vector row is copied AND before any sync write lands;
+  the dialog surfaces the copy verbatim (the state-block 409 path) and
+  the installer can retry with the box unchecked. (The dialog gates on
+  both snapshots for checkbox visibility — presence, not verifiability —
+  so an unresolvable contract can reach the route only from a hand-built
+  request or a snapshot drift since the dialog opened; refused either
+  way.)
 - **The merge runs BEFORE any sync write** — after every refusal gate
   (the up-to-date no-op, the listing/author/model gates, the embedder
   gate), before the local snapshot write and the config publish. A failed
@@ -763,7 +773,12 @@ author-documents merge"). Full-mechanics notes:
   service-side, so the one inherited window — merge landed, then the
   config publish 409s on a concurrent edit — leaves the installer's own
   corpus correctly richer and the retried sync converges with nothing
-  double-copied.
+  double-copied. The same ordering puts the merge ahead of #446's
+  versionless-source refusal (answered later in the request): a
+  `{mergeDocuments: true}` sync against a live component reporting no
+  version lands the adds-only copy and only then answers 502 — harmless
+  by the same idempotence (the retried sync re-merges nothing and
+  completes once the version reads back).
 - **A state drift is a silent no-op**: the checkbox visibility rides the
   requirements snapshots (a proxy for corpus presence); the route
   re-checks both config refs (run truth). A corpus deleted since the
@@ -1510,7 +1525,7 @@ catch-alls; the inventory is pinned in `tests/test_auth_lockdown.py`):
 | `POST /platform/knowledge/{component_id}/content` | Multipart: exactly one of `file`/`text_content`/`url` + required `embedding_key` + optional `name`/`chunk_size`/`chunk_overlap`; `202 {id, name, status: "processing"}`; a changed-bytes file/text re-upload under the same display name lands as a second row (#307 — delete the superseded one; URL ingest keeps its URL identity — see #337); processing runs as a background task OFF the event loop (agno's PDF/DOCX parsing must not stall concurrently streaming runs). URL uploads are https-only, single-page, hardened-transport only (#251 — see the validation list below) |
 | `DELETE /platform/knowledge/{component_id}/content/{content_id}` | Idempotent (`{ok: true}` on unknown ids); a foreign-corpus id is 404 |
 | `DELETE /platform/knowledge/{component_id}` | Deletes the ENTIRE corpus (every content row + vectors) — the KB delete cascade's service-side step; idempotent the same way (unknown/empty corpus = `{ok: true}`); a 503 means rows were kept as retry anchors. Detach NEVER calls this — a corpus survives its agents' detaches; only the KB's own deletion removes it |
-| `POST /platform/knowledge/copy` | Body `{source, target, dedupe?}`: copies every contents + vector row of `source` into `target` in ONE transaction — zero embedding calls; rows copy verbatim except identity, `linked_to`, and the contents rows' corpus stamp (the shared tables' content-hash PKs forbid verbatim ids; the copy re-derives them per target). `source == target` 422; missing `source` 404 (a corpus exists only as its rows); existing `target` 409 in the plain mode; DB failure 503 with nothing written. Response `{"target", "copied", "dropped"}` — `copied` = vector rows moved; `dropped` = source-side orphan vector rows skipped (chunks whose `content_id` matches no contents row — reported, never synthesized; pathological sources only, the service's own writes can't produce them) (#420). `dedupe: true` (#436) is the builder-sync MERGE: `target` is the INSTALLER's existing corpus (allowed to exist — even an empty-slot name), rows whose derived identity (the same `_copied_identity` derivation the install copy ran) is already present skip by the target contents id OR the vector `content_hash`, adds-only (nothing in the target is ever removed), `dropped` stays the exact orphan count (the deduped rows are subtracted separately); the same advisory lock + enforced REPEATABLE READ discipline — the dedupe probes are the merge transaction's first, post-grant reads. The embedder contracts are NOT verified service-side (vector rows carry no model stamp — the web sync route gates the mismatch before calling). Deploy lockstep: an old service ignores the field and runs the plain copy (existing-target 409) |
+| `POST /platform/knowledge/copy` | Body `{source, target, dedupe?}`: copies every contents + vector row of `source` into `target` in ONE transaction — zero embedding calls; rows copy verbatim except identity, `linked_to`, and the contents rows' corpus stamp (the shared tables' content-hash PKs forbid verbatim ids; the copy re-derives them per target). `source == target` 422; missing `source` 404 (a corpus exists only as its rows); existing `target` 409 in the plain mode; DB failure 503 with nothing written. Response `{"target", "copied", "dropped"}` — `copied` = vector rows moved; `dropped` = source-side orphan vector rows skipped (chunks whose `content_id` matches no contents row — reported, never synthesized; pathological sources only, the service's own writes can't produce them) (#420). `dedupe: true` (#436) is the builder-sync MERGE: `target` is the INSTALLER's existing corpus (allowed to exist — even an empty-slot name), rows whose derived identity (the same `_copied_identity` derivation the install copy ran) is already present skip by the target contents id OR the vector `content_hash`, adds-only (nothing in the target is ever removed), `dropped` stays the exact orphan count (the deduped rows are subtracted separately); the same advisory lock + enforced REPEATABLE READ discipline — the dedupe probes are the merge transaction's first, post-grant reads. The embedder contracts are NOT verified service-side (vector rows carry no model stamp — the web sync route gates the embedder contracts — known AND matching — before calling). Deploy lockstep: an old service ignores the field and runs the plain copy (existing-target 409) |
 
 Upload validation is fail-closed at the route: no/|>1 sources, missing or
 blank `embedding_key`, unsupported format (allowlist

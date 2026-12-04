@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: the builder sync's author-documents merge now refuses closed
+  when either side's embedding contract can't be verified (#450).** A
+  hand-built merge request (or a snapshot drift since the dialog opened)
+  could previously merge two knowledge bases whose embedders couldn't be
+  compared — the mixed-embedder corruption the gate exists to prevent.
+  Either unknown contract now answers its own 409 refusal, same shape as
+  a known mismatch; nothing merges unverified, and the sync lands
+  untouched when the box is unchecked.
 - **Changed: the builder install "Update available" badge now fires on
   real config versions, not on any author edit (#446).** Renaming or
   re-describing a published agent no longer badges its installers — and
