@@ -20,9 +20,12 @@ vi.mock("@/lib/ratelimit/middleware", () => ({
 
 // Mock every AgentOS round trip the publish gate makes; the pure helpers
 // (schemas, resolveBuilderModel) and the error classes stay real.
+// createAgentosComponent is here for the sealed-install fixture's real
+// installBuilderTemplate run (#457 describe).
 const mockGetComponent = vi.fn();
 const mockGetCurrentConfig = vi.fn();
 const mockFetchModels = vi.fn();
+const mockCreateComponent = vi.fn();
 vi.mock("@/lib/agents/builder", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/agents/builder")>();
   return {
@@ -30,6 +33,7 @@ vi.mock("@/lib/agents/builder", async (importOriginal) => {
     getAgentosComponent: (...a: unknown[]) => mockGetComponent(...a),
     getAgentosCurrentConfig: (...a: unknown[]) => mockGetCurrentConfig(...a),
     fetchAgentosModels: (...a: unknown[]) => mockFetchModels(...a),
+    createAgentosComponent: (...a: unknown[]) => mockCreateComponent(...a),
   };
 });
 
@@ -63,6 +67,8 @@ import {
 import {
   getBuilderTemplateBySourceAgentId,
   isListingForOrg,
+  publishBuilderTemplate,
+  installBuilderTemplate,
 } from "@/lib/catalog/template-store";
 import { getSyntheticAdmin } from "@/lib/auth/context";
 import { runMigrations } from "@/lib/db/migrate";
@@ -180,6 +186,7 @@ beforeEach(async () => {
   mockGetComponent.mockResolvedValue(componentFixture());
   mockGetCurrentConfig.mockResolvedValue({ instructions: ["base prompt"] });
   mockFetchModels.mockResolvedValue(MODELS);
+  mockCreateComponent.mockResolvedValue(componentFixture(1));
   for (const a of await listAgents(testOrg, { bypassOrgScope: true })) {
     await deleteAgent(a.id, testOrg, { bypassOrgScope: true });
   }
@@ -373,6 +380,105 @@ describe("POST /api/agents/builder/[id]/publish", () => {
     );
     const res = await publish(agent.id, card());
     expect(res.status).toBe(503);
+  });
+});
+
+describe("sealed installed copies (#457) — publish refuses the laundering channel", () => {
+  // The bypass attempt, per the security-critical test convention: the
+  // caller is the authenticated INSTALLER on their OWN row — installs
+  // stamp author_user_id = the installer, so the author gate passes them
+  // by construction. Before the seal, such a POST minted a LIVE listing
+  // carrying the original author's recipe under the installer's name —
+  // outside the author's governance (their unpublish can't reach it, the
+  // plan gates don't ride along, the sync lineage re-roots). Only the
+  // sourceTemplateId seal stands in the way.
+  const AUTHOR = "template-author-457";
+  const AUTHOR_ORG = "template-author-org-457";
+  let installed: AgentEntry;
+
+  /** An installed copy (#412) built by the REAL publish + install flow
+   *  against the mocked platform: lands in testOrg with the session user
+   *  (the synthetic admin) stamped as its author — exactly the row a
+   *  laundering API caller would address. The source config is
+   *  knowledge-less, so the install takes the "none" KB flavor (no
+   *  corpus/KB work). */
+  async function createInstalledFixture(): Promise<AgentEntry> {
+    const source = await createAgent(
+      {
+        name: "Source Agent",
+        description: "The author's agent",
+        endpoint: "http://agentos.test/agui/comp-src-457",
+        authMode: "jwt",
+        origin: "builder",
+        authorUserId: AUTHOR,
+        remoteAgentId: "comp-src-457",
+        requirements: {
+          model: { provider: "openai", id: "gpt-4o-mini", platformTier: true, depKey: "openai_api_key", name: "OpenAIChat" },
+          tools: [],
+          connectors: [],
+        },
+      },
+      AUTHOR_ORG,
+    );
+    const { listing } = await publishBuilderTemplate({
+      sourceAgentId: source.id,
+      authorUserId: AUTHOR,
+      authorOrgId: AUTHOR_ORG,
+      card: { name: "Installed Copy", tagline: "t", description: "d" },
+    });
+    const result = await installBuilderTemplate(listing, testOrg, authorId);
+    return result.agent;
+  }
+
+  beforeEach(async () => {
+    installed = await createInstalledFixture();
+    // The FIXTURE's own platform calls (the install's source reads and
+    // component create) must not count against these assertions — each
+    // test measures the ROUTE's calls only.
+    mockGetComponent.mockClear();
+    mockGetCurrentConfig.mockClear();
+    mockFetchModels.mockClear();
+    mockCreateComponent.mockClear();
+  });
+
+  afterEach(async () => {
+    // The file-level afterEach only wipes testOrg (via the store) — the
+    // source lives in AUTHOR_ORG and is store-created.
+    for (const a of await listAgents(AUTHOR_ORG, { bypassOrgScope: true })) {
+      await deleteAgent(a.id, AUTHOR_ORG, { bypassOrgScope: true });
+    }
+  });
+
+  it("POST by the installer on their installed copy is refused — no listing is minted, the AgentOS reads never run", async () => {
+    const res = await publish(installed.id, card());
+    expect(res.status).toBe(400);
+    const body = await res.json();
+    expect(body.code).toBe("AGENT_BUILDER_MANAGED");
+    // The refusal precedes the publish gate entirely: no component read,
+    // no config read, no model-catalog fetch.
+    expect(mockGetComponent).not.toHaveBeenCalled();
+    expect(mockGetCurrentConfig).not.toHaveBeenCalled();
+    expect(mockFetchModels).not.toHaveBeenCalled();
+    // The listing store is untouched — no row exists for the copy: the
+    // sealed recipe was never minted into a listing (the route uses the
+    // real store, so the count query is the honest assert).
+    const rows = await query<{ count: number }>(
+      `SELECT count(*)::int AS count FROM agent_templates WHERE source_agent_id = $1`,
+      [installed.id],
+    );
+    expect(rows.rows[0].count).toBe(0);
+    // And the copy itself is exactly the install left it.
+    const stored = await getAgent(installed.id, testOrg);
+    expect(stored?.sourceTemplateId).toBeTruthy();
+  });
+
+  it("the seal precedes body parsing — an invalid-JSON body on an installed row still gets the seal, not a parse error", async () => {
+    const res = await publish(installed.id, "not json{");
+    expect(res.status).toBe(400);
+    const body = await res.json();
+    expect(body.code).toBe("AGENT_BUILDER_MANAGED");
+    expect(body.error).not.toBe("Invalid JSON body");
+    expect(mockGetComponent).not.toHaveBeenCalled();
   });
 });
 

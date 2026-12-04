@@ -526,8 +526,17 @@ Gate chain: 401 → `agentMutate` rate limit → `getAgent(id, user.orgId)`
 all — no existence oracle for foreign rows) → **`authorUserId ===
 user.id` else 403** — the exact predicate PATCH/DELETE use, with **no
 platform-admin and no org-admin override**: publication stays with the
-creator (org admins get governance via unpublish, below). The #439
-org-match pre-check follows the author gate: the listing resolves
+creator (org admins get governance via unpublish, below). **Sealed
+installed copies are refused right after the gates (#457, 400
+`AGENT_BUILDER_MANAGED`)** — installs stamp the installer as the copy's
+author, so the author gate alone would pass them, and a pre-seal POST
+minted a live listing carrying the original author's recipe under the
+installer's name, outside the author's governance (their unpublish
+can't reach it, the plan gates don't ride along, the sync lineage
+re-roots). The refusal precedes the #439 pre-check and the body parse —
+an installed copy never owns a listing; the sync route is its only
+sanctioned channel. The #439
+org-match pre-check follows: the listing resolves
 globally by `source_agent_id`, so one whose `author_org_id` differs
 from the addressed agent's org answers the 404 — the
 `alreadyPublished` 409 below names the existing listing (and a
@@ -832,9 +841,10 @@ version on the installer's component. With versions, every badge proves
 a real, not-yet-pulled config version exists, so a sync can never
 publish a content-identical version. The stamp is learned by re-reading
 the component after a successful publish (the publish response carries
-no version). An installed copy can itself be published as a listing, so
-its own stamp is maintained by the same paths (install stamps the
-initial version; the sync stamps after its publish).
+no version). An installed copy can never be published as a listing
+itself (#457's publish seal), so its own stamp serves the row's version
+history only — it is still maintained by the same paths (install stamps
+the initial version; the sync stamps after its publish).
 
 The recorded side (`installed_source_version`) is written at install
 (the source component's `current_version` the install snapshot already

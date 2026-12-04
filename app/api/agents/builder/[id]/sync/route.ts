@@ -589,11 +589,9 @@ export async function POST(
 
   // The sync just published a new config version on the installer's OWN
   // component — stamp the row's component_version to the platform's new
-  // current version (#446). An installed copy can itself be published as
-  // a listing, and its installers' recorded versions compare against
-  // this stamp. Best-effort: the sync landed, so a failed stamp (the
-  // re-read hiccups) only delays the copy's own badges until its next
-  // publish — it must never fail the sync.
+  // current version (#446). Best-effort: the sync landed, so a failed
+  // stamp (the re-read hiccups) only delays the copy's own badges until
+  // its next publish — it must never fail the sync.
   try {
     const published = await getAgentosComponent(row.remoteAgentId);
     if (published.current_version !== null) {
