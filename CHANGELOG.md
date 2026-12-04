@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: `npm run test` no longer prints the Vite `configLoader:
+  'native'` CJS warning (#464).** The suite config now loads as ESM
+  (`vitest.config.mjs`), ahead of the future Vite major that would have
+  made the old load path the default.
 - **Fixed: a refused merge confirm now clears the update dialog's stale
   checkbox (#470).** After the confirm-time re-check refuses the flagged
   sync locally — or a state-block 409 refuses it at the route — the row

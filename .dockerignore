@@ -19,7 +19,7 @@ data
 coverage
 **/*.test.ts
 **/*.test.tsx
-vitest.config.ts
+vitest.config.mjs
 vitest.setup.ts
 
 # Misc
