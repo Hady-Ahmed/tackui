@@ -2453,7 +2453,7 @@ function ToolkitRow({
           aria-expanded={expanded}
           className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
         >
-          <span className="min-w-0 break-words font-medium text-zinc-900 dark:text-zinc-50">
+          <span className="min-w-0 truncate font-medium text-zinc-900 dark:text-zinc-50">
             {group.label}
           </span>
           <span className="shrink-0 text-xs text-zinc-500 dark:text-zinc-400">
@@ -2540,7 +2540,7 @@ function BuilderToolRow({
         className="mt-0.5 h-4 w-4 shrink-0 rounded border-zinc-300 text-blue-600 dark:border-zinc-600"
       />
       <div className="min-w-0 flex-1">
-        <span className="break-words font-medium text-zinc-900 dark:text-zinc-50">
+        <span className="block truncate font-medium text-zinc-900 dark:text-zinc-50">
           {tool.label}
         </span>
         {tool.description ? (
