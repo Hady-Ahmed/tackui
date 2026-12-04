@@ -1117,8 +1117,19 @@ function KbCurationPanel({
           <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-50">
             {kb.name}
           </h2>
-          <p className="mt-0.5 break-all font-mono text-[11px] text-zinc-400">
-            {kb.storageKey}
+          {/* The storage key is support copy, not user-facing identity —
+              its raw value rides the hover tooltip (#486); the subtitle
+              shows the human info the list rows already carry. */}
+          <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
+            {"Created "}
+            {new Date(kb.createdAt).toLocaleDateString()}
+            <span className="mx-1.5">·</span>
+            <span
+              className="cursor-help transition-colors hover:text-zinc-700 dark:hover:text-zinc-200"
+              title={kb.storageKey}
+            >
+              Storage key
+            </span>
           </p>
         </div>
         <button

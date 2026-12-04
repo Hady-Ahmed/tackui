@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: the knowledge-base detail panel no longer shows the raw
+  storage key as its subtitle (#486).** Opening a KB on /knowledge
+  printed the internal `kb-…` key under the title — meaningless to a
+  first-time user and read as a leak of internal identifiers. The
+  subtitle now shows the created date (rendered exactly as the list
+  rows do) plus a labeled "Storage key" hover tooltip that carries the
+  raw value for support copy-paste.
+
 - **Fixed: the knowledge-base upload key-gate banner now links "Manage
   keys →" straight to /app/credentials, matching the chat banner
   (#485).** Uploading a document without the embedding provider's key

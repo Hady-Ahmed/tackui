@@ -591,6 +591,24 @@ describe("KnowledgeManager — the curation panel", () => {
     expect(screen.getByText("Advanced — chunk size and overlap")).toBeTruthy();
   });
 
+  it("the panel header shows the created date + a labeled Storage-key tooltip, never the raw key (#486)", async () => {
+    stubKbFetch({ kbs: () => [OWN] });
+    renderManager({ currentUserId: "user-1", canManage: false });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Open" }));
+    const label = await screen.findByText("Storage key");
+    // The raw key left the subtitle — it renders nowhere as text, only
+    // rides the labeled hover tooltip for support copy-paste.
+    expect(screen.queryByText("kb-own0000001")).toBeNull();
+    expect(label.getAttribute("title")).toBe("kb-own0000001");
+    // The subtitle carries the created date, rendered exactly as the
+    // list rows render theirs (both computed in this environment, so
+    // the locale/timezone agrees).
+    expect(
+      screen.getByText(`Created ${new Date(OWN.createdAt).toLocaleDateString()}`),
+    ).toBeTruthy();
+  });
+
   it("a text upload POSTs the KB-addressed route, reloads the list, and invalidates the row's counts", async () => {
     const docs: KnowledgeDocRow[] = [];
     const { calls } = stubKbFetch({
