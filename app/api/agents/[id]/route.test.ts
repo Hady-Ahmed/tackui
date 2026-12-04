@@ -1,5 +1,15 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
+// AGENTOS env must be set before lib/config/agentos is imported — the
+// sealed-install fixture runs the real installBuilderTemplate, which
+// resolves the copy's endpoint from it at module load. No platform round
+// trip happens for real: every AgentOS call the routes and the install
+// compose is mocked below.
+vi.hoisted(() => {
+  process.env.AGENTOS_BASE_URL = "http://agentos.test";
+  process.env.AGENTOS_JWT_SECRET = "b".repeat(64);
+});
+
 // Mock the SSRF guard so route tests focus on route logic.
 // The guard itself is tested in lib/net/safe-fetch.test.ts.
 vi.mock("@/lib/net/safe-fetch", () => ({
@@ -18,13 +28,16 @@ vi.mock("@/lib/ratelimit/middleware", () => ({
 }));
 
 // Mock the AgentOS round trips the routes make (GET's instructions
-// prefill, DELETE's component cleanup); everything else in the builder
-// module stays real (error classes, etc.).
+// prefill, DELETE's component cleanup) plus the ones the install fixture
+// needs (the source component read, the copy's component create);
+// everything else in the builder module stays real (error classes, etc.).
 vi.mock("@/lib/agents/builder", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/agents/builder")>();
   return {
     ...actual,
+    getAgentosComponent: vi.fn(),
     getAgentosCurrentConfig: vi.fn(),
+    createAgentosComponent: vi.fn(),
     deleteAgentosComponent: vi.fn(),
   };
 });
@@ -39,12 +52,19 @@ import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import { NextResponse } from "next/server";
 
 let testOrg: string;
+// The sealed-install fixture's SOURCE lives in a second org (the listing
+// author's) — its rows need the same wipe between tests.
+const AUTHOR_ORG = "author-org-442";
 // The id of the agent created in beforeEach — used as the URL path param
 // throughout. Server-generated, so we must capture it at runtime.
 let agentId: string;
 
 async function cleanup() {
-  for (const a of await listAgents(testOrg, { bypassOrgScope: true })) await deleteAgent(a.id, testOrg, { bypassOrgScope: true });
+  for (const org of [testOrg, AUTHOR_ORG]) {
+    for (const a of await listAgents(org, { bypassOrgScope: true })) {
+      await deleteAgent(a.id, org, { bypassOrgScope: true });
+    }
+  }
 }
 
 const validInput: CreateAgentInput = {
@@ -567,5 +587,159 @@ describe("managed agents (catalog installs) — fully locked", () => {
     expect(res.status).toBe(204);
     const { getAgent } = await import("@/lib/agents/agent-store");
     expect(await getAgent(managedId, testOrg)).toBeNull();
+  });
+});
+
+describe("sealed builder installs (installed copies) — the API-level seal (#442)", () => {
+  const AUTHOR = "author-user-442";
+  // The recipe text the fixture's source config carries — the string the
+  // seal must keep out of every response for the installed copy.
+  const AUTHOR_RECIPE = "Author recipe — sealed";
+  let installedId: string;
+
+  /** An installed copy built by the REAL install flow (publish + install
+   *  against the mocked platform): lands in testOrg with the session's
+   *  synthetic admin stamped as its author — exactly the row shape a
+   *  bypassing API caller would address. Knowledge-less source config, so
+   *  the install takes the "none" KB flavor (no corpus work). */
+  async function seedInstalledCopy(): Promise<string> {
+    const { createAgent } = await import("@/lib/agents/agent-store");
+    const { publishBuilderTemplate, installBuilderTemplate } = await import(
+      "@/lib/catalog/template-store"
+    );
+    const source = await createAgent(
+      {
+        name: "Source Agent",
+        description: "The author's agent",
+        endpoint: "http://agentos.test/agui/remote-442-src",
+        authMode: "jwt",
+        origin: "builder",
+        authorUserId: AUTHOR,
+        remoteAgentId: "remote-442-src",
+        requirements: {
+          model: {
+            provider: "openai",
+            id: "gpt-4o-mini",
+            platformTier: false,
+            requiresKey: true,
+            depKey: "openai_api_key",
+            name: "OpenAIChat",
+          },
+          tools: [],
+          connectors: [],
+        },
+      },
+      AUTHOR_ORG,
+    );
+    const { listing } = await publishBuilderTemplate({
+      sourceAgentId: source.id,
+      authorUserId: AUTHOR,
+      authorOrgId: AUTHOR_ORG,
+      card: { name: "Installed Copy", tagline: "t", description: "d" },
+    });
+    const result = await installBuilderTemplate(
+      listing,
+      testOrg,
+      (await getSyntheticAdmin()).id,
+    );
+    return result.agent.id;
+  }
+
+  beforeEach(async () => {
+    // Template rows are wiped before seeding (slugs are unique across
+    // tests — the same discipline the managed-agents describe uses), and
+    // the platform reads/writes the install composes resolve to a live
+    // component carrying the AUTHOR's recipe.
+    const { listTemplates, deleteTemplate } = await import(
+      "@/lib/catalog/template-store"
+    );
+    const { getAgentosComponent, getAgentosCurrentConfig, createAgentosComponent } =
+      await import("@/lib/agents/builder");
+    for (const t of await listTemplates({ activeOnly: false })) {
+      await deleteTemplate(t.id);
+    }
+    vi.mocked(getAgentosComponent).mockResolvedValue({
+      component_id: "remote-442-src",
+      component_type: "agent",
+      name: "Source Agent",
+      description: "The author's agent",
+      current_version: 3,
+      deleted_at: null,
+    });
+    vi.mocked(getAgentosCurrentConfig).mockResolvedValue({
+      instructions: [AUTHOR_RECIPE],
+    });
+    vi.mocked(createAgentosComponent).mockResolvedValue({
+      component_id: "remote-442-copy",
+      component_type: "agent",
+      name: "Installed Copy",
+      description: "d",
+      current_version: 1,
+      deleted_at: null,
+    });
+    installedId = await seedInstalledCopy();
+  });
+
+  it("GET never returns the recipe for an installed copy — no instructions key, no AgentOS read", async () => {
+    const { getAgentosCurrentConfig } = await import("@/lib/agents/builder");
+    vi.mocked(getAgentosCurrentConfig).mockClear();
+    const res = await GET(
+      new Request(`http://localhost/api/agents/${installedId}`),
+      makeParams(installedId),
+    );
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    // The KEY is absent — not null, not empty: the recipe can never appear
+    // in a GET response for an installed row, for any caller (every viewer
+    // of an installed row is in the installing org by construction).
+    expect("instructions" in data).toBe(false);
+    // The seal skips the config read entirely — the row never pays the
+    // AgentOS round trip its author's original would.
+    expect(getAgentosCurrentConfig).not.toHaveBeenCalled();
+    // The rest of the row stays visible: #435's structural diff and the
+    // runtime surfaces (tool calls in chat, the 402 demand line) read it.
+    expect(data.sourceTemplateId).toBeTruthy();
+    expect(data.name).toBe("Installed Copy");
+    expect(data.origin).toBe("builder");
+    expect(data.requirements?.model?.id).toBe("gpt-4o-mini");
+  });
+
+  it("GET still prefills instructions for an author-original builder row (no sourceTemplateId) — unchanged", async () => {
+    const { createAgent } = await import("@/lib/agents/agent-store");
+    const original = await createAgent(
+      {
+        name: "Original",
+        description: "The author's own agent",
+        endpoint: "http://agentos.test/agui/remote-442-orig",
+        authMode: "jwt",
+        origin: "builder",
+        authorUserId: AUTHOR,
+        remoteAgentId: "remote-442-orig",
+      },
+      testOrg,
+    );
+    const res = await GET(
+      new Request(`http://localhost/api/agents/${original.id}`),
+      makeParams(original.id),
+    );
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    // The author's edit form keeps its prefill — the seal is about
+    // installed copies, not builder rows in general.
+    expect(data.instructions).toBe(AUTHOR_RECIPE);
+  });
+
+  it("standard-route DELETE (the agents page's Remove) still works on an installed copy", async () => {
+    // Removal is not a seal violation — the installer may always remove
+    // their copy, through the same endpoint the Remove flow calls.
+    const res = await DELETE(
+      new Request(`http://localhost/api/agents/${installedId}`, {
+        method: "DELETE",
+      }),
+      makeParams(installedId),
+    );
+    expect(res.status).toBe(204);
+    const { getAgent } = await import("@/lib/agents/agent-store");
+    expect(await getAgent(installedId, testOrg)).toBeNull();
   });
 });

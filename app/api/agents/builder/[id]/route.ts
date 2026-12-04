@@ -76,6 +76,24 @@ export async function PATCH(
   if (existing.authorUserId !== user.id) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
+  // Sealed installs (#442): a row stamped with source_template_id is an
+  // installed copy — the recipe is the listing author's, and the sync
+  // route (POST /api/agents/builder/[id]/sync) is the ONLY sanctioned
+  // config writer. Installs stamp author_user_id = the installer, so the
+  // author gate above passes them by construction: without this check a
+  // direct API caller could rewrite the sealed recipe and publish it to
+  // their copy. Removal is not sealed — the agents page's standard-route
+  // DELETE still works.
+  if (existing.sourceTemplateId) {
+    return NextResponse.json(
+      {
+        error:
+          "This agent was installed from the agent catalog and its recipe is sealed — updates arrive only through the listing's sync. Remove it from your workspace instead if you no longer want it.",
+        code: "AGENT_BUILDER_MANAGED",
+      },
+      { status: 400 },
+    );
+  }
 
   let body: unknown;
   try {
@@ -521,6 +539,23 @@ export async function DELETE(
   }
   if (existing.authorUserId !== user.id) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
+  // Sealed installs (#442): installed copies are never deleted through
+  // this route — the installer removes them via the standard
+  // DELETE /api/agents/[id] (the agents page's Remove flow), which keeps
+  // the local row + component cleanup without ever touching the recipe.
+  // Refusing here (before the auto-unpublish cascade below) also keeps
+  // the installed row from racing the listing lifecycle it doesn't own —
+  // an installed row has no listing of its own to unpublish.
+  if (existing.sourceTemplateId) {
+    return NextResponse.json(
+      {
+        error:
+          "This agent was installed from the agent catalog and its recipe is sealed — remove it from your workspace on the agents page instead.",
+        code: "AGENT_BUILDER_MANAGED",
+      },
+      { status: 400 },
+    );
   }
 
   // Auto-unpublish (#416): live-tracking needs a live source — a listing
