@@ -129,7 +129,7 @@ const BUILD_PATH: PathCard | null = AGENTOS_ENABLED
 
 const INSTALL_PATH: PathCard = {
   title: "Install it",
-  body: "Ready-made agents from the catalog — add one to your workspace in a single click. No endpoints, no config.",
+  body: "Ready-made agents from the catalog — add one to your workspace in a single click. Cards show what they need to run.",
   cta: { label: "Browse the catalog", href: "/catalog" },
   visual: "catalog-cards",
   icon: (
@@ -944,8 +944,8 @@ export async function Landing() {
               </h2>
               <p className="mt-4 leading-relaxed text-zinc-600 dark:text-zinc-400">
                 Ready-made agents from the catalog — add one to your
-                workspace with a single click. No endpoints, no config.
-                Install, open a chat, go.
+                workspace with a single click. Cards show what they need
+                to run. Install, open a chat, go.
               </p>
               <Link
                 href="/catalog"

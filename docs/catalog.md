@@ -2,8 +2,8 @@
 
 A curated catalog of **agent templates** that workspaces can one-click
 install. The onboarding flow: share a `/catalog#slug` link → visitor
-signs up → clicks "Add to workspace" → the agent is running. No
-endpoints, no config.
+signs up → clicks "Add to workspace" → the agent is running. Cards
+show what each agent needs to run.
 
 ## Two publication models (migration 0019 — `agent_templates.origin`)
 
