@@ -2,13 +2,19 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import type { CatalogSurfaceEntry } from "@/lib/catalog/catalog.config";
-import CatalogPage from "./page";
+import CatalogPage, { metadata } from "./page";
 
 /**
  * Copy pin for the public catalog's owned-copy line (#433): the builder
  * card promises the installer their own copy — never an "editable" one —
  * with the recipe staying the author's, and the line appears on builder
  * cards only (platform cards keep the managed-plugin framing).
+ *
+ * It also pins the header's reconciled promise (#504): the subtitle —
+ * and the SEO metadata description — defer to the per-card requirement
+ * hints with the exact sentence the in-app header ships (#487), so no
+ * "no config" clause survives for the builder cards' BYOK reality to
+ * contradict.
  *
  * The page's data boundaries are mocked at the module boundary (SaaS
  * mode on so the page renders instead of redirecting, a signed-out
@@ -127,5 +133,35 @@ describe("CatalogPage — the owned-copy card line (#433)", () => {
     expect(
       within(platformCard as HTMLElement).queryByText(/you install your own copy/i),
     ).toBeNull();
+  });
+});
+
+describe("CatalogPage — the header defers to the card-level hints (#504)", () => {
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
+
+  it("the header carries the reconciled sentence — no no-config promise anywhere", async () => {
+    render(await CatalogPage());
+
+    // Byte-identical with the in-app catalog header's reconciled
+    // subtitle (#487) so the two surfaces cannot drift apart.
+    expect(
+      screen.getByText(
+        "Ready-to-use agents, one click to add to your workspace. Cards show what they need to run.",
+      ),
+    ).toBeTruthy();
+    // The over-promise must not survive anywhere on the page — the
+    // builder cards' "it runs with your own API keys" line is exactly
+    // what a "no config" clause would contradict.
+    expect(screen.queryByText(/no config/i)).toBeNull();
+  });
+
+  it("the metadata description keeps the same sentence — the SEO surface follows the header", () => {
+    expect(metadata.description).toBe(
+      "Ready-to-use agents, one click to add to your workspace. Cards show what they need to run.",
+    );
+    expect(metadata.description).not.toMatch(/no config/i);
   });
 });

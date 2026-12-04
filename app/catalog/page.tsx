@@ -18,7 +18,11 @@ import { ExpandableText } from "@/components/expandable-text";
  * This is the shareable surface: a link like tackui.app/catalog#slug
  * goes straight to that agent's card. Gated templates stay visible
  * with their tier badge. Qualitative copy: the free tier's daily run
- * number is never stated anywhere.
+ * number is never stated anywhere. The header subtitle and the
+ * metadata description (kept byte-identical) defer to the per-card
+ * requirement hints (#504) — a builder-origin listing needs the
+ * installer's own model key, so "no config" would promise what the
+ * cards below contradict.
  *
  * Builder-origin listings (#414) render with their author·org attribution
  * and the owned-copy framing. They carry NO knowledge preview here: the
@@ -33,7 +37,7 @@ export const dynamic = "force-dynamic";
 export const metadata: Metadata = {
   title: "Agent Catalog — TackUI",
   description:
-    "Ready-to-use agents, one click to add to your workspace. No endpoints, no config — pick one and start chatting.",
+    "Ready-to-use agents, one click to add to your workspace. Cards show what they need to run.",
 };
 
 export default async function CatalogPage() {
@@ -51,8 +55,8 @@ export default async function CatalogPage() {
           The agent catalog
         </h1>
         <p className="mx-auto mt-2 max-w-xl text-center text-zinc-600 dark:text-zinc-400">
-          Ready-to-use agents, one click to add to your workspace. No
-          endpoints, no config — pick one and start chatting.
+          Ready-to-use agents, one click to add to your workspace. Cards
+          show what they need to run.
         </p>
 
         {templates.length === 0 ? (

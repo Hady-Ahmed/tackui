@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: the marketing /catalog page and the landing's catalog
+  section no longer promise "No endpoints, no config" (#504).** The
+  clause sat above cards that show what each agent needs —
+  builder-origin listings run on the installer's own model key, gated
+  by a 402 banner before the first run succeeds. The header, its SEO
+  description, and the landing copy now point at the per-card hints
+  with the wording the in-app header already uses.
+
 - **Security: POSTs to the anonymous Sentry tunnel relay are now under
   the same per-IP flood cap as /api/* (#494).** The /sentry-tunnel
   cookie-gate bypass restored browser telemetry but left the endpoint
