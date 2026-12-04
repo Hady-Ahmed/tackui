@@ -23,7 +23,11 @@ import { BuilderUpdateDialog } from "./builder-update-dialog";
  * into the POST (the route's fail-closed 409 is the backstop). A
  * state-block 409 that reaches the route with the flag set unchecks the
  * box so the retry converges; the coded race 409 keeps it (retry the
- * same flagged request); the unchecked path never re-fetches.
+ * same flagged request); the unchecked path never re-fetches. The #470
+ * parent refresh: a refused merge confirm (local refusal or state-block
+ * 409) fires `onRefresh` exactly once so the parent's stale row — and
+ * any checkbox it no longer offers — re-renders fresh; the success and
+ * race-409 paths never fire it.
  */
 
 function baseAgent(): PublicAgent {
@@ -372,6 +376,7 @@ describe("BuilderUpdateDialog — merge flag wire (#436)", () => {
   }
 
   it("checked → the confirm re-checks the listing first, then POSTs the flag unchanged (#463)", async () => {
+    const onRefresh = vi.fn();
     const fetchMock = stubListingAndSync(
       { ok: true, status: 200, body: freshRow(true) },
       { ok: true, status: 200, body: { updated: true, agent: {} } },
@@ -381,6 +386,7 @@ describe("BuilderUpdateDialog — merge flag wire (#436)", () => {
         agent={mergeAgent()}
         onClose={() => {}}
         onSynced={() => {}}
+        onRefresh={onRefresh}
         onUnauthorized={() => {}}
       />,
     );
@@ -397,6 +403,10 @@ describe("BuilderUpdateDialog — merge flag wire (#436)", () => {
       "application/json",
     );
     expect(JSON.parse(init.body as string)).toEqual({ mergeDocuments: true });
+    // The flagged SUCCESS path never refreshes the parent — onSynced
+    // owns that (a narrow "refresh on flagged success only" mutant
+    // would surface here).
+    expect(onRefresh).not.toHaveBeenCalled();
   });
 
   it("unchecked → the POST stays body-less — #434's wire shape, absent not false", async () => {
@@ -463,6 +473,7 @@ describe("BuilderUpdateDialog — merge flag wire (#436)", () => {
   it("a fresh row that no longer offers the merge refuses the flagged POST locally — nothing sent, box unchecked, dialog open (#463)", async () => {
     const onClose = vi.fn();
     const onSynced = vi.fn();
+    const onRefresh = vi.fn();
     const fetchMock = stubListingAndSync(
       { ok: true, status: 200, body: freshRow(false) },
       { ok: true, status: 200, body: { updated: true, agent: {} } },
@@ -472,6 +483,7 @@ describe("BuilderUpdateDialog — merge flag wire (#436)", () => {
         agent={mergeAgent()}
         onClose={onClose}
         onSynced={onSynced}
+        onRefresh={onRefresh}
         onUnauthorized={() => {}}
       />,
     );
@@ -495,6 +507,9 @@ describe("BuilderUpdateDialog — merge flag wire (#436)", () => {
     ).toBe(false);
     expect(onClose).not.toHaveBeenCalled();
     expect(onSynced).not.toHaveBeenCalled();
+    // #470 — the parent is asked to refresh its stale rows exactly once
+    // (fire-and-forget), so the dead checkbox clears on the re-render.
+    expect(onRefresh).toHaveBeenCalledTimes(1);
   });
 
   it("a re-check that itself fails opens into the flagged POST — the route's fail-closed 409 remains the backstop (#463)", async () => {
@@ -530,6 +545,7 @@ describe("BuilderUpdateDialog — merge flag wire (#436)", () => {
   it("a state-block 409 reached with the flag set unchecks the box so the retry converges (#463)", async () => {
     const refusal =
       "The author's documents couldn't be added — it couldn't be verified that both knowledge bases use the same embedding model. Nothing was changed.";
+    const onRefresh = vi.fn();
     stubListingAndSync(
       { ok: true, status: 200, body: freshRow(true) },
       { ok: false, status: 409, body: { error: refusal } },
@@ -539,6 +555,7 @@ describe("BuilderUpdateDialog — merge flag wire (#436)", () => {
         agent={mergeAgent()}
         onClose={() => {}}
         onSynced={() => {}}
+        onRefresh={onRefresh}
         onUnauthorized={() => {}}
       />,
     );
@@ -555,9 +572,12 @@ describe("BuilderUpdateDialog — merge flag wire (#436)", () => {
       (screen.getByRole("button", { name: "Update now" }) as HTMLButtonElement)
         .disabled,
     ).toBe(false);
+    // #470 — the parent refreshes its stale rows here too, exactly once.
+    expect(onRefresh).toHaveBeenCalledTimes(1);
   });
 
   it("a coded race 409 keeps the box checked — that copy's contract is retrying the same flagged request (#463)", async () => {
+    const onRefresh = vi.fn();
     stubListingAndSync(
       { ok: true, status: 200, body: freshRow(true) },
       {
@@ -571,6 +591,7 @@ describe("BuilderUpdateDialog — merge flag wire (#436)", () => {
         agent={mergeAgent()}
         onClose={() => {}}
         onSynced={() => {}}
+        onRefresh={onRefresh}
         onUnauthorized={() => {}}
       />,
     );
@@ -591,6 +612,50 @@ describe("BuilderUpdateDialog — merge flag wire (#436)", () => {
     expect(
       (screen.getByRole("checkbox") as HTMLInputElement).checked,
     ).toBe(true);
+    // #470 — no parent refresh: the race copy's contract is retrying the
+    // SAME flagged request, so the box stays checked and the row behind
+    // the dialog still matches the checkbox's offer.
+    expect(onRefresh).not.toHaveBeenCalled();
+  });
+
+  it("a re-render with the parent's FRESH row drops a no-longer-offered checkbox (#470)", () => {
+    // The parent-side half of #470: the /agents page resolves the open
+    // dialog's row against its refetched list and re-renders this
+    // component with the FRESH agent (the same JSX, a new `agent` prop
+    // — the page's own derivation is pinned in app/agents/page.test.tsx
+    // through the dialog spy). This pins the consuming side: the swap
+    // must not crash, must drop the checkbox the fresh row no longer
+    // offers, and must keep the dialog's remaining affordances intact.
+    const { rerender } = render(
+      <BuilderUpdateDialog
+        agent={mergeAgent()}
+        onClose={() => {}}
+        onSynced={() => {}}
+        onUnauthorized={() => {}}
+      />,
+    );
+    expect(screen.getByRole("checkbox")).toBeTruthy();
+    rerender(
+      <BuilderUpdateDialog
+        agent={{
+          ...mergeAgent(),
+          builderUpdatePreview: {
+            instructionsUpdated: false,
+            toolsAdded: [],
+            toolsRemoved: [],
+            knowledgeContractChanged: false,
+            knowledgeMergeAvailable: false,
+            newCredentialNeeds: [],
+          },
+        }}
+        onClose={() => {}}
+        onSynced={() => {}}
+        onUnauthorized={() => {}}
+      />,
+    );
+    // The dead checkbox is gone, the dialog is still open for business.
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.getByRole("button", { name: "Update now" })).toBeTruthy();
   });
 });
 
@@ -620,11 +685,13 @@ describe("BuilderUpdateDialog — confirm wiring (#435)", () => {
     });
     const onClose = vi.fn();
     const onSynced = vi.fn();
+    const onRefresh = vi.fn();
     render(
       <BuilderUpdateDialog
         agent={baseAgent()}
         onClose={onClose}
         onSynced={onSynced}
+        onRefresh={onRefresh}
         onUnauthorized={() => {}}
       />,
     );
@@ -636,6 +703,9 @@ describe("BuilderUpdateDialog — confirm wiring (#435)", () => {
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
     expect(onSynced).toHaveBeenCalledTimes(1);
     expect(onClose.mock.calls.length).toBeGreaterThanOrEqual(1);
+    // #470 — the success path does NOT ask for a parent refresh: the
+    // parent already refetches (and toasts) through onSynced.
+    expect(onRefresh).not.toHaveBeenCalled();
   });
 
   it("the mid-air conflict 409 (coded) surfaces the race copy and re-enables the button", async () => {

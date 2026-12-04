@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import type { PublicAgent } from "@/lib/agents/agents.config";
 import type { PublicBuilderListing } from "@/lib/catalog/template-store";
 import AgentsPage from "./page";
@@ -26,6 +33,25 @@ import AgentsPage from "./page";
 
 const mockPush = vi.hoisted(() => vi.fn());
 const mockGet = vi.hoisted(() => vi.fn(() => null));
+// Stable identities for the session/auth-config payloads: real hooks
+// return referentially stable data between renders, and the page's
+// catalog-loader effect keys on `session`/`config` — a fresh object per
+// render would re-run it (and refetch all four catalogs) forever.
+const stableSession = vi.hoisted(() => ({
+  data: { user: { id: "user-1", name: "Ada", role: "member" } },
+  isPending: false,
+}));
+const stableAuthConfig = vi.hoisted(() => ({
+  config: {
+    emailAndPassword: false,
+    social: [],
+    oidc: false,
+    authDisabled: false,
+    emailVerification: false,
+    user: { id: "user-1", name: "Ada", role: "member" },
+  },
+  loading: false,
+}));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: mockPush }),
   useSearchParams: () => ({ get: mockGet }),
@@ -33,25 +59,12 @@ vi.mock("next/navigation", () => ({
 
 vi.mock("@/lib/auth/auth-client", () => ({
   authClient: {
-    useSession: () => ({
-      data: { user: { id: "user-1", name: "Ada", role: "member" } },
-      isPending: false,
-    }),
+    useSession: () => stableSession,
   },
 }));
 
 vi.mock("@/lib/auth/use-auth-config", () => ({
-  useAuthConfig: () => ({
-    config: {
-      emailAndPassword: false,
-      social: [],
-      oidc: false,
-      authDisabled: false,
-      emailVerification: false,
-      user: { id: "user-1", name: "Ada", role: "member" },
-    },
-    loading: false,
-  }),
+  useAuthConfig: () => stableAuthConfig,
 }));
 
 vi.mock("@/lib/auth/use-can-manage-agents", () => ({
@@ -72,9 +85,12 @@ vi.mock("@/components/connectors-admin", () => ({
 vi.mock("@/components/upgrade-dialog", () => ({ UpgradeDialog: () => null }));
 vi.mock("@/components/publish-dialog", () => ({ PublishDialog: () => null }));
 // The sync dialog (#435) is a spy: the badge tests assert the OPEN (the
-// dialog's content is its own test file's subject).
+// dialog's content is its own test file's subject), and the #470 refresh
+// test asserts the agent prop the page re-renders it with.
 const builderUpdateDialogSpy = vi.hoisted(() =>
-  vi.fn<(props: { agent: PublicAgent }) => null>(() => null),
+  vi.fn<(props: { agent: PublicAgent; onRefresh?: () => void }) => null>(
+    () => null,
+  ),
 );
 vi.mock("@/components/builder-update-dialog", () => ({
   BuilderUpdateDialog: (props: { agent: PublicAgent }) =>
@@ -283,5 +299,64 @@ describe("AgentsPage — the update-available badge (#435)", () => {
     await screen.findAllByText("Installed Agent");
     expect(screen.queryAllByText("Update available")).toHaveLength(0);
     expect(builderUpdateDialogSpy).not.toHaveBeenCalled();
+  });
+
+  it("a refused-merge refresh (#470) re-renders the open dialog from the FRESH list row", async () => {
+    // The merge-preview override: the checkbox rides the row's
+    // `knowledgeMergeAvailable` (presence on both snapshots).
+    const mergePreview = (available: boolean) => ({
+      instructionsUpdated: false,
+      toolsAdded: [],
+      toolsRemoved: [],
+      knowledgeContractChanged: false,
+      knowledgeMergeAvailable: available,
+      newCredentialNeeds: [],
+    });
+    // The dialog opens on the row captured at click time — the stale
+    // snapshot that still offers the merge.
+    stubPageFetch(liveListing(), [
+      installedAgent({ builderUpdatePreview: mergePreview(true) }),
+    ]);
+    render(<AgentsPage />);
+    const badges = await screen.findAllByText("Update available");
+    fireEvent.click(badges[0]);
+    await waitFor(() => expect(builderUpdateDialogSpy).toHaveBeenCalledTimes(1));
+    const openProps = builderUpdateDialogSpy.mock.calls[0][0] as {
+      agent: PublicAgent;
+      onRefresh?: () => void;
+    };
+    expect(openProps.agent.builderUpdatePreview?.knowledgeMergeAvailable).toBe(
+      true,
+    );
+    // A refused merge confirm (#470) fires the dialog's onRefresh: the
+    // parent refetches WITHOUT the toast. Swap the stub so the refetch
+    // answers the fresh row (the merge no longer offered), then fire
+    // the captured callback.
+    stubPageFetch(liveListing(), [
+      installedAgent({ builderUpdatePreview: mergePreview(false) }),
+    ]);
+    await act(async () => {
+      openProps.onRefresh?.();
+      // Flush the refetch's promise chain (the fetchRef indirection).
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+    });
+    // The open dialog renders the CURRENT list's row for its id — the
+    // fresh preview reaches the dialog's props, not the stale captured
+    // snapshot (the #470 dead-checkbox clear). The latest spy call is
+    // the dialog's live render.
+    await waitFor(() => {
+      const latest =
+        builderUpdateDialogSpy.mock.calls[
+          builderUpdateDialogSpy.mock.calls.length - 1
+        ];
+      const props = latest[0] as { agent: PublicAgent };
+      expect(props.agent.builderUpdatePreview?.knowledgeMergeAvailable).toBe(
+        false,
+      );
+    });
+    // The no-toast half: the sync did NOT land, so the success toast
+    // must never appear (a wiring mutant that passes handleSynced here
+    // would toast "Your copy is up to date." on a refusal).
+    expect(screen.queryByText("Your copy is up to date.")).toBeNull();
   });
 });

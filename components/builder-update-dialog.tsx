@@ -51,6 +51,11 @@ import { extractErrorMessage } from "@/components/builder/builder-config";
  * fails opens into the POST. A state-block 409 that does reach the
  * route with the flag set unchecks the box before surfacing the route's
  * copy verbatim — the visible retry converges instead of re-failing.
+ * Either refusal (#470) also fires the optional `onRefresh` — the
+ * parent refetches its rows fire-and-forget, without the success toast
+ * (nothing synced), and re-renders this dialog from the FRESH row (the
+ * page resolves the open dialog's row against the refetched list) — so
+ * a checkbox that is no longer offered clears itself on the re-render.
  */
 const SYNC_RACE_ERROR =
   "The author's agent changed since you opened this — review and try again.";
@@ -111,12 +116,17 @@ export function BuilderUpdateDialog({
   agent,
   onClose,
   onSynced,
+  onRefresh,
   onUnauthorized,
 }: {
   agent: PublicAgent;
   onClose: () => void;
   /** The sync landed — the parent refreshes the row and shows the toast. */
   onSynced: () => void;
+  /** A refused merge confirm (#470) — the parent refetches its rows
+   *  fire-and-forget, WITHOUT the success toast (nothing synced), so a
+   *  checkbox that is no longer offered disappears on the re-render. */
+  onRefresh?: () => void;
   onUnauthorized: () => void;
 }) {
   const [submitting, setSubmitting] = useState(false);
@@ -135,10 +145,13 @@ export function BuilderUpdateDialog({
       if (mergeDocuments && !(await mergeStillOffered(agent.id))) {
         // Uncheck so the visible retry converges (one more confirm runs
         // WITHOUT the merge instead of re-failing identically); the
-        // dialog stays open for that retry. The checkbox may still be
-        // rendered (the parent's row hasn't refreshed) — the unchecked
-        // state plus this copy is the UX.
+        // dialog stays open for that retry. The parent's row still
+        // reports the merge available, so ask it to refetch (#470,
+        // fire-and-forget): a checkbox that is no longer offered
+        // disappears on the re-render — if it is still offered, the
+        // unchecked state plus this copy is the UX.
         setMergeDocuments(false);
+        onRefresh?.();
         setError(MERGE_UNAVAILABLE_COPY);
         return;
       }
@@ -172,6 +185,10 @@ export function BuilderUpdateDialog({
           data.code !== "AGENT_SYNC_CONFLICT"
         ) {
           setMergeDocuments(false);
+          // The refused flagged sync leaves the parent's row stale too
+          // (#470) — refetch fire-and-forget so the cleared box (and any
+          // drifted badge/stamps) re-render from fresh state.
+          onRefresh?.();
         }
         // Only the mid-air conflict (a concurrent write raced the sync)
         // gets the race copy — every other 409 is a STATE block with the

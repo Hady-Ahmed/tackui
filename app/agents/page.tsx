@@ -304,6 +304,13 @@ function AgentsPageInner() {
     setSyncToast("Your copy is up to date.");
   }, []);
 
+  /** A refused merge confirm (#470): the row behind the dialog is stale
+   *  — refetch WITHOUT the success toast so a no-longer-offered checkbox
+   *  disappears (nothing synced, nothing to toast). */
+  const handleSyncRefused = useCallback(() => {
+    fetchRef.current();
+  }, []);
+
   // The two platform catalogs + the user-scoped badge/palette data —
   // fetched ONCE per page visit and passed down into the builder form
   // (and, for connectors, the ConnectorsAdmin section below). The form
@@ -1050,12 +1057,19 @@ function AgentsPageInner() {
 
         {/* The sync dialog (#435) — the row's Update available affordance
             opens it; a confirmed sync refetches the list (the badge and
-            its preview recompute) and toasts. */}
+            its preview recompute) and toasts, while a refused merge
+            confirm (#470) refetches without the toast. The open dialog
+            renders the CURRENT list's row for that id — the captured
+            snapshot would keep the stale preview alive after a refresh
+            (#470's dead-checkbox linger); if the row vanished entirely
+            (deleted mid-dialog) the captured object keeps the dialog
+            open and its confirm honestly 404s via the route. */}
         {syncDialog && (
           <BuilderUpdateDialog
-            agent={syncDialog}
+            agent={agents.find((a) => a.id === syncDialog.id) ?? syncDialog}
             onClose={() => setSyncDialog(null)}
             onSynced={handleSynced}
+            onRefresh={handleSyncRefused}
             onUnauthorized={() => router.push("/login")}
           />
         )}
