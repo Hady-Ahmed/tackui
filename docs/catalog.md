@@ -186,16 +186,20 @@ installer — and the ONLY update channel is the installer-initiated
 contract in [agent-builder.md](./agent-builder.md) → "Installer-initiated
 config sync"): it publishes the author's current config as the next
 version on the copy's existing component and refreshes the local
-snapshot + last-sync stamp. The install endpoint itself is untouched by
-the sync feature: a call that finds an existing install still answers
-"already installed" without touching the agent row.
+snapshot, the last-sync stamp, and the recorded source version (#446 —
+the component-version pair the badge compares). The install endpoint
+itself is untouched by the sync feature: a call that finds an existing
+install still answers "already installed" without touching the agent
+row.
 `installBuilderTemplate()` in
 `lib/catalog/template-store.ts` is a sibling of `installTemplate()` — the
 platform path is byte-identical.
 
 The sync surfaces in the installer's UI (#435): their /agents row
-carries a green "Update available" badge when the read-path stamp says
-the source is newer, opening a confirm dialog that shows the structural
+carries a green "Update available" badge when the source has published
+a config version newer than the one the copy recorded (a component-
+version comparison, #446 — meta-only author edits badge nothing),
+opening a confirm dialog that shows the structural
 delta only (model old→new, tool names, an instructions-updated flag,
 credential needs) — never instruction text or config content, because
 the copy is sealed. The full contract, including the preview's

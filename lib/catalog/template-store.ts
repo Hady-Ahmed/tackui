@@ -7,6 +7,7 @@ import {
   generateAgentId,
   getAgent,
   requirementsSchema,
+  stampAgentComponentVersion,
   toPublicAgent,
 } from "@/lib/agents/agent-store";
 import {
@@ -982,16 +983,25 @@ export function computeBuilderUpdatePreview(
  *   Empty-string/null-safe: only real values stamp, so a (legacy) null
  *   row falls back to the agent's own copy client-side.
  *
- * - `builderUpdateAvailable` (#434) — builder-installed rows whose SOURCE
- *   agent's `updated_at` is newer than the row's `installed_template_updated_at`
- *   (the last-sync stamp): the author changed their config since the
- *   install/last sync, so the installer's sealed copy can pull a new
- *   version via `POST /api/agents/builder/[id]/sync`. The comparison is
- *   the route's up-to-date gate VERBATIM (one definition, two consumers).
+ * - `builderUpdateAvailable` (#434, re-based onto component versions by
+ *   #446) — builder-installed rows whose recorded `installedSourceVersion`
+ *   is OLDER than the source agent's stamped `componentVersion`: a real
+ *   config version has been published on the source since the install/last
+ *   sync, so the installer's sealed copy can pull it via
+ *   `POST /api/agents/builder/[id]/sync`. The version stamps move ONLY on
+ *   config-version publishes (builder PATCH config publish, knowledge
+ *   attach/detach, the sync's own publish) — never on meta-only edits —
+ *   so every badge proves a not-yet-pulled version exists and a sync can
+ *   never publish a content-identical version. The comparison is the
+ *   route's up-to-date gate VERBATIM (one definition, two consumers).
  *   Suppressed when the listing is paused (the sync gate refuses paused
  *   rows — updating a row that 402s is moot) or tombstoned (Removed
- *   wins, like every other annotation). Batched: ONE agents query per
- *   call for all the source rows, alongside the one template query.
+ *   wins, like every other annotation). A missing stamp on EITHER side —
+ *   a legacy source that has published nothing since migration 0021 — has
+ *   no honest comparison to offer, so no badge. Batched: ONE agents query
+ *   per call for all the source rows, alongside the one template query.
+ *   No AgentOS round trip: the source's version is read from its local
+ *   row stamp, never from the platform.
  *
  * - `builderUpdatePreview` (#435) — rides `builderUpdateAvailable` (never
  *   present without it): the STRUCTURAL delta the sync would pull,
@@ -1027,16 +1037,19 @@ export async function annotateAgentTemplateState(
       .filter((t) => t.requiredPlan)
       .map((t) => [t.id, t.requiredPlan as RequiredPlan]),
   );
-  // The #434 detection's source stamps: the builder listings' source
+  // The #446 detection's source stamps: the builder listings' source
   // agents (resolved by the composite identity — the same id CAN exist in
-  // a second org). One query for every managed builder install in the
-  // batch, whatever the count. (The agents table is queried directly
-  // here, as findInstalledAgentId already does — the domain row store is
-  // agent-store's, but the catalog provenance query is catalog's.)
+  // a second org), read for their LOCAL component-version stamp. One
+  // query for every managed builder install in the batch, whatever the
+  // count, and no AgentOS round trip — the stamp is maintained locally by
+  // the publishing paths (migration 0021). (The agents table is queried
+  // directly here, as findInstalledAgentId already does — the domain row
+  // store is agent-store's, but the catalog provenance query is
+  // catalog's.)
   const builderListings = templates.filter(
     (t) => t.origin === "builder" && t.sourceAgentId && t.authorOrgId,
   );
-  const sourceStampByKey = new Map<string, string>();
+  const sourceVersionByKey = new Map<string, number>();
   const sourceRequirementsByKey = new Map<string, AgentRequirements>();
   if (builderListings.length) {
     const sourceIds = [
@@ -1045,20 +1058,17 @@ export async function annotateAgentTemplateState(
     const sources = await query<{
       id: string;
       org_id: string;
-      updated_at: Date | string;
+      component_version: number | null;
       requirements: unknown;
     }>(
-      `SELECT id, org_id, updated_at, requirements FROM agents
+      `SELECT id, org_id, component_version, requirements FROM agents
        WHERE id IN (${sourceIds.map((_, i) => `$${i + 1}`).join(", ")})`,
       sourceIds,
     );
     for (const row of sources.rows) {
-      sourceStampByKey.set(
-        `${row.org_id}/${row.id}`,
-        row.updated_at instanceof Date
-          ? row.updated_at.toISOString()
-          : new Date(row.updated_at).toISOString(),
-      );
+      if (row.component_version !== null) {
+        sourceVersionByKey.set(`${row.org_id}/${row.id}`, row.component_version);
+      }
       // The same schema every read applies, fail-closed: an unparseable
       // blob simply never yields a preview (the badge alone still fires;
       // the sync route refuses a snapshot-less source with its own 409).
@@ -1088,23 +1098,23 @@ export async function annotateAgentTemplateState(
         if (template.icon) pub.templateIcon = template.icon;
         const required = planGates.get(entry.sourceTemplateId);
         if (required) pub.templateRequiredPlan = required;
-        // The sync badge (#434): only live builder installs, and only
-        // when both stamps are present — a stamp-less legacy row has no
-        // honest comparison to offer. Same comparison as the sync
-        // route's up-to-date gate.
+        // The sync badge (#434/#446): only live builder installs, and
+        // only when both version stamps are present — a legacy source
+        // that has published nothing since migration 0021 has no honest
+        // comparison to offer. Same comparison as the sync route's
+        // up-to-date gate (one definition, two consumers).
         if (
           template.origin === "builder" &&
           template.sourceAgentId &&
           template.authorOrgId &&
           template.isActive &&
-          entry.installedTemplateUpdatedAt
+          entry.installedSourceVersion !== undefined
         ) {
           const key = `${template.authorOrgId}/${template.sourceAgentId}`;
-          const sourceUpdatedAt = sourceStampByKey.get(key);
+          const sourceVersion = sourceVersionByKey.get(key);
           if (
-            sourceUpdatedAt &&
-            new Date(sourceUpdatedAt) >
-              new Date(entry.installedTemplateUpdatedAt)
+            sourceVersion !== undefined &&
+            entry.installedSourceVersion < sourceVersion
           ) {
             pub.builderUpdateAvailable = true;
             // The structural delta (#435) — only when both requirements
@@ -1919,8 +1929,9 @@ export async function installBuilderTemplate(
       `INSERT INTO agents
          (id, name, description, endpoint, org_id, auth_mode, jwt_scopes,
           origin, author_user_id, remote_agent_id, requirements,
-          source_template_id, installed_template_updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+          source_template_id, installed_template_updated_at,
+          installed_source_version)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
       [
         id,
         // The row's display copy is the LISTING's card copy — what the
@@ -1943,11 +1954,20 @@ export async function installBuilderTemplate(
         // last published. Stamping the listing's updated_at instead would
         // make the sync badge fire on a brand-new install whenever the
         // author edited their agent between publishing and this install
-        // (listing edits bump the listing's clock, not the agent's) —
-        // detection compares source.updated_at > stamp, so the stamp must
-        // be the config's own version moment. updated_at is NOT NULL, so
-        // the fallback below is defensive only.
+        // (listing edits bump the listing's clock, not the agent's).
+        // updated_at is NOT NULL, so the fallback below is defensive
+        // only. (#446: the badge itself no longer reads this stamp — it
+        // compares the version recorded below — but the sync route's
+        // compensating revert still restores it, so it stays exact.)
         new Date(snapshot.source.updatedAt ?? listing.updatedAt),
+        // The recorded source version (#446): the author's component's
+        // current_version as this install snapshots it — the other half
+        // of the badge comparison. The badge fires only when the source
+        // publishes a NEWER version than this, so a fresh install never
+        // badges on day one. `?? 0` is the neutral floor for a component
+        // that reports no current version (nothing recorded — the next
+        // publish badges).
+        snapshot.component.current_version ?? 0,
       ],
     );
   } catch (err) {
@@ -2024,12 +2044,30 @@ export async function installBuilderTemplate(
       config.knowledge = { name: kb!.storageKey };
     }
     try {
-      await createAgentosComponent({
+      const createdComponent = await createAgentosComponent({
         componentId: remoteAgentId,
         name: listing.name,
         description: listing.description,
         config,
       });
+      // Stamp the copy's OWN component version (#446): the install just
+      // published the initial config version on it, and an installed copy
+      // can itself be published as a listing — its installers' recorded
+      // versions compare against this stamp. Best-effort: a missed stamp
+      // only delays the copy's own badges until its next publish.
+      if (createdComponent.current_version !== null) {
+        await stampAgentComponentVersion(
+          id,
+          orgId,
+          createdComponent.current_version,
+        ).catch((stampErr) => {
+          logError("[catalog] install component-version stamp failed", stampErr, {
+            agentId: id,
+            orgId,
+            remoteAgentId,
+          });
+        });
+      }
     } catch (err) {
       // Best-effort platform-side orphan delete (create-route pattern: a
       // POST that succeeded server-side but whose response timed out leaves
@@ -2191,22 +2229,29 @@ export async function getBuilderListingKnowledgeState(
  * copy whose gate still gates the old deps.
  *
  * The stamp is the SOURCE agent's `updated_at` — the config's version
- * moment the sync just pulled; detection (`builderUpdateAvailable`) and
- * the route's up-to-date gate compare exactly this pair.
+ * moment the sync just pulled. (#446: the badge and the route's
+ * up-to-date gate now compare `recordedSourceVersion` against the source
+ * row's `component_version` stamp instead; this timestamp stamp stays for
+ * the compensating revert, which restores it verbatim.)
  *
  * `requirements: null` / `stamp: null` restore a prior state verbatim —
  * the route's compensating revert uses the same function so a failed
  * AgentOS publish cannot leave the local half synced (the local
  * projection never leads the platform, the same posture as the builder
- * PATCH). Returns false when the row vanished mid-call (its org deleted
- * the copy between the route's read and this write) — the route maps
- * that to 404.
+ * PATCH). A `recordedSourceVersion` of null/undefined restores the
+ * neutral floor (0) rather than SQL NULL — the recorded stamp is NOT
+ * NULL (#446: the "no stamp" state IS the floor; a NULL recorded value
+ * could never be compared and nothing would heal it). Returns false when
+ * the row vanished
+ * mid-call (its org deleted the copy between the route's read and this
+ * write) — the route maps that to 404.
  */
 export async function applyBuilderInstallSync(
   agentId: string,
   orgId: string,
   requirements: AgentRequirements | null,
   stamp: Date | null,
+  recordedSourceVersion: number | null,
 ): Promise<boolean> {
   // Write-boundary validation — the same schema every read applies. The
   // snapshot arrives buildRequirements/installRequirementsSnapshot-
@@ -2225,11 +2270,12 @@ export async function applyBuilderInstallSync(
     const result = await client.query(
       `UPDATE agents
        SET requirements = $1, installed_template_updated_at = $2,
-           updated_at = now()
-       WHERE id = $3 AND org_id = $4`,
+           installed_source_version = $3, updated_at = now()
+       WHERE id = $4 AND org_id = $5`,
       [
         requirements ? JSON.stringify(requirements) : null,
         stamp,
+        recordedSourceVersion ?? 0,
         agentId,
         orgId,
       ],

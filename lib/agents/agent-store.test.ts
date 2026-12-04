@@ -9,6 +9,7 @@ import {
   createAgentBodySchema,
   updateAgentBodySchema,
   generateAgentId,
+  stampAgentComponentVersion,
   toPublicAgent,
   resolveAgentSecret,
 } from "./agent-store";
@@ -610,8 +611,51 @@ describe("deleteAgent", () => {
   });
 });
 
-describe("countAgents (live agents — tombstones excluded)", () => {
-  it("counts manually-added + catalog-installed agents", async () => {
+describe("stampAgentComponentVersion (#446 detection stamp)", () => {
+  it("stamps the component version and reads it back on the entry", async () => {
+    const created = await createAgent(
+      { ...validInput, origin: "builder", remoteAgentId: "comp-stamp-1" },
+      TEST_ORG,
+    );
+    expect(created.componentVersion).toBeUndefined();
+    expect(
+      await stampAgentComponentVersion(created.id, TEST_ORG, 7),
+    ).toBe(true);
+    const fresh = await getAgent(created.id, TEST_ORG);
+    expect(fresh?.componentVersion).toBe(7);
+  });
+
+  it("is the ONLY field it writes — updated_at is untouched (a meta edit must not look like a publish)", async () => {
+    const created = await createAgent(
+      { ...validInput, origin: "builder", remoteAgentId: "comp-stamp-2" },
+      TEST_ORG,
+    );
+    const before = await getAgent(created.id, TEST_ORG);
+    await stampAgentComponentVersion(created.id, TEST_ORG, 3);
+    const after = await getAgent(created.id, TEST_ORG);
+    expect(after?.updatedAt).toBe(before?.updatedAt);
+    expect(after?.name).toBe(before?.name);
+  });
+
+  it("is org-scoped — a foreign org's stamp attempt writes nothing", async () => {
+    const created = await createAgent(
+      { ...validInput, origin: "builder", remoteAgentId: "comp-stamp-3" },
+      OTHER_ORG,
+    );
+    expect(
+      await stampAgentComponentVersion(created.id, TEST_ORG, 7),
+    ).toBe(false);
+    expect((await getAgent(created.id, OTHER_ORG))?.componentVersion).toBeUndefined();
+  });
+
+  it("returns false for a missing row", async () => {
+    expect(await stampAgentComponentVersion("nonexistent", TEST_ORG, 7)).toBe(
+      false,
+    );
+  });
+});
+
+describe("countAgents (live agents — tombstones excluded)", () => {  it("counts manually-added + catalog-installed agents", async () => {
     expect(await countAgents(TEST_ORG)).toBe(0);
     await createAgent(validInput, TEST_ORG);
     expect(await countAgents(TEST_ORG)).toBe(1);

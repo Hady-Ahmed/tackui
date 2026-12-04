@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: the builder install "Update available" badge now fires on
+  real config versions, not on any author edit (#446).** Renaming or
+  re-describing a published agent no longer badges its installers — and
+  no longer lets a sync publish a content-identical version. The badge
+  appears only when a new config version was published: instructions,
+  model, tools, connectors, or a knowledge-base switch. Existing
+  installs stay badge-free until their author's next publish, then sync
+  as usual; nothing to do on upgrade.
 - **Security: builder installs are now sealed at the API layer, not just
   the UI (#442).** A direct API caller could read and edit an installed
   copy's recipe — the installer is the copy row's author, so the builder

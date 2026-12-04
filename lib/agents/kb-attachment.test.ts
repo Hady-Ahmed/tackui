@@ -199,6 +199,63 @@ describe("publishKnowledgeRefDiff", () => {
     expect(outcome.updated?.id).toBe(agent.id);
   });
 
+  it("a landed attach stamps the row's component_version with the POST-publish version (#446)", async () => {
+    // The guard read sees the pre-publish version (3, the CAS guard);
+    // the post-publish re-read sees the platform's advanced version (4)
+    // — the stamp must carry the POST-publish value, not the guard's.
+    mockGetComponent
+      .mockResolvedValueOnce(componentFixture(3))
+      .mockResolvedValue(componentFixture(4));
+    const outcome = await publishKnowledgeRefDiff(agent, "comp-aaa", TEST_ORG, {
+      ref: { name: "kb-abc123def456" },
+      contract: { ...CONTRACT },
+    });
+    expect(outcome.ok).toBe(true);
+    const stored = await getAgent(agent.id, TEST_ORG);
+    expect(stored?.componentVersion).toBe(4);
+  });
+
+  it("a landed detach stamps too — a KB switch is a real config version", async () => {
+    mockGetCurrentConfig.mockResolvedValue(
+      configFixture({ knowledge: { name: "kb-old" } }),
+    );
+    mockGetComponent
+      .mockResolvedValueOnce(componentFixture(3))
+      .mockResolvedValue(componentFixture(5));
+    const outcome = await publishKnowledgeRefDiff(agent, "comp-aaa", TEST_ORG, {
+      ref: null,
+    });
+    expect(outcome.ok).toBe(true);
+    expect(mockUpdateConfig).toHaveBeenCalledTimes(1);
+    const stored = await getAgent(agent.id, TEST_ORG);
+    expect(stored?.componentVersion).toBe(5);
+  });
+
+  it("a no-op publish (re-attach of the same KB) stamps nothing", async () => {
+    mockGetCurrentConfig.mockResolvedValue(
+      configFixture({ knowledge: { name: "kb-same" } }),
+    );
+    const outcome = await publishKnowledgeRefDiff(agent, "comp-aaa", TEST_ORG, {
+      ref: { name: "kb-same" },
+      contract: { ...CONTRACT },
+    });
+    expect(outcome).toEqual({ ok: true, updated: null });
+    expect(mockGetComponent).not.toHaveBeenCalled();
+    const stored = await getAgent(agent.id, TEST_ORG);
+    expect(stored?.componentVersion).toBeUndefined();
+  });
+
+  it("a failed publish stamps nothing — the stamp only follows a landed version", async () => {
+    mockUpdateConfig.mockRejectedValue(new AgentosError(503, "agentos down"));
+    const outcome = await publishKnowledgeRefDiff(agent, "comp-aaa", TEST_ORG, {
+      ref: { name: "kb-x" },
+      contract: { ...CONTRACT },
+    });
+    expect(outcome.ok).toBe(false);
+    const stored = await getAgent(agent.id, TEST_ORG);
+    expect(stored?.componentVersion).toBeUndefined();
+  });
+
   it("writes the local snapshot FIRST — the platform publish sees it already landed", async () => {
     // The local-first ordering is the machinery's invariant (the projection
     // never leads the AgentOS): the config publish's mock reads the stored

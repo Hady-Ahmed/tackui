@@ -675,11 +675,12 @@ Gate chain (4xx, actionable copy, no existence oracles):
    copy — the publish routes' model). The listing not live → 409 "the
    listing is currently paused" — a paused row is already unusable;
    updating it is moot.
-5. **Up-to-date 200 no-op** — `source.updated_at <= row's
-   installed_template_updated_at` → `{ updated: false, agent }`, no
-   version bump. The same comparison the read-path detection computes.
-   Checked before the model gate: an up-to-date row has nothing to
-   pull, so the author's model leaving the catalog is not the
+5. **Up-to-date 200 no-op** — the row's recorded `installed_source_version`
+   >= the source row's stamped `component_version` (or either stamp is
+   missing — no honest comparison, #446) → `{ updated: false, agent }`,
+   no version bump. The same comparison the read-path detection computes,
+   verbatim. Checked before the model gate: an up-to-date row has nothing
+   to pull, so the author's model leaving the catalog is not the
    installer's problem to answer.
 6. **Model gone 409** — `resolveBuilderModel` against the platform
    catalog: the author's model left it → `409 "The author's latest
@@ -695,8 +696,10 @@ PATCH path uses for the author's own edits), then
 the INSTALLER's component `current_version` (a 409 = a concurrent edit
 landed first → "reload and try again", with a compensating local revert
 under the same two-phase local-first posture as PATCH). The local half —
-the synced requirements snapshot AND the `installed_template_updated_at`
-stamp — lands in ONE transaction (`applyBuilderInstallSync`), so the row
+the synced requirements snapshot AND both stamps — the
+`installed_template_updated_at` timestamp (kept for the compensating
+revert) and the recorded `installed_source_version` (#446) — land in ONE
+transaction (`applyBuilderInstallSync`), so the row
 can never claim "up to date" while carrying the old snapshot (the
 silent-ungate hazard: the stale snapshot's run gate misses a dep the new
 config declares). One inherited window, shared with PATCH's identical
@@ -711,7 +714,7 @@ Transplant / never-transplant:
 |---|---|
 | **Transplants** | the author's instructions, model, tools, connectors — their current config, verbatim |
 | **NEVER transplants** | the knowledge block — the config's `knowledge.name` ref points at the INSTALLER's own corpus, and the embedder contract must stay matched to their existing vectors (switching embedders would silently corrupt retrieval). The author's ref is stripped and the installer's own ref (read from their current config — run truth) re-attached; the local `requirements.knowledge` is the installer's, byte-identical |
-| **Also refreshed** | the local requirements snapshot (minus knowledge, per above — the author's own snapshot carries through, exactly as the install snapshots it) and `installed_template_updated_at` bumped to the source's current `updated_at` |
+| **Also refreshed** | the local requirements snapshot (minus knowledge, per above — the author's own snapshot carries through, exactly as the install snapshots it), `installed_template_updated_at` bumped to the source's current `updated_at`, and `installed_source_version` recorded from the source component's current version (the #446 pair the badge compares) |
 | **Untouched** | display metadata (name/description — it already live-tracks the listing card via `annotateAgentTemplateState`), the KB rows, threads, the installer's credentials, old versions |
 
 The sync does NOT re-resolve anything about knowledge (the install's
@@ -789,24 +792,63 @@ confirm POST include `{ mergeDocuments: true }` (with the JSON header);
 unchecked, the POST stays body-less — #434's wire shape, absent not
 false, so an old route sees an unchanged request.
 
-Detection (the read path): `builderUpdateAvailable` is stamped by
+Detection (the read path, #446): `builderUpdateAvailable` is stamped by
 `annotateAgentTemplateState` on GET /api/agents and
-GET /api/agents/[id] — `updateAvailable` = the source agent's
-`updated_at` > the row's `installed_template_updated_at` (the last-sync
-stamp), computed batched (one extra agents query per call alongside the
-one template query) where the annotate layer already has the listing.
-Suppressed when the listing is paused (the sync gate refuses paused
-rows) or tombstoned — the UI (#435) badges without a new round-trip.
-For the comparison to be sound at install time, the install stamps the
-SOURCE agent's `updated_at` (the config's version moment) — not the
-listing's (whose clock moves on card edits and pause cycles; stamping
-that would badge a brand-new install whenever the author edited their
-agent between publishing and installing). Existing pre-#434 rows carry
-the listing's stamp: one whose listing stamp is OLDER than the source's
-`updated_at` false-badges and re-bases on its first sync; one whose
-listing stamp is NEWER answers the no-op and only re-bases when the
-author next really edits their config (the badge then fires and the
-sync establishes the correct stamp).
+GET /api/agents/[id] — the badge fires when the row's recorded
+`installed_source_version` is OLDER than the source agent's stamped
+`component_version`, computed batched (one extra agents query per call
+alongside the one template query) where the annotate layer already has
+the listing. Suppressed when the listing is paused (the sync gate
+refuses paused rows) or tombstoned — the UI (#435) badges without a new
+round-trip.
+
+The comparison is component VERSIONS, not timestamps (#446): both sides
+of the pair are integers carried on the `agents` row (migration 0021).
+The source side (`component_version`) is stamped ONLY by the paths that
+actually publish a config version — builder create (the initial
+version), the builder PATCH's config publish, knowledge attach/detach
+(a KB switch is runtime-relevant and correctly badges), and the sync's
+own publish onto an installed copy. A meta-only author edit (rename,
+re-description) runs `updateAgent` and bumps `updated_at` but publishes
+no version, so it moves no stamp and badges nobody — that conflation
+was the #446 bug: under the old `updated_at` rule, a retitle badged
+every installer and accepting the sync published a content-identical
+version on the installer's component. With versions, every badge proves
+a real, not-yet-pulled config version exists, so a sync can never
+publish a content-identical version. The stamp is learned by re-reading
+the component after a successful publish (the publish response carries
+no version). An installed copy can itself be published as a listing, so
+its own stamp is maintained by the same paths (install stamps the
+initial version; the sync stamps after its publish).
+
+The recorded side (`installed_source_version`) is written at install
+(the source component's `current_version` the install snapshot already
+read) and at each sync (the source component's `current_version` the
+route reads at the top of the request). A sync whose platform read
+comes back with NO version on a live component refuses with 502 before
+any write — recording the neutral floor there would pin the row's
+recorded stamp below its real position forever (the badge could never
+clear); the retry re-reads. A fresh install never badges on day one.
+The `installed_template_updated_at` timestamp stamp is STILL maintained
+at install and sync — the sync route's compensating revert restores it —
+but no detection reads it anymore.
+
+Migration 0021 backfill: a SQL migration cannot know AgentOS-side
+versions, so the columns start honest.
+`component_version` is NULL for every existing row — the honest
+"never published under the version regime"; the badge's rule requires
+both stamps present, so nothing badges until the source's first
+post-migration config publish stamps it.
+`installed_source_version` is NOT NULL DEFAULT 0 — the default IS the
+backfill (every existing row floors to 0), and it is load-bearing
+beyond the backfill: migrations run at pod boot, so during a rolling
+deploy an old pod can still serve installs against the migrated schema;
+its INSERT omits the column and the default (not NULL) keeps those rows
+comparable — below any real version, so the first post-migration
+publish badges them and their next sync records the real value. Net:
+no retroactive badges for pre-migration drift, no dead-end row that can
+never be compared, and badges fire exactly when a real post-migration
+config version exists to pull.
 
 ### The /agents update affordance (#435)
 
@@ -840,14 +882,16 @@ Preview facts and where they come from:
   requirements snapshots the annotate layer already holds (the
   installer's own + the source agent's current), compared with the
   knowledge field excluded from both (knowledge never transplants).
-- **"Instructions updated"** — INFERRED, never read: the stamp moved and
+- **"Instructions updated"** — INFERRED, never read: the source's
+  version stamp moved (#446 — a real config version was published) and
   every requirement-visible part is identical, so the instructions are
   the only builder-editable change left. No claim when the visible parts
   changed too — the delta never guesses. Accepted imprecision (the
-  stamp genuinely moved — the badge is #434's own detection): a
-  meta-only author edit (rename/re-description) or the author attaching
-  their own knowledge corpus also satisfies the inference; the sync
-  there lands as an honest no-op ("your copy is up to date").
+  version genuinely moved — the badge is #434's own detection): the
+  author attaching/detaching their own knowledge corpus also satisfies
+  the inference (the knowledge field is excluded from the diff), as does
+  a publish whose net content round-trips (A→B→A); the sync there lands
+  as a real version pull, never a silent no-op.
 - **Knowledge line** — flags the AUTHOR's knowledge contract differing
   from the copy's, with copy that says the copy keeps its own corpus
   and embedder: a fact, not an applied change (the sync never
