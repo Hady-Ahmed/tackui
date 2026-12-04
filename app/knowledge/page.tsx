@@ -36,13 +36,23 @@ export default function KnowledgePage() {
     router.push("/login");
   }, [router]);
 
+  // The redirect gate below keys on VALUE primitives, not the
+  // session/config objects (#473): whether it re-runs must not depend
+  // on the referential stability of authClient.useSession() or
+  // useAuthConfig() — neither library documents that stability. The
+  // booleans map 1:1 to the truthiness checks the objects previously
+  // fed the guard.
+  const sessionReady = Boolean(session);
+  const configReady = Boolean(config);
+  const authDisabled = config?.authDisabled ?? false;
+
   useEffect(() => {
-    if (isPending || !config) return;
-    if (config.authDisabled) return;
-    if (!session) {
+    if (isPending || !configReady) return;
+    if (authDisabled) return;
+    if (!sessionReady) {
       router.push("/login");
     }
-  }, [session, isPending, router, config]);
+  }, [isPending, sessionReady, configReady, authDisabled, router]);
 
   if (isPending || !config || canManageLoading || (!session && !config.authDisabled)) {
     return (

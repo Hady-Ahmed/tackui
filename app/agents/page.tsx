@@ -242,12 +242,25 @@ function AgentsPageInner() {
     return state?.kind === "ready" ? state.listing : undefined;
   };
 
+  // Both session/config guards on this page — the redirect gate below
+  // and the catalog-loader effect further down — key on VALUE
+  // primitives, not the session/config objects (#472, #473): whether a
+  // guard re-runs must not depend on the referential stability of
+  // authClient.useSession() or useAuthConfig() — neither library
+  // documents that stability (both are stable today by accident), and a
+  // regression would re-run an effect on every render (for the loader,
+  // refetching all four catalogs each time). The booleans map 1:1 to
+  // the truthiness checks the objects previously fed the guards.
+  const sessionReady = Boolean(session);
+  const configReady = Boolean(config);
+  const authDisabled = config?.authDisabled ?? false;
+
   useEffect(() => {
-    if (isPending || !config) return;
+    if (isPending || !configReady) return;
     // In solo mode (AUTH_DISABLED=true) the server treats every visitor
     // as the synthetic admin — grant full access without redirecting.
-    if (config.authDisabled) return;
-    if (!session) {
+    if (authDisabled) return;
+    if (!sessionReady) {
       router.push("/login");
       return;
     }
@@ -255,7 +268,7 @@ function AgentsPageInner() {
     // (the builder is member-accessible); the admin-only surfaces —
     // custom endpoint agents, connector management, deletes — gate their
     // controls individually (and the backend enforces the same lines).
-  }, [session, isPending, router, config]);
+  }, [isPending, sessionReady, configReady, authDisabled, router]);
 
   const fetchAgents = useCallback(async () => {
     setLoading(true);
@@ -411,18 +424,6 @@ function AgentsPageInner() {
       setConnectorsError("Couldn't reach the server — please try again.");
     }
   }, []);
-
-  // The catalog-loader effect below keys on VALUE primitives, not the
-  // session/config objects (#472): whether the load runs once per visit
-  // must not depend on the referential stability of
-  // authClient.useSession() or useAuthConfig() — neither library
-  // documents that stability (both are stable today by accident), and a
-  // regression would re-run the effect and refetch all four catalogs on
-  // every render. The booleans map 1:1 to the truthiness checks the
-  // objects previously fed the guard.
-  const sessionReady = Boolean(session);
-  const configReady = Boolean(config);
-  const authDisabled = config?.authDisabled ?? false;
 
   useEffect(() => {
     // Same signed-in condition the page renders by (the render gate
