@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: paying for an upgrade at Stripe checkout now lands on a
+  visible success confirmation (#482).** The checkout redirect carried
+  the chosen plan back to /app as a `?upgraded=` param that nothing
+  read — the user who had just paid saw a silent workspace while the
+  plan badge waited for the webhook (which races the landing page and
+  can lag). A small dismissible banner now acknowledges the upgrade on
+  landing, naming the tier when known, with a refresh hint in case the
+  plan badge hasn't caught up yet.
+
 - **Fixed: the chat run-failure banner no longer tells the user to retry
   a permanently broken agent (#490).** A message to an agent whose
   registered endpoint doesn't resolve (dead URL, DNS failure) failed the

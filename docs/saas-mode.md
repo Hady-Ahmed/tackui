@@ -78,7 +78,13 @@ Routes:
 - `components/upgrade-dialog.tsx` — plan upgrade modal (Pro/Team options,
   Team seats input min 2) → POST `/api/billing/checkout` → Stripe Checkout.
   Shows which workspace is being upgraded + a tip suggesting creating a
-  separate team workspace first if upgrading a personal one.
+  separate team workspace first if upgrading a personal one. Checkout
+  success redirects back to `/app?upgraded=<plan>`, where a dismissible
+  success banner (`components/upgraded-banner.tsx`) acknowledges the
+  upgrade — the plan badge itself still updates when the
+  `checkout.session.completed` webhook lands; the banner's fallback
+  copy covers that gap. The param is stripped only on dismissal, so a
+  refresh before dismissing re-shows the banner.
 - Migration `0004_subscriptions.sql` — `subscriptions` table (`org_id` PK,
   `plan`/`status`/`seats`/`current_period_end`, indexes on Stripe IDs).
 - Client hooks: `lib/billing/use-billing.ts` (`useBilling()` — one fetch per
