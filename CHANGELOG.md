@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: the in-app catalog header no longer promises "No
+  configuration needed" (#487).** The one-click subtitle now points at
+  the per-card requirement hints — "…Cards show what they need to run."
+  — which builder-published listings carry (e.g. "Runs with your own
+  OpenAI key."), instead of a blanket promise a first-run key gate
+  contradicts.
+
 - **Fixed: agent deletion now asks through the app's styled confirm
   dialog instead of a raw browser `confirm()` — and, when the agent is
   published, tells the author what happens to installers' copies

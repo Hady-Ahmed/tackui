@@ -208,8 +208,8 @@ export default function CatalogPage() {
               Agent catalog
             </h1>
             <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
-              Ready-to-use agents, one click to add to your workspace. No
-              configuration needed.
+              Ready-to-use agents, one click to add to your workspace. Cards
+              show what they need to run.
             </p>
           </div>
           <BackToChat />

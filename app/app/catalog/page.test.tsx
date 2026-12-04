@@ -167,6 +167,14 @@ describe("CatalogPage — builder-origin cards (#414)", () => {
     expect(screen.getByText("by Flight Finder".replace("by ", ""))).toBeTruthy();
     expect(screen.getByRole("button", { name: "Add to workspace" })).toBeTruthy();
     expect(screen.getByText("Travel")).toBeTruthy();
+    // The header defers to the card-level requirement hints (#487) — no
+    // blanket "no configuration needed" promise for builder listings
+    // (BYOK key, knowledge-base copy) to contradict on first run.
+    expect(
+      screen.getByText(
+        "Ready-to-use agents, one click to add to your workspace. Cards show what they need to run.",
+      ),
+    ).toBeTruthy();
   });
 
   it("null attribution falls back to the honest collective — never a raw id or an empty by", async () => {
