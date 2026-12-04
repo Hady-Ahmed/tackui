@@ -13,7 +13,12 @@ import { getTemplatesByIds } from "@/lib/catalog/template-store";
 import { getRequestUser } from "@/lib/auth/context";
 import type { RequestUser } from "@/lib/auth/request-context";
 import { getRunContextItems, getReservedDepKeys } from "@/lib/auth/request-context";
-import { fetchGuardedRedirects } from "@/lib/net/safe-fetch";
+import { fetchGuardedRedirects, UnsafeUrlError } from "@/lib/net/safe-fetch";
+import { logError } from "@/lib/log/error";
+import {
+  AGENT_CREDENTIAL_UNDECRYPTABLE_MESSAGE,
+  AGENT_ENDPOINT_UNREACHABLE_MESSAGE,
+} from "./run-failure-copy";
 
 export type AgentsMap = Record<string, AbstractAgent>;
 
@@ -221,18 +226,45 @@ function createAgent(entry: AgentEntry, user: RequestUser): AbstractAgent {
     headers,
     ...(entry.origin === "builder"
       ? {}
-      : { fetch: (url, init) => fetchGuardedRedirects(url, init) }),
+      : {
+          fetch: (url, init) =>
+            fetchGuardedRedirects(url, init).catch((err: unknown) => {
+              if (err instanceof UnsafeUrlError) {
+                // WHY author-side copy: every UnsafeUrlError cause —
+                // invalid URL, missing hostname, private-address block,
+                // unresolvable hostname — is an endpoint-configuration
+                // problem no retry can fix (transient DNS blips are
+                // accepted into this bucket, #490). The constant crosses
+                // the wire as the run's RUN_ERROR message, where the
+                // chat classifier exact-matches it; the guard's raw
+                // reason never leaves the server. logError renders only
+                // `.message` (no cause chain), so the original reason is
+                // logged here before the rethrow — the runner's own
+                // "[runner] run failed" line will show the mapped copy.
+                logError("[registry] agent fetch failed the SSRF guard", err, {
+                  agentId: entry.id,
+                });
+                throw new Error(AGENT_ENDPOINT_UNREACHABLE_MESSAGE, {
+                  cause: err,
+                });
+              }
+              // Non-UnsafeUrlError failures (aborts, connection
+              // refused/timeout TypeErrors, HTTP 5xx from the backend)
+              // stay untouched — they classify as transient.
+              throw err;
+            }),
+        }),
   });
 
   // Fail fast for an undecryptable stored credential — at RUN time, not
   // listing time (see the mint block above). Registered BEFORE the
   // context middleware so the honest error fires before any per-run
-  // processing; the throw surfaces as the run's RUN_ERROR message.
+  // processing; the throw surfaces as the run's RUN_ERROR message, which
+  // the chat classifier exact-matches via the shared constant (before
+  // #490 the generic branch swallowed it and showed "try again shortly").
   if (secretUndecryptable) {
     agent.use(() => {
-      throw new Error(
-        `This agent's stored credential can't be decrypted (the encryption key may have changed) — an admin needs to re-save the agent's JWT secret in the agents settings before it can run.`,
-      );
+      throw new Error(AGENT_CREDENTIAL_UNDECRYPTABLE_MESSAGE);
     });
   }
 

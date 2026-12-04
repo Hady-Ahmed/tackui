@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: the chat run-failure banner no longer tells the user to retry
+  a permanently broken agent (#490).** A message to an agent whose
+  registered endpoint doesn't resolve (dead URL, DNS failure) failed the
+  SSRF guard but surfaced the generic "Agent failed to respond — try
+  again shortly." — copy that can't help when the backend is
+  misconfigured or gone. Guard rejections at run time now surface
+  "This agent's backend isn't responding. The author may need to fix
+  it." (the raw guard reason never leaves the server), and the
+  undecryptable-credential run failure — which already had honest copy
+  that the generic banner silently swallowed — now reaches the chat too.
+  Transient failures keep the try-again copy.
+
 - **Fixed: the members page shows a single role indicator per row
   (#491).** Each member row on /app/members used to render a static
   role pill next to the role dropdown, so a manager reading a row saw
