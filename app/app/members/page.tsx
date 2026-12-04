@@ -254,6 +254,14 @@ export default function MembersPage() {
                   .split(",")
                   .map((r) => r.trim())
                   .includes("owner");
+                // Exactly when the viewer may change this member's role:
+                // a manager, not the member themself, and on owner rows
+                // another owner (the server blocks admins from touching
+                // owners). The row renders ONE role indicator — this
+                // select when it allows, the static badge otherwise
+                // (#491).
+                const canChangeRole =
+                  canManage && !isMe && (!isOwner || amOwner);
                 return (
                   <li
                     key={m.id}
@@ -271,9 +279,11 @@ export default function MembersPage() {
                       </p>
                     </div>
                     <div className="flex shrink-0 flex-wrap items-center gap-2">
-                      <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-xs font-medium capitalize text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
-                        {m.role}
-                      </span>
+                      {!canChangeRole && (
+                        <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-xs font-medium capitalize text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+                          {m.role}
+                        </span>
+                      )}
 
                       {/* Role change — hidden on self; on owner rows
                           only shown to other owners (server blocks
@@ -282,7 +292,7 @@ export default function MembersPage() {
                           owner, enabling ownership transfer: promote
                           someone to owner, then Leave (appears once
                           ownerCount > 1). */}
-                      {canManage && !isMe && (!isOwner || amOwner) && (
+                      {canChangeRole && (
                         <select
                           value={
                             m.role.split(",").includes("owner")

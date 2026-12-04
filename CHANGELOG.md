@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: the members page shows a single role indicator per row
+  (#491).** Each member row on /app/members used to render a static
+  role pill next to the role dropdown, so a manager reading a row saw
+  "Member Member Remove". The row now shows the role select for
+  viewers who can change the role and the static badge otherwise
+  (read-only viewers, self rows, owner rows seen by non-owner
+  managers).
+
 - **Fixed: the builder's Tools rows no longer stack tool names
   vertically on phone-width screens (#483).** The toolkit header's
   count + key badge + expand chevron squeezed the name span into a
