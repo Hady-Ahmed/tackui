@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: the cookie notice no longer covers the chat composer (#480).**
+  The first-visit notice rendered bottom-center — exactly where the chat
+  composer sits — and intercepted the first click a new user attempted on
+  the product's core surface. It now renders top-center of the viewport;
+  the notice text, OK dismiss, and per-browser dismissal persistence are
+  unchanged.
 - **Fixed: browser-side Sentry telemetry works again (#479).** Every page
   fired two `405` console errors instead of envelopes reaching Sentry: the
   Sentry tunnel's envelope POSTs are sent without cookies by design, so
