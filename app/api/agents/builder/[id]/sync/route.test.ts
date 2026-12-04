@@ -450,6 +450,55 @@ describe("POST /api/agents/builder/[id]/sync", () => {
     expect(mockUpdateConfig).not.toHaveBeenCalled();
   });
 
+  it("answers 409 'no update available' when the listing's author claim is not the source agent's author (#439)", async () => {
+    // The impossible state, manufactured honestly: every server-generated
+    // flow stamps the listing's author from the source agent's author, so
+    // a divergence can only exist if the listing's claim drifted from its
+    // source row — the exact unchecked claim #439 flagged. ONE raw UPDATE
+    // on the listing row; the ORG side stays valid (author_org_id still
+    // resolves the source through the claimed pair), so the refusal below
+    // can only be the AUTHOR invariant — not the org-scoped read failing,
+    // not the source-gone arm, not the soft-deleted arm.
+    await query(
+      `UPDATE agent_templates SET author_user_id = 'some-other-user' WHERE id = $1`,
+      [installedListingId],
+    );
+    // The org side stays by-construction (the route comment's claim,
+    // asserted as documentation): the route's exact org-scoped read still
+    // resolves the source row — same org, builder origin, live remote id,
+    // ORIGINAL author. Only the listing's AUTHOR claim is now foreign.
+    const source = await getAgent(sourceAgentId, AUTHOR_ORG);
+    expect(source).not.toBeNull();
+    expect(source?.origin).toBe("builder");
+    expect(source?.remoteAgentId).toBe("comp-src-1");
+    expect(source?.authorUserId).toBe(AUTHOR);
+
+    // The mismatch 409 fires BEFORE the source component read — nothing
+    // at all reaches the AgentOS, not even a read (stronger than "no
+    // pull"): every AgentOS read mock is pinned to its pre-request count,
+    // so even an exotic reordering that fetches models/tools/knowledge
+    // config ahead of the author gate fails here. The before-counts
+    // exclude the fixture's own install-time calls.
+    const beforeComponents = mockGetComponent.mock.calls.length;
+    const beforeConfigReads = mockGetCurrentConfig.mock.calls.length;
+    const beforeCopies = mockCopyCorpus.mock.calls.length;
+    const beforeModels = mockFetchModels.mock.calls.length;
+    const beforeToolFns = mockFetchToolFns.mock.calls.length;
+    const beforeKbConfigs = mockFetchKnowledgeConfig.mock.calls.length;
+    const res = await syncAgent(installedAgentId);
+    expect(res.status).toBe(409);
+    const body = await res.json();
+    expect(body.error).toBe("No update is available for this agent.");
+    expect(mockGetComponent).toHaveBeenCalledTimes(beforeComponents);
+    expect(mockGetCurrentConfig).toHaveBeenCalledTimes(beforeConfigReads);
+    expect(mockFetchModels).toHaveBeenCalledTimes(beforeModels);
+    expect(mockFetchToolFns).toHaveBeenCalledTimes(beforeToolFns);
+    expect(mockFetchKnowledgeConfig).toHaveBeenCalledTimes(beforeKbConfigs);
+    // No write-side either: no config publish, no corpus merge.
+    expect(mockUpdateConfig).not.toHaveBeenCalled();
+    expect(mockCopyCorpus).toHaveBeenCalledTimes(beforeCopies);
+  });
+
   it("answers 409 'no update available' when the source component is soft-deleted", async () => {
     mockGetComponent.mockImplementation(async (componentId: string) =>
       componentId === "comp-src-1"
