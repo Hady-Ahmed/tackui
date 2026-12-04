@@ -427,19 +427,64 @@ describe("proxy — cookie gate (AUTH_DISABLED=false)", () => {
 
   it("passes through /sentry-tunnel under SAAS_MODE too", async () => {
     // The bypass is mode-independent; pin the re-import so PUBLIC_ROUTES
-    // takes the SaaS branch while the tunnel still passes.
-    const orig = process.env.SAAS_MODE;
+    // takes the SaaS branch while the tunnel still passes. BOTH env vars
+    // must be pinned for the re-import: vitest.setup.ts leaves
+    // AUTH_DISABLED=true, and re-importing with it still "true" binds the
+    // module's solo-mode short-circuit — proxy() returns next() before any
+    // gate logic runs, so the test would pass without ever reaching the
+    // SaaS-mode cookie gate.
+    const origSaas = process.env.SAAS_MODE;
+    const origAuth = process.env.AUTH_DISABLED;
     process.env.SAAS_MODE = "true";
+    process.env.AUTH_DISABLED = "false";
     try {
       proxy = await importProxy();
     } finally {
-      process.env.SAAS_MODE = orig;
+      // Guarded restore: a bare assignment would leave SAAS_MODE set to
+      // the string "undefined" when it started unset (every reader here
+      // compares === "true", but the guarded idiom keeps the env honest
+      // for any future truthy-check consumer sharing the worker).
+      if (origSaas === undefined) delete process.env.SAAS_MODE;
+      else process.env.SAAS_MODE = origSaas;
+      process.env.AUTH_DISABLED = origAuth;
     }
     mockGetSessionCookie.mockReturnValue(null);
+    // The gate must actually be running in this module instance: a
+    // cookie-less API request 401s (with the solo-mode short-circuit still
+    // bound it would 200). This guards the env pinning above.
+    const gated = await proxy(makeRequest("/api/agents", { ip: "1.2.3.4" }));
+    expect(gated.status).toBe(401);
+    // The SaaS branch of PUBLIC_ROUTES is live: the marketing landing page
+    // is public under SaaS mode (self-host keeps `/` gated).
+    const landing = await proxy(makeRequest("/", { ip: "1.2.3.4" }));
+    expect(landing.status).toBe(200);
+    // ...and the cookie-less tunnel POST still passes through that mode.
     const res = await proxy(
       makeRequest("/sentry-tunnel", { ip: "1.2.3.4", method: "POST" }),
     );
     expect(res.status).toBe(200);
+  });
+
+  it("does not make `/` public in self-host mode (PUBLIC_ROUTES stays SaaS-only)", async () => {
+    // The counterpart pin for the SaaS test above: `/` passes the gate
+    // when SAAS_MODE=true and must NOT pass without it — a regression
+    // merging SAAS_PUBLIC_ROUTES into both PUBLIC_ROUTES branches would
+    // land here (cookie-less `/` would 200 instead of 307 to /login).
+    const origSaas = process.env.SAAS_MODE;
+    const origAuth = process.env.AUTH_DISABLED;
+    delete process.env.SAAS_MODE;
+    process.env.AUTH_DISABLED = "false";
+    try {
+      proxy = await importProxy();
+    } finally {
+      if (origSaas === undefined) delete process.env.SAAS_MODE;
+      else process.env.SAAS_MODE = origSaas;
+      process.env.AUTH_DISABLED = origAuth;
+    }
+    mockGetSessionCookie.mockReturnValue(null);
+    const res = await proxy(makeRequest("/", { ip: "1.2.3.4" }));
+    expect(res.status).toBe(307);
+    expect(res.headers.get("Location")).toContain("/login");
   });
 
   it("does not prefix-match the Sentry tunnel bypass (/sentry-tunnelXYZ stays gated)", async () => {
