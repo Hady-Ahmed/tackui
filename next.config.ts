@@ -76,7 +76,13 @@ export default withSentryConfig(nextConfig, {
   telemetry: false,
   // Route client-side envelopes through a same-origin proxy endpoint to
   // bypass ad blockers (uBlock/AdBlock filter-list Sentry's ingest domain).
-  // @sentry/nextjs auto-creates the /sentry-tunnel handler and rewrites the
-  // client transport to use it — no other code changes needed.
+  // With no app/sentry-tunnel/route.ts handler file, @sentry/nextjs wires
+  // this in "rewrite" mode: it injects a rewrite (matching the ?o=&p=
+  // query params it appends to the transport URL) that proxies envelopes
+  // straight to Sentry's ingest — no route handler is created or emitted.
+  // proxy.ts bypasses the cookie gate for the exact path — the two path
+  // constants must stay in sync: proxy.ts SENTRY_TUNNEL_ROUTE and this
+  // tunnelRoute (the SDK posts envelopes with credentials: "omit", so a
+  // gated POST would 307 to /login, which 405s it — see docs/security.md).
   tunnelRoute: "/sentry-tunnel",
 });

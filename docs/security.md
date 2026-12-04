@@ -340,6 +340,15 @@ Other hardening in the same spirit:
   fail-fast backs this up: migration or auth-table failure after the retry
   window exits non-zero, so a broken container reports unhealthy instead of
   serving 500s behind a green probe.
+- **`/sentry-tunnel`** — the browser Sentry SDK's envelope endpoint
+  (`tunnelRoute` in `next.config.ts`). Bypassed by the `proxy.ts` cookie
+  gate by exact path: the SDK posts envelopes with `credentials: "omit"`
+  (deliberately cookie-less, so the envelope proxy never forwards session
+  data), and a gated POST would 307 to `/login`, which 405s it — silently
+  killing all browser-side telemetry. Not under `/api/*`, so the per-IP
+  flood limiter never applied to it. The rewrite that carries the envelope
+  is pinned to Sentry's ingest host (derived from the org/project ids in
+  the envelope query params), so the path is not an open proxy.
 - **Session-cookie `secure` flag** pinned to `NODE_ENV === "production"`.
 
 ## Rate limiting
