@@ -401,20 +401,20 @@ test("deleting the template tombstones the installed copy — the workspace remo
   ).toHaveCount(0);
 
   // The org cleans its tombstone up via the normal Remove (its own
-  // agent DELETE) — the dialog names the victim (awaited as an event,
-  // same race-free shape as above), and only this row goes: the seeded
-  // agent the smoke suite reads is untouched.
-  const removeDialog = page
-    .waitForEvent("dialog", { timeout: 10_000 })
-    .then((dialog: Dialog) => {
-      const message = dialog.message();
-      void dialog.accept();
-      return message;
-    });
+  // agent DELETE) — through the row's styled confirm dialog (#484): it
+  // names the victim in its copy, and only this row goes: the seeded
+  // agent the smoke suite reads is untouched. (The template delete
+  // above is still the admin surface's native confirm — this row's
+  // confirm is the agents-page dialog, asserted by role.)
   await tombstone.getByRole("button", { name: "Remove", exact: true }).click();
-  expect(await removeDialog).toBe(
+  const removeDialog = page.getByRole("dialog", {
+    name: `Delete agent "${TEMPLATE_NAME}"`,
+  });
+  await expect(removeDialog).toBeVisible();
+  await expect(removeDialog).toContainText(
     `Delete agent "${TEMPLATE_NAME}"? This cannot be undone.`,
   );
+  await removeDialog.getByRole("button", { name: "Delete", exact: true }).click();
   await expect(tombstone).toHaveCount(0);
   await expect(
     page.locator("table tbody tr").filter({ hasText: "E2E Mock Agent" }),

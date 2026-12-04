@@ -462,7 +462,7 @@ deletes while the smoke and chat specs read the same DB concurrently.
 | an agent can be created through the add form | The add panel's "Connect an existing agent" form (name, description, endpoint, auth mode, JWT secret) POSTs to `/api/agents` and the row lands in the table with its endpoint. The endpoint is the mock agent on loopback — the SSRF guard runs on every create and passes because the harness sets `ALLOW_PRIVATE_ENDPOINTS=true`: the private-endpoint allowance is exercised on purpose. |
 | editing with a blank secret preserves the stored secret | The write-only `jwtSecret` contract through the UI: the edit form opens with a BLANK secret field (the stored value is never echoed — GET responses carry `hasJwtSecret` instead), a blank submit PATCHes without the key, and the stored secret survives — asserted via the `hasJwtSecret`-driven "Key set ✓" hint still rendering on re-open plus the connection check succeeding after the save. |
 | the form's Test connection probe reaches the mock agent | The form's Test connection button runs the real reachability-probe route (`POST /api/agents/reachability-probe`) against the typed endpoint. Nothing is submitted — the test creates no agent and cancels the panel. |
-| deleting an agent removes it — and only it — from the list | The `confirm()`-guarded delete (the dialog copy must name its victim) removes the created agent; the seeded agent the smoke suite reads is still in the table. |
+| deleting an agent removes it — and only it — from the list | The row's styled confirm dialog (#484; the dialog copy must name its victim) gates the delete and removes the created agent; the seeded agent the smoke suite reads is still in the table. |
 
 Notes:
 
@@ -612,7 +612,10 @@ Notes:
   not asserted from a `once`-listener's side effect: `await click()`
   resolves when the input was dispatched, before the renderer's
   `confirm()` has necessarily emitted the dialog event — a same-tick
-  assert raced it under full-suite load and read `null`.
+  assert raced it under full-suite load and read `null`. (Applies to
+  the NATIVE `confirm()` surfaces — e.g. the admin template delete;
+  the /agents row delete confirm is a styled DOM dialog since #484 and
+  is asserted/accepted by its `role="dialog"` locator instead.)
 - **One real login** (`beforeAll`, the auth budget) — the three serial
   tests share the session state like the agent-CRUD file. The file spends
   one sign-in total.

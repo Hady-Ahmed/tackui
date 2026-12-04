@@ -111,6 +111,16 @@ type RowPublishState =
   | { kind: "error" }
   | { kind: "ready"; listing: PublicBuilderListing | null };
 
+/** The row delete-confirm dialog's captured target (#484): which agent
+ *  the dialog is asking about, and whether the ask-time #414
+ *  publish-state read answered a live listing — the blast-radius line
+ *  fires only on that answer (unknown states never claim one). */
+type DeleteConfirmTarget = {
+  id: string;
+  name: string;
+  liveCatalogListing: boolean;
+};
+
 function AgentsPageInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -164,6 +174,13 @@ function AgentsPageInner() {
     publishStatesRef.current = publishStates;
   }, [publishStates]);
   const [publishDialog, setPublishDialog] = useState<PublishDialogTarget | null>(null);
+
+  // The row delete-confirm dialog (#484) — the styled replacement for the
+  // native `confirm()`. The target is captured at ask time (name +
+  // blast-radius branch, see requestDelete); `deleting` locks the
+  // buttons and the dismissals while the DELETE round-trip is in flight.
+  const [deleteConfirm, setDeleteConfirm] = useState<DeleteConfirmTarget | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   // The sync dialog (#435) + its success toast. The toast auto-dismisses
   // on the same clock pattern as platform-admin's saved-catalog notice —
@@ -582,38 +599,65 @@ function AgentsPageInner() {
     }
   };
 
-  const handleDelete = async (id: string, name?: string) => {
+  /** The row's Delete/Remove click (#484): opens the styled confirm
+   *  dialog instead of the old native `confirm()`. The blast-radius
+   *  branch is resolved HERE, at ask time, and captured into the
+   *  dialog's target — a read landing mid-dialog can't flip the copy
+   *  the user is reading. */
+  const requestDelete = (id: string, name?: string) => {
     // Managed agents keep their config on the server (the catalog row is
     // a reference), so removal is just "this workspace stops having it".
     const label = name ?? id;
     // The live-listing warning (#432) rides the #414 publish-state read:
     // deleting a builder agent whose catalog listing is live also
-    // unpublishes it (#416), pausing every installer's runs — the
-    // confirm says so only when the read landed and answers live. The
-    // read is author-gated, so an org admin deleting another member's
-    // builder agent gets the plain confirm (the state was never
-    // fetched; silence is not a false claim).
+    // unpublishes it and tombstones every installer's copy into Removed
+    // (#416, #481) — the confirm says so only when the read landed and
+    // answers live. The read is author-gated, so an org admin deleting
+    // another member's builder agent gets the plain confirm (the state
+    // was never fetched; silence is not a false claim).
     const row = agents.find((a) => a.id === id);
     const state = publishStates[id];
-    const message = buildAgentDeleteConfirmMessage(label, {
+    setDeleteConfirm({
+      id,
+      name: label,
       liveCatalogListing:
         row?.origin === "builder" &&
         state?.kind === "ready" &&
         (state.listing?.isActive ?? false),
     });
-    if (!confirm(message)) return;
+  };
+
+  /** The dialog's confirmed Delete — the SAME delete mechanics the
+   *  native confirm used to gate (#484 changes the ask, not the
+   *  delete): the route, the error strings and the refetch are
+   *  untouched. The dialog closes on any outcome — an error surfaces on
+   *  the page's error banner (the surface this flow always used), now
+   *  visible behind the dismissed dialog. */
+  const confirmDelete = async () => {
+    if (!deleteConfirm || deleting) return;
+    const { id } = deleteConfirm;
+    setDeleting(true);
     try {
       const res = await fetch(`/api/agents/${id}`, { method: "DELETE" });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
         setError(data.error || "Delete failed");
+        setDeleteConfirm(null);
         return;
       }
       if (editing?.id === id) closePanel();
+      setDeleteConfirm(null);
       await fetchAgents();
     } catch {
       setError("Couldn't reach the server — please try again.");
+      setDeleteConfirm(null);
+    } finally {
+      setDeleting(false);
     }
+  };
+
+  const cancelDelete = () => {
+    if (!deleting) setDeleteConfirm(null);
   };
 
   // Builder form outcomes. A save opens the agent in chat (the same
@@ -1004,7 +1048,7 @@ function AgentsPageInner() {
                         onEditCustom={startEditCustom}
                         onTest={(id, endpoint) => runRowTest(id, endpoint)}
                         rowTestLoading={rowTests[agent.id]?.status === "loading"}
-                        onDelete={handleDelete}
+                        onDelete={requestDelete}
                         publishState={publishStates[agent.id]}
                         onOpenPublish={(a, initialView) => setPublishDialog({ agent: a, initialView })}
                         onRetryPublish={(id) => void fetchPublishState(id)}
@@ -1028,7 +1072,7 @@ function AgentsPageInner() {
                     onEditCustom={startEditCustom}
                     onTest={(id, endpoint) => runRowTest(id, endpoint)}
                     rowTestLoading={rowTests[agent.id]?.status === "loading"}
-                    onDelete={handleDelete}
+                    onDelete={requestDelete}
                     publishState={publishStates[agent.id]}
                     onOpenPublish={(a, initialView) => setPublishDialog({ agent: a, initialView })}
                     onRetryPublish={(id) => void fetchPublishState(id)}
@@ -1054,6 +1098,19 @@ function AgentsPageInner() {
           />
         )}
         <UpgradeDialog open={upgradeOpen} onClose={() => setUpgradeOpen(false)} />
+
+        {/* The row delete confirm (#484) — the styled replacement for the
+            native `confirm()`: same single-sourced copy
+            (lib/catalog/delete-confirm.ts), same delete mechanics, real
+            Cancel/Delete buttons, Escape and backdrop dismiss = cancel. */}
+        {deleteConfirm && (
+          <DeleteConfirmDialog
+            target={deleteConfirm}
+            deleting={deleting}
+            onConfirm={() => void confirmDelete()}
+            onCancel={cancelDelete}
+          />
+        )}
 
         {/* The publish/unpublish dialog (#414) — author-gated rows open it;
             the dialog resolves the fresh listing state and the KB section. */}
@@ -1449,6 +1506,78 @@ function CatalogChip({
     >
       {state.label}
     </span>
+  );
+}
+
+/**
+ * The row delete-confirm dialog (#484) — the styled replacement for the
+ * row action's native `confirm()`, mirroring the publish dialog's
+ * unpublish confirm (same overlay, panel and destructive-button
+ * treatment). The paragraph IS the single-sourced message
+ * (`buildAgentDeleteConfirmMessage`) rendered verbatim — the copy is
+ * never forked into this component, so both delete surfaces stay
+ * word-for-word aligned. Escape and a backdrop click both dismiss =
+ * cancel; while the DELETE round-trip is in flight the buttons and
+ * dismissals lock (the publish dialog's busy posture), so a
+ * double-click can't fire the delete twice.
+ */
+function DeleteConfirmDialog({
+  target,
+  deleting,
+  onConfirm,
+  onCancel,
+}: {
+  target: DeleteConfirmTarget;
+  deleting: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  useEffect(() => {
+    if (deleting) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onCancel();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [deleting, onCancel]);
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+      onClick={deleting ? undefined : onCancel}
+    >
+      <div
+        className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border border-zinc-200 bg-white p-6 shadow-xl dark:border-zinc-800 dark:bg-zinc-950"
+        onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Delete agent "${target.name}"`}
+      >
+        <p className="text-sm text-zinc-600 dark:text-zinc-300">
+          {buildAgentDeleteConfirmMessage(target.name, {
+            liveCatalogListing: target.liveCatalogListing,
+          })}
+        </p>
+        <div className="mt-5 flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={onCancel}
+            disabled={deleting}
+            className="rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={onConfirm}
+            disabled={deleting}
+            className="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-red-700 disabled:opacity-50"
+          >
+            {deleting ? "Deleting…" : "Delete"}
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }
 

@@ -12,11 +12,13 @@
  * confirm stands: the warning must never claim a live listing it
  * cannot see.
  *
- * Wording aligns with the publish dialog's unpublish confirm (the
- * installers keep their copy; their runs pause under the 402
- * AGENT_UNPUBLISHED gate until a re-publish — which a deleted source
- * agent can never deliver, the listing row itself surviving for
- * attribution only).
+ * Wording aligns with the publish dialog's unpublish confirm — but the
+ * outcomes DIVERGE (#481): unpublish is reversible (its installs pause
+ * until a re-publish), while a delete tombstones every installed copy
+ * into the Removed state — the source agent is gone, so nobody can ever
+ * re-publish and lift the pause. The line says so: the listing leaves
+ * the catalog, the copies' agents stop (past conversations stay
+ * viewable), and nothing restores them.
  */
 export function buildAgentDeleteConfirmMessage(
   name: string,
@@ -24,6 +26,6 @@ export function buildAgentDeleteConfirmMessage(
 ): string {
   const base = `Delete agent "${name}"? This cannot be undone.`;
   return opts?.liveCatalogListing
-    ? `${base} Its catalog listing will also be unpublished; workspaces that installed it keep their copy but their agents pause.`
+    ? `${base} Its catalog listing will also be unpublished; workspaces that installed it keep their copy in a removed state — their agents stop (past conversations stay viewable) and nothing can restore them.`
     : base;
 }
