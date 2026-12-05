@@ -2,12 +2,21 @@
  * Builder publish routes — GET / POST / PATCH / DELETE on
  * /api/agents/builder/[id]/publish.
  *
- * GET is the author's publish STATE (#414): `{ listing: <public listing
- * | null> }` — the read that lets the author's surface (/agents) render
- * the publish/unpublish affordance per listing state without a listing-id
- * handle ever reaching the author's UI (the route is addressed by the
- * AGENT id, the publish subresource). Author-only like POST: a non-author
- * learns nothing about the listing (same no-existence-oracle posture).
+ * GET is the publish STATE read (#414): `{ listing: <public listing
+ * | null> }` — the read that lets a surface render the
+ * publish/unpublish affordance per listing state without a listing-id
+ * handle ever reaching the UI (the route is addressed by the AGENT id,
+ * the publish subresource). Gated to the AUTHOR OR THE ORG'S MANAGERS
+ * (#502): `authorUserId === user.id || canManageAgents(user)` — the
+ * widening admits the same set the standard `/api/agents/[id]` DELETE
+ * admits, because the
+ * read exists to warn a deleter about the installer blast radius before
+ * they trigger it, and an org admin deleting a member's published agent
+ * is exactly when that warning matters most (the deleter didn't publish
+ * the listing). Publication itself stays with the author: POST and
+ * PATCH keep the strict author gate (admins govern listings via
+ * unpublish/takedown, never publication or copy edits), and a plain
+ * member peer / outsider still learns nothing (403 / no-oracle 404).
  *
  * Publish (POST) creates the builder-origin catalog listing that
  * live-tracks this agent (migration 0019). Gate: THE AUTHOR ONLY —
@@ -75,18 +84,23 @@ import {
   canUnpublish,
   toPublicBuilderListing,
 } from "@/lib/catalog/template-store";
-import { getCurrentUser } from "@/lib/auth/context";
+import { getCurrentUser, canManageAgents } from "@/lib/auth/context";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import { logError } from "@/lib/log/error";
 import { validationFailedResponse } from "@/lib/api/validation";
 
 /**
- * GET — the author's publish state: `{ listing: <PublicBuilderListing|null> }`.
+ * GET — the publish state: `{ listing: <PublicBuilderListing|null> }`.
  * Null = the agent has never been published; an unpublished-but-existing
  * listing reports `isActive: false` (the re-publish case — the row still
  * holds the author's card copy). The cheap one-query read behind the
- * /agents rows' publish/unpublish affordance (#414); rides `agentRead`
- * like the section's other state reads.
+ * /agents rows' publish affordance (#414) AND the delete confirm's
+ * installer blast-radius line (#432): the gate is the AUTHOR OR THE ORG'S
+ * MANAGERS (#502) — `canManageAgents`, the exact predicate the standard
+ * `/api/agents/[id]` DELETE admits, so whoever can already trigger the
+ * delete cascade can see what it will do to installers. Publication
+ * (POST/PATCH) stays author-only; the `agentRead` bucket rides like the
+ * section's other state reads.
  */
 export async function GET(
   _request: Request,
@@ -105,12 +119,21 @@ export async function GET(
   if (!existing) {
     return NextResponse.json({ error: "Agent not found" }, { status: 404 });
   }
-  // Author-only state; non-builder agents are not addressable here at all
-  // (same 404/403 posture as POST — a non-author learns nothing).
+  // Builder-origin state only; non-builder agents are not addressable
+  // here at all (same 404/403 posture as POST — a non-manager learns
+  // nothing).
   if (existing.origin !== "builder" || !existing.remoteAgentId) {
     return NextResponse.json({ error: "Agent not found" }, { status: 404 });
   }
-  if (existing.authorUserId !== user.id) {
+  // Author OR org-manager (#502) — the DELETE route's own gate, so the
+  // read answers for exactly the set that can already delete the row and
+  // trigger the #481 installer cascade. A plain member peer still gets
+  // 403 (the widening must not leak listing state to non-managers), and
+  // an outsider never resolves the row at all (the 404 above).
+  if (
+    existing.authorUserId !== user.id &&
+    !(await canManageAgents(user))
+  ) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 

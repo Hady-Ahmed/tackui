@@ -116,7 +116,12 @@ providers are exposed to the login UI via `GET /api/auth/config`
   `/api/agents` routes. The client mirrors this via
   `GET /api/auth/can-manage-agents` → `useCanManageAgents()` hook. The chat
   empty-state CTA uses it too: owners/admins see "Add your first agent →",
-  others see "ask your administrator to add one".
+  others see "ask your administrator to add one". The builder publish-state
+  read (`GET /api/agents/builder/[id]/publish`) widens its gate the same
+  way (#502): the author OR `canManageAgents` — the same set that can
+  already delete the agent row — so an org admin deleting a member's
+  published agent sees the installer blast-radius disclosure before
+  confirming. Publication (POST/PATCH on that route) stays author-only.
 - **Org scoping:** Agents and threads are scoped by `org_id` (NOT NULL on
   `agents` + `thread_metadata`). `listAgents(orgId)`, `getAgent(id, orgId)`,
   `listThreads()` (filters cache by `organizationId === orgId`) all scope by

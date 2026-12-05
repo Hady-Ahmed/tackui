@@ -6,10 +6,12 @@
  *
  * The appended blast-radius line (#432) fires ONLY when the caller
  * knows a catalog listing is live: the #414 publish-state read on the
- * /agents surface (`GET /api/agents/builder/[id]/publish`, author-gated)
- * is the signal. When the state is unknown — still loading, a failed
- * read, or a viewer the author-gated fetch never covers — the plain
- * confirm stands: the warning must never claim a live listing it
+ * /agents surface (`GET /api/agents/builder/[id]/publish`) is the
+ * signal — it answers for the author and, since #502, for the org's
+ * managers (the same set the delete route admits), so an admin deleting
+ * a member's published agent is warned too. When the state is unknown —
+ * still loading, a failed read, or a viewer neither branch covers — the
+ * plain confirm stands: the warning must never claim a live listing it
  * cannot see.
  *
  * Wording aligns with the publish dialog's unpublish confirm — but the

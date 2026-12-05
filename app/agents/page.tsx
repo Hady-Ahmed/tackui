@@ -101,11 +101,14 @@ type PublishDialogTarget = {
   initialView: "publish" | "unpublish";
 };
 
-/** Per-row publish state (#414), fetched lazily for author-owned builder
- *  rows — the same per-row laziness as the KB page's document counts. The
+/** Per-row publish state (#414), fetched lazily for builder rows the
+ *  viewer can act on destructively or authorially — the author's own
+ *  rows (the publish affordance) and, since #502, every builder row a
+ *  manager can DELETE (the confirm's installer blast-radius line). The
  *  publish GET is addressed by the AGENT id, so the row needs no
  *  listing-id handle; absent = not yet fetched (the row renders nothing
- *  until its read lands, so non-author rows never flicker a control). */
+ *  from the state until its read lands, so rows the viewer can't act on
+ *  never flicker a control). */
 type RowPublishState =
   | { kind: "loading" }
   | { kind: "error" }
@@ -166,11 +169,14 @@ function AgentsPageInner() {
   // rows (same rule the backend PATCH/DELETE enforce).
   const currentUserId = session?.user.id ?? config?.user?.id ?? null;
 
-  // Per-row publish state + the publish dialog (#414). The state fetch is
-  // author-gated by the same predicate the backend GET enforces
-  // (canEditBuilderRow — origin builder + authorUserId === viewer), so a
-  // non-author's row issues no request at all (and learns nothing — the
-  // route would 403 anyway).
+  // Per-row publish state + the publish dialog (#414). The state fetch
+  // fires for builder rows the viewer can act on: their own (the
+  // publish affordance — the route's author branch) and, since #502,
+  // every builder row a manager can delete (the route answers for
+  // canManageAgents — the DELETE route's own gate — so the confirm's
+  // blast-radius line has its data). A plain member's non-authored rows
+  // issue no request at all (the route would 403 them — the fetch gate
+  // mirrors the response gate).
   const [publishStates, setPublishStates] = useState<Record<string, RowPublishState>>({});
   const publishStatesRef = useRef(publishStates);
   useEffect(() => {
@@ -226,7 +232,12 @@ function AgentsPageInner() {
     [router],
   );
 
-  // Kick the lazy reads as author-owned builder rows land in the list.
+  // Kick the lazy reads as actionable builder rows land in the list —
+  // the author's own rows, and every builder row when the viewer
+  // manages the org (#502: the delete confirm's blast-radius line needs
+  // the row's state at ask time, resolved BEFORE the click — a read
+  // landing mid-dialog can't flip the copy the user is reading, so the
+  // fetch rides the list like the author flow's does, not the click).
   // Ref indirection satisfies react-hooks/set-state-in-effect (the
   // loader sets state after its fetch resolves — the same pattern as the
   // page's other loaders).
@@ -236,11 +247,14 @@ function AgentsPageInner() {
   }, [fetchPublishState]);
   useEffect(() => {
     for (const a of agents) {
-      if (canEditBuilderRow(a, currentUserId) && publishStatesRef.current[a.id] === undefined) {
+      const fetchable =
+        canEditBuilderRow(a, currentUserId) ||
+        (canManage && a.origin === "builder");
+      if (fetchable && publishStatesRef.current[a.id] === undefined) {
         void fetchPublishStateRef.current(a.id);
       }
     }
-  }, [agents, currentUserId]);
+  }, [agents, currentUserId, canManage]);
 
   /** A publish/unpublish landed inside the dialog — the row's state
    *  updates from the response (no refetch round-trip). */
@@ -615,9 +629,12 @@ function AgentsPageInner() {
     // deleting a builder agent whose catalog listing is live also
     // unpublishes it and tombstones every installer's copy into Removed
     // (#416, #481) — the confirm says so only when the read landed and
-    // answers live. The read is author-gated, so an org admin deleting
-    // another member's builder agent gets the plain confirm (the state
-    // was never fetched; silence is not a false claim).
+    // answers live. Since #502 the read answers for org managers too
+    // (the same set this Delete button admits), so an admin deleting a
+    // member's published agent gets the same disclosure the author
+    // does; a state that never landed (still loading, failed read, or a
+    // non-manager viewer the fetch gate skips) keeps the plain confirm
+    // — silence is not a false claim.
     const row = agents.find((a) => a.id === id);
     const state = publishStates[id];
     setDeleteConfirm({
