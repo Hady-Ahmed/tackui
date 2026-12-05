@@ -598,7 +598,9 @@ entirely by simply not setting the env vars.
   is down). The containers are reaped by ryuk when the vitest process exits,
   after a 10s reconnection timeout plus a few seconds per container — so
   `docker ps` stays dirty ~10–45s after
-  a suite run (expected; not a leak, see #312). What remains here is broader
+  a suite run (expected; not a leak, see #312). If a hard kill takes ryuk
+  down with the process group, the first real-Postgres test in a file sweeps
+  old (1h+) Postgres testcontainers whose session has no running ryuk. What remains here is broader
   integration coverage: multi-connection
   consistency tests would need the same harness extended beyond the current
   suites.

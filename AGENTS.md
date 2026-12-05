@@ -83,8 +83,15 @@ no Docker required, no cleanup between runs (see `vitest.config.mjs`).
   ~10–45s after a suite run (reconnection wait plus a few seconds per
   container) — that's the grace window firing late, not a leak;
   dirty past the window is a bug. Watch mode holds containers until
-  the process exits, by design. Don't tune `RYUK_*` timeouts or add
-  stop wiring (#312).
+  the process exits, by design. The one edge ryuk cannot cover is a
+  hard kill that takes the reaper down with the process group:
+  `lib/db/test-postgres.ts` therefore runs a bounded, logged,
+  non-fatal sweep before starting its container, removing Postgres
+  testcontainers older than 1 hour whose session has no running
+  ryuk (never non-testcontainers, never containers young enough for
+  a parallel run to own). That threshold must stay well above the
+  grace window. Don't tune `RYUK_*` timeouts or add stop wiring
+  (#312).
 - **Security-critical code** (`lib/auth`, `lib/billing`, `lib/net`,
   `lib/ratelimit`) — test the bypass attempt, not just the happy path.
 - **E2E (Playwright)** — `npm run test:e2e` runs the Tier 1 smoke suite
