@@ -84,7 +84,11 @@ Routes:
   upgrade — the plan badge itself still updates when the
   `checkout.session.completed` webhook lands; the banner's fallback
   copy covers that gap. The param is stripped only on dismissal, so a
-  refresh before dismissing re-shows the banner.
+  refresh before dismissing re-shows the banner. Cancelling the checkout
+  instead returns to `/app?upgrade_cancelled=1`, where a sibling banner
+  (`components/checkout-cancelled-banner.tsx`) reassures the user they
+  haven't been charged and can upgrade anytime — same strip-on-dismiss
+  behaviour, rendered through the same notice stack.
 - Migration `0004_subscriptions.sql` — `subscriptions` table (`org_id` PK,
   `plan`/`status`/`seats`/`current_period_end`, indexes on Stripe IDs).
 - Client hooks: `lib/billing/use-billing.ts` (`useBilling()` — one fetch per

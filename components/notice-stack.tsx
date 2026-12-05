@@ -34,8 +34,8 @@ function getStackElement(): HTMLDivElement {
  * the post-checkout success banner (rendered by `app/app/page.tsx`, inside
  * children) live in different React subtrees with no common parent that
  * owns their content, yet both must occupy the same top-center band
- * without overlapping. #519's checkout-cancelled banner becomes the next
- * adopter by wrapping its card here too.
+ * without overlapping. #519's checkout-cancelled banner is the latest
+ * adopter, wrapping its card here too.
  *
  * Mechanism — portal into one shared host (of the options weighed in
  * #512, this is "render into a common element"): each notice portals its
@@ -55,7 +55,7 @@ function getStackElement(): HTMLDivElement {
  * `<NoticeSlot><div …/></NoticeSlot>` (card carries its visual classes +
  * `pointer-events-auto`); never pin a second fixed top-center geometry.
  * Render `NoticeSlot` ONLY when the notice has content — gate before it
- * (`if (!live) return null`), the way both current notices do — so quiet
+ * (`if (!live) return null`), the way all current notices do — so quiet
  * notices never create the host. A mounted-but-empty slot still spawns
  * one (the mechanism can't distinguish quiet from live), which would
  * silently break that invariant for every adopter that gets it wrong.

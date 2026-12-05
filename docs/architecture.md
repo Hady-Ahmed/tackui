@@ -502,14 +502,15 @@ Both call `Sentry.captureException` before rendering the fallback UI.
 ### Viewport notices (the shared notice stack)
 
 Top-center viewport notices — the SaaS cookie notice (`app/layout.tsx`,
-after `{children}`) and the post-checkout `?upgraded=` banner
-(`app/app/page.tsx`, inside children) — render through one shared stack,
+after `{children}`) and the post-checkout `?upgraded=` success and
+`?upgrade_cancelled=` cancel banners (both `app/app/page.tsx`, inside
+children) — render through one shared stack,
 `components/notice-stack.tsx` (#512): each wraps its card in
 `<NoticeSlot>`, which portals it into a single module-scoped host div
 appended to `document.body` on first use (the one DOM node both subtrees
 already share; the same target the account-menu dialogs portal to). The
 subtree split is why the host is plain DOM rather than a rendered
-component: there is no common React parent that owns both notices'
+component: there is no common React parent that owns the notices'
 content, portals need no shared one, and nothing depends on render
 order — the host is created lazily by whichever notice mounts first and
 kept for the page's lifetime (tearing it down would race a notice
@@ -523,7 +524,7 @@ and the inter-card gap from intercepting the user's first click. Each
 notice keeps its own card styling, dismissal, and aria roles; a new
 viewport notice joins by wrapping its card in `<NoticeSlot>` — never
 pin a second fixed top-center geometry (the #519 checkout-cancelled
-banner is the next adopter).
+banner adopted exactly this).
 
 ## Error tracking
 
