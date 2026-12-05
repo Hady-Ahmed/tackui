@@ -580,7 +580,15 @@ describe("PublishDialog — dialog focus management (#503)", () => {
     renderDialog();
 
     await screen.findByText("Publish to the catalog");
-    expect(document.activeElement).toBe(screen.getByLabelText(/name/i));
+    // The form pane lands in an async commit (the publishState fetch):
+    // the dialog is in the DOM before the hook's placement effect lands
+    // (parallel load can let the poll win that race), so wait for the
+    // placement explicitly instead of assuming findByText implies it —
+    // the old "await it, then placement has happened" assumption is the
+    // #543-class race CI hit (#555).
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByLabelText(/name/i)),
+    );
   });
 
   it("the edit-listing form (opened from the published pane) opens on the Name input too", async () => {

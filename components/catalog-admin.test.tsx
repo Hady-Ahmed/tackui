@@ -141,8 +141,14 @@ describe("CatalogAdmin — the open reports queue (#415)", () => {
     stubFetch({ templates: TEMPLATES, reports: [] });
     renderAdmin();
 
-    expect(await screen.findByText("Open reports (0)")).toBeTruthy();
-    expect(screen.getByText("No open reports.")).toBeTruthy();
+    // The header reads "Open reports (0)" even while the fetch is in
+    // flight (the array starts empty), so it can't be the awaited
+    // milestone — under load the poll can resolve on the loading state
+    // and the bare assert then races the loading→done commit. The empty
+    // copy only exists once loading has finished (#543-adjacent race,
+    // fixed in #555's cycle).
+    expect(await screen.findByText("No open reports.")).toBeTruthy();
+    expect(screen.getByText("Open reports (0)")).toBeTruthy();
   });
 
   it("a report without a resolvable listing renders the unknown-listing fallback and only Dismiss", async () => {
