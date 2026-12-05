@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import type { PublicAgent } from "@/lib/agents/agents.config";
 import { extractErrorMessage } from "@/components/builder/builder-config";
@@ -61,8 +61,11 @@ import { useDialogFocus } from "@/components/use-dialog-focus";
  * Focus is the shared useDialogFocus contract (#503): opens on Cancel —
  * the safe action, so Enter can't start the sync by accident (the sync
  * is a committed switch, not the default) — traps Tab while open, and
- * returns focus to the row badge that opened it on close. Escape stays
- * unhandled here (backdrop dismiss only).
+ * returns focus to the row badge that opened it on close. Escape and
+ * the backdrop click share one dismissal — `onClose` — and lock
+ * together while the sync round-trip is in flight (#527): the Escape
+ * listener gates on the same submitting flag the overlay's onClick
+ * reads.
  */
 const SYNC_RACE_ERROR =
   "The author's agent changed since you opened this — review and try again.";
@@ -142,6 +145,22 @@ export function BuilderUpdateDialog({
   const panelRef = useRef<HTMLDivElement>(null);
   const cancelButtonRef = useRef<HTMLButtonElement>(null);
   useDialogFocus(panelRef, { initialFocus: () => cancelButtonRef.current });
+
+  // Escape = the backdrop's dismissal (#527): `onClose`, gated on the
+  // same submitting flag the overlay's onClick reads — the listener
+  // detaches while the sync round-trip is in flight, mirroring the
+  // backdrop's `submitting ? undefined : onClose`. The focus hook owns
+  // only Tab (it ignores every other key), so this window listener
+  // composes with the trap rather than fighting it.
+  useEffect(() => {
+    if (submitting) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [submitting, onClose]);
+
   const preview = agent.builderUpdatePreview;
 
   async function sync() {

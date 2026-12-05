@@ -59,15 +59,17 @@ All notable changes to this project will be documented in this file. The format 
   confirm-suppression ("prevent this page from creating additional
   dialogs") can no longer silently no-op a delete.
 
-- **Changed: the app's dialogs now manage keyboard focus (#503, #526).**
-  Every aria-modal dialog — the delete confirms, the publish/unpublish
-  dialog, the update dialog, the catalog report dialog, and the
-  knowledge-base delete dialog — opens with focus on a sensible control
-  (the first field on forms, Cancel on confirms so Enter can't fire the
-  destructive or committed action), traps Tab within the dialog instead
+- **Changed: the app's dialogs now manage keyboard focus (#503, #526,
+  #527).** Every aria-modal dialog — the delete confirms, the
+  publish/unpublish dialog, the update dialog, the catalog report
+  dialog, and the knowledge-base delete dialog — opens with focus on a
+  sensible control (the first field on forms, Cancel on confirms so
+  Enter can't confirm by accident), traps Tab within the dialog instead
   of letting it reach the background page, and returns focus to the
-  control that opened it on close. Escape and backdrop dismissal are
-  unchanged.
+  control that opened it on close. Escape dismisses the
+  publish/unpublish and update dialogs like a backdrop click (locked
+  while their round-trips run); the catalog report and knowledge-base
+  delete dialogs stay backdrop-only.
 
 - **Changed: server error/warn logs now include `Error.cause` chains
   (#520).** `logError`/`logWarn` walk the thrown value's cause chain

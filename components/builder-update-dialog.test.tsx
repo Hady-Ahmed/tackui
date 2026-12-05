@@ -805,6 +805,7 @@ describe("BuilderUpdateDialog — dialog focus management (#503)", () => {
   const mountedBackgrounds: HTMLButtonElement[] = [];
   afterEach(() => {
     cleanup();
+    vi.unstubAllGlobals();
     // cleanup() unmounts React trees but not manually-appended nodes —
     // without this a background button leaks into the next test's DOM.
     for (const el of mountedBackgrounds.splice(0)) el.remove();
@@ -892,7 +893,7 @@ describe("BuilderUpdateDialog — dialog focus management (#503)", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("Escape stays this dialog's own business — the focus hook adds no dismissal", () => {
+  it("Escape dismisses the dialog (#527) — the same close the backdrop performs", () => {
     const onClose = vi.fn();
     render(
       <BuilderUpdateDialog
@@ -902,9 +903,38 @@ describe("BuilderUpdateDialog — dialog focus management (#503)", () => {
         onUnauthorized={() => {}}
       />,
     );
-    fireEvent.keyDown(document.body, { key: "Escape" });
-    // Pinned as-is per the pinned decision: this dialog's dismissal is
-    // backdrop-only today; the focus work must not change that.
+    fireEvent.keyDown(window, { key: "Escape" });
+    // #527 flipped this suite's deliberate no-op pin: Escape now
+    // dismisses the dialog exactly like the backdrop click (same
+    // onClose).
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("Escape while the sync POST is in flight is inert — the dismissals lock with the buttons", async () => {
+    // The sync POST never resolves, so `submitting` — the flag the
+    // overlay's onClick and the Escape listener both gate on — stays
+    // true for the whole assertion.
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<never>(() => {})));
+    const onClose = vi.fn();
+    const view = render(
+      <BuilderUpdateDialog
+        agent={baseAgent()}
+        onClose={onClose}
+        onSynced={() => {}}
+        onUnauthorized={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Update now" }));
+    await waitFor(() =>
+      expect(
+        (screen.getByRole("button", { name: "Updating…" }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(true),
+    );
+    fireEvent.click(view.container.firstElementChild as HTMLElement);
+    fireEvent.keyDown(window, { key: "Escape" });
+    // Mirrors the overlay's busy suppression: neither dismissal lands
+    // while the round-trip is in flight.
     expect(onClose).not.toHaveBeenCalled();
   });
 });

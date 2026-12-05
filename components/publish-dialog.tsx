@@ -50,7 +50,11 @@
  * Focus is the shared useDialogFocus contract (#503): the form panes
  * open on their first field, the unpublish confirm on its Cancel, Tab
  * cycles within the dialog, and close returns focus to the row control
- * that opened it. Escape stays unhandled here (backdrop dismiss only).
+ * that opened it. Escape and the backdrop click share one dismissal —
+ * `onClose` from any pane — and lock together while busy (#527): the
+ * Escape listener gates on the same composed busy flag the overlay's
+ * onClick reads, so Escape mid-flight is as inert as a backdrop click
+ * mid-flight.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -451,6 +455,21 @@ export function PublishDialog({
           : null,
     resetKey: pane,
   });
+
+  // Escape = the backdrop's dismissal (#527): `onClose` from any pane,
+  // gated on the same busy flag the overlay's onClick reads — the
+  // listener detaches while a round-trip or the KB toggle is in flight,
+  // mirroring the backdrop's `busy ? undefined : onClose`. The focus
+  // hook owns only Tab (it ignores every other key), so this window
+  // listener composes with the trap rather than fighting it.
+  useEffect(() => {
+    if (busy) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [busy, onClose]);
 
   return (
     <div
