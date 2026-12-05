@@ -462,3 +462,85 @@ describe("hostile cause values", () => {
     expect(logged.error).toBe("wrapped");
   });
 });
+
+describe("hostile top-level error values", () => {
+  it("degrades a null-prototype top-level value to the marker and keeps the rest of the line", () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    // String() on a null-prototype object raises TypeError — the same
+    // crash class the walk guards (#524), one line away at the field
+    // itself (#542): the field must degrade, not throw out of the seam.
+    const nullProto = Object.create(null) as Record<string, unknown>;
+
+    logError("[agents] create failed", nullProto, { orgId: "org_1" });
+    logWarn("[credentials] knowledge signal failed", nullProto);
+
+    const logged = errSpy.mock.calls[0]?.[1] as Record<string, unknown>;
+    expect(logged.error).toBe("[unrenderable error]");
+    expect(logged.orgId).toBe("org_1");
+    // No cause to walk: only the field degrades — the line stays the
+    // pre-chain shape.
+    expect(Object.keys(logged)).toEqual(["orgId", "error"]);
+    const warned = warnSpy.mock.calls[0]?.[1] as Record<string, unknown>;
+    expect(warned.error).toBe("[unrenderable error]");
+    expect(Object.keys(warned)).toEqual(["error"]);
+  });
+
+  it("degrades a throwing message getter on the top-level Error and still renders the walk", () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    // Reading `message` is user code too: a throwing getter costs the
+    // field its text, not the seam — the cause walk below still renders
+    // (#542).
+    const hostile: Error = new Error("placeholder", { cause: "root reason" });
+    Object.defineProperty(hostile, "message", {
+      get() {
+        throw new Error("message getter boom");
+      },
+      enumerable: true,
+    });
+
+    logError("[agents] create failed", hostile, { orgId: "org_1" });
+    logWarn("[credentials] knowledge signal failed", hostile);
+
+    const logged = errSpy.mock.calls[0]?.[1] as Record<string, unknown>;
+    expect(logged.error).toBe("[unrenderable error]");
+    expect(logged.causeChain).toBe("root reason");
+    expect(logged.orgId).toBe("org_1");
+    expect(Object.keys(logged)).toEqual(["orgId", "causeChain", "error"]);
+    const warned = warnSpy.mock.calls[0]?.[1] as Record<string, unknown>;
+    expect(warned.error).toBe("[unrenderable error]");
+    expect(warned.causeChain).toBe("root reason");
+  });
+
+  it("degrades a top-level value whose primitive conversion throws (toString / Symbol.toPrimitive)", () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    // The JSDoc enumerates this shape alongside the null-proto and
+    // message-getter cases: user code runs inside String() too — a
+    // throwing toString (or Symbol.toPrimitive) must degrade to the
+    // marker, not escape the seam (#542).
+    const hostileToString = {
+      toString() {
+        throw new Error("toString boom");
+      },
+    } as unknown;
+    const hostileToPrimitive = {
+      [Symbol.toPrimitive]() {
+        throw new Error("toPrimitive boom");
+      },
+    } as unknown;
+
+    logError("[agents] create failed", hostileToString, { orgId: "org_1" });
+    logError("[agents] update failed", hostileToPrimitive);
+    logWarn("[credentials] knowledge signal failed", hostileToString);
+
+    const first = errSpy.mock.calls[0]?.[1] as Record<string, unknown>;
+    expect(first.error).toBe("[unrenderable error]");
+    expect(first.orgId).toBe("org_1");
+    const second = errSpy.mock.calls[1]?.[1] as Record<string, unknown>;
+    expect(second.error).toBe("[unrenderable error]");
+    const warned = warnSpy.mock.calls[0]?.[1] as Record<string, unknown>;
+    expect(warned.error).toBe("[unrenderable error]");
+  });
+});

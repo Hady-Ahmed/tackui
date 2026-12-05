@@ -28,11 +28,21 @@ export const CAUSE_DEPTH = 5;
 /**
  * The thrown value's bounded log field, shared by both helpers: the
  * Error's message (stringified when it isn't an Error), head kept to
- * TEXT_LIMIT.
+ * TEXT_LIMIT. Both reads are user code the value controls (#542) — a
+ * throwing `message` getter on an Error, a `String()` that raises on a
+ * null-prototype object or a throwing `toString`/`Symbol.toPrimitive` —
+ * so the render is guarded as one step: a value that refuses to render
+ * degrades the field to `[unrenderable error]`, the top-level analog of
+ * the walk's `[unrenderable cause]`. A hostile value costs its own
+ * field, not the rest of the log line.
  */
 function boundedErrorField(err: unknown): string {
-  const raw = err instanceof Error ? err.message : String(err);
-  return raw.slice(0, TEXT_LIMIT);
+  try {
+    const raw = err instanceof Error ? err.message : String(err);
+    return raw.slice(0, TEXT_LIMIT);
+  } catch {
+    return "[unrenderable error]";
+  }
 }
 
 /**
@@ -146,6 +156,11 @@ function causeChainFields(err: unknown): Record<string, unknown> {
  * `causeChain` and `causeStack` (see causeChainFields) between the
  * context fields and `error`; with no chain the object is exactly the
  * pre-chain shape, so consumers see additive fields only.
+ *
+ * A thrown value that refuses to render — a throwing `message` getter,
+ * a `String()` that raises (#542) — degrades the `error` field to
+ * `[unrenderable error]`; the prefix, context, and any cause walk
+ * still log.
  *
  * The prefix and any context fields stay the call site's choice — the
  * helpers standardize the error field's bounding and the object shape
