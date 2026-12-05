@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { AgentSidebar } from "./agent-sidebar";
 import type { PublicAgent } from "@/lib/agents/agents.config";
@@ -22,13 +22,24 @@ import type { PublicAgent } from "@/lib/agents/agents.config";
  * conversation list; useBilling the plan gate); Link and the chrome
  * (account menu, theme toggle) are stubbed. RTL cleanup in afterEach
  * (vitest's `globals: false` disables auto-cleanup).
+ *
+ * The conversation delete confirm (#518) is pinned in its own describe:
+ * the row's Delete opens the shared styled dialog (naming the
+ * conversation), Cancel/Escape/backdrop never fire the DELETE, the
+ * confirmed Delete fires it exactly once, and the #503 focus contract
+ * holds (opens on Cancel, close restores to the trigger).
  */
+
+const threadsMock = vi.hoisted(() => ({
+  threads: [] as Array<{ id: string; name: string | null }>,
+  refetchThreads: vi.fn(async () => {}),
+}));
 
 vi.mock("@copilotkit/react-core/v2", () => ({
   useThreads: () => ({
-    threads: [],
+    threads: threadsMock.threads,
     isLoading: false,
-    refetchThreads: async () => {},
+    refetchThreads: threadsMock.refetchThreads,
   }),
   useAgent: () => ({ agent: undefined }),
 }));
@@ -155,5 +166,127 @@ describe("AgentSidebar — catalog pause copy is actor-neutral (#432)", () => {
     render(<AgentSidebar {...sidebarProps({ agents: [healthyAgent()] })} />);
     expect(screen.getAllByText("Answers from the handbook").length).toBeGreaterThan(0);
     expect(screen.queryByText("Paused")).toBeNull();
+  });
+});
+
+describe("AgentSidebar — the conversation delete confirm (#518)", () => {
+  const thread = { id: "t-1", name: "Flight research" };
+
+  /** Thread DELETE stub — the only fetch the conversation list itself
+   *  fires (the data hooks are mocked at the module boundary). */
+  function stubThreadFetch() {
+    const calls = { deletes: [] as string[] };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      const method = init?.method ?? "GET";
+      if (method === "DELETE" && url.startsWith("/api/threads/")) {
+        calls.deletes.push(url);
+        return { ok: true, status: 200, json: async () => ({}) };
+      }
+      return { ok: false, status: 500, json: async () => ({ error: `unrouted fetch: ${method} ${url}` }) };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    return { calls };
+  }
+
+  function renderSidebarWith(overrides: { activeThreadId?: string; onNewChat?: () => void } = {}) {
+    return render(
+      <AgentSidebar
+        {...sidebarProps({
+          agents: [healthyAgent()],
+          activeAgent: healthyAgent().id,
+          activeThreadId: overrides.activeThreadId ?? "",
+          onNewChat: overrides.onNewChat ?? (() => {}),
+        })}
+      />,
+    );
+  }
+
+  beforeEach(() => {
+    threadsMock.threads = [thread];
+    threadsMock.refetchThreads.mockClear();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    threadsMock.threads = [];
+  });
+
+  it("the row's Delete opens the styled confirm naming the conversation; Cancel, Escape and the backdrop never fire the DELETE", () => {
+    const { calls } = stubThreadFetch();
+    const onNewChat = vi.fn();
+    renderSidebarWith({ onNewChat });
+
+    // The sidebar renders its content for the desktop rail AND the
+    // mobile drawer (CSS-hidden, same tree) — the row action exists
+    // twice; either instance's ask is the same dialog.
+    const [trigger] = screen.getAllByRole("button", {
+      name: "Delete conversation Flight research",
+    });
+    fireEvent.click(trigger!);
+    const dialog = screen.getByRole("dialog", {
+      name: 'Delete conversation "Flight research"',
+    });
+    expect(
+      within(dialog).getByText(
+        'Delete conversation "Flight research"? This cannot be undone.',
+      ),
+    ).toBeTruthy();
+    // Focus lands on Cancel — the safe action on a destructive ask.
+    expect(document.activeElement).toBe(
+      within(dialog).getByRole("button", { name: "Cancel" }),
+    );
+
+    // Escape dismisses = cancel.
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    // …and the backdrop (the overlay — the dialog panel's parent)
+    // dismisses too.
+    fireEvent.click(trigger!);
+    fireEvent.click(screen.getByRole("dialog").parentElement!);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    // …and so does the dialog's own Cancel.
+    fireEvent.click(trigger!);
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    expect(calls.deletes).toEqual([]);
+    expect(onNewChat).not.toHaveBeenCalled();
+    expect(threadsMock.refetchThreads).not.toHaveBeenCalled();
+  });
+
+  it("confirming deletes: the DELETE fires exactly once, the active conversation resets, the list refetches", async () => {
+    const { calls } = stubThreadFetch();
+    const onNewChat = vi.fn();
+    renderSidebarWith({ activeThreadId: "t-1", onNewChat });
+
+    const [trigger] = screen.getAllByRole("button", {
+      name: "Delete conversation Flight research",
+    });
+    fireEvent.click(trigger!);
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(calls.deletes).toEqual(["/api/threads/t-1"]));
+    expect(calls.deletes).toHaveLength(1);
+    // The deleted thread was the active one — the surface starts a new
+    // chat exactly as the old confirm-gated flow did.
+    expect(onNewChat).toHaveBeenCalledTimes(1);
+    expect(threadsMock.refetchThreads).toHaveBeenCalled();
+    // The dialog closes on any outcome.
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("closing the confirm returns focus to the row's Delete trigger", () => {
+    stubThreadFetch();
+    renderSidebarWith();
+
+    const [trigger] = screen.getAllByRole("button", {
+      name: "Delete conversation Flight research",
+    });
+    trigger!.focus();
+    fireEvent.click(trigger!);
+    expect(document.activeElement).not.toBe(trigger);
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" }));
+    expect(document.activeElement).toBe(trigger);
   });
 });

@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: the app's last native `confirm()` dialogs are replaced with
+  the styled confirm (#518).** Eight deletes still on the browser's raw
+  chrome — sidebar conversation, API key, connector, knowledge-base
+  documents (both surfaces), catalog template, and the catalog takedown
+  asks (queue and card) — now render the shared styled dialog, copy
+  unchanged: real Cancel/Delete buttons, Escape and backdrop dismiss =
+  cancel, buttons locking while the delete is in flight. Browser
+  confirm-suppression ("prevent this page from creating additional
+  dialogs") can no longer silently no-op a delete.
+
 - **Changed: the app's dialogs now manage keyboard focus (#503).** The
   delete confirm, the publish/unpublish dialog (all three panes), and
   the update dialog open with focus on a sensible control — the first

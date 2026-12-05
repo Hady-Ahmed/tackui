@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PublicAgentTemplate, RequiredPlan, TemplateAuthMode } from "@/lib/catalog/catalog.config";
+import { buildTakedownConfirmMessage } from "@/lib/catalog/takedown-confirm";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import {
   TEST_HELP,
   TestBadge,
@@ -147,6 +149,18 @@ export function CatalogAdmin() {
   const [reportsLoading, setReportsLoading] = useState(true);
   const [reportError, setReportError] = useState<string | null>(null);
   const [reportBusyId, setReportBusyId] = useState<string | null>(null);
+  // The styled confirms' pending targets (#518) — captured at ask time
+  // so a re-render can't flip the copy the admin is reading; null = no
+  // ask open. The template delete carries the ask-time install count
+  // the old confirm's blast-radius line was composed from.
+  const [pendingDelete, setPendingDelete] = useState<{
+    template: PublicAgentTemplate;
+    installs: number;
+  } | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  /** The template-delete ask's in-flight flag — see requestDelete. */
+  const deleteAskInFlight = useRef(false);
+  const [pendingTakedown, setPendingTakedown] = useState<OpenReport | null>(null);
 
   const fetchTemplates = useCallback(async () => {
     setLoading(true);
@@ -313,47 +327,87 @@ export function CatalogAdmin() {
     await fetchTemplates();
   };
 
-  const handleDelete = async (template: PublicAgentTemplate) => {
-    // Fetch the blast radius first — installed copies are NOT deleted by
-    // the server; the confirm should say so.
-    let installs = 0;
+  /** The template-delete ask's copy (#518): names the victim AND, when
+   *  the ask-time count saw installs, the documented blast-radius line
+   *  (docs/catalog.md "Lifecycle rules") — installed copies are removed
+   *  from those workspaces while past chats stay viewable. */
+  const templateDeleteMessage = (name: string, installs: number) =>
+    `Delete catalog template "${name}"?` +
+    (installs > 0
+      ? ` ${installs} workspace${installs === 1 ? " has" : "s have"} installed it — their installed copies will be removed from those workspaces (past chats stay viewable).`
+      : "");
+
+  /** The row's Delete click (#518): opens the styled confirm instead of
+   *  the native `confirm()`. The blast-radius fetch is the ask's first
+   *  half and runs BEFORE the dialog opens, so the copy the admin reads
+   *  can't flip under them (the #501 ask-time-capture posture); a
+   *  failed count fetch proceeds with the generic confirm. */
+  const requestDelete = async (template: PublicAgentTemplate) => {
+    // The ask is async (the count fetch below), so a second row's Delete
+    // click inside the fetch window must not steal the pending slot from
+    // the first — the native modal this replaces serialized asks, and a
+    // pendingDelete state check can't see the in-flight window (state is
+    // still null until the fetch lands), hence the ref.
+    if (deleteAskInFlight.current || pendingDelete) return;
+    deleteAskInFlight.current = true;
     try {
-      const detail = await fetch(`/api/catalog/${template.id}`);
-      if (detail.ok) installs = (await detail.json()).installCount ?? 0;
-    } catch {
-      // Proceed with the generic confirm if the count fetch fails.
+      let installs = 0;
+      try {
+        const detail = await fetch(`/api/catalog/${template.id}`);
+        if (detail.ok) installs = (await detail.json()).installCount ?? 0;
+      } catch {
+        // Proceed with the generic confirm if the count fetch fails.
+      }
+      setPendingDelete({ template, installs });
+    } finally {
+      deleteAskInFlight.current = false;
     }
-    const suffix =
-      installs > 0
-        ? ` ${installs} workspace${installs === 1 ? " has" : "s have"} installed it — their installed copies will be removed from those workspaces (past chats stay viewable).`
-        : "";
-    if (!confirm(`Delete catalog template "${template.name}"?${suffix}`)) return;
-    const res = await fetch(`/api/catalog/${template.id}`, { method: "DELETE" });
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      setError(extractErrorMessage(data, "Delete failed"));
-      return;
-    }
-    if (editingId === template.id) resetForm();
-    await fetchTemplates();
   };
 
-  // Takedown from a report row: the SAME DELETE
+  /** The dialog's confirmed Delete — the SAME delete mechanics the
+   *  native confirm used to gate (#518 changes the ask, not the
+   *  delete). The dialog stays up and locks while the round-trip is in
+   *  flight, and closes on any outcome — an error surfaces on the
+   *  section's error band behind the dismissed dialog. */
+  const confirmDelete = async () => {
+    if (!pendingDelete || deleting) return;
+    setDeleting(true);
+    try {
+      const res = await fetch(`/api/catalog/${pendingDelete.template.id}`, { method: "DELETE" });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setError(extractErrorMessage(data, "Delete failed"));
+        setPendingDelete(null);
+        return;
+      }
+      if (editingId === pendingDelete.template.id) resetForm();
+      setPendingDelete(null);
+      await fetchTemplates();
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const cancelDelete = () => {
+    if (!deleting) setPendingDelete(null);
+  };
+
+  // Takedown from a report row (#518: the ask is the styled confirm,
+  // the single-sourced #414 copy): the SAME DELETE
   // /api/agents/builder/[id]/publish endpoint every takedown affordance
   // uses (three authorities via canUnpublish; a platform admin passes
   // the moderation branch). The successful flip auto-resolves the
   // listing's open reports server-side ('taken_down') — one refetch
-  // shows the report leaving the queue. Confirm copy is the #414
-  // contract of record, authority-neutral.
-  const handleReportTakedown = async (report: OpenReport) => {
+  // shows the report leaving the queue. The row's click only opens the
+  // ask; the route fires on the dialog's confirmed "Take down".
+  const requestTakedown = (report: OpenReport) => {
     if (!report.sourceAgentId || reportBusyId) return;
-    if (
-      !confirm(
-        `Take down "${report.listingName ?? "this listing"}"? The listing leaves the catalog and new installs stop. Workspaces that installed it keep their copy — nothing is deleted — though their agents pause until the author republishes. Republishing turns it back on.`,
-      )
-    ) {
-      return;
-    }
+    setPendingTakedown(report);
+  };
+
+  const confirmTakedown = async () => {
+    if (!pendingTakedown || reportBusyId) return;
+    const report = pendingTakedown;
     setReportBusyId(report.id);
     setReportError(null);
     try {
@@ -373,7 +427,12 @@ export function CatalogAdmin() {
       setReportError("Couldn't reach the server — please try again.");
     } finally {
       setReportBusyId(null);
+      setPendingTakedown(null);
     }
+  };
+
+  const cancelTakedown = () => {
+    if (!reportBusyId) setPendingTakedown(null);
   };
 
   // Dismiss: the explicit no-action close (PATCH, status 'dismissed').
@@ -487,7 +546,7 @@ export function CatalogAdmin() {
                     <td className="whitespace-nowrap px-4 py-3 text-right">
                       {report.sourceAgentId && (
                         <button
-                          onClick={() => handleReportTakedown(report)}
+                          onClick={() => requestTakedown(report)}
                           // One action in flight blocks BOTH buttons on
                           // EVERY row (the handlers' `if (reportBusyId)
                           // return` guard makes them no-ops) — the UI
@@ -872,7 +931,7 @@ export function CatalogAdmin() {
                         {rowTest.status === "loading" ? "Testing..." : "Test"}
                       </button>
                       <button
-                        onClick={() => handleDelete(template)}
+                        onClick={() => void requestDelete(template)}
                         className="text-xs font-medium text-red-600 hover:underline dark:text-red-400"
                       >
                         Delete
@@ -885,6 +944,45 @@ export function CatalogAdmin() {
             </tbody>
           </table>
         </div>
+      )}
+
+      {/* The template delete confirm (#518) — the shared styled dialog
+          instead of the native `confirm()`: names the victim and, when
+          the ask-time count saw installs, the documented blast-radius
+          line, real Cancel/Delete buttons, Escape and backdrop dismiss
+          = cancel, and the buttons lock while the DELETE round-trip is
+          in flight. */}
+      {pendingDelete && (
+        <ConfirmDialog
+          label={`Delete catalog template "${pendingDelete.template.name}"`}
+          message={templateDeleteMessage(
+            pendingDelete.template.name,
+            pendingDelete.installs,
+          )}
+          confirmLabel="Delete"
+          confirmingLabel="Deleting…"
+          busy={deleting}
+          onConfirm={() => void confirmDelete()}
+          onCancel={cancelDelete}
+        />
+      )}
+
+      {/* The takedown confirm (#518) — the same shell for the queue's
+          second step (the row's click only opens the ask): the
+          single-sourced #414 copy of record, verbatim, so card and
+          queue stay word-for-word aligned. */}
+      {pendingTakedown && (
+        <ConfirmDialog
+          label={`Take down "${pendingTakedown.listingName ?? "this listing"}"`}
+          message={buildTakedownConfirmMessage(
+            pendingTakedown.listingName ?? "this listing",
+          )}
+          confirmLabel="Take down"
+          confirmingLabel="Taking down…"
+          busy={reportBusyId !== null}
+          onConfirm={() => void confirmTakedown()}
+          onCancel={cancelTakedown}
+        />
       )}
     </section>
   );

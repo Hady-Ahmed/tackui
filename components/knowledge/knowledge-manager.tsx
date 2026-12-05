@@ -38,6 +38,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import {
   buildKnowledgeUploadForm,
   extractErrorMessage,
@@ -843,6 +844,10 @@ function KbCurationPanel({
   const [actionErrorNeedsKeyLink, setActionErrorNeedsKeyLinkState] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  // The styled doc-delete confirm's pending target (#518) — the whole
+  // row captured at ask time (the copy names the document); null = no
+  // ask open.
+  const [pendingDocDelete, setPendingDocDelete] = useState<KnowledgeDocRow | null>(null);
   const [pasteName, setPasteName] = useState("");
   const [pasteText, setPasteText] = useState("");
   const [url, setUrl] = useState("");
@@ -1078,13 +1083,29 @@ function KbCurationPanel({
     }
   };
 
-  const handleDeleteDoc = async (contentId: string) => {
-    if (!confirm("Delete this document from the knowledge base? This cannot be undone.")) return;
-    setDeletingId(contentId);
+  /**
+   * The delete flow (#518), confirm separated from the attempt: the
+   * row's Delete opens the styled confirm with the document captured at
+   * ask time, instead of the native `confirm()`. The KB-addressed
+   * DELETE is pure corpus curation (no config half to fail after
+   * landing — docs/knowledge-bases.md; the service delete is
+   * idempotent), so the re-fetched list is the truth either way. The
+   * dialog stays up and locks while the round-trip is in flight, and
+   * closes on any outcome — an error surfaces in the panel's inline
+   * band behind the dismissed dialog.
+   */
+  const requestDocDelete = (doc: KnowledgeDocRow) => {
+    setPendingDocDelete(doc);
+  };
+
+  const confirmDocDelete = async () => {
+    if (!pendingDocDelete || deletingId !== null) return;
+    const doc = pendingDocDelete;
+    setDeletingId(doc.id);
     setActionError(null);
     try {
       const res = await fetch(
-        `/api/kb/${kb.id}/content/${encodeURIComponent(contentId)}`,
+        `/api/kb/${kb.id}/content/${encodeURIComponent(doc.id)}`,
         { method: "DELETE" },
       );
       if (res.status === 401) {
@@ -1096,16 +1117,18 @@ function KbCurationPanel({
         setActionError(extractErrorMessage(data, `Delete failed (${res.status})`));
         if (res.status === 403 || res.status === 404) onAuthzStale();
       }
-      // Pure corpus curation — no config half to fail after landing, so
-      // the re-fetched list is the truth either way (the service delete
-      // is idempotent; a lost response may still have landed).
     } catch {
       setActionError("Couldn't reach the server — please try again.");
     } finally {
       setDeletingId(null);
+      setPendingDocDelete(null);
       await loadDocs();
       onDocsChanged(kb.id);
     }
+  };
+
+  const cancelDocDelete = () => {
+    if (deletingId === null) setPendingDocDelete(null);
   };
 
   const docsEmptyCopy = knowledgeListEmptyCopy(docs, docsError);
@@ -1319,11 +1342,31 @@ function KbCurationPanel({
               doc={doc}
               canDelete={canCurate}
               deleting={deletingId === doc.id}
-              onDelete={() => void handleDeleteDoc(doc.id)}
+              onDelete={() => requestDocDelete(doc)}
             />
           ))}
         </div>
       ) : null}
+
+      {/* The doc delete confirm (#518) — the shared styled dialog instead
+          of the native `confirm()`: names the document and states what a
+          DOC delete actually does (docs/knowledge-bases.md) — pure
+          corpus curation; attached agents keep their config ref and
+          keep working, they just stop seeing this document. The
+          KB-level delete cascade's blast-radius copy is a DIFFERENT
+          operation's ask (the KB row's Delete dialog above) and is
+          never rendered here. */}
+      {pendingDocDelete && (
+        <ConfirmDialog
+          label={`Delete "${pendingDocDelete.name}" from the knowledge base`}
+          message={`Delete "${pendingDocDelete.name}" from this knowledge base? This cannot be undone. Agents attached to this knowledge base keep working — they just stop seeing this document.`}
+          confirmLabel="Delete"
+          confirmingLabel="Deleting…"
+          busy={deletingId !== null}
+          onConfirm={() => void confirmDocDelete()}
+          onCancel={cancelDocDelete}
+        />
+      )}
     </div>
   );
 }
