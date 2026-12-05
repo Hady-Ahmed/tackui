@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: the invite dialog's success banner now names the recipient it
+  emailed ("Invitation sent to ada@x.dev") instead of the "the invitee"
+  placeholder, and closing and reopening the dialog presents a fresh
+  form — the stale banner used to replace the form, blocking a second
+  invite until a page reload (#539).**
+
 - **Fixed: a network failure during a catalog template delete now says
   so instead of silently doing nothing (#529).** The platform-admin
   delete's confirmed round-trip had no transport-failure handling:
@@ -69,15 +75,16 @@ All notable changes to this project will be documented in this file. The format 
   dialogs") can no longer silently no-op a delete.
 
 - **Changed: the app's dialogs now manage keyboard focus (#503, #526,
-  #527).** Every aria-modal dialog — the delete confirms, the
-  publish/unpublish dialog, the update dialog, the catalog report
-  dialog, and the knowledge-base delete dialog — opens with focus on a
-  sensible control (the first field on forms, Cancel on confirms so
-  Enter can't confirm by accident), traps Tab within the dialog instead
-  of letting it reach the background page, and returns focus to the
-  control that opened it on close. Escape dismisses the
-  publish/unpublish and update dialogs like a backdrop click (locked
-  while their round-trips run); the catalog report and knowledge-base
+  #527, #539).** Every aria-modal dialog — the delete confirms; the
+  publish/unpublish, update, catalog report, knowledge-base delete,
+  invite, upgrade, and new-workspace dialogs — opens
+  with focus on a sensible control (first field on forms, Cancel on
+  confirms), traps Tab inside
+  instead of letting it reach the background page, and returns focus
+  to the opener on close; the last three also gain the dialog role
+  itself. Escape dismisses
+  the publish/unpublish and update dialogs like a backdrop click
+  (locked mid-round-trip); the catalog report and knowledge-base
   delete dialogs stay backdrop-only.
 
 - **Changed: server error/warn logs now include `Error.cause` chains

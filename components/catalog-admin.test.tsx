@@ -343,8 +343,13 @@ describe("CatalogAdmin — the template delete confirm (#518)", () => {
       'Delete catalog template "Flight Finder"? 1 workspace has installed it — their installed copies will be removed from those workspaces (past chats stay viewable).',
     );
     // Focus lands on Cancel — the safe action on a destructive ask.
-    expect(document.activeElement).toBe(
-      within(ask).getByRole("button", { name: "Cancel" }),
+    // The dialog is in the DOM before the hook's placement effect
+    // lands (parallel load can let the poll win that race), so wait
+    // for placement instead of assuming findByRole implies it (#543).
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(ask).getByRole("button", { name: "Cancel" }),
+      ),
     );
 
     // Escape dismisses = cancel…
@@ -412,19 +417,20 @@ describe("CatalogAdmin — the template delete confirm (#518)", () => {
     const trigger = screen.getByRole("button", { name: "Delete" });
     trigger.focus();
     fireEvent.click(trigger);
-    // The ask opens after the async count fetch — await it, then the
-    // focus placement has happened too.
-    await screen.findByRole("dialog", {
+    const ask = await screen.findByRole("dialog", {
       name: 'Delete catalog template "Flight Finder"',
     });
-    expect(document.activeElement).not.toBe(trigger);
-    fireEvent.click(
-      within(
-        screen.getByRole("dialog", {
-          name: 'Delete catalog template "Flight Finder"',
-        }),
-      ).getByRole("button", { name: "Cancel" }),
+    // The dialog is in the DOM before the hook's placement effect
+    // lands (parallel load can let the poll win that race), so wait
+    // for the placement explicitly instead of assuming findByRole
+    // implies it — the old "await it, then placement has happened"
+    // assumption is the #543-class race CI hit twice.
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(ask).getByRole("button", { name: "Cancel" }),
+      ),
     );
+    fireEvent.click(within(ask).getByRole("button", { name: "Cancel" }));
     expect(document.activeElement).toBe(trigger);
   });
 

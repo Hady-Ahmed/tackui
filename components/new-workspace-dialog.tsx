@@ -1,7 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { authClient } from "@/lib/auth/auth-client";
+import { useDialogFocus } from "@/components/use-dialog-focus";
 
 /**
  * "New workspace" dialog — creates a new org (team workspace).
@@ -18,6 +19,19 @@ import { authClient } from "@/lib/auth/auth-client";
  * on SaaS mode (when billing is configured) so a user with only one
  * personal workspace can reach creation without the org switcher (which
  * self-hides at 1 org).
+ *
+ * The `open` prop gates a mount, not a visibility flag: the wrapper
+ * renders the body only while open, so the dialog's lifetime is exactly
+ * the open — the lifecycle the shared useDialogFocus contract (#503) is
+ * built on (capture the trigger at open, restore it at close, one trap
+ * per mounted dialog) — and every open starts from a fresh name field
+ * (#539).
+ *
+ * Focus (#539): role="dialog" + aria-modal named by the aria-label,
+ * opens on the name field (the form convention's first field), Tab
+ * trapped inside, restore on close. Dismissal stays this dialog's own
+ * backdrop-click + Cancel; no Escape contract here (#527 owns any
+ * Escape change).
  */
 export function NewWorkspaceDialog({
   open,
@@ -26,11 +40,18 @@ export function NewWorkspaceDialog({
   open: boolean;
   onClose: () => void;
 }) {
+  if (!open) return null;
+  return <NewWorkspaceDialogBody onClose={onClose} />;
+}
+
+function NewWorkspaceDialogBody({ onClose }: { onClose: () => void }) {
   const [name, setName] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  if (!open) return null;
+  const panelRef = useRef<HTMLDivElement>(null);
+  const nameRef = useRef<HTMLInputElement>(null);
+  useDialogFocus(panelRef, { initialFocus: () => nameRef.current });
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -58,8 +79,12 @@ export function NewWorkspaceDialog({
       onClick={onClose}
     >
       <div
+        ref={panelRef}
         className="w-full max-w-sm rounded-xl border border-zinc-200 bg-white p-6 shadow-xl dark:border-zinc-800 dark:bg-zinc-950"
         onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+        aria-label="New workspace"
       >
         <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50">
           New workspace
@@ -70,9 +95,9 @@ export function NewWorkspaceDialog({
 
         <form onSubmit={submit} className="mt-4 space-y-3">
           <input
+            ref={nameRef}
             type="text"
             required
-            autoFocus
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="Workspace name"
