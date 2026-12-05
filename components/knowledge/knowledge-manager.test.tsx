@@ -508,6 +508,31 @@ describe("KnowledgeManager — the delete dialog", () => {
       (within(dialog).getByRole("button", { name: "Delete knowledge base" }) as HTMLButtonElement).disabled,
     ).toBe(false);
   });
+
+  it("a failed used-by fetch renders the load-error pane — its fetch-failure copy, a Retry, and one Cancel (#561)", async () => {
+    // The dialog's only pane with no unit coverage through #545's edit
+    // of it. The 500 carries an empty body, so the pane renders the
+    // component's own fetch-failure fallback — no route message to lean
+    // on — and Retry offers the re-fetch. The footer Cancel is this
+    // pane's ONLY Cancel: it renders pane-invariantly (the #526 focus
+    // target) and #545 made it the single close affordance here, so a
+    // duplicate close control re-added anywhere in the dialog breaks
+    // the length pin.
+    stubKbFetch({
+      kbs: () => [OWN],
+      detailStatuses: { "kb-own": 500 },
+      detailBodies: { "kb-own": {} },
+    });
+    renderManager();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete Handbook" });
+    await waitFor(() =>
+      expect(within(dialog).getByText("Failed to load the usage (500)")).toBeTruthy(),
+    );
+    expect(within(dialog).getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(within(dialog).getAllByRole("button", { name: "Cancel" })).toHaveLength(1);
+  });
 });
 
 describe("KnowledgeManager — the delete dialog's focus (#503, adopted #526)", () => {
