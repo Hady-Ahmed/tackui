@@ -54,7 +54,6 @@ import {
   expect,
   type APIRequestContext,
   type BrowserContext,
-  type Dialog,
   type Page,
 } from "@playwright/test";
 import { MOCK_AGENT_PORT } from "./mock-agent.mjs";
@@ -358,25 +357,22 @@ test("deleting the template tombstones the installed copy — the workspace remo
   // its victim AND carry the documented blast-radius warning — one
   // workspace (this file's install) has it installed, and the copy
   // will be removed from that workspace while past chats stay viewable.
-  // The dialog is awaited as an EVENT (waitForEvent), not asserted from
-  // a once-listener's side effect: `await click()` resolves when the
-  // input was dispatched, before the renderer's confirm() has necessarily
-  // emitted the dialog event, so a same-tick assert races the dialog
-  // (observed under full-suite load — dialogMessage read null).
+  // The ask is the admin surface's styled confirm dialog (#518): a real
+  // element (role="dialog") located by its accessible name, opened by
+  // the row's Delete and confirmed by the dialog's own Delete button —
+  // the /agents-row-delete pattern, no native dialog event involved.
   await page.goto("/admin");
   const row = templateRow(page, TEMPLATE_NAME);
   await expect(row).toBeVisible();
-  const templateDialog = page
-    .waitForEvent("dialog", { timeout: 10_000 })
-    .then((dialog: Dialog) => {
-      const message = dialog.message();
-      void dialog.accept();
-      return message;
-    });
+  const templateDialog = page.getByRole("dialog", {
+    name: `Delete catalog template "${TEMPLATE_NAME}"`,
+  });
   await row.getByRole("button", { name: "Delete", exact: true }).click();
-  expect(await templateDialog).toBe(
+  await expect(templateDialog).toBeVisible();
+  await expect(templateDialog).toContainText(
     `Delete catalog template "${TEMPLATE_NAME}"? 1 workspace has installed it — their installed copies will be removed from those workspaces (past chats stay viewable).`,
   );
+  await templateDialog.getByRole("button", { name: "Delete", exact: true }).click();
   // The template is gone from the admin table.
   await expect(row).toHaveCount(0);
 
@@ -404,8 +400,9 @@ test("deleting the template tombstones the installed copy — the workspace remo
   // agent DELETE) — through the row's styled confirm dialog (#484): it
   // names the victim in its copy, and only this row goes: the seeded
   // agent the smoke suite reads is untouched. (The template delete
-  // above is still the admin surface's native confirm — this row's
-  // confirm is the agents-page dialog, asserted by role.)
+  // above is the admin surface's styled confirm dialog too, since
+  // #518; this row's confirm is the agents-page dialog, asserted by
+  // role.)
   await tombstone.getByRole("button", { name: "Remove", exact: true }).click();
   const removeDialog = page.getByRole("dialog", {
     name: `Delete agent "${TEMPLATE_NAME}"`,

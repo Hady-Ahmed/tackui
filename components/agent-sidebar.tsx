@@ -7,6 +7,7 @@ import type { PublicAgent } from "@/lib/agents/agents.config";
 import type { RequiredPlan } from "@/lib/catalog/catalog.config";
 import { planSatisfies, type PlanId } from "@/lib/billing/plans";
 import { useBilling } from "@/lib/billing/use-billing";
+import { ConfirmDialog } from "./confirm-dialog";
 import { AccountMenu } from "./account-menu";
 import { ThemeToggle } from "./theme-toggle";
 
@@ -749,8 +750,28 @@ function ConversationList({
     }
   };
 
-  const handleDelete = async (threadId: string) => {
-    if (!confirm("Delete this conversation? This cannot be undone.")) return;
+  const [pendingDelete, setPendingDelete] = useState<{
+    id: string;
+    name: string;
+  } | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  /** The row's Delete click (#518): opens the styled confirm with the
+   *  conversation's display name captured at ask time, instead of the
+   *  native `confirm()`. */
+  const requestDelete = (threadId: string, name: string) => {
+    setPendingDelete({ id: threadId, name });
+  };
+
+  /** The dialog's confirmed Delete — the SAME delete mechanics the
+   *  native confirm used to gate (#518 changes the ask, not the
+   *  delete). The dialog stays up and locks while the round-trip is in
+   *  flight, and closes on any outcome — an error surfaces on the
+   *  list's error banner behind the dismissed dialog. */
+  const confirmDelete = async () => {
+    if (!pendingDelete || deleting) return;
+    const threadId = pendingDelete.id;
+    setDeleting(true);
     try {
       const res = await fetch(`/api/threads/${threadId}`, {
         method: "DELETE",
@@ -762,15 +783,24 @@ function ConversationList({
             ? String((data as { error: unknown }).error)
             : null) || "Delete failed",
         );
+        setPendingDelete(null);
         return;
       }
+      setPendingDelete(null);
       if (threadId === activeThreadId) onNewChat();
       refetchThreads();
     } catch {
       // Network failure must not die silently — same copy as the other
       // mutating surfaces.
       setError("Couldn't reach the server — please try again.");
+      setPendingDelete(null);
+    } finally {
+      setDeleting(false);
     }
+  };
+
+  const cancelDelete = () => {
+    if (!deleting) setPendingDelete(null);
   };
 
   if (isLoading) {
@@ -890,7 +920,7 @@ function ConversationList({
                   </svg>
                 </button>
                 <button
-                  onClick={() => handleDelete(thread.id)}
+                  onClick={() => requestDelete(thread.id, name)}
                   title="Delete"
                   aria-label={`Delete conversation ${name}`}
                   className="rounded px-1 py-1 text-xs text-zinc-400 hover:text-red-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500 dark:hover:text-red-400"
@@ -914,6 +944,23 @@ function ConversationList({
           );
         })}
       </ul>
+
+      {/* The conversation delete confirm (#518) — the shared styled
+          dialog instead of the native `confirm()`: names the victim,
+          real Cancel/Delete buttons, Escape and backdrop dismiss =
+          cancel, and the buttons lock while the DELETE round-trip is in
+          flight. */}
+      {pendingDelete && (
+        <ConfirmDialog
+          label={`Delete conversation "${pendingDelete.name}"`}
+          message={`Delete conversation "${pendingDelete.name}"? This cannot be undone.`}
+          confirmLabel="Delete"
+          confirmingLabel="Deleting…"
+          busy={deleting}
+          onConfirm={() => void confirmDelete()}
+          onCancel={cancelDelete}
+        />
+      )}
     </div>
   );
 }

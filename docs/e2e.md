@@ -608,14 +608,19 @@ Notes:
   template edit, template delete, tombstone delete) = 12 — and a delete
   429ed live; the preset is now `AGENT_MUTATE_RATE_MAX`-overridable
   (harness: 60, prod default untouched).
-- **Dialog confirms are awaited as events** (`page.waitForEvent`),
-  not asserted from a `once`-listener's side effect: `await click()`
-  resolves when the input was dispatched, before the renderer's
-  `confirm()` has necessarily emitted the dialog event — a same-tick
-  assert raced it under full-suite load and read `null`. (Applies to
-  the NATIVE `confirm()` surfaces — e.g. the admin template delete;
-  the /agents row delete confirm is a styled DOM dialog since #484 and
-  is asserted/accepted by its `role="dialog"` locator instead.)
+- **Dialog confirms are asserted by role, not awaited as events.** The
+  suite's delete/takedown confirms are styled DOM dialogs — a real
+  `role="dialog"` element with real buttons — since #484 (the /agents
+  row delete) and #518 (every remaining native `confirm()` surface, the
+  admin template delete included). The old `page.waitForEvent("dialog")`
+  pattern is gone with them: it existed because a native confirm's event
+  raced the click (`await click()` resolved when the input was
+  dispatched, before the renderer's `confirm()` had necessarily emitted
+  the dialog event — a same-tick assert raced it under full-suite load
+  and read `null`). Locate the dialog by its accessible name
+  (`page.getByRole("dialog", { name: ... })`), assert the copy with
+  `toContainText`, click the real button — the /agents row delete and
+  the catalog template delete are the worked examples.
 - **One real login** (`beforeAll`, the auth budget) — the three serial
   tests share the session state like the agent-CRUD file. The file spends
   one sign-in total.

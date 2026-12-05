@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { CatalogAdmin } from "./catalog-admin";
 
 /**
@@ -13,7 +13,7 @@ import { CatalogAdmin } from "./catalog-admin";
  * failed action surfaces the route's error. The templates CRUD surface
  * is stubbed around it (its own logic is out of this suite's scope).
  *
- * Fetch is stubbed per route; window.confirm is stubbed; RTL cleanup
+ * Fetch is stubbed per route; RTL cleanup
  * runs in afterEach (vitest's `globals: false` disables auto-cleanup).
  * Follows the repo's component-test template
  * (components/publish-dialog.test.tsx).
@@ -52,12 +52,18 @@ const REPORT = {
 type StubOptions = {
   templates?: unknown[];
   reports?: unknown[];
+  /** The ask-time blast-radius answer (GET /api/catalog/[id]). */
+  detail?: { installCount: number };
+  templateDelete?: { status: number; body?: unknown };
   takedown?: { status: number; body?: unknown };
   dismiss?: { status: number; body?: unknown };
 };
 
 function stubFetch(options: StubOptions) {
   const calls = {
+    templateGets: 0,
+    detailGets: [] as string[],
+    templateDeletes: [] as string[],
     takedowns: [] as string[],
     dismisses: [] as string[],
     reportGets: 0,
@@ -71,11 +77,22 @@ function stubFetch(options: StubOptions) {
       json: async () => body,
     });
     if (url === "/api/catalog?all=1" && method === "GET") {
+      calls.templateGets += 1;
       return json(options.templates ?? []);
     }
     if (url === "/api/catalog/reports" && method === "GET") {
       calls.reportGets += 1;
       return json(options.reports ?? []);
+    }
+    const catalogId = url.match(/^\/api\/catalog\/([^/]+)$/);
+    if (catalogId && method === "GET") {
+      calls.detailGets.push(catalogId[1]!);
+      return json({ installCount: options.detail?.installCount ?? 0 });
+    }
+    if (catalogId && method === "DELETE") {
+      calls.templateDeletes.push(catalogId[1]!);
+      const r = options.templateDelete ?? { status: 200, body: {} };
+      return json(r.body, r.status);
     }
     const takedown = url.match(/^\/api\/agents\/builder\/([^/]+)\/publish$/);
     if (takedown && method === "DELETE") {
@@ -98,10 +115,6 @@ function stubFetch(options: StubOptions) {
 function renderAdmin() {
   return render(<CatalogAdmin />);
 }
-
-beforeEach(() => {
-  vi.stubGlobal("confirm", () => true);
-});
 
 afterEach(() => {
   cleanup();
@@ -145,21 +158,48 @@ describe("CatalogAdmin — the open reports queue (#415)", () => {
     expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
   });
 
-  it("Takedown listing confirms truthfully, calls the publish DELETE by the AGENT id, refetches the queue", async () => {
-    const confirmSpy = vi.fn<(prompt?: string) => boolean>(() => true);
-    vi.stubGlobal("confirm", confirmSpy);
+  it("Takedown listing opens the styled ask with the #414 copy; confirming calls the publish DELETE by the AGENT id and refetches the queue", async () => {
+    const { calls } = stubFetch({ templates: TEMPLATES, reports: [REPORT] });
+    renderAdmin();
+
+    // The row's click only OPENS the ask — no route call yet.
+    fireEvent.click(await screen.findByRole("button", { name: "Takedown listing" }));
+    const ask = await screen.findByRole("dialog", { name: 'Take down "Weather Bot"' });
+    // The confirm copy is the #414 contract of record.
+    expect(ask.textContent).toContain("leaves the catalog");
+    expect(ask.textContent).toContain("keep their copy");
+    expect(ask.textContent).toContain("Republishing turns it back on");
+    expect(calls.takedowns).toEqual([]);
+    // The dialog's confirmed "Take down" fires the takedown.
+    fireEvent.click(within(ask).getByRole("button", { name: "Take down" }));
+    await waitFor(() => expect(calls.takedowns).toEqual(["agent-9"]));
+    // The successful flip auto-resolves the report server-side — one
+    // refetch drops the row.
+    await waitFor(() => expect(calls.reportGets).toBe(2));
+    // The dialog closes on any outcome.
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("Cancel and Escape on the takedown ask never call the route", async () => {
     const { calls } = stubFetch({ templates: TEMPLATES, reports: [REPORT] });
     renderAdmin();
 
     fireEvent.click(await screen.findByRole("button", { name: "Takedown listing" }));
-    await waitFor(() => expect(calls.takedowns).toEqual(["agent-9"]));
-    // The confirm copy is the #414 contract of record.
-    expect(confirmSpy.mock.calls[0]![0]).toContain("leaves the catalog");
-    expect(confirmSpy.mock.calls[0]![0]).toContain("keep their copy");
-    expect(confirmSpy.mock.calls[0]![0]).toContain("Republishing turns it back on");
-    // The successful flip auto-resolves the report server-side — one
-    // refetch drops the row.
-    await waitFor(() => expect(calls.reportGets).toBe(2));
+    fireEvent.click(
+      within(await screen.findByRole("dialog", { name: 'Take down "Weather Bot"' })).getByRole(
+        "button",
+        { name: "Cancel" },
+      ),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(calls.takedowns).toEqual([]);
+    // Escape dismisses = cancel too.
+    fireEvent.click(await screen.findByRole("button", { name: "Takedown listing" }));
+    await screen.findByRole("dialog", { name: 'Take down "Weather Bot"' });
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(calls.takedowns).toEqual([]);
+    expect(calls.reportGets).toBe(1);
   });
 
   it("Dismiss PATCHes status dismissed and refetches the queue", async () => {
@@ -182,9 +222,17 @@ describe("CatalogAdmin — the open reports queue (#415)", () => {
     renderAdmin();
 
     fireEvent.click(await screen.findByRole("button", { name: "Takedown listing" }));
+    fireEvent.click(
+      within(await screen.findByRole("dialog", { name: 'Take down "Weather Bot"' })).getByRole(
+        "button",
+        { name: "Take down" },
+      ),
+    );
     await screen.findByText(/couldn't unpublish the listing/i);
     // The report stays on screen (the queue wasn't refetched).
     expect(screen.getByText("Ada Lovelace")).toBeTruthy();
+    // The dialog closed with the error behind it.
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
   it("a failed dismiss (already resolved) surfaces the 409 copy", async () => {
@@ -241,7 +289,10 @@ describe("CatalogAdmin — the open reports queue (#415)", () => {
     const dismisses = screen.getAllByRole("button", { name: "Dismiss" });
     expect(takedowns).toHaveLength(2);
 
+    // The ask opens first; the confirmed "Take down" starts the flight.
     fireEvent.click(takedowns[0]!);
+    const ask = await screen.findByRole("dialog", { name: 'Take down "Weather Bot"' });
+    fireEvent.click(within(ask).getByRole("button", { name: "Take down" }));
     await waitFor(() => {
       expect((takedowns[1] as HTMLButtonElement).disabled).toBe(true);
     });
@@ -257,5 +308,206 @@ describe("CatalogAdmin — the open reports queue (#415)", () => {
       expect(buttons).toHaveLength(2);
       expect((buttons[1] as HTMLButtonElement).disabled).toBe(false);
     });
+  });
+});
+
+describe("CatalogAdmin — the template delete confirm (#518)", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it("the row's Delete opens the styled ask carrying the documented blast-radius line; Cancel and Escape never fire the DELETE", async () => {
+    // One workspace (the e2e's install) has the template installed — the
+    // ask must say so, verbatim (docs/catalog.md "Lifecycle rules").
+    const { calls } = stubFetch({
+      templates: TEMPLATES,
+      reports: [],
+      detail: { installCount: 1 },
+    });
+    renderAdmin();
+    await screen.findByText("Flight Finder");
+
+    const trigger = screen.getByRole("button", { name: "Delete" });
+    fireEvent.click(trigger);
+    // The ask-time count fetch resolved BEFORE the dialog opened — the
+    // copy the admin reads can't flip under them.
+    expect(calls.detailGets).toEqual(["tpl-1"]);
+    const ask = await screen.findByRole("dialog", {
+      name: 'Delete catalog template "Flight Finder"',
+    });
+    // The paragraph carries the ask verbatim — the e2e asserts this
+    // exact sentence (the dialog's textContent also carries the button
+    // labels, hence contains, not equals).
+    expect(ask.textContent).toContain(
+      'Delete catalog template "Flight Finder"? 1 workspace has installed it — their installed copies will be removed from those workspaces (past chats stay viewable).',
+    );
+    // Focus lands on Cancel — the safe action on a destructive ask.
+    expect(document.activeElement).toBe(
+      within(ask).getByRole("button", { name: "Cancel" }),
+    );
+
+    // Escape dismisses = cancel…
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    // …and the dialog's own Cancel.
+    fireEvent.click(trigger);
+    fireEvent.click(
+      within(
+        await screen.findByRole("dialog", {
+          name: 'Delete catalog template "Flight Finder"',
+        }),
+      ).getByRole("button", { name: "Cancel" }),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(calls.templateDeletes).toEqual([]);
+  });
+
+  it("no installs: the ask stays generic — no blast-radius line is invented", async () => {
+    const { calls } = stubFetch({ templates: TEMPLATES, reports: [], detail: { installCount: 0 } });
+    renderAdmin();
+    await screen.findByText("Flight Finder");
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    const ask = await screen.findByRole("dialog", {
+      name: 'Delete catalog template "Flight Finder"',
+    });
+    expect(ask.textContent).toContain('Delete catalog template "Flight Finder"?');
+    // No installs seen — no blast-radius line is invented.
+    expect(ask.textContent).not.toContain("installed it");
+    fireEvent.click(within(ask).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(calls.templateDeletes).toEqual([]);
+  });
+
+  it("confirming deletes: the DELETE fires exactly once and the table refetches", async () => {
+    const { calls } = stubFetch({
+      templates: TEMPLATES,
+      reports: [],
+      detail: { installCount: 1 },
+    });
+    renderAdmin();
+    await screen.findByText("Flight Finder");
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    fireEvent.click(
+      within(
+        await screen.findByRole("dialog", {
+          name: 'Delete catalog template "Flight Finder"',
+        }),
+      ).getByRole("button", { name: "Delete" }),
+    );
+    await waitFor(() => expect(calls.templateDeletes).toEqual(["tpl-1"]));
+    expect(calls.templateDeletes).toHaveLength(1);
+    // The dialog closes on any outcome; the table refetched.
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(calls.templateGets).toBe(2));
+  });
+
+  it("closing the confirm returns focus to the row's Delete trigger", async () => {
+    stubFetch({ templates: TEMPLATES, reports: [], detail: { installCount: 0 } });
+    renderAdmin();
+    await screen.findByText("Flight Finder");
+
+    const trigger = screen.getByRole("button", { name: "Delete" });
+    trigger.focus();
+    fireEvent.click(trigger);
+    // The ask opens after the async count fetch — await it, then the
+    // focus placement has happened too.
+    await screen.findByRole("dialog", {
+      name: 'Delete catalog template "Flight Finder"',
+    });
+    expect(document.activeElement).not.toBe(trigger);
+    fireEvent.click(
+      within(
+        screen.getByRole("dialog", {
+          name: 'Delete catalog template "Flight Finder"',
+        }),
+      ).getByRole("button", { name: "Cancel" }),
+    );
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("a failed count fetch still opens the ask — the generic confirm, no invented blast radius", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      const method = init?.method ?? "GET";
+      const json = (body: unknown, status = 200) => ({
+        ok: status >= 200 && status < 300,
+        status,
+        json: async () => body,
+      });
+      if (url === "/api/catalog?all=1" && method === "GET") return json(TEMPLATES);
+      if (url === "/api/catalog/reports" && method === "GET") return json([]);
+      // The ask-time count fetch fails — the catch degrades to the
+      // generic ask (the same posture the native confirm had).
+      if (url === "/api/catalog/tpl-1" && method === "GET") throw new TypeError("network down");
+      return json({ error: `unrouted fetch: ${method} ${url}` }, 500);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderAdmin();
+    await screen.findByText("Flight Finder");
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    const ask = await screen.findByRole("dialog", {
+      name: 'Delete catalog template "Flight Finder"',
+    });
+    expect(ask.textContent).toContain('Delete catalog template "Flight Finder"?');
+    // A failed count never invents a blast-radius line.
+    expect(ask.textContent).not.toContain("installed it");
+    fireEvent.click(within(ask).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("a second row's Delete click while the first ask's count fetch is in flight cannot steal the pending slot", async () => {
+    // The ask is async (the count fetch), so two clicks inside the fetch
+    // window would race for the pendingDelete slot (last writer wins —
+    // the first ask silently never appears). The native modal this
+    // replaces serialized asks; the in-flight guard keeps that.
+    const two = [
+      ...TEMPLATES,
+      { ...TEMPLATES[0]!, id: "tpl-2", slug: "weather-bot", name: "Weather Bot", sortOrder: 1 },
+    ];
+    let resolveFirst: (value: Response) => void = () => {};
+    const firstDetail = new Promise<Response>((resolve) => {
+      resolveFirst = resolve;
+    });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      const method = init?.method ?? "GET";
+      const json = (body: unknown, status = 200) => ({
+        ok: status >= 200 && status < 300,
+        status,
+        json: async () => body,
+      });
+      if (url === "/api/catalog?all=1" && method === "GET") return json(two);
+      if (url === "/api/catalog/reports" && method === "GET") return json([]);
+      if (url === "/api/catalog/tpl-1" && method === "GET") return firstDetail;
+      if (url === "/api/catalog/tpl-2" && method === "GET") return json({ installCount: 3 });
+      return json({ error: `unrouted fetch: ${method} ${url}` }, 500);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderAdmin();
+    await screen.findByText("Flight Finder");
+
+    const triggers = screen.getAllByRole("button", { name: "Delete" });
+    expect(triggers).toHaveLength(2);
+    fireEvent.click(triggers[0]!); // tpl-1's count fetch hangs
+    fireEvent.click(triggers[1]!); // in-flight ask → no-op
+    // The guard means the second row never even fetched its count.
+    expect(
+      fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.includes("tpl-2")),
+    ).toEqual([]);
+    resolveFirst({ ok: true, status: 200, json: async () => ({ installCount: 0 }) } as Response);
+    // The FIRST row's ask opens — not the second's.
+    const ask = await screen.findByRole("dialog", {
+      name: 'Delete catalog template "Flight Finder"',
+    });
+    expect(ask.textContent).toContain('Delete catalog template "Flight Finder"?');
+    expect(
+      screen.queryByRole("dialog", { name: 'Delete catalog template "Weather Bot"' }),
+    ).toBeNull();
+    fireEvent.click(within(ask).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });

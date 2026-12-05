@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { CatalogSurfaceEntry } from "@/lib/catalog/catalog.config";
 import CatalogPage from "./page";
 
@@ -345,9 +345,7 @@ describe("CatalogPage — the report + takedown affordances (#415)", () => {
     expect(screen.queryByRole("button", { name: "Takedown" })).toBeNull();
   });
 
-  it("the takedown control renders from the bit and calls the publish DELETE by the AGENT id", async () => {
-    const confirmSpy = vi.fn<(prompt?: string) => boolean>(() => true);
-    vi.stubGlobal("confirm", confirmSpy);
+  it("the takedown control opens the styled ask and confirming calls the publish DELETE by the AGENT id", async () => {
     const { calls } = stubFetch({
       catalog: [builderEntry({ canTakedown: true, sourceAgentId: "agent-9" })],
       detailByListing: {
@@ -362,22 +360,27 @@ describe("CatalogPage — the report + takedown affordances (#415)", () => {
     });
     renderPage();
 
+    // The card's click only OPENS the ask — no route call yet.
     fireEvent.click(await screen.findByRole("button", { name: "Takedown" }));
-    await screen.findByText(/"weather bot" is no longer published/i);
-    expect(calls.takedowns).toEqual(["agent-9"]);
+    const ask = await screen.findByRole("dialog", { name: 'Take down "Weather Bot"' });
     // The confirm copy is truthful per the #414 contract (leaves the
     // catalog; installed copies keep their copy but pause; republish
-    // restores).
-    expect(confirmSpy.mock.calls[0]![0]).toContain("leaves the catalog");
-    expect(confirmSpy.mock.calls[0]![0]).toContain("keep their copy");
-    expect(confirmSpy.mock.calls[0]![0]).toContain("Republishing turns it back on");
+    // restores) — single-sourced with the admin queue's ask.
+    expect(ask.textContent).toContain("leaves the catalog");
+    expect(ask.textContent).toContain("keep their copy");
+    expect(ask.textContent).toContain("Republishing turns it back on");
+    expect(calls.takedowns).toEqual([]);
+    // The dialog's confirmed "Take down" fires the takedown.
+    fireEvent.click(within(ask).getByRole("button", { name: "Take down" }));
+    await screen.findByText(/"weather bot" is no longer published/i);
+    expect(calls.takedowns).toEqual(["agent-9"]);
+    // The dialog closes on any outcome.
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     // The refetch happened (the listing left the catalog).
     expect(calls.catalogGets).toBe(2);
   });
 
-  it("declining the confirm never calls the route", async () => {
-    const confirmSpy = vi.fn<(prompt?: string) => boolean>(() => false);
-    vi.stubGlobal("confirm", confirmSpy);
+  it("Cancel and Escape on the takedown ask never call the route", async () => {
     const { calls } = stubFetch({
       catalog: [builderEntry({ canTakedown: true, sourceAgentId: "agent-9" })],
       detailByListing: {
@@ -390,13 +393,25 @@ describe("CatalogPage — the report + takedown affordances (#415)", () => {
     renderPage();
 
     fireEvent.click(await screen.findByRole("button", { name: "Takedown" }));
-    await waitFor(() => expect(confirmSpy).toHaveBeenCalled());
+    fireEvent.click(
+      within(await screen.findByRole("dialog", { name: 'Take down "Weather Bot"' })).getByRole(
+        "button",
+        { name: "Cancel" },
+      ),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(calls.takedowns).toEqual([]);
+    expect(calls.catalogGets).toBe(1);
+    // Escape dismisses = cancel too.
+    fireEvent.click(await screen.findByRole("button", { name: "Takedown" }));
+    await screen.findByRole("dialog", { name: 'Take down "Weather Bot"' });
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(calls.takedowns).toEqual([]);
     expect(calls.catalogGets).toBe(1);
   });
 
   it("a failed takedown surfaces the route's error, never a false success", async () => {
-    vi.stubGlobal("confirm", vi.fn(() => true));
     stubFetch({
       catalog: [builderEntry({ canTakedown: true, sourceAgentId: "agent-9" })],
       detailByListing: {
@@ -412,7 +427,15 @@ describe("CatalogPage — the report + takedown affordances (#415)", () => {
     renderPage();
 
     fireEvent.click(await screen.findByRole("button", { name: "Takedown" }));
+    fireEvent.click(
+      within(await screen.findByRole("dialog", { name: 'Take down "Weather Bot"' })).getByRole(
+        "button",
+        { name: "Take down" },
+      ),
+    );
     await screen.findByText(/couldn't unpublish the listing/i);
+    // The dialog closed with the error behind it.
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
   it("Report opens the dialog with the listing's name", async () => {

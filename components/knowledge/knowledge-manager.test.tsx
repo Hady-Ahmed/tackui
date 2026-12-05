@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { KnowledgeDocRow } from "@/components/builder/builder-config";
 import { KnowledgeManager } from "./knowledge-manager";
@@ -266,10 +266,6 @@ describe("KnowledgeManager — the list + lazy counts", () => {
 });
 
 describe("KnowledgeManager — create / rename", () => {
-  beforeEach(() => {
-    vi.stubGlobal("confirm", vi.fn(() => false));
-  });
-
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
@@ -570,10 +566,6 @@ describe("KnowledgeManager — per-row authz rendering", () => {
 });
 
 describe("KnowledgeManager — the curation panel", () => {
-  beforeEach(() => {
-    vi.stubGlobal("confirm", vi.fn(() => false));
-  });
-
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
@@ -723,8 +715,7 @@ describe("KnowledgeManager — the curation panel", () => {
     expect(screen.queryByRole("link", { name: "Manage keys →" })).toBeNull();
   });
 
-  it("doc delete confirms, DELETEs the KB-addressed route, and the reload is the truth", async () => {
-    vi.stubGlobal("confirm", vi.fn(() => true));
+  it("doc delete opens the styled confirm naming the document; confirming DELETEs the KB-addressed route, and the reload is the truth", async () => {
     const docs: KnowledgeDocRow[] = [DOC_DONE];
     const { calls } = stubKbFetch({
       kbs: () => [OWN],
@@ -739,18 +730,30 @@ describe("KnowledgeManager — the curation panel", () => {
     // Scope to the DOC row — the owner's list row carries a Delete too.
     const docRow = screen.getByText("handbook.pdf").closest("div")!;
     fireEvent.click(within(docRow).getByRole("button", { name: "Delete" }));
+    // The styled confirm (#518) names the victim and states what a DOC
+    // delete actually does (docs/knowledge-bases.md): pure corpus
+    // curation — attached agents keep working; the KB-cascade copy
+    // (detach every agent, delete the KB) is a different operation's ask.
+    const ask = await screen.findByRole("dialog", {
+      name: 'Delete "handbook.pdf" from the knowledge base',
+    });
+    expect(ask.textContent).toContain("This cannot be undone.");
+    expect(ask.textContent).toContain(
+      "Agents attached to this knowledge base keep working",
+    );
     // The confirm passed; the stub records the DELETE synchronously and
     // the manager's post-delete reload reads the array — hand it the
     // post-delete corpus before that reload consumes it.
     docs.pop();
+    fireEvent.click(within(ask).getByRole("button", { name: "Delete" }));
     await waitFor(() => expect(calls.contentDeletes).toEqual(["kb-own/c1"]));
+    // The dialog closes on any outcome.
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await waitFor(() => expect(screen.queryByText("handbook.pdf")).toBeNull());
     await waitFor(() => expect(screen.getByText("No documents yet — add files, paste text, or a URL below.")).toBeTruthy());
   });
 
-  it("a declined confirm never fires the DELETE", async () => {
-    const confirmFn = vi.fn(() => false);
-    vi.stubGlobal("confirm", confirmFn);
+  it("Cancel and Escape never fire the doc DELETE", async () => {
     const docs: KnowledgeDocRow[] = [DOC_DONE];
     const { calls } = stubKbFetch({
       kbs: () => [OWN],
@@ -762,8 +765,24 @@ describe("KnowledgeManager — the curation panel", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Open" }));
     await waitFor(() => expect(screen.getByText("handbook.pdf")).toBeTruthy());
     const docRow = screen.getByText("handbook.pdf").closest("div")!;
+    // Cancel = no DELETE…
     fireEvent.click(within(docRow).getByRole("button", { name: "Delete" }));
-    expect(confirmFn).toHaveBeenCalled();
+    fireEvent.click(
+      within(
+        await screen.findByRole("dialog", {
+          name: 'Delete "handbook.pdf" from the knowledge base',
+        }),
+      ).getByRole("button", { name: "Cancel" }),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(calls.contentDeletes).toEqual([]);
+    // …and neither does Escape.
+    fireEvent.click(within(docRow).getByRole("button", { name: "Delete" }));
+    await screen.findByRole("dialog", {
+      name: 'Delete "handbook.pdf" from the knowledge base',
+    });
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(calls.contentDeletes).toEqual([]);
     expect(screen.getByText("handbook.pdf")).toBeTruthy();
   });

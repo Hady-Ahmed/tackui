@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   act,
   cleanup,
@@ -923,10 +923,6 @@ function fillRequiredCreateFields() {
 }
 
 describe("BuilderForm — the Knowledge section", () => {
-  beforeEach(() => {
-    vi.stubGlobal("confirm", vi.fn(() => false));
-  });
-
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
@@ -1623,25 +1619,44 @@ describe("BuilderForm — the Knowledge section", () => {
     expect(listCalls).toBe(afterSettleSeen);
   });
 
-  it("delete: confirm gates the DELETE; confirming deletes and refetches — KB-addressed", async () => {
+  it("delete: the styled confirm gates the DELETE; confirming deletes and refetches — KB-addressed", async () => {
     const { fetchMock, contentDeleteCalls } = stubKnowledgeFetch({
       attached: () => KB_ONE,
       list: () => [kbRow()],
     });
-    const confirmFn = vi.fn<(message: string) => boolean>(() => false);
-    vi.stubGlobal("confirm", confirmFn);
     render(<BuilderForm {...editProps()} />);
     await screen.findByText("Handbook.pdf");
-    // confirm = false — no DELETE fires.
+    // The row's Delete opens the styled confirm (#518) — the ask names
+    // the document and states what a DOC delete actually does
+    // (docs/knowledge-bases.md): pure corpus curation, attached agents
+    // keep working.
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
-    await waitFor(() => expect(confirmFn).toHaveBeenCalledTimes(1));
+    const ask = await screen.findByRole("dialog", {
+      name: 'Delete "Handbook.pdf" from the knowledge base',
+    });
+    expect(ask.textContent).toContain("This cannot be undone.");
+    expect(ask.textContent).toContain(
+      "Agents attached to this knowledge base keep working",
+    );
+    // Cancel = no DELETE.
+    fireEvent.click(within(ask).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(contentDeleteCalls).toHaveLength(0);
 
-    vi.stubGlobal("confirm", vi.fn(() => true));
+    // Reopen and confirm: the DELETE lands on the KB-addressed route.
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    fireEvent.click(
+      within(
+        await screen.findByRole("dialog", {
+          name: 'Delete "Handbook.pdf" from the knowledge base',
+        }),
+      ).getByRole("button", { name: "Delete" }),
+    );
     await waitFor(() => expect(contentDeleteCalls).toHaveLength(1));
     expect(contentDeleteCalls[0]).toBe("/api/kb/kb-1/content/row-1");
-    // The list re-fetches after the delete (the truth about "last doc").
+    // The dialog closes on any outcome; the list re-fetches after the
+    // delete (the truth about "last doc").
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await waitFor(() =>
       expect(
         fetchMock.mock.calls.filter(
@@ -1664,16 +1679,24 @@ describe("BuilderForm — the Knowledge section", () => {
         body: { error: "The agent builder is unavailable right now — please try again shortly." },
       },
     });
-    vi.stubGlobal("confirm", vi.fn(() => true));
     render(<BuilderForm {...editProps()} />);
     await screen.findByText("Handbook.pdf");
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    fireEvent.click(
+      within(
+        await screen.findByRole("dialog", {
+          name: 'Delete "Handbook.pdf" from the knowledge base',
+        }),
+      ).getByRole("button", { name: "Delete" }),
+    );
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("please try again shortly");
     // The row SURVIVED (the stub always returns it) — no amber retry
     // notice exists anywhere to claim otherwise.
     expect(screen.getByText("Handbook.pdf")).toBeTruthy();
     expect(screen.queryByText(/The document was removed/)).toBeNull();
+    // The dialog closed with the error behind it.
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
   it("a lost delete response reloads the list as the truth", async () => {
@@ -1689,10 +1712,16 @@ describe("BuilderForm — the Knowledge section", () => {
         deleted = true;
       },
     });
-    vi.stubGlobal("confirm", vi.fn(() => true));
     render(<BuilderForm {...editProps()} />);
     await screen.findByText("Handbook.pdf");
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    fireEvent.click(
+      within(
+        await screen.findByRole("dialog", {
+          name: 'Delete "Handbook.pdf" from the knowledge base',
+        }),
+      ).getByRole("button", { name: "Delete" }),
+    );
     await screen.findByRole("alert");
     await waitFor(() => expect(screen.queryByText("Handbook.pdf")).toBeNull());
   });

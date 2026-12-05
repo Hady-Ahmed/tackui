@@ -15,6 +15,8 @@ import { UpgradeDialog } from "@/components/upgrade-dialog";
 import { BackToChat } from "@/components/back-to-chat";
 import { ExpandableText } from "@/components/expandable-text";
 import { ReportListingDialog } from "@/components/report-listing-dialog";
+import { ConfirmDialog } from "@/components/confirm-dialog";
+import { buildTakedownConfirmMessage } from "@/lib/catalog/takedown-confirm";
 import { extractErrorMessage, prettySlug } from "@/components/builder/builder-config";
 
 /**
@@ -72,6 +74,13 @@ export default function CatalogPage() {
   const [upgradeOpen, setUpgradeOpen] = useState(false);
   // The listing the report dialog is open for (builder cards only, #415).
   const [reportTarget, setReportTarget] = useState<{ id: string; name: string } | null>(null);
+  // The styled takedown confirm's pending target (#518) — the card and
+  // its AGENT id (the route's address) captured at ask time; null = no
+  // ask open.
+  const [pendingTakedown, setPendingTakedown] = useState<{
+    entry: BuilderSurfaceEntry;
+    sourceAgentId: string;
+  } | null>(null);
 
   // The org's effective plan for client-side gate previews. billing is
   // null on self-host / SaaS-without-Stripe — everything is allowed
@@ -147,20 +156,21 @@ export default function CatalogPage() {
     }
   };
 
-  // The card's takedown control — the same DELETE the publish dialog's
-  // unpublish calls (one endpoint, three authorities). Confirm copy is
-  // the #414 contract of record, authority-neutral: the listing leaves
-  // the catalog and new installs stop; installed workspaces keep their
-  // copy (nothing is deleted) though their agents pause until
-  // republish; republishing turns it back on.
-  const takedown = async (entry: BuilderSurfaceEntry, sourceAgentId: string) => {
-    if (
-      !confirm(
-        `Take down "${entry.name}"? The listing leaves the catalog and new installs stop. Workspaces that installed it keep their copy — nothing is deleted — though their agents pause until the author republishes. Republishing turns it back on.`,
-      )
-    ) {
-      return;
-    }
+  // The card's takedown control (#518: the row click only OPENS the
+  // styled confirm — the same DELETE the publish dialog's unpublish
+  // calls (one endpoint, three authorities) fires on the dialog's
+  // confirmed "Take down"). Confirm copy is the #414 contract of
+  // record, authority-neutral, single-sourced with the admin queue's
+  // ask: the listing leaves the catalog and new installs stop;
+  // installed workspaces keep their copy (nothing is deleted) though
+  // their agents pause until republish; republishing turns it back on.
+  const requestTakedown = (entry: BuilderSurfaceEntry, sourceAgentId: string) => {
+    setPendingTakedown({ entry, sourceAgentId });
+  };
+
+  const confirmTakedown = async () => {
+    if (!pendingTakedown || busyId !== null) return;
+    const { entry, sourceAgentId } = pendingTakedown;
     setBusyId(entry.id);
     setError(null);
     setMessage(null);
@@ -188,7 +198,12 @@ export default function CatalogPage() {
       setError("Network error — please try again.");
     } finally {
       setBusyId(null);
+      setPendingTakedown(null);
     }
+  };
+
+  const cancelTakedown = () => {
+    if (busyId === null) setPendingTakedown(null);
   };
 
   if (canManageLoading || loading) {
@@ -247,7 +262,7 @@ export default function CatalogPage() {
                 onReport={() => setReportTarget({ id: entry.id, name: entry.name })}
                 onTakedown={() => {
                   if (entry.origin === "builder" && entry.sourceAgentId) {
-                    void takedown(entry, entry.sourceAgentId);
+                    requestTakedown(entry, entry.sourceAgentId);
                   }
                 }}
               />
@@ -266,6 +281,24 @@ export default function CatalogPage() {
           // this the dialog stays open with zero feedback (the dialog
           // fires the hook INSTEAD of surfacing an error).
           onUnauthorized={() => router.push("/login")}
+        />
+      )}
+
+      {/* The takedown confirm (#518) — the shared styled dialog instead
+          of the native `confirm()`: the single-sourced #414 copy of
+          record, verbatim, so the card and the admin queue's asks stay
+          word-for-word aligned. Real Cancel/Take down buttons, Escape
+          and backdrop dismiss = cancel, and the buttons lock while the
+          DELETE round-trip is in flight. */}
+      {pendingTakedown && (
+        <ConfirmDialog
+          label={`Take down "${pendingTakedown.entry.name}"`}
+          message={buildTakedownConfirmMessage(pendingTakedown.entry.name)}
+          confirmLabel="Take down"
+          confirmingLabel="Taking down…"
+          busy={busyId === pendingTakedown.entry.id}
+          onConfirm={() => void confirmTakedown()}
+          onCancel={cancelTakedown}
         />
       )}
     </div>

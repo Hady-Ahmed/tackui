@@ -26,6 +26,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import type { PublicConnector } from "@/lib/connectors/connector-store";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { extractErrorMessage } from "@/components/builder/builder-config";
 
 interface FormState {
@@ -56,6 +57,10 @@ export function ConnectorsAdmin({
   const [form, setForm] = useState<FormState | null>(null);
   const [saving, setSaving] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  // The styled delete confirm's pending target (#518) — the connector
+  // captured at ask time; null = no ask open.
+  const [pendingDelete, setPendingDelete] = useState<PublicConnector | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const openEdit = (connector: PublicConnector) => {
     setForm({
@@ -106,21 +111,45 @@ export function ConnectorsAdmin({
     }
   };
 
-  const remove = async (connector: PublicConnector) => {
-    if (!confirm(`Delete connector "${connector.name}"? Builder agents that reference it will stop running until it is re-added.`)) return;
+  /** The row's Delete click (#518): opens the styled confirm with the
+   *  connector captured at ask time, instead of the native `confirm()`. */
+  const requestRemove = (connector: PublicConnector) => {
+    setPendingDelete(connector);
+  };
+
+  /** The dialog's confirmed Delete — the SAME delete mechanics the
+   *  native confirm used to gate (#518 changes the ask, not the
+   *  delete). The dialog stays up and locks while the round-trip is in
+   *  flight, and closes on any outcome — an error surfaces on the
+   *  section's error band behind the dismissed dialog. */
+  const confirmRemove = async () => {
+    if (!pendingDelete || deleting) return;
+    setDeleting(true);
     try {
-      const res = await fetch(`/api/connectors/${encodeURIComponent(connector.name)}`, {
-        method: "DELETE",
-      });
+      const res = await fetch(
+        `/api/connectors/${encodeURIComponent(pendingDelete.name)}`,
+        {
+          method: "DELETE",
+        },
+      );
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
         setError(extractErrorMessage(data, `Failed to delete the connector (${res.status})`));
+        setPendingDelete(null);
         return;
       }
+      setPendingDelete(null);
       await refresh();
     } catch {
       setError("Couldn't reach the server — please try again.");
+      setPendingDelete(null);
+    } finally {
+      setDeleting(false);
     }
+  };
+
+  const cancelRemove = () => {
+    if (!deleting) setPendingDelete(null);
   };
 
   return (
@@ -274,7 +303,7 @@ export function ConnectorsAdmin({
                 </button>
                 <button
                   type="button"
-                  onClick={() => remove(c)}
+                  onClick={() => requestRemove(c)}
                   className="text-xs font-medium text-red-600 hover:underline dark:text-red-400"
                 >
                   Delete
@@ -295,6 +324,24 @@ export function ConnectorsAdmin({
             </li>
           )}
         </ul>
+      )}
+
+      {/* The connector delete confirm (#518) — the shared styled dialog
+          instead of the native `confirm()`: the old ask's copy carried
+          over verbatim (builder agents referencing the connector stop
+          until it is re-added), real Cancel/Delete buttons, Escape and
+          backdrop dismiss = cancel, and the buttons lock while the
+          DELETE round-trip is in flight. */}
+      {pendingDelete && (
+        <ConfirmDialog
+          label={`Delete connector "${pendingDelete.name}"`}
+          message={`Delete connector "${pendingDelete.name}"? Builder agents that reference it will stop running until it is re-added.`}
+          confirmLabel="Delete"
+          confirmingLabel="Deleting…"
+          busy={deleting}
+          onConfirm={() => void confirmRemove()}
+          onCancel={cancelRemove}
+        />
       )}
     </section>
   );

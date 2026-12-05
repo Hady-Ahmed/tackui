@@ -42,6 +42,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { BackToChat } from "@/components/back-to-chat";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { prettifyProviderLabel } from "@/lib/credentials/label";
 
 /** One saved row from GET /api/credentials. */
@@ -85,6 +86,9 @@ export function CredentialsPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [savingProvider, setSavingProvider] = useState<string | null>(null);
   const [deletingProvider, setDeletingProvider] = useState<string | null>(null);
+  // The styled delete confirm's pending target (#518) — the provider
+  // captured at ask time; null = no ask open.
+  const [pendingDeleteProvider, setPendingDeleteProvider] = useState<string | null>(null);
   const [newFields, setNewFields] = useState<Record<string, Record<string, string>>>({});
   // Editing state — one saved row at a time; its inputs live in editFields
   // (blank input = keep the stored value, mirroring the PUT update merge).
@@ -211,10 +215,20 @@ export function CredentialsPage() {
     }
   };
 
-  const onDelete = async (provider: string) => {
-    if (!confirm(`Delete your ${prettifyProviderLabel(provider)} key? Agents using it will stop until you add a new one.`)) {
-      return;
-    }
+  /** The row's Delete click (#518): opens the styled confirm with the
+   *  provider captured at ask time, instead of the native `confirm()`. */
+  const requestDelete = (provider: string) => {
+    setPendingDeleteProvider(provider);
+  };
+
+  /** The dialog's confirmed Delete — the SAME delete mechanics the
+   *  native confirm used to gate (#518 changes the ask, not the
+   *  delete). The dialog stays up and locks while the round-trip is in
+   *  flight, and closes on any outcome — an error surfaces on the
+   *  page's error banner behind the dismissed dialog. */
+  const confirmDelete = async () => {
+    const provider = pendingDeleteProvider;
+    if (!provider || deletingProvider !== null) return;
     setDeletingProvider(provider);
     setError(null);
     setNotice(null);
@@ -235,7 +249,12 @@ export function CredentialsPage() {
       setError("Couldn't reach the server — please try again.");
     } finally {
       setDeletingProvider(null);
+      setPendingDeleteProvider(null);
     }
+  };
+
+  const cancelDelete = () => {
+    if (deletingProvider === null) setPendingDeleteProvider(null);
   };
 
   const saved = credentials ?? [];
@@ -421,7 +440,7 @@ export function CredentialsPage() {
                             </button>
                           ) : (
                             <button
-                              onClick={() => onDelete(c.provider)}
+                              onClick={() => requestDelete(c.provider)}
                               // Save and delete disable each other — see the
                               // add-row Save button below.
                               disabled={deletingProvider !== null || savingProvider !== null}
@@ -573,6 +592,24 @@ export function CredentialsPage() {
           </>
         )}
       </div>
+
+      {/* The key-delete confirm (#518) — the shared styled dialog instead
+          of the native `confirm()`: the old ask's copy carried over
+          verbatim (agents using the key stop until a new one is added),
+          real Cancel/Delete buttons, Escape and backdrop dismiss =
+          cancel, and the buttons lock while the DELETE round-trip is in
+          flight. */}
+      {pendingDeleteProvider && (
+        <ConfirmDialog
+          label={`Delete your ${prettifyProviderLabel(pendingDeleteProvider)} key`}
+          message={`Delete your ${prettifyProviderLabel(pendingDeleteProvider)} key? Agents using it will stop until you add a new one.`}
+          confirmLabel="Delete"
+          confirmingLabel="Deleting…"
+          busy={deletingProvider !== null}
+          onConfirm={() => void confirmDelete()}
+          onCancel={cancelDelete}
+        />
+      )}
     </div>
   );
 }
