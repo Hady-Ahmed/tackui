@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { CatalogAdmin } from "./catalog-admin";
 
@@ -49,11 +49,25 @@ const REPORT = {
   createdAt: "2026-03-04T10:00:00.000Z",
 };
 
+/**
+ * One stubbed route outcome. `"reject"` simulates a transport failure
+ * (fetch itself throws, no Response); an array is consumed one entry per
+ * call (the fail-then-retry pins).
+ */
+type RouteOutcome = { status: number; body?: unknown } | "reject";
+
 type StubOptions = {
   templates?: unknown[];
+  /** Override the template-list GET (e.g. `"reject"` for an offline mount;
+   *  an array is consumed one entry per call). */
+  templateList?: RouteOutcome | RouteOutcome[];
   reports?: unknown[];
   /** The ask-time blast-radius answer (GET /api/catalog/[id]). */
   detail?: { installCount: number };
+  /** POST /api/catalog — the create/update form's submit. */
+  create?: RouteOutcome | RouteOutcome[];
+  /** PATCH /api/catalog/[id] — the create/update form's edit or the row toggle. */
+  patch?: RouteOutcome | RouteOutcome[];
   templateDelete?: { status: number; body?: unknown };
   takedown?: { status: number; body?: unknown };
   dismiss?: { status: number; body?: unknown };
@@ -63,6 +77,8 @@ function stubFetch(options: StubOptions) {
   const calls = {
     templateGets: 0,
     detailGets: [] as string[],
+    creates: 0,
+    patches: [] as { id: string; body: unknown }[],
     templateDeletes: [] as string[],
     takedowns: [] as string[],
     dismisses: [] as string[],
@@ -76,9 +92,28 @@ function stubFetch(options: StubOptions) {
       status,
       json: async () => body,
     });
+    const respond = (outcome: RouteOutcome) => {
+      if (outcome === "reject") throw new TypeError("Failed to fetch");
+      return json(outcome.body, outcome.status);
+    };
+    const pick = (
+      outcome: RouteOutcome | RouteOutcome[] | undefined,
+      index: number,
+    ): RouteOutcome | undefined =>
+      Array.isArray(outcome) ? outcome[index] : outcome;
     if (url === "/api/catalog?all=1" && method === "GET") {
+      const outcome =
+        pick(options.templateList, calls.templateGets) ?? {
+          status: 200,
+          body: options.templates ?? [],
+        };
       calls.templateGets += 1;
-      return json(options.templates ?? []);
+      return respond(outcome);
+    }
+    if (url === "/api/catalog" && method === "POST") {
+      const outcome = pick(options.create, calls.creates) ?? { status: 200, body: {} };
+      calls.creates += 1;
+      return respond(outcome);
     }
     if (url === "/api/catalog/reports" && method === "GET") {
       calls.reportGets += 1;
@@ -88,6 +123,15 @@ function stubFetch(options: StubOptions) {
     if (catalogId && method === "GET") {
       calls.detailGets.push(catalogId[1]!);
       return json({ installCount: options.detail?.installCount ?? 0 });
+    }
+    if (catalogId && method === "PATCH") {
+      const outcome =
+        pick(options.patch, calls.patches.length) ?? { status: 200, body: {} };
+      calls.patches.push({
+        id: catalogId[1]!,
+        body: JSON.parse(String(init?.body ?? "{}")) as unknown,
+      });
+      return respond(outcome);
     }
     if (catalogId && method === "DELETE") {
       calls.templateDeletes.push(catalogId[1]!);
@@ -533,6 +577,7 @@ describe("CatalogAdmin — the template delete confirm (#518)", () => {
     // dialog — and release everything so the delete can be retried.
     let deleteCalls = 0;
     let templateGets = 0;
+    let releaseRefetch: (() => void) | null = null;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input instanceof Request ? input.url : input);
       const method = init?.method ?? "GET";
@@ -543,6 +588,14 @@ describe("CatalogAdmin — the template delete confirm (#518)", () => {
       });
       if (url === "/api/catalog?all=1" && method === "GET") {
         templateGets += 1;
+        // Hold the post-retry refetch so the band assertion below lands
+        // while it is still in flight — proving the attempt-start clear
+        // did the work, not the successful refetch (#549 finding 4).
+        if (templateGets === 2) {
+          await new Promise<void>((resolve) => {
+            releaseRefetch = resolve;
+          });
+        }
         return json(TEMPLATES);
       }
       if (url === "/api/catalog/reports" && method === "GET") return json([]);
@@ -586,6 +639,242 @@ describe("CatalogAdmin — the template delete confirm (#518)", () => {
     await confirmDialog();
     await waitFor(() => expect(deleteCalls).toBe(2));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    // The attempt-start clear wiped the stale band. Assert while the
+    // refetch is still held: a successful refetch also clears the band
+    // (fetchTemplates), so only the attempt-start clear passes here.
+    expect(
+      screen.queryByText("Couldn't reach the server — please try again."),
+    ).toBeNull();
+    await waitFor(() => expect(releaseRefetch).not.toBeNull());
+    releaseRefetch!();
     await waitFor(() => expect(templateGets).toBe(2));
+  });
+});
+
+/**
+ * Transport-failure hygiene on the template handlers (#549): a fetch
+ * rejection is not a Response — it must land the shared transport copy
+ * on the section's band, lift the busy lock, and leave a retry possible.
+ * Every test here that stubs a rejection also pins "no unhandled
+ * rejection": vitest fails the run if one escapes.
+ */
+describe("CatalogAdmin — template handler transport failures (#549)", () => {
+  // Opening the form scrolls it into view; jsdom has no implementation.
+  const originalScrollIntoView = Element.prototype.scrollIntoView;
+  beforeEach(() => {
+    Element.prototype.scrollIntoView = vi.fn();
+  });
+  afterEach(() => {
+    Element.prototype.scrollIntoView = originalScrollIntoView;
+  });
+
+  function fillNewTemplateForm() {
+    fireEvent.change(screen.getByPlaceholderText("Flight Finder"), {
+      target: { value: "New Bot" },
+    });
+    fireEvent.change(
+      screen.getByPlaceholderText("Find cheap flights across airlines"),
+      { target: { value: "Does new things" } },
+    );
+    fireEvent.change(
+      screen.getByPlaceholderText("What the agent does, what to expect."),
+      { target: { value: "A brand new agent." } },
+    );
+    fireEvent.change(
+      screen.getByPlaceholderText("https://agents.example.com/flight-finder"),
+      { target: { value: "https://agents.example.com/new-bot" } },
+    );
+  }
+
+  it("a rejected create POST keeps the form open with its values and the transport band — a retry re-fires", async () => {
+    const { calls } = stubFetch({
+      templates: [],
+      reports: [],
+      create: ["reject", { status: 200, body: {} }],
+    });
+    renderAdmin();
+    fireEvent.click(await screen.findByRole("button", { name: "+ New template" }));
+    fillNewTemplateForm();
+
+    fireEvent.click(screen.getByRole("button", { name: "Publish template" }));
+    await screen.findByText("Couldn't reach the server — please try again.");
+    // The write never landed — the form stays open with the typed values.
+    expect(
+      (screen.getByPlaceholderText("Flight Finder") as HTMLInputElement).value,
+    ).toBe("New Bot");
+    // The busy lock lifted, so the same button is actionable again.
+    const submit = screen.getByRole("button", {
+      name: "Publish template",
+    }) as HTMLButtonElement;
+    expect(submit.disabled).toBe(false);
+    expect(calls.creates).toBe(1);
+    // A transport-failed create must not refetch the list (the write
+    // never landed) — the mount fetch is the only template GET so far.
+    expect(calls.templateGets).toBe(1);
+
+    fireEvent.click(submit);
+    await waitFor(() => expect(calls.creates).toBe(2));
+  });
+
+  it("a successful save whose post-save list refresh rejects leaves the refresh's band up (the form reset can't wipe it)", async () => {
+    const { calls } = stubFetch({
+      templates: TEMPLATES,
+      reports: [],
+      create: { status: 200, body: {} },
+      // Mount loads the list; the save's refetch is offline.
+      templateList: [{ status: 200, body: TEMPLATES }, "reject"],
+    });
+    renderAdmin();
+    fireEvent.click(await screen.findByRole("button", { name: "+ New template" }));
+    fillNewTemplateForm();
+
+    fireEvent.click(screen.getByRole("button", { name: "Publish template" }));
+    await waitFor(() => expect(calls.creates).toBe(1));
+    await waitFor(() => expect(calls.templateGets).toBe(2));
+    // The save succeeded — the form closed…
+    expect(screen.queryByRole("button", { name: "Publish template" })).toBeNull();
+    // …and the failed refresh owns the band: the reset runs first, so it
+    // cannot erase the refetch's outcome (the #549 finding 1 order).
+    expect(
+      await screen.findByText("Couldn't reach the server — please try again."),
+    ).toBeTruthy();
+  });
+
+  it("a rejected toggle PATCH shows the transport band and a retry re-fires", async () => {
+    const { calls } = stubFetch({
+      templates: TEMPLATES,
+      reports: [],
+      patch: ["reject", { status: 200, body: {} }],
+    });
+    renderAdmin();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Unpublish" }));
+    await screen.findByText("Couldn't reach the server — please try again.");
+    expect(calls.patches).toEqual([{ id: "tpl-1", body: { isActive: false } }]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Unpublish" }));
+    await waitFor(() => expect(calls.patches).toHaveLength(2));
+    // Success refetches the table (the initial mount GET was the first).
+    await waitFor(() => expect(calls.templateGets).toBe(2));
+  });
+
+  it("a non-ok toggle PATCH surfaces the route's own copy", async () => {
+    stubFetch({
+      templates: TEMPLATES,
+      reports: [],
+      patch: [{ status: 500, body: { error: "Publish state is locked." } }],
+    });
+    renderAdmin();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Unpublish" }));
+    await screen.findByText("Publish state is locked.");
+  });
+
+  it("a toggle in flight disables every row's toggle and a second click cannot double-fire", async () => {
+    // The handler's `if (togglingId) return` guard makes every other
+    // row's toggle a silent no-op while one PATCH runs — so the UI
+    // disables them all and labels the in-flight row "Working…", never
+    // offering a click that does nothing (#549 finding 3).
+    const two = [
+      ...TEMPLATES,
+      { ...TEMPLATES[0]!, id: "tpl-2", slug: "weather-bot", name: "Weather Bot", sortOrder: 1 },
+    ];
+    let release: (() => void) | null = null;
+    let patchCalls = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      const method = init?.method ?? "GET";
+      const json = (body: unknown, status = 200) => ({
+        ok: status >= 200 && status < 300,
+        status,
+        json: async () => body,
+      });
+      if (url === "/api/catalog?all=1" && method === "GET") return json(two);
+      if (url === "/api/catalog/reports" && method === "GET") return json([]);
+      if (url === "/api/catalog/tpl-1" && method === "PATCH") {
+        patchCalls += 1;
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return json({});
+      }
+      return json({ error: `unrouted fetch: ${method} ${url}` }, 500);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderAdmin();
+
+    const toggles = await screen.findAllByRole("button", { name: "Unpublish" });
+    expect(toggles).toHaveLength(2);
+    fireEvent.click(toggles[0]!);
+    await waitFor(() =>
+      expect((toggles[0] as HTMLButtonElement).disabled).toBe(true),
+    );
+    // The in-flight row says so; the OTHER row's toggle is disabled too.
+    expect(toggles[0]!.textContent).toBe("Working…");
+    expect((toggles[1] as HTMLButtonElement).disabled).toBe(true);
+    expect(toggles[1]!.textContent).toBe("Unpublish");
+    // The disabled buttons (and the handler's guard) drop the clicks.
+    fireEvent.click(toggles[0]!);
+    fireEvent.click(toggles[1]!);
+    expect(patchCalls).toBe(1);
+
+    release!();
+    await waitFor(() => {
+      const settled = screen.getAllByRole("button", { name: "Unpublish" });
+      expect(settled).toHaveLength(2);
+      expect(
+        settled.every((b) => !(b as HTMLButtonElement).disabled),
+      ).toBe(true);
+    });
+  });
+
+  it("a failed toggle leaves the band and the next successful attempt clears it", async () => {
+    const { calls } = stubFetch({
+      templates: TEMPLATES,
+      reports: [],
+      patch: ["reject", { status: 200, body: {} }],
+    });
+    renderAdmin();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Unpublish" }));
+    expect(
+      await screen.findByText("Couldn't reach the server — please try again."),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Unpublish" }));
+    await waitFor(() => expect(calls.patches).toHaveLength(2));
+    // The attempt-start clear plus a clean success leaves no stale band.
+    await waitFor(() =>
+      expect(
+        screen.queryByText("Couldn't reach the server — please try again."),
+      ).toBeNull(),
+    );
+  });
+
+  it("a rejected template-list fetch on mount shows the transport band and its Retry; a successful retry clears the band and renders the truthful empty state", async () => {
+    const { calls } = stubFetch({
+      reports: [],
+      templateList: ["reject", { status: 200, body: [] }],
+    });
+    renderAdmin();
+
+    expect(
+      await screen.findByText("Couldn't reach the server — please try again."),
+    ).toBeTruthy();
+    // Loading finished — no stuck spinner…
+    expect(screen.queryByText("Loading...")).toBeNull();
+    // …and no false "No templates yet" (the templates may exist).
+    expect(screen.queryByText(/No templates yet/)).toBeNull();
+    // The failure state's one way out: Retry re-runs the list fetch…
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(calls.templateGets).toBe(2));
+    // …a successful reload clears the stale band…
+    await waitFor(() =>
+      expect(
+        screen.queryByText("Couldn't reach the server — please try again."),
+      ).toBeNull(),
+    );
+    // …and only then does the empty claim appear (the list is empty).
+    expect(await screen.findByText(/No templates yet/)).toBeTruthy();
   });
 });

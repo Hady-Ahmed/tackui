@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: the admin catalog's error band now covers transport failures
+  (#549).** Creating or updating a template and the per-row publish /
+  unpublish toggle no longer fail silently when the browser cannot reach
+  the server — the section's error band shows the shared retry copy, the
+  save button unlocks, and the form keeps its values. The toggle locks
+  while a flip is in flight; a failed delete no longer leaves a stale band
+  behind the next successful attempt; and a failed template-list fetch
+  clears its loading state, offers a Retry, and never claims "No
+  templates yet". No API or config changes.
+
 - **Changed: Escape now dismisses the invite, upgrade and new-workspace
   dialogs, like the publish and builder-update dialogs (#563).** Escape
   and a backdrop click both close them; both lock while an invite,

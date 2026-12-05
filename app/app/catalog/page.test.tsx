@@ -482,3 +482,29 @@ describe("CatalogPage — the report + takedown affordances (#415)", () => {
     expect(calls.reports).toEqual(["tpl-builder"]);
   });
 });
+
+describe("CatalogPage — load transport failure (#549)", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it("a rejected list read shows the transport band and leaves the loading pane", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url === "/api/catalog" || url === "/api/agents") {
+        throw new TypeError("Failed to fetch");
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderPage();
+
+    expect(
+      await screen.findByText("Couldn't reach the server — please try again."),
+    ).toBeTruthy();
+    // The stuck-spinner is gone: the page shell renders.
+    expect(await screen.findByText("Agent catalog")).toBeTruthy();
+    expect(screen.queryByText("Loading catalog...")).toBeNull();
+  });
+});
