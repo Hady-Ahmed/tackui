@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Added: cancelling a Stripe checkout now says so on return (#519).**
+  Backing out of the upgrade payment dropped the user back into the
+  workspace in silence, leaving "did I get charged?" unanswered — it
+  hadn't. `/app?upgrade_cancelled=1` now shows a dismissible banner
+  confirming no charge happened and the upgrade remains available (no
+  tier is named — nothing was purchased), stacked with the other
+  viewport notices like the checkout-success banner.
+
 - **Fixed: the cookie notice and the post-checkout upgrade banner no
   longer overlap (#512).** Both notices pinned the same top-center
   viewport spot, so a first-session SaaS visit landing straight from
