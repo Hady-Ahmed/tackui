@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: installing a catalog listing while its author deletes it can
+  no longer mint a permanently paused copy (#499).** The install checked
+  the listing's state before starting; an author-delete cascade in that
+  gap flipped the listing behind an install that had not yet landed,
+  leaving the fresh copy paused forever behind a listing no one can ever
+  re-publish. The install now re-verifies the listing inside its insert
+  transaction and refuses with the existing "no longer available" error.
+
 - **Fixed: deleting a builder agent can no longer hit a foreign
   workspace's catalog listing under a cross-org agent-id collision
   (#498).** Both author-delete cascades resolved the listing globally by

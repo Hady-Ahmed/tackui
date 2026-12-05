@@ -224,13 +224,27 @@ affordance (#435)".
 - **Ordering & race** — all reads first (source agent row via the
   listing's `author_org_id`, live AgentOS component with `deleted_at`
   gate, current stored config, capability signal + source KB row when the
-  config references a corpus), then the agent-row INSERT, then KB work +
-  component create under one compensating guard. The INSERT lands BEFORE
-  any KB work, so a lost install race (the 0015 `agents_org_template_uniq`
-  23505) unwinds nothing: the loser re-reads the winner and answers the
-  no-op — the org ends with exactly one row and zero stray KB artifacts.
-  A winner invisible to two lookups → 409 (`TemplateInstallConflictError`);
-  the just-created row vanishing mid-call → compensating deletes then 409
+  config references a corpus), then a re-proof of the listing's live
+  state in the SAME transaction as the agent-row INSERT (#499) — the
+  route read the listing before the store call ran, and an author-delete
+  cascade committing in that gap flips the listing and stamps every
+  installed copy, so a copy inserted after the stamp would sit Paused
+  forever behind a listing no one can ever re-publish. The re-proof takes
+  the listing row's `SELECT ... FOR UPDATE` lock (the row the cascade's
+  flip — the cascade's first statement — locks), closing the window in
+  both directions: a committed flip makes the re-proof refuse with the
+  same 400 "no longer available" posture as the route's own pre-insert
+  check, while a cascade that has to wait on the install's lock runs its
+  tombstone stamp only after the install commits — the fresh copy is
+  stamped like every other install. A guarded INSERT alone would not
+  suffice: a plain SELECT cannot see a concurrent uncommitted flip. Then
+  KB work + component create under one compensating guard. The INSERT
+  lands BEFORE any KB work, so a lost install race (the 0015
+  `agents_org_template_uniq` 23505) unwinds nothing: the loser re-reads
+  the winner and answers the no-op — the org ends with exactly one row
+  and zero stray KB artifacts. A winner invisible to two lookups → 409
+  (`TemplateInstallConflictError`); the just-created row vanishing
+  mid-call → compensating deletes then 409
   (`TemplateInstallVanishedError`).
 - **Compensation** — any failure after the INSERT deletes, in reverse:
   best-effort platform orphan delete (component create failure), corpus

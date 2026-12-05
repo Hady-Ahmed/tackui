@@ -1708,9 +1708,12 @@ export async function listCatalogSurface(
  * time: the author's agents row is deleted (the delete flow's
  * auto-unpublish normally lands first — this is the crash window), the
  * AgentOS component is soft-deleted, the stored config is unreadable, or
- * the requirements snapshot is missing (the publish gate's invariant). The
- * routes map it to 400 "no longer available" — the listing is active but
- * nothing installable stands behind it, and a retry cannot heal it.
+ * the requirements snapshot is missing (the publish gate's invariant) —
+ * and, from the install's #499 re-proof, when the listing itself is no
+ * longer active at INSERT time (an author-delete cascade committed
+ * between the route's pre-insert read and the install transaction). The
+ * routes map it to 400 "no longer available" — nothing installable stands
+ * behind the listing, and a retry cannot heal it.
  */
 export class BuilderSourceUnavailableError extends Error {
   constructor(readonly listingId: string) {
@@ -1883,10 +1886,21 @@ export function syncRequirementsSnapshot(
  *    signal degrades to flavor "none"; a TRANSPORT failure propagates as
  *    AgentosError) and the source KB row (globally-unique storage-key
  *    lookup into the author's org).
- * 3. The agent-row INSERT lands BEFORE any KB work, so a lost install race
- *    (the `agents_org_template_uniq` 23505) unwinds NOTHING: the loser
- *    re-reads the winner and answers the no-op. A winner that stays
- *    invisible to two lookups surfaces as the typed conflict (409).
+ * 3. The listing re-proof + the agent-row INSERT, ONE transaction (#499):
+ *    the caller's listing argument is a snapshot the route read earlier —
+ *    an author-delete cascade can commit while this function's platform
+ *    reads run, flipping `is_active` behind an install that has not
+ *    landed yet. The transaction re-reads the listing's live state under
+ *    its own `FOR UPDATE` row lock (the same row the cascade's flip — the
+ *    cascade's FIRST statement — locks) before the INSERT: a flipped
+ *    listing refuses the install (`BuilderSourceUnavailableError`, the
+ *    route's existing 400 posture), a live one proceeds — and a cascade
+ *    that had to WAIT on this lock stamps the just-committed copy, since
+ *    its tombstone stamp runs after its flip. The INSERT lands BEFORE any
+ *    KB work, so a lost install race (the `agents_org_template_uniq`
+ *    23505) unwinds NOTHING: the loser re-reads the winner and answers
+ *    the no-op. A winner that stays invisible to two lookups surfaces as
+ *    the typed conflict (409).
  * 4. KB work + the AgentOS component, under one compensating guard: corpus
  *    copy first (the copy completes BEFORE the KB row/attach persist — a
  *    copy 404 is a zero-row source corpus, i.e. an empty copy; a copy 409
@@ -1970,51 +1984,86 @@ export async function installBuilderTemplate(
     contract,
   );
   try {
-    await query(
-      `INSERT INTO agents
-         (id, name, description, endpoint, org_id, auth_mode, jwt_scopes,
-          origin, author_user_id, remote_agent_id, requirements,
-          source_template_id, installed_template_updated_at,
-          installed_source_version)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
-      [
-        id,
-        // The row's display copy is the LISTING's card copy — what the
-        // installer browsed and clicked (author-authored listing metadata,
-        // distinct from the author's agent's own name/description).
-        listing.name,
-        listing.description,
-        endpoint,
-        orgId,
-        "jwt",
-        AGENTOS_USER_SCOPE,
-        "builder",
-        installerUserId,
-        remoteAgentId,
-        JSON.stringify(nextRequirements),
-        listing.id,
-        // The last-sync stamp is the SOURCE AGENT's updated_at (#434): the
-        // snapshot is read from the author's live component at this
-        // moment, and the source's updated_at is when that config was
-        // last published. Stamping the listing's updated_at instead would
-        // make the sync badge fire on a brand-new install whenever the
-        // author edited their agent between publishing and this install
-        // (listing edits bump the listing's clock, not the agent's).
-        // updated_at is NOT NULL, so the fallback below is defensive
-        // only. (#446: the badge itself no longer reads this stamp — it
-        // compares the version recorded below — but the sync route's
-        // compensating revert still restores it, so it stays exact.)
-        new Date(snapshot.source.updatedAt ?? listing.updatedAt),
-        // The recorded source version (#446): the author's component's
-        // current_version as this install snapshots it — the other half
-        // of the badge comparison. The badge fires only when the source
-        // publishes a NEWER version than this, so a fresh install never
-        // badges on day one. `?? 0` is the neutral floor for a component
-        // that reports no current version (nothing recorded — the next
-        // publish badges).
-        snapshot.component.current_version ?? 0,
-      ],
-    );
+    await withTransaction(async (client) => {
+      // #499: `listing` is the route's earlier read, and the platform
+      // reads above take long enough for an author-delete cascade to
+      // commit in the gap — flipping `is_active` FALSE and stamping every
+      // installed copy. A copy INSERTed after that stamp ran would escape
+      // it forever: Paused behind a listing no one can ever re-publish.
+      // So the INSERT re-proves the listing's live state FIRST, in the
+      // SAME transaction, under the listing row's FOR UPDATE lock — the
+      // exact row the cascade's flip (the cascade's first statement)
+      // locks. One of two serialized orders plays out, both safe: the
+      // flip committed before this read and READ COMMITTED returns the
+      // newest committed row after the lock wait (a plain statement's
+      // snapshot would do for THAT case, but see below) → refuse, nothing
+      // written; or this lock is granted first, the cascade's flip queues
+      // on it, and the cascade's tombstone stamp — which runs AFTER the
+      // flip inside the cascade's own transaction — executes only once
+      // this transaction has committed, so its UPDATE sees and stamps the
+      // fresh copy like every other installer copy. A guarded INSERT
+      // (`INSERT ... SELECT ... WHERE is_active`) would NOT close the
+      // window: a SELECT does not block on the cascade's uncommitted
+      // flip, so its statement snapshot can still read is_active TRUE
+      // after the cascade's stamp statement already ran.
+      const proof = await client.query<{ is_active: boolean }>(
+        `SELECT is_active FROM agent_templates WHERE id = $1 FOR UPDATE`,
+        [listing.id],
+      );
+      if (!proof.rows[0]?.is_active) {
+        // Same posture as the route's own pre-insert check, one write
+        // later: the listing went (or was already) inactive behind this
+        // call — nothing installable stands behind it and a retry cannot
+        // heal it. The route's existing BuilderSourceUnavailableError →
+        // 400 mapping surfaces it with the crash-window copy.
+        throw new BuilderSourceUnavailableError(listing.id);
+      }
+      await client.query(
+        `INSERT INTO agents
+           (id, name, description, endpoint, org_id, auth_mode, jwt_scopes,
+            origin, author_user_id, remote_agent_id, requirements,
+            source_template_id, installed_template_updated_at,
+            installed_source_version)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+        [
+          id,
+          // The row's display copy is the LISTING's card copy — what the
+          // installer browsed and clicked (author-authored listing metadata,
+          // distinct from the author's agent's own name/description).
+          listing.name,
+          listing.description,
+          endpoint,
+          orgId,
+          "jwt",
+          AGENTOS_USER_SCOPE,
+          "builder",
+          installerUserId,
+          remoteAgentId,
+          JSON.stringify(nextRequirements),
+          listing.id,
+          // The last-sync stamp is the SOURCE AGENT's updated_at (#434): the
+          // snapshot is read from the author's live component at this
+          // moment, and the source's updated_at is when that config was
+          // last published. Stamping the listing's updated_at instead would
+          // make the sync badge fire on a brand-new install whenever the
+          // author edited their agent between publishing and this install
+          // (listing edits bump the listing's clock, not the agent's).
+          // updated_at is NOT NULL, so the fallback below is defensive
+          // only. (#446: the badge itself no longer reads this stamp — it
+          // compares the version recorded below — but the sync route's
+          // compensating revert still restores it, so it stays exact.)
+          new Date(snapshot.source.updatedAt ?? listing.updatedAt),
+          // The recorded source version (#446): the author's component's
+          // current_version as this install snapshots it — the other half
+          // of the badge comparison. The badge fires only when the source
+          // publishes a NEWER version than this, so a fresh install never
+          // badges on day one. `?? 0` is the neutral floor for a component
+          // that reports no current version (nothing recorded — the next
+          // publish badges).
+          snapshot.component.current_version ?? 0,
+        ],
+      );
+    });
   } catch (err) {
     if (!isUniqueViolation(err)) throw err;
     // Lost the install race (0015's agents_org_template_uniq). Nothing has
