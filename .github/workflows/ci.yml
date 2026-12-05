@@ -83,6 +83,26 @@ jobs:
       - run: npx playwright install --with-deps chromium
       # Skip the rebuild — the build above is the artifact under test.
       - run: npm run test:e2e:local
+      # Upload the retained traces on failure (#517). The config records
+      # trace: "retain-on-failure" (playwright.config.ts) into
+      # test-results/ — a failed attempt's trace is kept even when a
+      # retry passes — but until this step existed the files died with
+      # the runner: the orgs-spec invite flake failed twice in CI and
+      # left nothing to diagnose. always(), never failure(): the exact
+      # case this exists for is FLAKY-GREEN — attempt 1 fails, the
+      # Playwright retry passes, the suite exits 0 — and on those runs
+      # failure() is false, so the retained trace would still die with
+      # the runner. A green run uploads nothing: v7 excludes hidden
+      # files, so the only green-run residue (the hidden
+      # .last-run.json) trips if-no-files-found: ignore rather than
+      # failing the job.
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: playwright-traces
+          path: test-results/
+          retention-days: 30
+          if-no-files-found: ignore
 
   image:
     name: Image boot (node:24-alpine)

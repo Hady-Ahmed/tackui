@@ -201,6 +201,19 @@ to succeed asserts on the UI outcome instead.
 - The chat UI ships CopilotKit's own `data-testid`s
   (`copilot-chat-textarea`, `copilot-assistant-message`, …) — prefer them over
   styling-coupled selectors.
+- **Dialog interactions are container-scoped and awaited as interactive
+  (#517).** Every click and assertion of a dialog journey resolves against
+  the dialog's container — `getByRole("dialog")` for the styled confirms
+  (the catalog section, below), the overlay `div.fixed.inset-0` pinned by
+  its content for bare-div dialogs like the invite dialog — and the form is
+  awaited visible AND enabled before it is filled or submitted, never a
+  fixed sleep. When a flake does strike, the e2e job uploads
+  `test-results/` on every run (`if: always()` — the retained
+  `trace: "retain-on-failure"` artifacts include a failed attempt's trace
+  even when a later retry passes, and the flaky-green run that masks the
+  root cause exits 0, so a `failure()` condition would miss exactly that
+  case; a green run uploads nothing, since hidden files are excluded):
+  pull that artifact before guessing at a root cause.
 
 ## The parallel-mutation rule
 
