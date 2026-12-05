@@ -1,8 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { authClient } from "@/lib/auth/auth-client";
 import { useOrgs } from "@/lib/billing/use-orgs";
+import { useDialogFocus } from "@/components/use-dialog-focus";
 
 /**
  * Invite-by-email dialog for org owners/admins. Opens from the account
@@ -16,6 +17,21 @@ import { useOrgs } from "@/lib/billing/use-orgs";
  * ORGANIZATION_MEMBERSHIP_LIMIT_REACHED from better-auth.
  *
  * Self-host multi-user: seats is null (unlimited), no cap shown.
+ *
+ * The `open` prop gates a mount, not a visibility flag: the wrapper
+ * renders the body only while open, so the dialog's lifetime is exactly
+ * the open — the lifecycle the shared useDialogFocus contract (#503) is
+ * built on (capture the trigger at open, restore it at close, one trap
+ * per mounted dialog). It also gives every open a fresh form: the body
+ * previously stayed mounted behind `return null`, so state — including
+ * the success banner — survived close/reopen and a successful invite
+ * stranded the form until a page reload (#539).
+ *
+ * Focus (#539): role="dialog" + aria-modal named by the aria-label,
+ * opens on the email field (the form convention's first field), Tab
+ * trapped inside, restore on close. Dismissal stays this dialog's own
+ * backdrop-click + Cancel; there is no Escape contract here (#527 owns
+ * any Escape change).
  */
 export function InviteDialog({
   open,
@@ -24,14 +40,25 @@ export function InviteDialog({
   open: boolean;
   onClose: () => void;
 }) {
+  if (!open) return null;
+  return <InviteDialogBody onClose={onClose} />;
+}
+
+function InviteDialogBody({ onClose }: { onClose: () => void }) {
   const { seats, memberCount, refresh } = useOrgs();
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<"member" | "admin">("member");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState(false);
+  // The recipient the banner names — captured at submit time, before the
+  // form's state clears. The input's `email` is gone by the time the
+  // banner renders (the form swaps out for it), so naming `{email}`
+  // read "Invitation sent to the invitee." (#539).
+  const [sentTo, setSentTo] = useState<string | null>(null);
 
-  if (!open) return null;
+  const panelRef = useRef<HTMLDivElement>(null);
+  const emailRef = useRef<HTMLInputElement>(null);
+  useDialogFocus(panelRef, { initialFocus: () => emailRef.current });
 
   const seatsRemaining =
     seats === null ? Infinity : Math.max(0, seats - memberCount);
@@ -42,7 +69,7 @@ export function InviteDialog({
     if (!email.trim() || atCap) return;
     setSubmitting(true);
     setError(null);
-    setSuccess(false);
+    setSentTo(null);
     const { error: err } = await authClient.organization.inviteMember({
       email: email.trim(),
       role,
@@ -56,7 +83,7 @@ export function InviteDialog({
       );
       return;
     }
-    setSuccess(true);
+    setSentTo(email.trim());
     setEmail("");
     refresh();
   }
@@ -67,8 +94,12 @@ export function InviteDialog({
       onClick={onClose}
     >
       <div
+        ref={panelRef}
         className="w-full max-w-sm rounded-xl border border-zinc-200 bg-white p-6 shadow-xl dark:border-zinc-800 dark:bg-zinc-950"
         onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Invite member"
       >
         <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50">
           Invite member
@@ -84,16 +115,16 @@ export function InviteDialog({
             You&apos;ve used all {seats} seat{seats === 1 ? "" : "s"}. Add more
             in the customer portal to invite additional members.
           </div>
-        ) : success ? (
+        ) : sentTo !== null ? (
           <div className="mt-4 rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-700 dark:border-green-900 dark:bg-green-950 dark:text-green-300">
-            Invitation sent to {email || "the invitee"}.
+            Invitation sent to {sentTo}.
           </div>
         ) : (
           <form onSubmit={submit} className="mt-4 space-y-3">
             <input
+              ref={emailRef}
               type="email"
               required
-              autoFocus
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="teammate@example.com"

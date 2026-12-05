@@ -1,8 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useBilling } from "@/lib/billing/use-billing";
 import { useOrgs } from "@/lib/billing/use-orgs";
+import { useDialogFocus } from "@/components/use-dialog-focus";
 
 /**
  * Upgrade dialog — lets a user start a Stripe Checkout session for a paid
@@ -17,6 +18,21 @@ import { useOrgs } from "@/lib/billing/use-orgs";
  *
  * Only renders under SaaS mode with billing configured — the parent
  * (account-menu) gates on `billing` being non-null before mounting this.
+ *
+ * The `open` prop gates a mount, not a visibility flag: the wrapper
+ * renders the body only while open, so the dialog's lifetime is exactly
+ * the open — the lifecycle the shared useDialogFocus contract (#503) is
+ * built on (capture the trigger at open, restore it at close, one trap
+ * per mounted dialog) — and every open starts from fresh state (#539).
+ *
+ * Focus (#539): role="dialog" + aria-modal named by the aria-label,
+ * opens on Cancel — the safe action. The pane's other buttons are
+ * committed actions (a checkout navigates away to Stripe), so
+ * Enter-on-open must not be able to fire one, mirroring the confirm
+ * convention; the seats field sits mid-pane in the Team card. Tab
+ * trapped inside, restore on close. Dismissal stays this dialog's own
+ * backdrop-click + Cancel; no Escape contract here (#527 owns any
+ * Escape change).
  */
 export function UpgradeDialog({
   open,
@@ -25,6 +41,11 @@ export function UpgradeDialog({
   open: boolean;
   onClose: () => void;
 }) {
+  if (!open) return null;
+  return <UpgradeDialogBody onClose={onClose} />;
+}
+
+function UpgradeDialogBody({ onClose }: { onClose: () => void }) {
   const { billing } = useBilling();
   const { orgs, activeOrgId } = useOrgs();
   const activeOrgName = orgs.find((o) => o.id === activeOrgId)?.name ?? "this workspace";
@@ -32,7 +53,9 @@ export function UpgradeDialog({
   const [submitting, setSubmitting] = useState<null | "pro" | "team">(null);
   const [error, setError] = useState<string | null>(null);
 
-  if (!open) return null;
+  const panelRef = useRef<HTMLDivElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  useDialogFocus(panelRef, { initialFocus: () => cancelRef.current });
 
   const currentPlan = billing?.plan ?? "free";
 
@@ -92,8 +115,12 @@ export function UpgradeDialog({
       onClick={onClose}
     >
       <div
+        ref={panelRef}
         className="w-full max-w-md rounded-xl border border-zinc-200 bg-white p-6 shadow-xl dark:border-zinc-800 dark:bg-zinc-950"
         onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Upgrade plan"
       >
         <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50">
           Upgrade plan
@@ -177,6 +204,7 @@ export function UpgradeDialog({
         <div className="mt-5 flex justify-end">
           <button
             type="button"
+            ref={cancelRef}
             onClick={onClose}
             className="rounded-lg border border-zinc-300 px-3 py-2 text-sm font-medium text-zinc-700 dark:border-zinc-700 dark:text-zinc-300"
           >

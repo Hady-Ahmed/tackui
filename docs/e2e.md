@@ -203,11 +203,12 @@ to succeed asserts on the UI outcome instead.
   styling-coupled selectors.
 - **Dialog interactions are container-scoped and awaited as interactive
   (#517).** Every click and assertion of a dialog journey resolves against
-  the dialog's container — `getByRole("dialog")` for the styled confirms
-  (the catalog section, below), the overlay `div.fixed.inset-0` pinned by
-  its content for bare-div dialogs like the invite dialog — and the form is
-  awaited visible AND enabled before it is filled or submitted, never a
-  fixed sleep. When a flake does strike, the e2e job uploads
+  the dialog's container — `getByRole("dialog")`, which every dialog now
+  carries (#539 gave the role to the invite, upgrade, and new-workspace
+  dialogs; the invite spec still pins the overlay `div.fixed.inset-0` by
+  its content, a bare-div-days leftover that may be hardened to the role) —
+  and the form is awaited visible AND enabled before it is filled or
+  submitted, never a fixed sleep. When a flake does strike, the e2e job uploads
   `test-results/` on every run (`if: always()` — the retained
   `trace: "retain-on-failure"` artifacts include a failed attempt's trace
   even when a later retry passes, and the flaky-green run that masks the
