@@ -146,6 +146,25 @@ function accountMenuButton(page: Page, email: string) {
   return page.getByRole("button", { name: new RegExp(email.replace(/\./g, "\\.")) });
 }
 
+/** The invite dialog's container. Every dialog-internal step of the
+ * invite interaction is scoped to it (#517): a click or assertion can
+ * only resolve inside the dialog, so a dialog that closed spuriously
+ * fails here fast instead of timing out ambiguously against the page
+ * root. components/invite-dialog.tsx is a bare styled div — no
+ * role="dialog" to locate by (it predates the #484/#518 confirm
+ * conversions, and this test-side fix deliberately touches no product
+ * code) — so the container is the full-screen overlay the dialog
+ * renders, pinned by its content: /app always keeps a second
+ * fixed-inset-0 element mounted (the hidden mobile drawer backdrop,
+ * components/agent-sidebar.tsx), and only the invite dialog's overlay
+ * contains its heading. The heading stays rendered in the success state
+ * too, so the scoping holds across the form → banner swap. */
+function inviteDialog(page: Page) {
+  return page.locator("div.fixed.inset-0").filter({
+    has: page.getByRole("heading", { name: "Invite member", exact: true }),
+  });
+}
+
 /** The desktop /agents table row for one agent (the mobile card list is
  * hidden at the suite's viewport). */
 function agentRow(page: Page, name: string) {
@@ -210,21 +229,41 @@ test("the owner invites the member by email through the account menu", async ({
   await page
     .getByRole("button", { name: "Invite member", exact: true })
     .click();
+  // The whole interaction resolves inside the dialog container (see
+  // inviteDialog, #517) — the open-state assertions, the fill, the
+  // submit, and the success banner below.
+  const dialog = inviteDialog(page);
   await expect(
-    page.getByRole("heading", { name: "Invite member", exact: true }),
+    dialog.getByRole("heading", { name: "Invite member", exact: true }),
   ).toBeVisible();
   await expect(
-    page.getByText("Anyone invited will join this workspace.", { exact: true }),
+    dialog.getByText("Anyone invited will join this workspace.", {
+      exact: true,
+    }),
   ).toBeVisible();
-  await page
-    .getByPlaceholder("teammate@example.com", { exact: true })
-    .fill(E2E_MEMBER_EMAIL);
-  await page.getByRole("button", { name: "Send invite", exact: true }).click();
+  // Interactive, not merely open (#517): the email input is visible AND
+  // enabled before anything types into it, and the submit button
+  // enabled before it is clicked — the fill and the POST-starting click
+  // cannot dispatch while the dialog's form subtree is still settling,
+  // with no fixed sleep (docs/e2e.md, "Locator discipline").
+  const emailInput = dialog.getByPlaceholder("teammate@example.com", {
+    exact: true,
+  });
+  await expect(emailInput).toBeVisible();
+  await expect(emailInput).toBeEnabled();
+  await emailInput.fill(E2E_MEMBER_EMAIL);
+  const sendButton = dialog.getByRole("button", {
+    name: "Send invite",
+    exact: true,
+  });
+  await expect(sendButton).toBeEnabled();
+  await sendButton.click();
   // The success banner replaces the form (role defaults to Member — the
-  // members page below pins the role it was sent with). The success
-  // state renders no close button; the hard navigation below dismisses
-  // the dialog with the page.
-  await expect(page.getByText(/Invitation sent to/)).toBeVisible();
+  // members page below pins the role it was sent with). Scoped to the
+  // dialog like the steps above: only a banner inside this dialog
+  // counts. The success state renders no close button; the hard
+  // navigation below dismisses the dialog with the page.
+  await expect(dialog.getByText(/Invitation sent to/)).toBeVisible();
 
   // The pending invitation is visible to the owner on the members page —
   // addressed to the member, with the role and status the UI exposes.
