@@ -605,7 +605,10 @@ agents table.
   deleted) but their agents pause until republish (installed copies
   402 `AGENT_UNPUBLISHED` while unpublished), and republishing turns
   it back on. 409 "already published" lands on the published pane (the
-  response names the listing).
+  response names the listing). Focus is managed per the app-wide dialog
+  contract (#503): the form panes open on their first field, the
+  unpublish confirm on Cancel, Tab cycles within the dialog, and close
+  returns focus to the row control that opened it.
   Rate-limit bodies surface as-is (retryable); network/5xx failures
   surface the "please try again" copy. The KB section rides the form:
   - no KB attached → no section at all;

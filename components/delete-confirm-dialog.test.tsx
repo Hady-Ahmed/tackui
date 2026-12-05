@@ -17,8 +17,10 @@ import { buildAgentDeleteConfirmMessage } from "@/lib/catalog/delete-confirm";
  * pinned here directly: the verbatim single-sourced copy for BOTH
  * branches (the copy assertion calls buildAgentDeleteConfirmMessage
  * itself, so a forked render fails), Escape and backdrop dismiss =
- * cancel with the panel click inert, and the busy lock. The consumers'
- * wiring (which delete each confirm fires) stays in their suites.
+ * cancel with the panel click inert, the busy lock, and the #503 focus
+ * contract (opens on Cancel, Tab trapped inside, close restores to the
+ * trigger). The consumers' wiring (which delete each confirm fires)
+ * stays in their suites.
  */
 
 const target = { name: "Research Agent", liveCatalogListing: false };
@@ -116,5 +118,93 @@ describe("DeleteConfirmDialog — the shared agent delete-confirm (#484, #501)",
     expect(deleteButton.disabled).toBe(false);
     fireEvent.click(deleteButton);
     expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("DeleteConfirmDialog — dialog focus management (#503)", () => {
+  const mountedBackgrounds: HTMLButtonElement[] = [];
+  afterEach(() => {
+    cleanup();
+    // cleanup() unmounts React trees but not manually-appended nodes —
+    // without this a background button leaks into the next test's DOM.
+    for (const el of mountedBackgrounds.splice(0)) el.remove();
+  });
+
+  /** A focusable element OUTSIDE the dialog — the background row action
+   *  the issue calls out as reachable while a destructive ask is open. */
+  function mountBackground(): HTMLButtonElement {
+    const background = document.createElement("button");
+    background.type = "button";
+    background.textContent = "background row action";
+    document.body.appendChild(background);
+    mountedBackgrounds.push(background);
+    return background;
+  }
+
+  it("opens with focus on Cancel — the safe action on a destructive ask", () => {
+    renderDialog();
+    const dialog = screen.getByRole("dialog");
+    expect(document.activeElement).toBe(
+      within(dialog).getByRole("button", { name: "Cancel" }),
+    );
+  });
+
+  it("Tab cycles within the dialog and never reaches a background control", () => {
+    const background = mountBackground();
+    renderDialog();
+    const dialog = screen.getByRole("dialog");
+    const cancel = within(dialog).getByRole("button", { name: "Cancel" });
+    const del = within(dialog).getByRole("button", { name: "Delete" });
+    // Forward from the last wraps to the first; Shift+Tab from the first
+    // wraps to the last. The background row action is unreachable either
+    // way — the modal ask holds the keyboard.
+    fireEvent.keyDown(del, { key: "Tab" });
+    expect(document.activeElement).toBe(cancel);
+    fireEvent.keyDown(cancel, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(del);
+    expect(document.activeElement).not.toBe(background);
+  });
+
+  it("closing returns focus to the control that opened the dialog", () => {
+    const trigger = document.createElement("button");
+    trigger.type = "button";
+    document.body.appendChild(trigger);
+    trigger.focus();
+    const view = renderDialog();
+    expect(document.activeElement).not.toBe(trigger);
+    view.unmount();
+    expect(document.activeElement).toBe(trigger);
+    trigger.remove();
+  });
+
+  it("while the DELETE is in flight the trap keeps Tab inert (buttons disabled, nothing focusable)", () => {
+    const background = mountBackground();
+    renderDialog({ deleting: true });
+    // jsdom performs no focus traversal on a synthetic keydown, so "the
+    // active element didn't move" proves nothing — the honest pin for
+    // "inert" is the trap cancelling the (cancelable) event; a deleted
+    // handler fails this, because nothing else calls preventDefault.
+    const event = new KeyboardEvent("keydown", {
+      key: "Tab",
+      bubbles: true,
+      cancelable: true,
+    });
+    const preventDefault = vi.spyOn(event, "preventDefault");
+    document.body.dispatchEvent(event);
+    expect(preventDefault).toHaveBeenCalled();
+    expect(document.activeElement).not.toBe(background);
+  });
+
+  it("Escape and backdrop dismissal stay intact: Escape cancels and the panel click never does", () => {
+    const onCancel = vi.fn();
+    const view = renderDialog({ onCancel });
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    // The panel itself is still not a backdrop.
+    fireEvent.click(screen.getByRole("dialog"));
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    // The overlay still is.
+    fireEvent.click(view.container.firstElementChild as HTMLElement);
+    expect(onCancel).toHaveBeenCalledTimes(2);
   });
 });
