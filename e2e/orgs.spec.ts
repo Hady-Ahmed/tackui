@@ -254,11 +254,12 @@ test("the owner invites the member by email through the account menu", async ({
   });
   await expect(sendButton).toBeEnabled();
   await sendButton.click();
-  // The success banner replaces the form (role defaults to Member — the
+  // The success pane replaces the form (role defaults to Member — the
   // members page below pins the role it was sent with). Scoped to the
   // dialog like the steps above: only a banner inside this dialog
-  // counts. The success state renders no close button; the hard
-  // navigation below dismisses the dialog with the page.
+  // counts. The pane now also offers Done and Invite another (#576); this
+  // test still leaves via the hard navigation below, which dismisses the
+  // dialog with the page.
   await expect(dialog.getByText(/Invitation sent to/)).toBeVisible();
 
   // The pending invitation is visible to the owner on the members page —

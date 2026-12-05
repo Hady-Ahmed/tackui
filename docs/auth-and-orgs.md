@@ -161,7 +161,10 @@ providers are exposed to the login UI via `GET /api/auth/config`
   seats** button that opens the Stripe Customer Portal (`POST
   /api/billing/portal`) — the only place seats actually increase — with
   a friendly retryable error shown inline if the portal can't open.
-  Self-host (`seats: null`) still shows the normal form.
+  After a successful invite the success pane names the recipient and
+  offers **Invite another** (a fresh form, confirmation kept above it) and
+  **Done** (closes), with initial focus on Done. Self-host (`seats:
+  null`) still shows the normal form.
 - `app/app/invitations/page.tsx` — accept/reject pending invitations
   (`authClient.organization.listUserInvitations` +
   `acceptInvitation`/`rejectInvitation`). Reads `organizationName`
