@@ -1263,12 +1263,11 @@ export function deriveTemplateSlug(name: string): string {
  * builder-listing mutations (publishBuilderTemplate,
  * unpublishBuilderTemplate, updateBuilderTemplate) likewise resolve or
  * write by source_agent_id alone and rely on the route gate for this.
- * The two agent-delete cascade consumers (the auto-unpublish in
- * app/api/agents/[id]/route.ts and app/api/agents/builder/[id]/route.ts)
- * run the same re-proof before their unpublish/stamp (#498): on a
- * mismatch the listing reads as no-listing — the flip and the #481
- * tombstone stamp are skipped and only the local delete proceeds. The
- * same holds
+ * The two agent-delete routes share the re-proof through
+ * unpublishListingForDeletedSourceAgent below (#498, single-sourced in
+ * #537): on a mismatch the listing reads as no-listing — the flip and
+ * the #481 tombstone stamp are skipped and only the local delete
+ * proceeds. The same holds
  * for the remaining by-construction consumers — the install/KB-preview
  * source read (readBuilderSourceSnapshot) and the /agents badge
  * detection (builderUpdateAvailable / builderUpdatePreview in
@@ -1441,8 +1440,9 @@ export async function publishBuilderTemplate(
  * untouched BY DEFAULT — the rows are never tombstoned, but their runs
  * 402 until re-publication.
  *
- * `opts.tombstoneInstalls` (#481) is for the AUTHOR-DELETE cascades only
- * (both agent DELETE routes): the source agent is gone, so nobody can
+ * `opts.tombstoneInstalls` (#481) is for the AUTHOR-DELETE cascade only
+ * (`unpublishListingForDeletedSourceAgent` below, shared by both agent
+ * DELETE routes): the source agent is gone, so nobody can
  * ever re-publish and the pause would be permanent — the copies must not
  * promise "it may come back" forever. With the flag, every installed copy
  * of the listing is ALSO stamped `template_deleted_at` in the SAME
@@ -1491,6 +1491,52 @@ export async function unpublishBuilderTemplate(
       await tombstoneInstalledCopiesIn(client, result.rows[0].id);
     }
     return rowToTemplate(result.rows[0]);
+  });
+}
+
+/**
+ * The author-delete auto-unpublish cascade shared by both agent-DELETE
+ * routes (#537): resolve the listing globally by source agent id, re-prove
+ * org ownership (#439/#498 — the listing resolves by source_agent_id while
+ * agent rows are keyed (id, org_id)), then flip it and tombstone installed
+ * copies (#481) atomically via unpublishBuilderTemplate.
+ *
+ * A mismatch reads as no-listing: neither the flip nor the stamp runs, and
+ * the call resolves normally so the caller's local delete proceeds. No
+ * listing at all is likewise a no-op. Throws on DB failure — callers own
+ * the abortable-500 posture, their ordering (the flip runs before the
+ * platform/local deletes, as the one unrecoverable outcome is a LIVE
+ * listing behind a deleted agent) and their own log prefix.
+ */
+export async function unpublishListingForDeletedSourceAgent(
+  sourceAgentId: string,
+  opts: { authorOrgId: string; actorUserId: string },
+): Promise<void> {
+  // #439 re-proof — the same predicate the publish routes run before
+  // reading or writing a listing. The listing resolves GLOBALLY by
+  // source_agent_id while agent rows are keyed (id, org_id), so under
+  // the theoretical twin-org id collision the row resolved here could
+  // be a foreign org's listing. A mismatch reads as no-listing: the
+  // unpublish AND the tombstone stamp are skipped entirely and only
+  // the local delete proceeds. The flip below resolves the same key
+  // this read just proved, and one listing per source agent is a DB
+  // invariant (0019's partial unique index), so it can only hit the
+  // row the proof checked.
+  const listing = await getBuilderTemplateBySourceAgentId(sourceAgentId);
+  if (!listing || !isListingForOrg(listing, opts.authorOrgId)) return;
+  // tombstoneInstalls (#481): the source is being DELETED, so nobody can
+  // ever re-publish and the copies' pause would be permanent — they must
+  // not promise "it may come back" forever. In the same transaction, the
+  // installer copies are stamped into the existing Removed state (the
+  // deleteTemplate machinery: gray chip, past chats viewable, runs 410),
+  // while the listing row itself survives for attribution. The plain
+  // unpublish route keeps the reversible posture (no stamp). The deleting
+  // actor rides along for the report queue's bookkeeping (#415): the flip
+  // auto-resolves the listing's open reports as 'taken_down', stamped
+  // with whoever deleted the agent.
+  await unpublishBuilderTemplate(sourceAgentId, {
+    actorUserId: opts.actorUserId,
+    tombstoneInstalls: true,
   });
 }
 

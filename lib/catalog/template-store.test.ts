@@ -62,6 +62,7 @@ import {
   deriveTemplateSlug,
   publishBuilderTemplate,
   unpublishBuilderTemplate,
+  unpublishListingForDeletedSourceAgent,
   updateBuilderTemplate,
   getBuilderTemplateBySourceAgentId,
   canUnpublish,
@@ -2597,84 +2598,93 @@ describe("publishBuilderTemplate / unpublishBuilderTemplate (builder-origin list
   });
 });
 
+/** The full owned-copy fixture shared by the author-delete cascade suites
+ *  (#481, #537): the author's agent in OTHER_ORG → published listing →
+ *  a real installBuilderTemplate into TEST_ORG (mocked platform,
+ *  knowledge-less config → the "none" KB state). Returns the source id,
+ *  the listing, and the installer's copy. */
+async function seedInstalledListingFixture(
+  prefix: string,
+  author: string,
+  installer: string,
+): Promise<{
+  sourceId: string;
+  listing: AgentTemplate;
+  copy: AgentEntry;
+}> {
+  builderMocks.getComponent.mockResolvedValue({
+    id: `comp-${prefix}`,
+    component_id: `comp-${prefix}`,
+    component_type: "agent",
+    name: "Source Agent",
+    current_version: 3,
+    deleted_at: null,
+  });
+  builderMocks.getCurrentConfig.mockResolvedValue({
+    id: `comp-${prefix}`,
+    name: "Source Agent",
+    model: { id: "gpt-4o-mini", name: "OpenAIChat" },
+    instructions: ["Be helpful."],
+    add_history_to_context: true,
+    num_history_runs: 10,
+    tools: [],
+    connectors: [],
+  });
+  builderMocks.createComponent.mockResolvedValue({
+    id: `comp-${prefix}-copy`,
+    component_id: `comp-${prefix}-copy`,
+    component_type: "agent",
+    name: "Weather Pro",
+    current_version: 1,
+    deleted_at: null,
+  });
+  builderMocks.deleteComponent.mockResolvedValue(undefined);
+  builderMocks.deleteCorpus.mockResolvedValue(undefined);
+  builderMocks.copyCorpus.mockResolvedValue({ target: "kb-copy-target", copied: 0 });
+  builderMocks.fetchKnowledgeList.mockResolvedValue([]);
+  builderMocks.fetchKnowledgeConfig.mockResolvedValue({ enabled: false });
+
+  const source = await createAgent(
+    {
+      name: "Source Agent",
+      description: "The author's agent",
+      endpoint: `http://agentos.test/agui/comp-${prefix}`,
+      authMode: "jwt",
+      origin: "builder",
+      authorUserId: author,
+      remoteAgentId: `comp-${prefix}`,
+      requirements: {
+        model: {
+          provider: "openai",
+          id: "gpt-4o-mini",
+          platformTier: true,
+          requiresKey: true,
+          depKey: "openai_api_key",
+          name: "OpenAIChat",
+        },
+        tools: [],
+        connectors: [],
+      },
+    },
+    OTHER_ORG,
+  );
+  const { listing } = await publishBuilderTemplate({
+    sourceAgentId: source.id,
+    authorUserId: author,
+    authorOrgId: OTHER_ORG,
+    card: { name: "Weather Pro", tagline: "Live forecasts", description: "Forecasts by city" },
+  });
+  const { agent: copy } = await installBuilderTemplate(listing, TEST_ORG, installer);
+  return { sourceId: source.id, listing, copy };
+}
+
 describe("unpublishBuilderTemplate tombstoneInstalls (#481 — the author-delete cascade)", () => {
   const INSTALLER = "installer-user-481";
   const AUTHOR = "author-user-481";
 
-  /** Seed the full owned-copy fixture: the author's agent in OTHER_ORG →
-   *  published listing → real installBuilderTemplate into TEST_ORG
-   *  (mocked platform, knowledge-less config → the "none" KB state).
-   *  Returns the source id, the listing, and the installer's copy. */
-  async function seedInstalledListing(): Promise<{
-    sourceId: string;
-    listing: AgentTemplate;
-    copy: AgentEntry;
-  }> {
-    builderMocks.getComponent.mockResolvedValue({
-      id: "comp-481",
-      component_id: "comp-481",
-      component_type: "agent",
-      name: "Source Agent",
-      current_version: 3,
-      deleted_at: null,
-    });
-    builderMocks.getCurrentConfig.mockResolvedValue({
-      id: "comp-481",
-      name: "Source Agent",
-      model: { id: "gpt-4o-mini", name: "OpenAIChat" },
-      instructions: ["Be helpful."],
-      add_history_to_context: true,
-      num_history_runs: 10,
-      tools: [],
-      connectors: [],
-    });
-    builderMocks.createComponent.mockResolvedValue({
-      id: "comp-481-copy",
-      component_id: "comp-481-copy",
-      component_type: "agent",
-      name: "Weather Pro",
-      current_version: 1,
-      deleted_at: null,
-    });
-    builderMocks.deleteComponent.mockResolvedValue(undefined);
-    builderMocks.deleteCorpus.mockResolvedValue(undefined);
-    builderMocks.copyCorpus.mockResolvedValue({ target: "kb-copy-target", copied: 0 });
-    builderMocks.fetchKnowledgeList.mockResolvedValue([]);
-    builderMocks.fetchKnowledgeConfig.mockResolvedValue({ enabled: false });
-
-    const source = await createAgent(
-      {
-        name: "Source Agent",
-        description: "The author's agent",
-        endpoint: "http://agentos.test/agui/comp-481",
-        authMode: "jwt",
-        origin: "builder",
-        authorUserId: AUTHOR,
-        remoteAgentId: "comp-481",
-        requirements: {
-          model: {
-            provider: "openai",
-            id: "gpt-4o-mini",
-            platformTier: true,
-            requiresKey: true,
-            depKey: "openai_api_key",
-            name: "OpenAIChat",
-          },
-          tools: [],
-          connectors: [],
-        },
-      },
-      OTHER_ORG,
-    );
-    const { listing } = await publishBuilderTemplate({
-      sourceAgentId: source.id,
-      authorUserId: AUTHOR,
-      authorOrgId: OTHER_ORG,
-      card: { name: "Weather Pro", tagline: "Live forecasts", description: "Forecasts by city" },
-    });
-    const { agent: copy } = await installBuilderTemplate(listing, TEST_ORG, INSTALLER);
-    return { sourceId: source.id, listing, copy };
-  }
+  /** The shared owned-copy fixture (#481 shape). */
+  const seedInstalledListing = () =>
+    seedInstalledListingFixture("481", AUTHOR, INSTALLER);
 
   it("a plain unpublish does NOT tombstone installed copies — the reversible kill switch keeps them resumable", async () => {
     // The #481 negative: only the author-DELETE cascade opts into the
@@ -2723,6 +2733,74 @@ describe("unpublishBuilderTemplate tombstoneInstalls (#481 — the author-delete
     await unpublishBuilderTemplate(sourceId, { tombstoneInstalls: true });
     const after = await getAgent(copy.id, TEST_ORG);
     expect(after?.templateRemovedAt).toBeTruthy();
+  });
+});
+
+describe("unpublishListingForDeletedSourceAgent (author-delete cascade, #537)", () => {
+  const INSTALLER = "installer-user-537";
+  const AUTHOR = "author-user-537";
+
+  /** The shared owned-copy fixture (same shape as the #481 suite above). */
+  const seedInstalledListing = () =>
+    seedInstalledListingFixture("537", AUTHOR, INSTALLER);
+
+  it("unpublishes the listing and tombstones its installed copies when the org matches", async () => {
+    const { sourceId, copy } = await seedInstalledListing();
+    await unpublishListingForDeletedSourceAgent(sourceId, {
+      authorOrgId: OTHER_ORG,
+      actorUserId: AUTHOR,
+    });
+    const listing = await getBuilderTemplateBySourceAgentId(sourceId);
+    expect(listing?.isActive).toBe(false);
+    const after = await getAgent(copy.id, TEST_ORG);
+    expect(after?.templateRemovedAt).toBeTruthy();
+  });
+
+  it("leaves a foreign-org listing and its copies untouched on an org mismatch (#439)", async () => {
+    // The twin-in-org collision shape: the helper is asked to delete with
+    // the wrong author org (TEST_ORG), but the listing the global lookup
+    // resolves belongs to OTHER_ORG. Treat it as no-listing — the route
+    // suites model the same-id twin agent row.
+    const { sourceId, copy } = await seedInstalledListing();
+    await expect(
+      unpublishListingForDeletedSourceAgent(sourceId, {
+        authorOrgId: TEST_ORG,
+        actorUserId: AUTHOR,
+      }),
+    ).resolves.toBeUndefined();
+    const listing = await getBuilderTemplateBySourceAgentId(sourceId);
+    expect(listing?.isActive).toBe(true);
+    expect(listing?.authorOrgId).toBe(OTHER_ORG);
+    const after = await getAgent(copy.id, TEST_ORG);
+    expect(after).not.toBeNull();
+    expect(after?.templateRemovedAt).toBeUndefined();
+  });
+
+  it("resolves as a no-op when there is no listing", async () => {
+    await expect(
+      unpublishListingForDeletedSourceAgent("never-published-537", {
+        authorOrgId: TEST_ORG,
+        actorUserId: AUTHOR,
+      }),
+    ).resolves.toBeUndefined();
+  });
+
+  it("propagates a DB failure so the caller can answer its abortable 500", async () => {
+    const { sourceId } = await seedInstalledListing();
+    pgScript.txFailure = {
+      match: "UPDATE agent_templates",
+      error: new Error("db down"),
+    };
+    await expect(
+      unpublishListingForDeletedSourceAgent(sourceId, {
+        authorOrgId: OTHER_ORG,
+        actorUserId: AUTHOR,
+      }),
+    ).rejects.toThrow("db down");
+    pgScript.txFailure = null;
+    // The flip never applied — the listing is still live.
+    const listing = await getBuilderTemplateBySourceAgentId(sourceId);
+    expect(listing?.isActive).toBe(true);
   });
 });
 
