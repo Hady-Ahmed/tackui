@@ -37,7 +37,6 @@ import { AgentosError } from "@/lib/agents/builder";
 import {
   createKnowledgeBase,
   listKnowledgeBases,
-  getKnowledgeBase,
   type KbEntry,
 } from "@/lib/agents/kb-store";
 import { getSyntheticAdmin, type RequestUser } from "@/lib/auth/context";

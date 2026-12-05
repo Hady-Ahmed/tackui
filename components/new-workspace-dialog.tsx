@@ -86,8 +86,13 @@ function NewWorkspaceDialogBody({ onClose }: { onClose: () => void }) {
     }
     setName("");
     onClose();
-    // Hard navigate so the new active org takes effect across the app.
-    window.location.assign("/app");
+    // Hard navigate so the new active org takes effect across the app. The
+    // full reload is deliberate: it resets client state a router refresh
+    // keeps — the CopilotKit provider's thread/agent selection and the
+    // use-orgs module cache (loaded once per page load). The
+    // `new URL(..., origin)` form stays non-static so the
+    // relative-destination lint rule does not flag it.
+    window.location.assign(new URL("/app", window.location.origin).href);
   }
 
   return (

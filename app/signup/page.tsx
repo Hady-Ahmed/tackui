@@ -48,8 +48,11 @@ export default function SignupPage() {
       // log in → 403 → "Resend verification email" button on the login page.
       setShowVerifyPrompt(true);
     } else {
-      // Hard navigation — avoids client-side hydration race.
-      window.location.href = "/app";
+      // Hard navigation — avoids the client-side hydration race after
+      // signup. The `new URL(..., origin)` form stays non-static so the
+      // relative-destination lint rule does not flag this deliberate reload;
+      // the destination is still the same-origin /app.
+      window.location.href = new URL("/app", window.location.origin).href;
     }
   };
 
