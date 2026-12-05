@@ -266,8 +266,9 @@ describe("ReportListingDialog — dialog focus management (#503, adopted #526)",
 
     await screen.findByRole("button", { name: "Submit report" });
     fireEvent.keyDown(document.body, { key: "Escape" });
-    // Pinned as-is: this dialog's dismissal is backdrop-only today; the
-    // focus work must not change that (#527 owns any Escape change).
+    // Pinned as-is: Escape is a no-op — this dialog keeps its
+    // backdrop/Cancel dismissal contract (adjudicated in #527; the
+    // publish and builder-update dialogs are the Escape-enabled ones).
     expect(onClose).not.toHaveBeenCalled();
   });
 });
