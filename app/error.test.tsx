@@ -74,3 +74,99 @@ describe("ErrorBoundary — the bounded log seam (#360)", () => {
     expect(vi.mocked(Sentry.captureException)).toHaveBeenCalledWith(boom);
   });
 });
+
+describe("ErrorBoundary — hostile thrown values (#557)", () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  });
+
+  /**
+   * A thrown value with one hostile accessor — a throwing getter on a
+   * field the boundary reads (`error.stack`, `error.digest`, #557); the
+   * other fields stay healthy so the test pins that only the hostile
+   * field degrades.
+   */
+  const hostileError = (
+    field: "stack" | "digest",
+  ): Error & { digest?: string } => {
+    const err: Error & { digest?: string } = new Error("boom");
+    err.digest = "digest-1";
+    Object.defineProperty(err, field, {
+      get() {
+        throw new Error(`${field} getter boom`);
+      },
+      enumerable: true,
+    });
+    return err;
+  };
+
+  it("a throwing stack getter degrades the stack field to the marker and the fallback still renders", () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    render(<ErrorBoundary error={hostileError("stack")} reset={() => {}} />);
+
+    expect(errSpy).toHaveBeenCalledTimes(1);
+    expect(errSpy.mock.calls[0]?.[0]).toBe(seamPrefix);
+    const logged = errSpy.mock.calls[0]?.[1] as {
+      digest: string;
+      stack: string;
+      error: string;
+    };
+    // The healthy path's shape holds; only the hostile field degrades —
+    // the digest rides and the error field still renders.
+    expect(Object.keys(logged)).toEqual(["digest", "stack", "error"]);
+    expect(logged.digest).toBe("digest-1");
+    expect(logged.stack).toBe("[unrenderable stack]");
+    expect(logged.error).toBe("boom");
+    // The fallback renders and stays interactive — reaching these
+    // assertions at all pins that the hostile getter didn't throw out of
+    // the boundary's effect.
+    expect(screen.getByText("Something went wrong")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+  });
+
+  it("a throwing digest getter degrades the digest field to the marker and the healthy stack still slices", () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const hostile = hostileError("digest");
+
+    render(<ErrorBoundary error={hostile} reset={() => {}} />);
+
+    expect(errSpy).toHaveBeenCalledTimes(1);
+    const logged = errSpy.mock.calls[0]?.[1] as {
+      digest: string;
+      stack: string;
+      error: string;
+    };
+    expect(Object.keys(logged)).toEqual(["digest", "stack", "error"]);
+    expect(logged.digest).toBe("[unrenderable digest]");
+    expect(logged.stack).toBe(hostile.stack?.slice(0, TEXT_LIMIT));
+    expect(logged.error).toBe("boom");
+    expect(screen.getByText("Something went wrong")).toBeTruthy();
+  });
+
+  it("a throwing message getter degrades the dev-only render to the marker instead of breaking the fallback", () => {
+    vi.stubEnv("NODE_ENV", "development");
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const hostile: Error & { digest?: string } = new Error("placeholder");
+    Object.defineProperty(hostile, "message", {
+      get() {
+        throw new Error("message getter boom");
+      },
+      enumerable: true,
+    });
+
+    render(<ErrorBoundary error={hostile} reset={() => {}} />);
+
+    // The fallback renders, with the dev debug aid showing the degraded
+    // marker instead of crashing the render.
+    expect(screen.getByText("Something went wrong")).toBeTruthy();
+    expect(screen.getByText("[unrenderable message]")).toBeTruthy();
+    // The log seam degrades too (the #542 guard inside logError): the
+    // line carries the marker, not a throw.
+    expect(errSpy.mock.calls[0]?.[0]).toBe(seamPrefix);
+    const logged = errSpy.mock.calls[0]?.[1] as { error: string };
+    expect(logged.error).toBe("[unrenderable error]");
+  });
+});
