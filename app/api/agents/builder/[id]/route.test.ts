@@ -67,6 +67,7 @@ import { upsertConnector } from "@/lib/connectors/connector-store";
 import {
   publishBuilderTemplate,
   installBuilderTemplate,
+  getBuilderTemplateBySourceAgentId,
 } from "@/lib/catalog/template-store";
 import type { AgentEntry } from "@/lib/agents/agents.config";
 import { getSyntheticAdmin } from "@/lib/auth/context";
@@ -780,6 +781,73 @@ describe("DELETE /api/agents/builder/[id]", () => {
     const copy = await getAgent(install.agent.id, AUTHOR_ORG);
     expect(copy).not.toBeNull();
     expect(copy!.templateRemovedAt).toBeTruthy();
+  });
+
+  it("a twin-in-org id collision's delete leaves the foreign listing live and unstamped (#439)", async () => {
+    // The cascades resolve the listing GLOBALLY by source_agent_id while
+    // agent rows are keyed (id, org_id) — the same theoretical twin-org
+    // collision the publish routes re-proof against (#439). Fixture shape
+    // mirrors the publish-route #439 suite: ids are server-generated, so
+    // the twin row (same id, second org) is raw-inserted — the composite
+    // PK permits exactly this — owned by the calling user so they pass
+    // the route's in-org author gate. The listing the global lookup
+    // resolves is stamped to the foreign org, so the cascade must treat
+    // it as no-listing: no unpublish, no #481 tombstone stamp — and the
+    // local delete still proceeds.
+    const synthetic = await getSyntheticAdmin();
+    // The foreign org's REAL agent (same id, other org) — the listing's
+    // install source read resolves through the claimed (sourceAgentId,
+    // authorOrgId) pair, so this row carries the requirements snapshot.
+    const source = await createAgent(
+      {
+        name: "Collision Source",
+        description: "The foreign org's agent",
+        endpoint: "http://agentos.test/agui/comp-439-src",
+        authMode: "jwt",
+        origin: "builder",
+        authorUserId: AUTHOR,
+        remoteAgentId: "comp-439-src",
+        requirements: {
+          model: { provider: "openai", id: "gpt-4o-mini", platformTier: true, depKey: "openai_api_key", name: "OpenAIChat" },
+          tools: [],
+          connectors: [],
+        },
+      },
+      AUTHOR_ORG,
+    );
+    const { listing } = await publishBuilderTemplate({
+      sourceAgentId: source.id,
+      authorUserId: AUTHOR,
+      authorOrgId: AUTHOR_ORG,
+      card: { name: "Foreign Listing", tagline: "t", description: "d" },
+    });
+    // The twin in the CALLER's org, authored by them — the collision
+    // state (the author-only gate passes on the twin alone).
+    await query(
+      `INSERT INTO agents (id, name, description, endpoint, org_id, origin, author_user_id, remote_agent_id, auth_mode)
+       VALUES ($1, 'Collision Twin', '', '', $2, 'builder', $3, 'comp-439-twin', 'none')`,
+      [source.id, testOrg, synthetic.id],
+    );
+    // A real owned-copy install so the skipped STAMP is pinned too (the
+    // #497 consequence): without the re-proof the twin's delete would
+    // tombstone this copy. The beforeEach-armed platform mocks cover the
+    // install (knowledge-less config → the "none" KB state).
+    const install = await installBuilderTemplate(listing, testOrg, "installer-user-439");
+
+    const res = await deleteAgentById(source.id);
+    // The local delete proceeded — the skip must not block it.
+    expect(res.status).toBe(200);
+    expect((await res.json()).ok).toBe(true);
+    expect(mockDeleteComponent).toHaveBeenCalledWith("comp-439-twin");
+    expect(await getAgent(source.id, testOrg)).toBeNull();
+    // The foreign listing was NOT unpublishsed, and its installed copy
+    // (sitting in the deleting org) was NOT stamped into Removed.
+    const untouched = await getBuilderTemplateBySourceAgentId(source.id);
+    expect(untouched?.isActive).toBe(true);
+    expect(untouched?.authorOrgId).toBe(AUTHOR_ORG);
+    const copy = await getAgent(install.agent.id, testOrg);
+    expect(copy).not.toBeNull();
+    expect(copy!.templateRemovedAt).toBeUndefined();
   });
 });
 

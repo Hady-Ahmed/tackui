@@ -9,6 +9,8 @@ import {
 import {
   annotateAgentTemplateState,
   unpublishBuilderTemplate,
+  getBuilderTemplateBySourceAgentId,
+  isListingForOrg,
 } from "@/lib/catalog/template-store";
 import { getCurrentUser, canManageAgents } from "@/lib/auth/context";
 import { assertSafeUrl, UnsafeUrlError } from "@/lib/net/safe-fetch";
@@ -191,13 +193,26 @@ export async function DELETE(
   // unpublish route keeps the reversible posture (no stamp).
   if (agent?.origin === "builder") {
     try {
-      // The deleting actor rides along for the report queue's bookkeeping
-      // (#415): the flip auto-resolves the listing's open reports as
-      // 'taken_down', stamped with whoever deleted the agent.
-      await unpublishBuilderTemplate(id, {
-        actorUserId: user.id,
-        tombstoneInstalls: true,
-      });
+      // #439 re-proof — the same predicate the publish routes run before
+      // reading or writing a listing. The listing resolves GLOBALLY by
+      // source_agent_id while agent rows are keyed (id, org_id), so under
+      // the theoretical twin-org id collision the row resolved here could
+      // be a foreign org's listing. A mismatch reads as no-listing: the
+      // unpublish AND the tombstone stamp are skipped entirely and only
+      // the local delete proceeds. The flip below resolves the same key
+      // this read just proved, and one listing per source agent is a DB
+      // invariant (0019's partial unique index), so it can only hit the
+      // row the proof checked.
+      const listing = await getBuilderTemplateBySourceAgentId(id);
+      if (listing && isListingForOrg(listing, agent.orgId)) {
+        // The deleting actor rides along for the report queue's bookkeeping
+        // (#415): the flip auto-resolves the listing's open reports as
+        // 'taken_down', stamped with whoever deleted the agent.
+        await unpublishBuilderTemplate(id, {
+          actorUserId: user.id,
+          tombstoneInstalls: true,
+        });
+      }
     } catch (err) {
       logError("[agents] listing auto-unpublish failed", err, {
         agentId: id,

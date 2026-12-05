@@ -476,7 +476,9 @@ SaaS-only:
   agent (the platform-admin takedown case) skips the compare and falls
   through to `canUnpublish`. The store lookup documents the
   assumption for future consumers; the two agent-delete auto-unpublish
-  cascades inherit it by construction.
+  cascades run the same re-proof before their unpublish/stamp (#498) —
+  on a mismatch the listing reads as no-listing: the flip and the #481
+  tombstone stamp are skipped and only the local agent delete proceeds.
 - **Unpublish (reversible kill switch)** — `DELETE
   /api/agents/builder/[id]/publish`, addressed by the AGENT id: the
   route resolves the listing by `source_agent_id` and flips
@@ -509,7 +511,9 @@ SaaS-only:
   config). No listing → 404 with the same no-existence-oracle wording
   as unpublish.
 - **Agent deleted → the listing auto-unpublishes AND the installed
-  copies tombstone (#481)** — BOTH delete paths do this: the builder
+  copies tombstone (#481)** — BOTH delete paths do this (unless the
+  #439 org-match proves a foreign listing — then the cascade reads as
+  no-listing and only the local delete proceeds): the builder
   DELETE route and the standard `/api/agents/[id]` DELETE (an org admin
   deleting a member's builder agent from the agents page goes through
   the latter). The flip runs `is_active = FALSE` BEFORE the AgentOS +

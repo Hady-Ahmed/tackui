@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: deleting a builder agent can no longer hit a foreign
+  workspace's catalog listing under a cross-org agent-id collision
+  (#498).** Both author-delete cascades resolved the listing globally by
+  source agent id while agent ids are only unique per org — the window
+  the publish routes already re-proof against, wider since the delete
+  tombstone (#497) made a wrongly-hit listing's installs permanently
+  removed. Both cascades now re-proof the listing's org like the
+  publish routes; a mismatch reads as no-listing — the unpublish and
+  tombstone stamp are skipped and only the local delete proceeds.
+
 - **Added: cancelling a Stripe checkout now says so on return (#519).**
   Backing out of the upgrade payment dropped the user back into the
   workspace in silence, leaving "did I get charged?" unanswered — it
