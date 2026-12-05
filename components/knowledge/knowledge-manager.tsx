@@ -772,9 +772,9 @@ function ShareableCell({
 }
 
 /** One count cell — "…" while loading, the rendered value when read,
- *  and "—" with a retry on failure (never a 0: a count that can't be
- *  read must not understate usage — the detail route's own fail-closed
- *  posture, carried to the row). */
+ *  and "—" with a retry and the VISIBLE failure copy on error (never a
+ *  0: a count that can't be read must not understate usage — the detail
+ *  route's own fail-closed posture, carried to the row). */
 function CountCell({
   counts,
   render,
@@ -786,17 +786,26 @@ function CountCell({
 }) {
   if (!counts || counts.status === "loading") return <span aria-label="Loading counts">…</span>;
   if (counts.status === "error") {
+    // The failure copy is a VISIBLE hint line — tooltip-only text is
+    // invisible on touch (#567) — mirroring ShareableCell's hint-line
+    // idiom: same text scale, hint below the control. inline-flex (not
+    // ShareableCell's block-level flex) because both counts cells share
+    // one inline flow with the "·" separator — block boxes here would
+    // strand it on its own line. The hint renders only in this branch,
+    // so non-error rows keep their single-line height.
     return (
-      <span className="whitespace-nowrap">
-        —{" "}
-        <button
-          type="button"
-          onClick={onRetry}
-          title={counts.error}
-          className="text-blue-600 underline underline-offset-2 hover:text-blue-700 dark:text-blue-400"
-        >
-          retry
-        </button>
+      <span className="inline-flex flex-col items-start gap-0.5">
+        <span className="whitespace-nowrap">
+          —{" "}
+          <button
+            type="button"
+            onClick={onRetry}
+            className="text-blue-600 underline underline-offset-2 hover:text-blue-700 dark:text-blue-400"
+          >
+            retry
+          </button>
+        </span>
+        <span className="text-[11px] text-zinc-500 dark:text-zinc-400">{counts.error}</span>
       </span>
     );
   }

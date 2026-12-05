@@ -272,6 +272,12 @@ describe("KnowledgeManager — the list + lazy counts", () => {
     renderManager();
 
     await waitFor(() => expect(screen.getAllByRole("button", { name: "retry" })).toHaveLength(2));
+    // The failure copy renders VISIBLY under each retry chip — not
+    // tooltip-only, which is invisible on touch (#567) — once per
+    // counts cell.
+    expect(
+      screen.getAllByText("The agent builder is unavailable right now — please try again shortly."),
+    ).toHaveLength(2);
     // No zero read: an unreadable count must not understate usage.
     expect(screen.queryByText("0 docs")).toBeNull();
     expect(screen.queryByText("used by 0 agents")).toBeNull();
@@ -613,13 +619,12 @@ describe("KnowledgeManager — the delete dialog", () => {
     expect(within(dialog).getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(within(dialog).getAllByRole("button", { name: "Cancel" })).toHaveLength(1);
     // The shared throw also landed on the row's lazy counts fill — the
-    // counts catch's per-row fallback rides the retry chips' tooltips
-    // (CountCell renders "— retry", the message as the title).
+    // counts catch's per-row fallback renders as VISIBLE text under
+    // each retry chip (ShareableCell's hint-line idiom: tooltip-only
+    // text is invisible on touch, #567), once per counts cell.
     const countRetries = await screen.findAllByRole("button", { name: "retry" });
     expect(countRetries).toHaveLength(2);
-    for (const chip of countRetries) {
-      expect(chip.getAttribute("title")).toBe("Couldn't reach the server — try again shortly.");
-    }
+    expect(screen.getAllByText("Couldn't reach the server — try again shortly.")).toHaveLength(2);
   });
 });
 

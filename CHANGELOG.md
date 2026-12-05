@@ -466,14 +466,14 @@ All notable changes to this project will be documented in this file. The format 
   its attached-agent list in place instead of keeping the pre-attempt
   blast radius until close/reopen.
 - **Added: the Knowledge bases management page at `/knowledge` (#377).**
-  Knowledge bases are resources in their own right: create, rename, and
-  delete them on this page — deleting lists every attached agent and
-  detaches them all in one all-or-nothing step — and curate documents
-  (files, pasted text, or web pages) without opening an agent. The list
-  shows each knowledge base's document and usage counts; the owner and
-  org admins manage it, everyone in the workspace can view. Reached from
-  the new "Knowledge bases" sidebar link or the agent builder's
-  Knowledge section.
+  Create, rename, and delete knowledge bases — deleting lists every
+  attached agent and detaches them all in one all-or-nothing step — and
+  curate documents (files, pasted text, or web pages) without opening an
+  agent. The list shows document and usage counts; a count that fails
+  to load renders "—" with a retry chip, its failure reason visible
+  rather than hover-only (#567). The owner and org admins manage it,
+  everyone can view. Reached from the "Knowledge bases" sidebar link or
+  the agent builder's Knowledge section.
 - **Changed: the agent builder's Knowledge section is a knowledge-base
   picker with a live view of the attached KB (#376).** The form
   attaches / switches / detaches one of the org's knowledge bases
