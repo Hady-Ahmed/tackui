@@ -20,12 +20,14 @@ import AgentsPage from "./page";
  * pattern) instead of the native `confirm()`, rendering that function's
  * message verbatim. The blast-radius line — since #481, the installer
  * copies tombstone into the Removed state (agents stop, past chats stay
- * viewable) — fires ONLY when the row's #414 publish-state read (lazy,
- * author-gated) landed and answers live. Unknown states (never fetched —
- * the read is author-gated, or a failed read) and no-listing states keep
- * the plain confirm: silence is not a false claim. Cancel and Escape
- * dismiss without deleting; the dialog's Delete fires the SAME DELETE
- * the native confirm used to gate, exactly once.
+ * viewable) — fires ONLY when the row's #414 publish-state read (lazy)
+ * landed and answers live. Since #502 the read answers for org managers
+ * too (the same set the Delete button admits), so the manager's view of
+ * a member's published row is warned as well. Unknown states (never
+ * fetched — a non-manager viewer's peer rows, or a failed read) and
+ * no-listing states keep the plain confirm: silence is not a false
+ * claim. Cancel and Escape dismiss without deleting; the dialog's Delete
+ * fires the SAME DELETE the native confirm used to gate, exactly once.
  *
  * The page's data hooks (session, auth config, can-manage, billing)
  * are mocked at the module boundary and the heavy children (builder
@@ -92,8 +94,14 @@ vi.mock("@/lib/auth/use-auth-config", () => ({
   useAuthConfig: authConfigHook,
 }));
 
+// Overridable like the two data hooks above: the #502 fetch-gate pins
+// swap the viewer's manage bit in (and their afterEach re-establishes
+// this default — the same discipline as the #472 describes).
+const canManageHook = vi.hoisted(() =>
+  vi.fn(() => ({ canManage: true, loading: false })),
+);
 vi.mock("@/lib/auth/use-can-manage-agents", () => ({
-  useCanManageAgents: () => ({ canManage: true, loading: false }),
+  useCanManageAgents: canManageHook,
 }));
 
 vi.mock("@/lib/billing/use-billing", () => ({
@@ -144,6 +152,17 @@ const manualAgent = (): PublicAgent => ({
   jwtSecretStatus: "none",
   endpoint: "http://backend.example.com/agent",
   origin: "manual",
+});
+
+/** A member-owned builder row — the #502 org-admin delete flow's
+ *  subject: the viewer (user-1, the harness's canManage manager) is NOT
+ *  the author, so the author-gated affordances (Edit, Publish control,
+ *  sync badge) render nothing — only the manager's Delete. */
+const memberBuilderAgent = (): PublicAgent => ({
+  ...builderAgent(),
+  id: "a4",
+  name: "Member Agent",
+  authorUserId: "member-9",
 });
 
 /** A LIVE listing as the #414 publish-state read answers it (#432). */
@@ -269,6 +288,53 @@ describe("AgentsPage — the row delete-confirm dialog (#484)", () => {
     expect(within(dialog).getByText(BASE_MESSAGE("Research Agent"))).toBeTruthy();
     // ONLY the base line — the blast radius must never render on a
     // no-listing state.
+    expect(within(dialog).queryByText(/removed state/)).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(deleteCallCount(fetchMock)).toBe(0);
+  });
+
+  it("an org admin deleting a member's PUBLISHED builder agent sees the blast-radius line (#502)", async () => {
+    const fetchMock = stubPageFetch(liveListing(), [memberBuilderAgent()]);
+    render(<AgentsPage />);
+    const cells = await screen.findAllByText("Member Agent");
+    // The widened lazy read fires for the manager's view of the member's
+    // row — the fetch gate now mirrors the route's widened gate (the
+    // same canManageAgents set the Delete button admits).
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some((c) => String(c[0]).endsWith("/publish")),
+      ).toBe(true),
+    );
+    // ...and it must LAND before the ask: the confirm captures the
+    // state at click time (#484), and a non-authored row renders no
+    // "Published" chip to wait for — flush the read's promise chain and
+    // its state commit (the file's standard act-drain).
+    await act(async () => {
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+    });
+    const dialog = await openRowConfirm(cells[0]);
+    // The SAME Removed-semantics disclosure the author gets — this is
+    // the case the issue names: the deleter didn't publish the listing.
+    expect(within(dialog).getByText(LIVE_MESSAGE("Member Agent"))).toBeTruthy();
+  });
+
+  it("an org admin deleting a member's UNPUBLISHED builder agent sees only the base copy — no invented blast radius", async () => {
+    const fetchMock = stubPageFetch(null, [memberBuilderAgent()]);
+    render(<AgentsPage />);
+    const cells = await screen.findAllByText("Member Agent");
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some((c) => String(c[0]).endsWith("/publish")),
+      ).toBe(true),
+    );
+    await act(async () => {
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+    });
+    const dialog = await openRowConfirm(cells[0]);
+    // The read answered no listing: ONLY the base line — the widened
+    // read must never fabricate a warning.
+    expect(within(dialog).getByText(BASE_MESSAGE("Member Agent"))).toBeTruthy();
     expect(within(dialog).queryByText(/removed state/)).toBeNull();
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -593,5 +659,42 @@ describe("AgentsPage — the one-shot catalog load's identity discipline (#472)"
       for (let i = 0; i < 20; i++) await Promise.resolve();
     });
     expect(catalogFetchCount(fetchMock)).toBe(4);
+  });
+});
+
+describe("AgentsPage — the publish-state fetch gate mirrors the read's widened gate (#502)", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    canManageHook.mockImplementation(() => ({ canManage: true, loading: false }));
+  });
+
+  it("a plain member's view of a peer's builder row issues no publish-state read (the route would 403 them)", async () => {
+    // The widening stops at managers: a member viewer's fetch gate
+    // skips peer rows entirely — no request, no leak (the widened route
+    // would 403 them anyway; the UI must not even knock).
+    canManageHook.mockImplementation(() => ({ canManage: false, loading: false }));
+    const fetchMock = stubPageFetch(liveListing(), [memberBuilderAgent()]);
+    render(<AgentsPage />);
+    await screen.findAllByText("Member Agent");
+    // Quiesce the list load + any (wrongly) kicked reads before counting.
+    await act(async () => {
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+    });
+    expect(
+      fetchMock.mock.calls.filter((c) => String(c[0]).endsWith("/publish")),
+    ).toHaveLength(0);
+  });
+
+  it("a plain member's OWN builder row still fetches its publish state (the author branch is role-independent)", async () => {
+    canManageHook.mockImplementation(() => ({ canManage: false, loading: false }));
+    const fetchMock = stubPageFetch(null, [builderAgent()]);
+    render(<AgentsPage />);
+    await screen.findAllByText("Research Agent");
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some((c) => String(c[0]).endsWith("/publish")),
+      ).toBe(true),
+    );
   });
 });

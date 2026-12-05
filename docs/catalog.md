@@ -545,18 +545,22 @@ SaaS-only:
   deleted source is not resurrectable through the listing. The plain
   unpublish route never passes the flag — a paused listing may still
   return, so ITS installs stay pausable-and-resumable (the reversible
-  kill-switch semantics above are unchanged). The author-facing delete
-  confirms (#432) warn when the listing is live — the row's styled
+  kill-switch semantics above are unchanged). The delete confirms
+  (#432) warn when the listing is live — the row's styled
   confirm dialog (#484) renders `buildAgentDeleteConfirmMessage`
   verbatim, which appends "Its catalog listing will also be unpublished;
   workspaces that installed it keep their copy in a removed state —
   their agents stop (past conversations stay viewable) and nothing can
   restore them." only on the #414 publish-state read's live
   answer, never on an unknown state.
-  The read is author-gated, so the plain confirm stands when an org
-  admin deletes another member's published builder agent (a known
-  silence — extending the read's gate is a behavior change, out of the
-  copy-only fix's scope).
+  The read answers for the AUTHOR OR THE ORG'S MANAGERS (#502 —
+  `canManageAgents`, the exact set the standard `/api/agents/[id]`
+  DELETE admits), so an org admin deleting a member's published builder
+  agent gets the same installer blast-radius disclosure the author does
+  — the deleter didn't publish the listing, which is when the warning
+  matters most. A state that never landed (still loading, failed read,
+  or a plain-member viewer the read still denies) keeps the plain
+  confirm — silence is not a false claim.
 - **Storage-caps flag (operator decision — deferred)** — installing a
   builder listing copies the source corpus into the installer's org
   (#412), so published listings make per-org vector-storage consumption
@@ -596,10 +600,13 @@ agents table.
   exact gate the routes enforce): "Publish…" on a never/un-published
   agent, or the "Published" chip + "Unpublish" for a live listing
   (both desktop row and mobile card). Publish STATE per row is lazy —
-  one `GET /api/agents/builder/[id]/publish` per authored row (the
+  one `GET /api/agents/builder/[id]/publish` per actionable row: the
+  author's own rows (the publish affordance's data) and every builder
+  row when the viewer manages the org (#502 — the delete confirm's
+  installer blast-radius line needs the row's state at ask time; the
   same per-row laziness as the KB page's counts; the route is
   addressed by the AGENT id, so no listing-id handle reaches the UI;
-  author-only, `agentRead` bucket, answers
+  author-or-org-manager, `agentRead` bucket, answers
   `{ listing: PublicBuilderListing | null }`). A failed state read
   renders a muted retry line — never a silently hidden affordance.
 - **The publish dialog** (`components/publish-dialog.tsx`) — opened

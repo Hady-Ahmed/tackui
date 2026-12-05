@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: an org admin deleting a member's published agent now sees
+  the installer blast radius before confirming (#502).** The delete
+  confirm's warning that installed copies will be removed ("their
+  agents stop … nothing can restore them") rides the publish-state
+  read, which answered only for the agent's author — an admin deleting
+  someone else's published work got a plain confirm with no word that
+  installing workspaces are about to lose the agent. The read now
+  answers for org managers — the same set that can already delete the
+  row; plain members and outsiders are still denied.
+
 - **Fixed: installing a catalog listing while its author deletes it can
   no longer mint a permanently paused copy (#499).** The install checked
   the listing's state before starting; an author-delete cascade in that

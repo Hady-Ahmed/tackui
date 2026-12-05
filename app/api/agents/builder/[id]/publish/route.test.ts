@@ -632,7 +632,7 @@ describe("PATCH /api/agents/builder/[id]/publish (author-editable listing copy, 
   });
 });
 
-describe("GET /api/agents/builder/[id]/publish (author's publish state, #414)", () => {
+describe("GET /api/agents/builder/[id]/publish (the publish-state read, #414; author-or-org-manager per #502)", () => {
   it("returns 401 when unauthenticated", async () => {
     mockGetCurrentUser.mockResolvedValue(null);
     const res = await publishState(agent.id);
@@ -666,11 +666,91 @@ describe("GET /api/agents/builder/[id]/publish (author's publish state, #414)", 
     expect(res.status).toBe(404);
   });
 
-  it("returns 403 for a non-author member — the state read is author-only too (no existence oracle for the listing)", async () => {
+  it("returns 403 for a plain member of the org — the #502 widening stops at managers (the bypass attempt)", async () => {
+    // A member-role caller (member table says "member") must not learn
+    // the listing state of a peer's agent: the read widened to the
+    // delete-capable set only, and a member can't delete the row.
+    const notMine = await createFixture({ authorUserId: "someone-else" });
+    await publishBuilderListingForGet(notMine);
+    mockGetCurrentUser.mockImplementation(async () => ({
+      id: "source-org-member",
+      role: "user",
+      name: "Member",
+      email: null,
+      orgId: testOrg,
+    }));
+    const res = await publishState(notMine.id);
+    expect(res.status).toBe(403);
+    const data = await res.json();
+    expect("listing" in data).toBe(false);
+  });
+
+  it("answers a member agent's LIVE listing for an org admin of the agent's org — the widened gate (#502)", async () => {
+    // The delete-disclosure case: the org admin can already DELETE this
+    // row (canManageAgents — the standard DELETE route's gate), so the
+    // read answers for them; the live answer is exactly the datum the
+    // confirm's installer blast-radius line rides.
+    const notMine = await createFixture({ authorUserId: "someone-else" });
+    await publishBuilderListingForGet(notMine);
+    mockGetCurrentUser.mockImplementation(async () => ({
+      id: "source-org-admin",
+      role: "user",
+      name: "Org Admin",
+      email: null,
+      orgId: testOrg,
+    }));
+    const res = await publishState(notMine.id);
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    expect(data.listing).not.toBeNull();
+    expect(data.listing.isActive).toBe(true);
+    expect(data.listing.name).toBe("Fixture Listing");
+  });
+
+  it("answers {listing: null} for an org admin when the member's agent was never published — no invented blast radius", async () => {
+    const notMine = await createFixture({ authorUserId: "someone-else" });
+    mockGetCurrentUser.mockImplementation(async () => ({
+      id: "source-org-admin",
+      role: "user",
+      name: "Org Admin",
+      email: null,
+      orgId: testOrg,
+    }));
+    const res = await publishState(notMine.id);
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    expect(data.listing).toBeNull();
+  });
+
+  it("answers a member agent's state for the platform admin — the same canManageAgents the DELETE route admits", async () => {
+    // The synthetic user IS role "admin" (canManageAgents short-circuits
+    // true) — the read mirrors the delete gate, so the platform admin
+    // sees what their delete would do. Publication (POST/PATCH) stays
+    // author-only; this is the state read only.
     const notMine = await createFixture({ authorUserId: "someone-else" });
     await publishBuilderListingForGet(notMine);
     const res = await publishState(notMine.id);
-    expect(res.status).toBe(403);
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    expect(data.listing.isActive).toBe(true);
+  });
+
+  it("still denies an admin of an UNRELATED org (no existence oracle — the foreign agent never resolves)", async () => {
+    const notMine = await createFixture({ authorUserId: "someone-else" });
+    await publishBuilderListingForGet(notMine);
+    mockGetCurrentUser.mockImplementation(async () => ({
+      id: "unrelated-org-admin",
+      role: "user",
+      name: "Other Org Admin",
+      email: null,
+      orgId: OTHER_ORG,
+    }));
+    const res = await publishState(notMine.id);
+    expect(res.status).toBe(404);
+    const data = await res.json();
+    expect("listing" in data).toBe(false);
+    // The listing row is untouched by the denied read.
+    expect((await getBuilderTemplateBySourceAgentId(notMine.id))?.isActive).toBe(true);
   });
 
   it("answers {listing: null} for a never-published agent", async () => {
