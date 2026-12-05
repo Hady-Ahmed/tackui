@@ -39,6 +39,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { ConfirmDialog } from "@/components/confirm-dialog";
+import { useDialogFocus } from "@/components/use-dialog-focus";
 import {
   buildKnowledgeUploadForm,
   extractErrorMessage,
@@ -1540,12 +1541,27 @@ function KbDeleteDialog({
     }
   };
 
+  // Focus management (#503, adopted #526) — the shared useDialogFocus on
+  // the panel: this confirm opens on Cancel — the safe action, so Enter
+  // can't fire the delete by accident. The footer Cancel renders in
+  // every pane (loading, loaded, load-error), so one ref is the stable
+  // target and the explicit focus lands there even in the load-error
+  // pane, where Retry renders first. No resetKey: the confirm's natural
+  // target is pane-invariant, and re-placing on the failed-delete
+  // re-check would yank focus off the re-enabling Delete a keyboard
+  // user is retrying. The trigger that opened the dialog keeps the
+  // close-restore claim.
+  const panelRef = useRef<HTMLDivElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  useDialogFocus(panelRef, { initialFocus: () => cancelRef.current });
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
       onClick={deleting ? undefined : onClose}
     >
       <div
+        ref={panelRef}
         className="w-full max-w-md rounded-xl border border-zinc-200 bg-white p-6 shadow-xl dark:border-zinc-800 dark:bg-zinc-950"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
@@ -1620,6 +1636,7 @@ function KbDeleteDialog({
         <div className="mt-4 flex justify-end gap-2">
           <button
             type="button"
+            ref={cancelRef}
             onClick={onClose}
             disabled={deleting}
             className="rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"

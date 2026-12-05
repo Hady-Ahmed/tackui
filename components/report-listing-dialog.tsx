@@ -19,8 +19,9 @@
  * shape); the per-user catalogReport rate limit bounds pumping.
  */
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { extractErrorMessage } from "@/components/builder/builder-config";
+import { useDialogFocus } from "@/components/use-dialog-focus";
 
 /** The reason presets — the same set the route's zod enum enforces.
  *  Keys are the wire values; labels are what the radios render. */
@@ -52,6 +53,16 @@ export function ReportListingDialog({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [filed, setFiled] = useState(false);
+
+  // Focus management (#503, adopted #526) — the shared useDialogFocus on
+  // the panel: the form opens on its first field. The reason presets are
+  // the form's first controls, so the hook's first-focusable fallback
+  // already lands on the first radio — no explicit target ref needed.
+  // The pane is the reset key: filing re-places focus onto the success
+  // pane's Close (the only focusable it renders) while the trigger that
+  // opened the dialog keeps its claim on the close restore.
+  const panelRef = useRef<HTMLDivElement>(null);
+  useDialogFocus(panelRef, { resetKey: filed ? "filed" : "form" });
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -91,6 +102,7 @@ export function ReportListingDialog({
       onClick={submitting ? undefined : onClose}
     >
       <div
+        ref={panelRef}
         className="w-full max-w-md rounded-xl border border-zinc-200 bg-white p-6 shadow-xl dark:border-zinc-800 dark:bg-zinc-950"
         onClick={(e) => e.stopPropagation()}
         role="dialog"

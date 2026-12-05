@@ -510,6 +510,132 @@ describe("KnowledgeManager — the delete dialog", () => {
   });
 });
 
+describe("KnowledgeManager — the delete dialog's focus (#503, adopted #526)", () => {
+  const mountedBackgrounds: HTMLButtonElement[] = [];
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    // cleanup() unmounts React trees but not manually-appended nodes —
+    // without this a background button leaks into the next test's DOM.
+    for (const el of mountedBackgrounds.splice(0)) el.remove();
+  });
+
+  /** A focusable element OUTSIDE the dialog — the background page Tab
+   *  must never reach while the dialog claims aria-modal. */
+  function mountBackground(): HTMLButtonElement {
+    const background = document.createElement("button");
+    background.type = "button";
+    background.textContent = "background row action";
+    document.body.appendChild(background);
+    mountedBackgrounds.push(background);
+    return background;
+  }
+
+  it("opens on Cancel — the safe action — through the fresh used-by load", async () => {
+    stubKbFetch({
+      kbs: () => [OWN],
+      detailBodies: { "kb-own": { kb: OWN, docs: [], usedBy: [] } },
+    });
+    renderManager();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete Handbook" });
+    // The footer Cancel renders in every pane, so the confirm convention
+    // ("opens on Cancel") holds from the first paint — while the used-by
+    // fetch is still resolving and after it lands.
+    expect(document.activeElement).toBe(
+      within(dialog).getByRole("button", { name: "Cancel" }),
+    );
+    await waitFor(() =>
+      expect(within(dialog).getByText("No agents are using it.")).toBeTruthy(),
+    );
+    expect(document.activeElement).toBe(
+      within(dialog).getByRole("button", { name: "Cancel" }),
+    );
+  });
+
+  it("Tab cycles within the dialog and never reaches a background control", async () => {
+    const background = mountBackground();
+    stubKbFetch({
+      kbs: () => [OWN],
+      detailBodies: { "kb-own": { kb: OWN, docs: [], usedBy: [] } },
+    });
+    renderManager();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete Handbook" });
+    await waitFor(() =>
+      expect(within(dialog).getByText("No agents are using it.")).toBeTruthy(),
+    );
+    // The loaded pane's focusables run Cancel → Delete knowledge base;
+    // forward Tab from the last wraps to the first, Shift+Tab from the
+    // first wraps to the last — the background page stays unreachable.
+    const cancel = within(dialog).getByRole("button", { name: "Cancel" });
+    const del = within(dialog).getByRole("button", { name: "Delete knowledge base" });
+    fireEvent.keyDown(del, { key: "Tab" });
+    expect(document.activeElement).toBe(cancel);
+    fireEvent.keyDown(cancel, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(del);
+    expect(document.activeElement).not.toBe(background);
+  });
+
+  it("closing returns focus to the control that opened the dialog", async () => {
+    stubKbFetch({
+      kbs: () => [OWN],
+      detailBodies: { "kb-own": { kb: OWN, docs: [], usedBy: [] } },
+    });
+    renderManager();
+
+    // The row's Delete button is the trigger; jsdom doesn't focus on
+    // click, so focus it first the way a real browser's click would.
+    await screen.findByText("Handbook");
+    const rowDelete = within(rowByName("Handbook")).getByRole("button", { name: "Delete" });
+    (rowDelete as HTMLButtonElement).focus();
+    fireEvent.click(rowDelete);
+    const dialog = await screen.findByRole("dialog", { name: "Delete Handbook" });
+
+    // Cancel closes the dialog — the manager (and the trigger) stay
+    // mounted, and focus returns to the control that opened it.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(document.activeElement).toBe(rowDelete);
+  });
+
+  it("backdrop dismissal stays intact: the overlay closes, a click on the panel never does", async () => {
+    stubKbFetch({
+      kbs: () => [OWN],
+      detailBodies: { "kb-own": { kb: OWN, docs: [], usedBy: [] } },
+    });
+    renderManager();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    await screen.findByRole("dialog", { name: "Delete Handbook" });
+    fireEvent.click(screen.getByRole("dialog"));
+    expect(screen.queryByRole("dialog", { name: "Delete Handbook" })).toBeTruthy();
+    // The overlay is the dialog panel's parent (the manager renders
+    // more than the dialog, so the container's first child is the page
+    // div, not the backdrop).
+    fireEvent.click(screen.getByRole("dialog", { name: "Delete Handbook" }).parentElement as HTMLElement);
+    expect(screen.queryByRole("dialog", { name: "Delete Handbook" })).toBeNull();
+  });
+
+  it("Escape stays this dialog's own business — the focus hook adds no dismissal", async () => {
+    stubKbFetch({
+      kbs: () => [OWN],
+      detailBodies: { "kb-own": { kb: OWN, docs: [], usedBy: [] } },
+    });
+    renderManager();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    await screen.findByRole("dialog", { name: "Delete Handbook" });
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    // Pinned as-is: this confirm's dismissal is backdrop/Cancel-only
+    // today; the focus work must not change that (#527 owns any Escape
+    // change).
+    expect(screen.queryByRole("dialog", { name: "Delete Handbook" })).toBeTruthy();
+  });
+});
+
 describe("KnowledgeManager — per-row authz rendering", () => {
   afterEach(() => {
     cleanup();
