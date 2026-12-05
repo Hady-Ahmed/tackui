@@ -800,3 +800,111 @@ describe("BuilderUpdateDialog — confirm wiring (#435)", () => {
     ).toBe(false);
   });
 });
+
+describe("BuilderUpdateDialog — dialog focus management (#503)", () => {
+  const mountedBackgrounds: HTMLButtonElement[] = [];
+  afterEach(() => {
+    cleanup();
+    // cleanup() unmounts React trees but not manually-appended nodes —
+    // without this a background button leaks into the next test's DOM.
+    for (const el of mountedBackgrounds.splice(0)) el.remove();
+  });
+
+  /** A focusable element OUTSIDE the dialog — the background page Tab
+   *  must never reach while the dialog claims aria-modal. */
+  function mountBackground(): HTMLButtonElement {
+    const background = document.createElement("button");
+    background.type = "button";
+    background.textContent = "background row action";
+    document.body.appendChild(background);
+    mountedBackgrounds.push(background);
+    return background;
+  }
+
+  it("opens with focus on Cancel — the safe action (Enter can't start the sync by accident)", () => {
+    render(
+      <BuilderUpdateDialog
+        agent={baseAgent()}
+        onClose={() => {}}
+        onSynced={() => {}}
+        onUnauthorized={() => {}}
+      />,
+    );
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Cancel" }),
+    );
+  });
+
+  it("Tab cycles within the dialog and never reaches a background control", () => {
+    const background = mountBackground();
+    render(
+      <BuilderUpdateDialog
+        agent={baseAgent()}
+        onClose={() => {}}
+        onSynced={() => {}}
+        onUnauthorized={() => {}}
+      />,
+    );
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    const update = screen.getByRole("button", { name: "Update now" });
+    // Forward from the last (Update now) wraps to the first (Cancel);
+    // Shift+Tab from the first wraps to the last. The background page is
+    // unreachable either way.
+    fireEvent.keyDown(update, { key: "Tab" });
+    expect(document.activeElement).toBe(cancel);
+    fireEvent.keyDown(cancel, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(update);
+    expect(document.activeElement).not.toBe(background);
+  });
+
+  it("closing returns focus to the row control that opened the dialog", () => {
+    const trigger = document.createElement("button");
+    trigger.type = "button";
+    document.body.appendChild(trigger);
+    trigger.focus();
+    const view = render(
+      <BuilderUpdateDialog
+        agent={baseAgent()}
+        onClose={() => {}}
+        onSynced={() => {}}
+        onUnauthorized={() => {}}
+      />,
+    );
+    expect(document.activeElement).not.toBe(trigger);
+    view.unmount();
+    expect(document.activeElement).toBe(trigger);
+    trigger.remove();
+  });
+
+  it("backdrop dismissal stays intact: the overlay closes, a click on the panel never does", () => {
+    const onClose = vi.fn();
+    const view = render(
+      <BuilderUpdateDialog
+        agent={baseAgent()}
+        onClose={onClose}
+        onSynced={() => {}}
+        onUnauthorized={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole("dialog"));
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.click(view.container.firstElementChild as HTMLElement);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("Escape stays this dialog's own business — the focus hook adds no dismissal", () => {
+    const onClose = vi.fn();
+    render(
+      <BuilderUpdateDialog
+        agent={baseAgent()}
+        onClose={onClose}
+        onSynced={() => {}}
+        onUnauthorized={() => {}}
+      />,
+    );
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    // Pinned as-is per the pinned decision: this dialog's dismissal is
+    // backdrop-only today; the focus work must not change that.
+    expect(onClose).not.toHaveBeenCalled();
+  });
+});

@@ -1,9 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import Link from "next/link";
 import type { PublicAgent } from "@/lib/agents/agents.config";
 import { extractErrorMessage } from "@/components/builder/builder-config";
+import { useDialogFocus } from "@/components/use-dialog-focus";
 
 /**
  * The sync-confirm dialog (#435) — the installer's one "Update available"
@@ -56,6 +57,12 @@ import { extractErrorMessage } from "@/components/builder/builder-config";
  * (nothing synced), and re-renders this dialog from the FRESH row (the
  * page resolves the open dialog's row against the refetched list) — so
  * a checkbox that is no longer offered clears itself on the re-render.
+ *
+ * Focus is the shared useDialogFocus contract (#503): opens on Cancel —
+ * the safe action, so Enter can't start the sync by accident (the sync
+ * is a committed switch, not the default) — traps Tab while open, and
+ * returns focus to the row badge that opened it on close. Escape stays
+ * unhandled here (backdrop dismiss only).
  */
 const SYNC_RACE_ERROR =
   "The author's agent changed since you opened this — review and try again.";
@@ -132,6 +139,9 @@ export function BuilderUpdateDialog({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [mergeDocuments, setMergeDocuments] = useState(false);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const cancelButtonRef = useRef<HTMLButtonElement>(null);
+  useDialogFocus(panelRef, { initialFocus: () => cancelButtonRef.current });
   const preview = agent.builderUpdatePreview;
 
   async function sync() {
@@ -219,6 +229,7 @@ export function BuilderUpdateDialog({
       onClick={submitting ? undefined : onClose}
     >
       <div
+        ref={panelRef}
         className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-xl border border-zinc-200 bg-white p-6 shadow-xl dark:border-zinc-800 dark:bg-zinc-950"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
@@ -312,6 +323,7 @@ export function BuilderUpdateDialog({
         <div className="mt-5 flex justify-end gap-2">
           <button
             type="button"
+            ref={cancelButtonRef}
             onClick={onClose}
             disabled={submitting}
             className="rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"

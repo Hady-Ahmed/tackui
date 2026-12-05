@@ -46,14 +46,21 @@
  * author-owned rows; a stale render (role revoked, listing changed
  * elsewhere) meets the route's 403/404/409 and the error surfaces — no
  * client-side re-derivation of any server gate.
+ *
+ * Focus is the shared useDialogFocus contract (#503): the form panes
+ * open on their first field, the unpublish confirm on its Cancel, Tab
+ * cycles within the dialog, and close returns focus to the row control
+ * that opened it. Escape stays unhandled here (backdrop dismiss only).
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { RefObject } from "react";
 import type { PublicAgent } from "@/lib/agents/agents.config";
 import type { PublicBuilderListing } from "@/lib/catalog/template-store";
 import { authClient } from "@/lib/auth/auth-client";
 import { useOrgs } from "@/lib/billing/use-orgs";
 import { extractErrorMessage } from "@/components/builder/builder-config";
+import { useDialogFocus } from "@/components/use-dialog-focus";
 
 /** The attached KB as the dialog reads it — a subset of the full KbEntry
  *  the attachment GET returns (same discipline as the picker's
@@ -426,12 +433,32 @@ export function PublishDialog({
    */
   const editing = Boolean(listing?.isActive);
 
+  // Focus management (#503) — the shared useDialogFocus on the panel:
+  // forms open on their first field (the Name input), the unpublish
+  // confirm on its Cancel — the safe action — other panes take the
+  // first-focusable fallback. The pane is the reset key, so a switch
+  // (published → confirm → edit form) re-places focus per pane while
+  // the open trigger keeps its claim on the close restore.
+  const panelRef = useRef<HTMLDivElement>(null);
+  const formNameRef = useRef<HTMLInputElement>(null);
+  const confirmCancelRef = useRef<HTMLButtonElement>(null);
+  useDialogFocus(panelRef, {
+    initialFocus: () =>
+      pane === "form"
+        ? formNameRef.current
+        : pane === "confirm"
+          ? confirmCancelRef.current
+          : null,
+    resetKey: pane,
+  });
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
       onClick={busy ? undefined : onClose}
     >
       <div
+        ref={panelRef}
         className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border border-zinc-200 bg-white p-6 shadow-xl dark:border-zinc-800 dark:bg-zinc-950"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
@@ -473,6 +500,7 @@ export function PublishDialog({
             currentUserId={currentUserId}
             submitting={submitting}
             error={error}
+            initialFocusRef={formNameRef}
             onToggleShareable={toggleShareable}
             onRetryKb={() => void loadKb()}
             onSubmit={editing ? handleEditListing : handlePublish}
@@ -505,6 +533,7 @@ export function PublishDialog({
             listing={listing}
             error={error}
             submitting={submitting}
+            cancelRef={confirmCancelRef}
             onUnpublish={handleUnpublish}
             onCancel={() => {
               setError(null);
@@ -550,6 +579,7 @@ function PublishFormPane({
   currentUserId,
   submitting,
   error,
+  initialFocusRef,
   onToggleShareable,
   onRetryKb,
   onSubmit,
@@ -567,6 +597,8 @@ function PublishFormPane({
   currentUserId: string | null;
   submitting: boolean;
   error: string | null;
+  /** The dialog's initial-focus target — the form's first field (#503). */
+  initialFocusRef: RefObject<HTMLInputElement | null>;
   onToggleShareable: (kb: AttachedKb) => void;
   onRetryKb: () => void;
   onSubmit: (card: PublishCard) => void;
@@ -634,6 +666,7 @@ function PublishFormPane({
             Name<span className="ml-0.5 text-red-500">*</span>
           </span>
           <input
+            ref={initialFocusRef}
             value={card.name}
             onChange={(e) => update({ name: e.target.value })}
             required
@@ -889,12 +922,16 @@ function UnpublishConfirmPane({
   listing,
   error,
   submitting,
+  cancelRef,
   onUnpublish,
   onCancel,
 }: {
   listing: PublicBuilderListing;
   error: string | null;
   submitting: boolean;
+  /** The dialog's initial-focus target — the confirm's Cancel, the safe
+   *  action (#503). */
+  cancelRef: RefObject<HTMLButtonElement | null>;
   onUnpublish: () => void;
   onCancel: () => void;
 }) {
@@ -917,6 +954,7 @@ function UnpublishConfirmPane({
       <div className="mt-5 flex justify-end gap-2">
         <button
           type="button"
+          ref={cancelRef}
           onClick={onCancel}
           disabled={submitting}
           className="rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"

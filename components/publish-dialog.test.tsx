@@ -550,3 +550,133 @@ describe("PublishDialog — the sealed-copy relabel (#433)", () => {
     expect(screen.getByRole("button", { name: /edit listing/i })).toBeTruthy();
   });
 });
+
+describe("PublishDialog — dialog focus management (#503)", () => {
+  const mountedBackgrounds: HTMLButtonElement[] = [];
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    // cleanup() unmounts React trees but not manually-appended nodes —
+    // without this a background button leaks into the next test's DOM.
+    for (const el of mountedBackgrounds.splice(0)) el.remove();
+  });
+
+  /** A focusable element OUTSIDE the dialog — the background page Tab
+   *  must never reach while the dialog claims aria-modal. */
+  function mountBackground(): HTMLButtonElement {
+    const background = document.createElement("button");
+    background.type = "button";
+    background.textContent = "background row action";
+    document.body.appendChild(background);
+    mountedBackgrounds.push(background);
+    return background;
+  }
+
+  it("the publish form opens with focus on its first field (the Name input)", async () => {
+    stubFetch({
+      publishState: { status: 200, body: { listing: null } },
+      attachment: { status: 200, body: { kb: null, canCurate: false, kbOwnerName: null } },
+    });
+    renderDialog();
+
+    await screen.findByText("Publish to the catalog");
+    expect(document.activeElement).toBe(screen.getByLabelText(/name/i));
+  });
+
+  it("the edit-listing form (opened from the published pane) opens on the Name input too", async () => {
+    stubFetch({
+      publishState: { status: 200, body: { listing: LISTING } },
+      attachment: { status: 200, body: { kb: null, canCurate: false, kbOwnerName: null } },
+    });
+    renderDialog();
+
+    await screen.findByText("Published");
+    fireEvent.click(screen.getByRole("button", { name: /edit listing/i }));
+    await screen.findByRole("heading", { name: "Edit listing" });
+    expect(document.activeElement).toBe(screen.getByLabelText(/name/i));
+  });
+
+  it("the unpublish confirm opens with focus on its Cancel — the safe action", async () => {
+    stubFetch({
+      publishState: { status: 200, body: { listing: LISTING } },
+      attachment: { status: 200, body: { kb: null, canCurate: false, kbOwnerName: null } },
+    });
+    renderDialog();
+
+    await screen.findByText("Published");
+    fireEvent.click(screen.getByRole("button", { name: /unpublish/i }));
+    await screen.findByRole("heading", { name: /unpublish.+weather bot/i });
+    // The confirm pane's Cancel is the only button so named now.
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Cancel" }),
+    );
+  });
+
+  it("Tab cycles within the dialog and never reaches a background control", async () => {
+    const background = mountBackground();
+    stubFetch({
+      publishState: { status: 200, body: { listing: null } },
+      attachment: { status: 200, body: { kb: null, canCurate: false, kbOwnerName: null } },
+    });
+    renderDialog();
+
+    await screen.findByText("Publish to the catalog");
+    // The form's focusables run Name → … → Cancel → Publish; forward Tab
+    // from the last wraps to the first, Shift+Tab from the first wraps to
+    // the last — the background page stays unreachable.
+    const publish = screen.getByRole("button", { name: /publish/i });
+    fireEvent.keyDown(publish, { key: "Tab" });
+    expect(document.activeElement).toBe(screen.getByLabelText(/name/i));
+    fireEvent.keyDown(screen.getByLabelText(/name/i), {
+      key: "Tab",
+      shiftKey: true,
+    });
+    expect(document.activeElement).toBe(publish);
+    expect(document.activeElement).not.toBe(background);
+  });
+
+  it("closing returns focus to the control that opened the dialog", async () => {
+    const trigger = document.createElement("button");
+    trigger.type = "button";
+    document.body.appendChild(trigger);
+    trigger.focus();
+    stubFetch({
+      publishState: { status: 200, body: { listing: null } },
+      attachment: { status: 200, body: { kb: null, canCurate: false, kbOwnerName: null } },
+    });
+    const { renderResult } = renderDialog();
+
+    await screen.findByText("Publish to the catalog");
+    renderResult.unmount();
+    expect(document.activeElement).toBe(trigger);
+    trigger.remove();
+  });
+
+  it("backdrop dismissal stays intact: the overlay closes, a click on the panel never does", async () => {
+    stubFetch({
+      publishState: { status: 200, body: { listing: null } },
+      attachment: { status: 200, body: { kb: null, canCurate: false, kbOwnerName: null } },
+    });
+    const { onClose, renderResult } = renderDialog();
+
+    await screen.findByText("Publish to the catalog");
+    fireEvent.click(screen.getByRole("dialog"));
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.click(renderResult.container.firstElementChild as HTMLElement);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("Escape stays this dialog's own business — the focus hook adds no dismissal", async () => {
+    stubFetch({
+      publishState: { status: 200, body: { listing: null } },
+      attachment: { status: 200, body: { kb: null, canCurate: false, kbOwnerName: null } },
+    });
+    const { onClose } = renderDialog();
+
+    await screen.findByText("Publish to the catalog");
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    // Pinned as-is per the pinned decision: this dialog's dismissal is
+    // backdrop-only today; the focus work must not change that.
+    expect(onClose).not.toHaveBeenCalled();
+  });
+});

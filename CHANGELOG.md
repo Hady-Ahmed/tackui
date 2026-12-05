@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: the app's dialogs now manage keyboard focus (#503).** The
+  delete confirm, the publish/unpublish dialog (all three panes), and
+  the update dialog open with focus on a sensible control — the first
+  field on forms, Cancel on confirms so Enter can't fire the destructive
+  or committed action — trap Tab within the dialog instead of letting it
+  reach the background page, and return focus to the control that opened
+  them on close. Escape and backdrop dismissal are unchanged.
+
 - **Changed: server error/warn logs now include `Error.cause` chains
   (#520).** `logError`/`logWarn` walk the thrown value's cause chain
   (bounded to five levels, cycle-safe) and log each level's
