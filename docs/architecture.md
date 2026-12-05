@@ -600,7 +600,11 @@ entirely by simply not setting the env vars.
   `docker ps` stays dirty ~10–45s after
   a suite run (expected; not a leak, see #312). If a hard kill takes ryuk
   down with the process group, the first real-Postgres test in a file sweeps
-  old (1h+) Postgres testcontainers whose session has no running ryuk. What remains here is broader
+  old (1h+) Postgres testcontainers only when the creating process is
+  provably dead (pid + start token; a live owner protects regardless of ryuk
+  state), falling back to the running-ryuk rule where `/proc` is unavailable
+  and for containers that carry no owner labels (pre-#585 or a failed read).
+  What remains here is broader
   integration coverage: multi-connection
   consistency tests would need the same harness extended beyond the current
   suites.

@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import {
+  ownerLabels,
+  ownerProcessAlive,
   sweepClientFor,
   sweepOrphanedTestcontainers,
   type SweepCandidate,
@@ -37,6 +39,25 @@ function ryuk(
       "org.testcontainers.session-id": sessionId,
     },
     ...overrides,
+  });
+}
+
+const OWNER_PID = 4242;
+const OWNER_TOKEN = "1700000000:987654";
+
+/** A Postgres testcontainer carrying #585's owner-pid identity labels. */
+function ownerCandidate(
+  id: string,
+  opts: { sessionId?: string; token?: string } = {},
+): SweepCandidate {
+  return candidate({
+    Id: id,
+    Labels: {
+      "org.testcontainers": "true",
+      "org.testcontainers.session-id": opts.sessionId ?? "owner-session",
+      "tackui.test-pid": String(OWNER_PID),
+      "tackui.test-pid-start": opts.token ?? OWNER_TOKEN,
+    },
   });
 }
 
@@ -174,6 +195,125 @@ describe("sweepOrphanedTestcontainers", () => {
     expect(removed).toEqual(["orphan-1"]);
   });
 
+  it("leaves a young container alone even when its owner is provably dead", async () => {
+    // The 1h grace window precedes the owner probe: a fresh container must
+    // never be swept mid-startup, whatever the probe says.
+    const young = ownerCandidate("young-owned");
+    young.Created = Math.floor((NOW - 30 * 60 * 1000) / 1000);
+    const { client, removed } = fakeClient([young]);
+
+    const result = await sweepOrphanedTestcontainers(client, NOW, () => false);
+
+    expect(result).toEqual([]);
+    expect(removed).toEqual([]);
+  });
+
+  it("protects a container whose owner process is still alive, even with no ryuk", async () => {
+    // #585 blind spot 2: a live session whose ryuk was killed by hand.
+    // The owner pid is the primary signal; ryuk state is irrelevant.
+    const { client, removed } = fakeClient([ownerCandidate("owned-live")]);
+
+    const result = await sweepOrphanedTestcontainers(client, NOW, () => true);
+
+    expect(result).toEqual([]);
+    expect(removed).toEqual([]);
+  });
+
+  it("removes a dead owner's container even while its session's ryuk runs (wedged ryuk)", async () => {
+    // #585 blind spot 1: a wedged ryuk that stays running must not keep the
+    // dead owner's container forever.
+    const { client, removed } = fakeClient([
+      ownerCandidate("owned-dead", { sessionId: "wedged" }),
+      ryuk("wedged"),
+    ]);
+
+    const result = await sweepOrphanedTestcontainers(client, NOW, () => false);
+
+    expect(result).toEqual(["owned-dead"]);
+    expect(removed).toEqual(["owned-dead"]);
+  });
+
+  it("falls back to the ryuk rule when the owner labels are unusable", async () => {
+    // A malformed pid/token is not an owner identity: do not probe, and
+    // let the live ryuk protect the session like a pre-#585 container.
+    const { client, removed } = fakeClient([
+      candidate({
+        Id: "bad-owner",
+        Labels: {
+          "org.testcontainers": "true",
+          "org.testcontainers.session-id": "session-1",
+          "tackui.test-pid": "0",
+          "tackui.test-pid-start": "not-a-token",
+        },
+      }),
+      ryuk("session-1"),
+    ]);
+
+    const result = await sweepOrphanedTestcontainers(client, NOW, () => {
+      throw new Error("probe must not run for unusable labels");
+    });
+
+    expect(result).toEqual([]);
+    expect(removed).toEqual([]);
+  });
+
+  it("counts a recycled pid as dead when its start token no longer matches", async () => {
+    // The pid is live-looking; the token belongs to an older process. Token
+    // comparison is the probe's job (see `ownerProcessAlive`), so the sweep
+    // only sees `false` and may remove, even under a live ryuk.
+    const { client, removed } = fakeClient([
+      ownerCandidate("reused-pid", {
+        sessionId: "reused",
+        token: "1700000000:111111",
+      }),
+      ryuk("reused"),
+    ]);
+
+    const result = await sweepOrphanedTestcontainers(client, NOW, () => false);
+
+    expect(result).toEqual(["reused-pid"]);
+    expect(removed).toEqual(["reused-pid"]);
+  });
+
+  it("falls back to the ryuk rule when the probe cannot tell (non-Linux)", async () => {
+    const { client, removed } = fakeClient([
+      ownerCandidate("owned-live-ryuk", { sessionId: "live-session" }),
+      ryuk("live-session"),
+      ownerCandidate("owned-no-ryuk", { sessionId: "gone-session" }),
+    ]);
+
+    const result = await sweepOrphanedTestcontainers(
+      client,
+      NOW,
+      () => undefined,
+    );
+
+    expect(result).toEqual(["owned-no-ryuk"]);
+    expect(removed).toEqual(["owned-no-ryuk"]);
+  });
+
+  it("falls back to the ryuk rule for containers without owner labels", async () => {
+    // Pre-#585 containers (and every macOS container) carry no pid labels.
+    // The probe must not even be consulted; a live ryuk still protects.
+    const probe = vi.fn(() => true);
+    const { client, removed } = fakeClient([
+      candidate({
+        Id: "unlabelled",
+        Labels: {
+          "org.testcontainers": "true",
+          "org.testcontainers.session-id": "live-session",
+        },
+      }),
+      ryuk("live-session"),
+    ]);
+
+    const result = await sweepOrphanedTestcontainers(client, NOW, probe);
+
+    expect(result).toEqual([]);
+    expect(removed).toEqual([]);
+    expect(probe).not.toHaveBeenCalled();
+  });
+
   it("keeps sweeping when one removal rejects", async () => {
     const containers = [
       candidate({ Id: "fails" }),
@@ -244,4 +384,68 @@ describe("sweepOrphanedTestcontainers", () => {
       { id: "orphan-1", opts: { force: true, v: true } },
     ]);
   });
+});
+
+describe("ownerLabels", () => {
+  // No fake `/proc` on other platforms: the fallback is the documented
+  // behaviour there, so the suite skips instead of exercising it.
+  it.runIf(process.platform === "linux")(
+    "returns this process's numeric pid and a boot-id:start token",
+    () => {
+      const labels = ownerLabels();
+
+      expect(labels["tackui.test-pid"]).toBe(String(process.pid));
+      expect(labels["tackui.test-pid-start"]).toMatch(/^[^:\s]+:\d+$/);
+    },
+  );
+
+  it("degrades to no labels on a platform without /proc", () => {
+    const original = Object.getOwnPropertyDescriptor(process, "platform");
+    Object.defineProperty(process, "platform", {
+      value: "darwin",
+      configurable: true,
+    });
+    try {
+      expect(ownerLabels()).toEqual({});
+      expect(ownerProcessAlive(process.pid, "boot:1")).toBeUndefined();
+    } finally {
+      if (original) Object.defineProperty(process, "platform", original);
+    }
+  });
+});
+
+describe("ownerProcessAlive", () => {
+  it.runIf(process.platform === "linux")(
+    "proves our own process alive from its real token",
+    () => {
+      const token = ownerLabels()["tackui.test-pid-start"];
+
+      expect(token).toBeDefined();
+      expect(ownerProcessAlive(process.pid, token ?? "")).toBe(true);
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "returns false for our live pid when the token is stale (pid reuse)",
+    () => {
+      expect(ownerProcessAlive(process.pid, "0:0")).toBe(false);
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "returns false for a pid that cannot exist",
+    () => {
+      // Above every kernel pid_max (max 2^22), so /proc/<pid>/stat is
+      // ENOENT by construction — no dependence on a "likely free" pid.
+      expect(ownerProcessAlive(2 ** 31 - 1, "1:1")).toBe(false);
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "protects the container when the label token is malformed",
+    () => {
+      // Never guess from corruption: an unparseable token counts as alive.
+      expect(ownerProcessAlive(process.pid, "not-a-token")).toBe(true);
+    },
+  );
 });
