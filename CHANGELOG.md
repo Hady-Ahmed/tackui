@@ -88,14 +88,15 @@ All notable changes to this project will be documented in this file. The format 
   delete dialogs stay backdrop-only.
 
 - **Changed: server error/warn logs now include `Error.cause` chains
-  (#520).** `logError`/`logWarn` walk the thrown value's cause chain
-  (bounded to five levels, cycle-safe) and log each level's
+  (#520, #524, #542).** `logError`/`logWarn` walk the thrown value's cause
+  chain (bounded to five levels, cycle-safe) and log each level's
   `Name: message` in a `causeChain` field plus the deepest level's stack
   in `causeStack`. The fields are additive: a thrown value without a
   cause logs exactly as before — but a wrapped failure's root cause
   (driver message, constraint name, upstream status) now lands in the
-  same log line as the symptom, and a hostile cause degrades to an
-  `[unrenderable cause]` / `[cause unreadable]` marker instead of
+  same log line as the symptom, and a hostile value — a cause or the
+  thrown value itself — degrades to an `[unrenderable cause]` /
+  `[unrenderable error]` / `[cause unreadable]` marker instead of
   throwing.
 
 - **Fixed: the builder form's edit-panel delete now asks through the

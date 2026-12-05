@@ -3711,14 +3711,24 @@ describe("installBuilderTemplate listing re-proof (real Postgres, #499)", () => 
         await new Promise((resolve) => setTimeout(resolve, 150));
       });
 
+      // Attach the install's rejection handler BEFORE awaiting the
+      // cascade: in the cascade-won order the install's
+      // BuilderSourceUnavailableError can settle while the cascade await
+      // is still pending — if no handler is attached by then, Node fires
+      // unhandledRejection and vitest fails the run even though this
+      // test later handles the rejection and passes (the CI sighting
+      // behind #559). Deriving the settled wrapper up front guarantees a
+      // handler exists from the moment the rejection lands.
+      const installSettled = pendingInstall.then(
+        (value) => ({ ok: true as const, value }),
+        (reason) => ({ ok: false as const, reason }),
+      );
+
       const cascadeResult = await pendingCascade;
       expect(cascadeResult).not.toBeNull();
       expect(cascadeResult!.isActive).toBe(false);
 
-      const settled = await pendingInstall.then(
-        (value) => ({ ok: true as const, value }),
-        (reason) => ({ ok: false as const, reason }),
-      );
+      const settled = await installSettled;
       if (settled.ok) {
         // The install won the lock: its copy committed before the
         // cascade's stamp statement ran, so the stamp caught it.
