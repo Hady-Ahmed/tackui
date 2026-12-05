@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: the knowledge-base delete confirm no longer shows two Cancel
+  buttons when its usage check fails (#545).** The load-error pane
+  rendered a small inline Cancel next to Retry alongside the footer
+  Cancel every pane carries; the footer stays the dialog's single close
+  affordance and the inline copy is gone. Retry and the error message
+  are unchanged.
+
 - **Fixed: a hostile thrown value can no longer break the error screens
   themselves (#557).** The render and global-error boundaries read
   `stack` and `digest` off the thrown error to build their log line, and
