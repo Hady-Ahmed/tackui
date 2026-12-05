@@ -160,3 +160,106 @@ describe("ReportListingDialog", () => {
     await screen.findByText("Couldn't reach the server — please try again.");
   });
 });
+
+describe("ReportListingDialog — dialog focus management (#503, adopted #526)", () => {
+  const mountedBackgrounds: HTMLButtonElement[] = [];
+  afterEach(() => {
+    // cleanup() unmounts React trees but not manually-appended nodes —
+    // without this a background button leaks into the next test's DOM.
+    for (const el of mountedBackgrounds.splice(0)) el.remove();
+  });
+
+  /** A focusable element OUTSIDE the dialog — the background page Tab
+   *  must never reach while the dialog claims aria-modal. */
+  function mountBackground(): HTMLButtonElement {
+    const background = document.createElement("button");
+    background.type = "button";
+    background.textContent = "background card action";
+    document.body.appendChild(background);
+    mountedBackgrounds.push(background);
+    return background;
+  }
+
+  it("the form opens with focus on its first field (the reason presets' first radio)", async () => {
+    stubFetch(async () => ({ ok: true, status: 201, json: async () => ({}) }));
+    renderDialog();
+
+    await screen.findByRole("button", { name: "Submit report" });
+    // The reason presets are the form's first controls — the hook's
+    // first-focusable fallback lands on the first radio, which IS the
+    // forms convention's "first field" here.
+    expect(document.activeElement).toBe(screen.getByRole("radio", { name: "Spam" }));
+  });
+
+  it("Tab cycles within the dialog and never reaches a background control", async () => {
+    const background = mountBackground();
+    stubFetch(async () => ({ ok: true, status: 201, json: async () => ({}) }));
+    renderDialog();
+
+    await screen.findByRole("button", { name: "Submit report" });
+    // Arm the submit (a picked preset) so the cycle matches a real
+    // filled form: Spam → … → Cancel → Submit report. Forward Tab from
+    // the last wraps to the first, Shift+Tab from the first wraps to
+    // the last — the background page stays unreachable.
+    fireEvent.click(screen.getByRole("radio", { name: "Spam" }));
+    const submit = screen.getByRole("button", { name: "Submit report" });
+    fireEvent.keyDown(submit, { key: "Tab" });
+    expect(document.activeElement).toBe(screen.getByRole("radio", { name: "Spam" }));
+    fireEvent.keyDown(screen.getByRole("radio", { name: "Spam" }), {
+      key: "Tab",
+      shiftKey: true,
+    });
+    expect(document.activeElement).toBe(submit);
+    expect(document.activeElement).not.toBe(background);
+  });
+
+  it("filing the report re-places focus on the success pane's Close button", async () => {
+    stubFetch(async () => ({ ok: true, status: 201, json: async () => ({}) }));
+    renderDialog();
+
+    fireEvent.click(await screen.findByRole("radio", { name: "Spam" }));
+    fireEvent.click(screen.getByRole("button", { name: "Submit report" }));
+    await screen.findByText("Report filed");
+    // The pane is the reset key: the success pane's only focusable gets
+    // focus, the trigger keeps the close-restore claim (pinned below).
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Close" }));
+  });
+
+  it("closing returns focus to the control that opened the dialog", async () => {
+    const trigger = document.createElement("button");
+    trigger.type = "button";
+    document.body.appendChild(trigger);
+    trigger.focus();
+    stubFetch(async () => ({ ok: true, status: 201, json: async () => ({}) }));
+    const renderResult = renderDialog();
+
+    await screen.findByRole("button", { name: "Submit report" });
+    renderResult.unmount();
+    expect(document.activeElement).toBe(trigger);
+    trigger.remove();
+  });
+
+  it("backdrop dismissal stays intact: the overlay closes, a click on the panel never does", async () => {
+    stubFetch(async () => ({ ok: true, status: 201, json: async () => ({}) }));
+    const onClose = vi.fn();
+    const renderResult = renderDialog({ onClose });
+
+    await screen.findByRole("button", { name: "Submit report" });
+    fireEvent.click(screen.getByRole("dialog"));
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.click(renderResult.container.firstElementChild as HTMLElement);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("Escape stays this dialog's own business — the focus hook adds no dismissal", async () => {
+    stubFetch(async () => ({ ok: true, status: 201, json: async () => ({}) }));
+    const onClose = vi.fn();
+    renderDialog({ onClose });
+
+    await screen.findByRole("button", { name: "Submit report" });
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    // Pinned as-is: this dialog's dismissal is backdrop-only today; the
+    // focus work must not change that (#527 owns any Escape change).
+    expect(onClose).not.toHaveBeenCalled();
+  });
+});
