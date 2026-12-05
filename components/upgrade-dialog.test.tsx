@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { UpgradeDialog } from "./upgrade-dialog";
 
 /**
@@ -14,9 +14,10 @@ import { UpgradeDialog } from "./upgrade-dialog";
  *
  * The billing/orgs hooks are mocked at the module boundary (the dialog
  * is a client component; the page owns the real hooks); no fetch runs in
- * these tests (checkout is out of scope here). RTL cleanup runs in
- * afterEach (vitest's `globals: false` disables auto-cleanup). Follows
- * the repo's component-test template (components/publish-dialog.test.tsx).
+ * these tests except the checkout round-trip's late-completion pins
+ * (#578). RTL cleanup runs in afterEach (vitest's `globals: false`
+ * disables auto-cleanup). Follows the repo's component-test template
+ * (components/publish-dialog.test.tsx).
  */
 
 vi.mock("@/lib/billing/use-billing", () => ({
@@ -193,5 +194,92 @@ describe("UpgradeDialog — focus management (#539)", () => {
     expect(onClose).not.toHaveBeenCalled();
     fireEvent.click(renderResult.container.firstElementChild as HTMLElement);
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("UpgradeDialog — a checkout completion after dismissal is ignored (#578)", () => {
+  // Same location stub as the invite suite's at-cap block: vitest's jsdom
+  // worker installs `location` on the global with `configurable: true`
+  // (its populateGlobal shim), and `window` IS that global here. The
+  // dialog only calls `assign`.
+  const originalLocation = window.location;
+  let assign: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    assign = vi.fn();
+    delete (window as { location?: Location }).location;
+    (window as { location?: Location }).location = {
+      assign,
+    } as unknown as Location;
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    cleanup();
+    delete (window as { location?: Location }).location;
+    (window as { location?: Location }).location = originalLocation;
+  });
+
+  type CheckoutResponse = {
+    ok: boolean;
+    json: () => Promise<{ url: string }>;
+  };
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((r) => {
+      resolve = r;
+    });
+    return { promise, resolve };
+  }
+
+  function armFetch(response: ReturnType<typeof deferred<CheckoutResponse>>) {
+    const fetchMock = vi.fn(() => response.promise);
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  }
+
+  it("navigates to the Stripe URL when the dialog is still open", async () => {
+    const checkout = deferred<CheckoutResponse>();
+    const fetchMock = armFetch(checkout);
+    renderDialog();
+
+    fireEvent.click(screen.getByRole("button", { name: /upgrade to pro/i }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+
+    await act(async () => {
+      checkout.resolve({
+        ok: true,
+        json: async () => ({ url: "https://checkout.stripe.com/x" }),
+      });
+    });
+
+    expect(assign).toHaveBeenCalledWith("https://checkout.stripe.com/x");
+  });
+
+  it("does not navigate when the checkout resolves after the dialog was dismissed", async () => {
+    const checkout = deferred<CheckoutResponse>();
+    const fetchMock = armFetch(checkout);
+    const { onClose, renderResult } = renderDialog();
+
+    fireEvent.click(screen.getByRole("button", { name: /upgrade to pro/i }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+
+    // The user dismissed the dialog while the round-trip was pending:
+    // Cancel stays enabled mid-flight (#563), then the parent closes the
+    // open-gated body.
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    renderResult.rerender(<UpgradeDialog open={false} onClose={onClose} />);
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    await act(async () => {
+      checkout.resolve({
+        ok: true,
+        json: async () => ({ url: "https://checkout.stripe.com/x" }),
+      });
+    });
+
+    // The stale closure still runs — only the navigation is suppressed.
+    expect(assign).not.toHaveBeenCalled();
   });
 });

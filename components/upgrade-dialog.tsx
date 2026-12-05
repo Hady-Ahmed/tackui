@@ -33,7 +33,10 @@ import { useDialogFocus } from "@/components/use-dialog-focus";
  * convention; the seats field sits mid-pane in the Team card. Tab
  * trapped inside, restore on close. Dismissal (#563): backdrop click,
  * Escape and Cancel all close; Escape and the backdrop lock while a
- * checkout round-trip is in flight (the #527 idiom).
+ * checkout round-trip is in flight (the #527 idiom). A checkout that
+ * resolves after the user dismissed the dialog is ignored — the redirect
+ * is gated on the body still being mounted, so no late navigation
+ * surprises the user (#578).
  */
 export function UpgradeDialog({
   open,
@@ -57,6 +60,17 @@ function UpgradeDialogBody({ onClose }: { onClose: () => void }) {
   const panelRef = useRef<HTMLDivElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   useDialogFocus(panelRef, { initialFocus: () => cancelRef.current });
+
+  // The checkout round-trip survives a dismissal (Cancel always closes),
+  // but its completion must not navigate once the body is gone (#578).
+  // The body is open-gated, so unmount is the dismissal signal.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   // Escape = the backdrop's dismissal (#563, the #527 idiom): `onClose`
   // gated on the same busy flag the overlay's onClick reads — the
@@ -93,8 +107,10 @@ function UpgradeDialogBody({ onClose }: { onClose: () => void }) {
         setSubmitting(null);
         return;
       }
-      // Hard redirect to Stripe-hosted Checkout.
-      if (data.url) window.location.assign(data.url);
+      // Hard redirect to Stripe-hosted Checkout — only if the dialog is
+      // still open; a dismissed checkout leaves the page where it was
+      // (#578).
+      if (mounted.current && data.url) window.location.assign(data.url);
     } catch {
       setError("Network error — please try again");
       setSubmitting(null);

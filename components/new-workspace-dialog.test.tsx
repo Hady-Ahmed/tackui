@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { NewWorkspaceDialog } from "./new-workspace-dialog";
 
 /**
@@ -12,15 +12,19 @@ import { NewWorkspaceDialog } from "./new-workspace-dialog";
  * and the backdrop lock while the create round-trip is in flight.
  *
  * The auth client is mocked at the module boundary (the dialog is a
- * client component; the page owns the real hook); no create round-trip
- * runs in these tests (the success path hard-navigates — out of scope
- * here). RTL cleanup runs in afterEach (vitest's `globals: false`
- * disables auto-cleanup). Follows the repo's component-test template
- * (components/publish-dialog.test.tsx).
+ * client component; the page owns the real hook). The success path's
+ * hard navigation and its late-completion suppression are pinned with a
+ * stubbed `window.location` (#578). RTL cleanup runs in afterEach
+ * (vitest's `globals: false` disables auto-cleanup). Follows the repo's
+ * component-test template (components/publish-dialog.test.tsx).
  */
 
 const { createOrg } = vi.hoisted(() => ({
-  createOrg: vi.fn(async () => ({ error: null })),
+  createOrg: vi.fn(
+    async (): Promise<{ error: { code?: string; message?: string } | null }> => ({
+      error: null,
+    }),
+  ),
 }));
 
 vi.mock("@/lib/auth/auth-client", () => ({
@@ -159,6 +163,91 @@ describe("NewWorkspaceDialog — focus management (#539)", () => {
     fireEvent.click(screen.getByRole("dialog", { name: "New workspace" }));
     expect(onClose).not.toHaveBeenCalled();
     fireEvent.click(renderResult.container.firstElementChild as HTMLElement);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("NewWorkspaceDialog — a create completion after dismissal is ignored (#578)", () => {
+  // The dialog reads `window.location.origin` as well as calling
+  // `assign`, so the stub carries the original origin. Same delete/
+  // reassign pattern as the invite suite: vitest's jsdom worker installs
+  // `location` on the global with `configurable: true`.
+  const originalLocation = window.location;
+  let assign: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    createOrg.mockClear();
+    assign = vi.fn();
+    delete (window as { location?: Location }).location;
+    (window as { location?: Location }).location = {
+      origin: originalLocation.origin,
+      assign,
+    } as unknown as Location;
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    cleanup();
+    delete (window as { location?: Location }).location;
+    (window as { location?: Location }).location = originalLocation;
+  });
+
+  type CreateResponse = { error: { code?: string; message?: string } | null };
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((r) => {
+      resolve = r;
+    });
+    return { promise, resolve };
+  }
+
+  async function armSubmit() {
+    fireEvent.change(nameInput(), { target: { value: "Design" } });
+    fireEvent.submit(document.querySelector("form") as HTMLFormElement);
+    await waitFor(() => {
+      const creating = screen.getByRole("button", {
+        name: "Creating…",
+      }) as HTMLButtonElement;
+      expect(creating.disabled).toBe(true);
+    });
+  }
+
+  it("closes and navigates to /app when the dialog is still open", async () => {
+    const { onClose } = renderDialog();
+    await armSubmit();
+
+    await waitFor(() =>
+      expect(assign).toHaveBeenCalledWith(
+        new URL("/app", originalLocation.origin).href,
+      ),
+    );
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("skips the close and the navigation when the create resolves after dismissal", async () => {
+    const created = deferred<CreateResponse>();
+    createOrg.mockImplementationOnce(() => created.promise);
+    const { onClose, renderResult } = renderDialog();
+
+    await armSubmit();
+
+    // Cancel is the explicit exit and stays enabled mid-flight; the
+    // parent reacts by closing the open-gated body.
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    renderResult.rerender(
+      <NewWorkspaceDialog open={false} onClose={onClose} />,
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    await act(async () => {
+      created.resolve({ error: null });
+    });
+
+    // The workspace was created, but the dismissed dialog neither closes
+    // again nor navigates — it appears on the next load.
+    expect(assign).not.toHaveBeenCalled();
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
