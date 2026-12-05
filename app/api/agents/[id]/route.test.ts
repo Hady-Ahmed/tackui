@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 
 // AGENTOS env must be set before lib/config/agentos is imported — the
 // sealed-install fixture runs the real installBuilderTemplate, which
@@ -42,8 +42,23 @@ vi.mock("@/lib/agents/builder", async (importOriginal) => {
   };
 });
 
+// Passthrough mock of the delete cascade: every existing test keeps
+// running the real store code (the mock delegates by default). Only the
+// abortable-500 test (#588) swaps in a rejection for a single call.
+vi.mock("@/lib/catalog/template-store", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/catalog/template-store")>();
+  return {
+    ...actual,
+    unpublishListingForDeletedSourceAgent: vi.fn(
+      actual.unpublishListingForDeletedSourceAgent,
+    ),
+  };
+});
+
 import { GET, PATCH, DELETE } from "./route";
 import { listAgents, createAgent, deleteAgent } from "@/lib/agents/agent-store";
+import { unpublishListingForDeletedSourceAgent } from "@/lib/catalog/template-store";
+import { deleteAgentosComponent } from "@/lib/agents/builder";
 import type { CreateAgentInput } from "@/lib/agents/agent-store";
 import { getSyntheticAdmin } from "@/lib/auth/context";
 import { runMigrations } from "@/lib/db/migrate";
@@ -51,6 +66,13 @@ import { query } from "@/lib/db/pg";
 import { assertSafeUrl, UnsafeUrlError } from "@/lib/net/safe-fetch";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import { NextResponse } from "next/server";
+
+
+afterEach(() => {
+  // Vitest 4's mockReset() restores the `vi.fn(impl)` original and clears
+  // once-impls, so the one-shot rejection in the #588 test cannot leak.
+  vi.mocked(unpublishListingForDeletedSourceAgent).mockReset();
+});
 
 let testOrg: string;
 // The sealed-install fixture's SOURCE lives in a second org (the listing
@@ -397,6 +419,57 @@ describe("DELETE /api/agents/[id]", () => {
     // The listing row remains (attribution) but is unpublished.
     const listing = await getBuilderTemplateBySourceAgentId(builderAgent.id);
     expect(listing?.isActive).toBe(false);
+  });
+
+  it("aborts with a retryable 500 when the auto-unpublish cascade fails — no AgentOS or local delete (#588)", async () => {
+    // The cascade is abortable and runs FIRST: its failure must leave both
+    // the AgentOS component and the local row untouched so the retry is
+    // safe. A regression that swallowed the error (or proceeded to the
+    // deletes) could leave a live listing behind a deleted source — the
+    // one outcome the ordering exists to prevent.
+    const { getAgent } = await import("@/lib/agents/agent-store");
+    const { publishBuilderTemplate } = await import("@/lib/catalog/template-store");
+    const builderAgent = await createAgent(
+      {
+        name: "Built",
+        description: "A builder agent",
+        endpoint: "http://localhost:8000/agent",
+        authMode: "none",
+        origin: "builder",
+        authorUserId: "user-1",
+        remoteAgentId: "remote-del-588",
+      },
+      testOrg,
+    );
+    await publishBuilderTemplate({
+      sourceAgentId: builderAgent.id,
+      authorUserId: "user-1",
+      authorOrgId: testOrg,
+      card: { name: "Fixture Listing", tagline: "t", description: "d" },
+    });
+    // One-shot DB failure through the passthrough mock; every other test
+    // in this file still runs the real cascade.
+    vi.mocked(unpublishListingForDeletedSourceAgent).mockRejectedValueOnce(
+      new Error("db down"),
+    );
+    // Earlier DELETE tests in this file hit builder rows, so the shared
+    // module mock carries their calls — only THIS request matters below.
+    vi.mocked(deleteAgentosComponent).mockClear();
+
+    const res = await DELETE(
+      new Request(`http://localhost/api/agents/${builderAgent.id}`, {
+        method: "DELETE",
+      }),
+      makeParams(builderAgent.id),
+    );
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({
+      error: "Couldn't delete the agent — please try again.",
+    });
+    // Nothing after the cascade ran: the component is intact and the
+    // local row is still there for the retry.
+    expect(deleteAgentosComponent).not.toHaveBeenCalled();
+    expect(await getAgent(builderAgent.id, testOrg)).not.toBeNull();
   });
 
   it("auto-unpublish resolves the listing's open reports as taken_down, stamped by the deleting actor (#415)", async () => {
