@@ -666,7 +666,7 @@ describe("PublishDialog — dialog focus management (#503)", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("Escape stays this dialog's own business — the focus hook adds no dismissal", async () => {
+  it("Escape dismisses the dialog (#527) — the same close the backdrop performs", async () => {
     stubFetch({
       publishState: { status: 200, body: { listing: null } },
       attachment: { status: 200, body: { kb: null, canCurate: false, kbOwnerName: null } },
@@ -674,9 +674,66 @@ describe("PublishDialog — dialog focus management (#503)", () => {
     const { onClose } = renderDialog();
 
     await screen.findByText("Publish to the catalog");
-    fireEvent.keyDown(document.body, { key: "Escape" });
-    // Pinned as-is per the pinned decision: this dialog's dismissal is
-    // backdrop-only today; the focus work must not change that.
+    fireEvent.keyDown(window, { key: "Escape" });
+    // #527 flipped this suite's deliberate no-op pin: Escape now
+    // dismisses the dialog exactly like the backdrop click — the same
+    // onClose, pane-blind (the overlay's onClick has no pane condition).
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("Escape dismisses from the unpublish confirm pane too — the pane's Cancel goes back, Escape closes", async () => {
+    stubFetch({
+      publishState: { status: 200, body: { listing: LISTING } },
+      attachment: { status: 200, body: { kb: null, canCurate: false, kbOwnerName: null } },
+    });
+    const { onClose } = renderDialog();
+
+    await screen.findByText("Published");
+    fireEvent.click(screen.getByRole("button", { name: /unpublish/i }));
+    await screen.findByRole("heading", { name: /unpublish.+weather bot/i });
+    fireEvent.keyDown(window, { key: "Escape" });
+    // The confirm pane's own Cancel only returns to the published pane,
+    // but the backdrop closes the whole dialog from here — and Escape
+    // (#527) mirrors the backdrop, not the pane's Cancel.
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("Escape while the publish POST is in flight is inert — the dismissals lock with the buttons", async () => {
+    // The publish POST never resolves, so `submitting` (half of the
+    // composed busy flag the overlay's onClick and the Escape listener
+    // both gate on) stays true for the whole assertion.
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      const method = init?.method ?? "GET";
+      if (url === `/api/agents/builder/${AGENT.id}/publish` && method === "POST") {
+        return new Promise<never>(() => {});
+      }
+      if (url === `/api/agents/builder/${AGENT.id}/publish` && method === "GET") {
+        return { ok: true, status: 200, json: async () => ({ listing: null }) };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ kb: null, canCurate: false, kbOwnerName: null }),
+      };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const { onClose, renderResult } = renderDialog();
+
+    await screen.findByText("Publish to the catalog");
+    fireEvent.submit(
+      renderResult.container.querySelector("form") as HTMLFormElement,
+    );
+    await waitFor(() =>
+      expect(
+        (screen.getByRole("button", { name: /publishing/i }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(true),
+    );
+    fireEvent.click(renderResult.container.firstElementChild as HTMLElement);
+    fireEvent.keyDown(window, { key: "Escape" });
+    // Mirrors the overlay's busy suppression: neither dismissal lands
+    // while the round-trip is in flight.
     expect(onClose).not.toHaveBeenCalled();
   });
 });
