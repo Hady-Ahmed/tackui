@@ -4,6 +4,22 @@ import { useEffect } from "react";
 import * as Sentry from "@sentry/nextjs";
 import { logError, TEXT_LIMIT } from "@/lib/log/error";
 
+/**
+ * A guarded read of a field off the thrown value (#542's degrade idiom
+ * at the boundary, #557): the log context is built inside the boundary's
+ * effect, so a hostile accessor — a throwing `stack` or `digest` getter —
+ * would throw out of the effect and break the fallback UI itself. A
+ * hostile field degrades to its marker; a healthy value passes through
+ * untouched.
+ */
+function safeRead<T>(read: () => T, marker: string): T | string {
+  try {
+    return read();
+  } catch {
+    return marker;
+  }
+}
+
 export default function GlobalError({
   error,
   reset,
@@ -14,10 +30,13 @@ export default function GlobalError({
   useEffect(() => {
     Sentry.captureException(error);
     logError("[app] global error", error, {
-      digest: error.digest,
+      digest: safeRead(() => error.digest, "[unrenderable digest]"),
       // The stack is a field of the same thrown value, not the helper's
       // message field — bound it inline to the shared cap (#360).
-      stack: error.stack?.slice(0, TEXT_LIMIT),
+      stack: safeRead(
+        () => error.stack?.slice(0, TEXT_LIMIT),
+        "[unrenderable stack]",
+      ),
     });
   }, [error]);
 

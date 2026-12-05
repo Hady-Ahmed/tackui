@@ -65,7 +65,10 @@ boundaries (`app/error.tsx`,
 `app/global-error.tsx`) route their thrown value through `logError` the
 same way — the stack field they log alongside the digest is a field of
 the same thrown value, so it takes the inline `TEXT_LIMIT` slice rather
-than the helper's message field. The helper module imports nothing
+than the helper's message field; each such read of the thrown value is
+guarded (#557), so a hostile accessor degrades its field to an
+`[unrenderable …]` marker instead of throwing out of the boundary's
+effect or render. The helper module imports nothing
 (console and constants only), so the shared bound is client-bundle-safe
 (#360).
 

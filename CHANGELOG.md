@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: a hostile thrown value can no longer break the error screens
+  themselves (#557).** The render and global-error boundaries read
+  `stack` and `digest` off the thrown error to build their log line, and
+  the dev render shows `message` — a throwing getter on any of them used
+  to throw out of the boundary's effect or render, taking the fallback
+  screen down with the failure. Each read is now guarded: a hostile
+  field degrades to an `[unrenderable …]` marker while the rest of the
+  log line and the fallback screen render exactly as before.
+
 - **Fixed: the invite dialog's success banner now names the recipient it
   emailed ("Invitation sent to ada@x.dev") instead of the "the invitee"
   placeholder, and closing and reopening the dialog presents a fresh
