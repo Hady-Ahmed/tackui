@@ -733,8 +733,9 @@ describe("CatalogAdmin — template handler transport failures (#549)", () => {
     await waitFor(() => expect(calls.templateGets).toBe(2));
     // The save succeeded — the form closed…
     expect(screen.queryByRole("button", { name: "Publish template" })).toBeNull();
-    // …and the failed refresh owns the band: the reset runs first, so it
-    // cannot erase the refetch's outcome (the #549 finding 1 order).
+    // …and the failed refresh owns only its own (list) band; the form's
+    // action band was reset on success, so nothing competes with it
+    // (#582 split).
     expect(
       await screen.findByText("Couldn't reach the server — please try again."),
     ).toBeTruthy();
@@ -876,5 +877,173 @@ describe("CatalogAdmin — template handler transport failures (#549)", () => {
     );
     // …and only then does the empty claim appear (the list is empty).
     expect(await screen.findByText(/No templates yet/)).toBeTruthy();
+  });
+
+  it("a failed load keeps its band and Retry through an open/close form sequence — never the false empty claim (#582)", async () => {
+    // The list failure is its own surface now: opening or closing the
+    // form (which clears form/mutation messages) must not clear it, or
+    // the Retry disappears and the close resurrects "No templates yet"
+    // for a list that never loaded.
+    stubFetch({ reports: [], templateList: "reject" });
+    renderAdmin();
+
+    expect(
+      await screen.findByText("Couldn't reach the server — please try again."),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+
+    // Opening the form clears the action band only.
+    fireEvent.click(screen.getByRole("button", { name: "+ New template" }));
+    expect(
+      screen.getByText("Couldn't reach the server — please try again."),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    // The empty claim stays hidden while the form is the publish path.
+    expect(screen.queryByText(/No templates yet/)).toBeNull();
+
+    // Closing it must not resurrect the false empty claim either.
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(
+      screen.getByText("Couldn't reach the server — please try again."),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(screen.queryByText(/No templates yet/)).toBeNull();
+  });
+
+  it("an open form's validation message survives a successful row toggle's refetch (#582)", async () => {
+    const { calls } = stubFetch({
+      templates: TEMPLATES,
+      reports: [],
+      create: { status: 400, body: { error: "slug: template slugs must be unique" } },
+    });
+    renderAdmin();
+    await screen.findByText("Flight Finder");
+
+    fireEvent.click(screen.getByRole("button", { name: "+ New template" }));
+    fillNewTemplateForm();
+    fireEvent.click(screen.getByRole("button", { name: "Publish template" }));
+    expect(
+      await screen.findByText("slug: template slugs must be unique"),
+    ).toBeTruthy();
+
+    // The toggle succeeds and refetches the list. That refetch owns only
+    // the list band — the still-open form's rejection reason must stay.
+    fireEvent.click(screen.getByRole("button", { name: "Unpublish" }));
+    await waitFor(() => expect(calls.templateGets).toBe(2));
+    expect(screen.getByText("slug: template slugs must be unique")).toBeTruthy();
+    // Still open with the invalid values, and no list-error band.
+    expect(screen.getByRole("button", { name: "Publish template" })).toBeTruthy();
+    expect(screen.queryByText("Couldn't load the templates.")).toBeNull();
+    expect(
+      screen.queryByText("Couldn't reach the server — please try again."),
+    ).toBeNull();
+  });
+
+  it("a successful retry clears only the list band and renders the loaded table (#582)", async () => {
+    const { calls } = stubFetch({
+      reports: [],
+      templateList: [{ status: 500, body: {} }, { status: 200, body: TEMPLATES }],
+    });
+    renderAdmin();
+
+    // The non-ok copy (not just the transport one) owns the list band.
+    expect(await screen.findByText("Couldn't load the templates.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(calls.templateGets).toBe(2));
+    await waitFor(() =>
+      expect(screen.queryByText("Couldn't load the templates.")).toBeNull(),
+    );
+    expect(await screen.findByText("Flight Finder")).toBeTruthy();
+  });
+
+  it("a list Retry keeps an open form's validation message and clears only the list band (#582)", async () => {
+    // The strongest form of the split: the Retry's success must not run
+    // the old shared `setError(null)`, or the invalid form would stay
+    // open with no explanation. Pre-split the success cleared it.
+    const { calls } = stubFetch({
+      reports: [],
+      templateList: [{ status: 500, body: {} }, { status: 200, body: TEMPLATES }],
+      create: { status: 400, body: { error: "slug: template slugs must be unique" } },
+    });
+    renderAdmin();
+
+    expect(await screen.findByText("Couldn't load the templates.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "+ New template" }));
+    fillNewTemplateForm();
+    fireEvent.click(screen.getByRole("button", { name: "Publish template" }));
+    expect(
+      await screen.findByText("slug: template slugs must be unique"),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(calls.templateGets).toBe(2));
+    await waitFor(() =>
+      expect(screen.queryByText("Couldn't load the templates.")).toBeNull(),
+    );
+    // Only the list band cleared; the form's rejection reason survives
+    // and the newly loaded table renders behind the still-open form.
+    expect(screen.getByText("slug: template slugs must be unique")).toBeTruthy();
+    expect(await screen.findByText("Flight Finder")).toBeTruthy();
+  });
+
+  it("a row PATCH that failed while the form was open clears its band on a successful retry (#582)", async () => {
+    // `formOpen` is not provenance: the action band may be the row's own
+    // error, which its retry must clear. Guarding on `formOpen` alone
+    // left this now-false copy up for the rest of the form's lifetime.
+    const { calls } = stubFetch({
+      templates: TEMPLATES,
+      reports: [],
+      patch: [
+        { status: 500, body: { error: "Publish state is locked." } },
+        { status: 200, body: {} },
+      ],
+    });
+    renderAdmin();
+    await screen.findByText("Flight Finder");
+
+    fireEvent.click(screen.getByRole("button", { name: "+ New template" }));
+    fireEvent.click(screen.getByRole("button", { name: "Unpublish" }));
+    expect(await screen.findByText("Publish state is locked.")).toBeTruthy();
+
+    // Retry the same row while the form is still open; the success and
+    // refetch must retire the stale failure band.
+    fireEvent.click(screen.getByRole("button", { name: "Unpublish" }));
+    await waitFor(() => expect(calls.patches).toHaveLength(2));
+    await waitFor(() => expect(calls.templateGets).toBe(2));
+    await waitFor(() =>
+      expect(screen.queryByText("Publish state is locked.")).toBeNull(),
+    );
+  });
+
+  it("a failed refetch while a form error is up renders BOTH bands, list band first (#582)", async () => {
+    stubFetch({
+      templates: TEMPLATES,
+      reports: [],
+      create: { status: 400, body: { error: "slug: template slugs must be unique" } },
+      // Mount loads; the toggle's refetch is offline.
+      templateList: [{ status: 200, body: TEMPLATES }, "reject"],
+    });
+    renderAdmin();
+    await screen.findByText("Flight Finder");
+
+    fireEvent.click(screen.getByRole("button", { name: "+ New template" }));
+    fillNewTemplateForm();
+    fireEvent.click(screen.getByRole("button", { name: "Publish template" }));
+    expect(
+      await screen.findByText("slug: template slugs must be unique"),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Unpublish" }));
+    expect(
+      await screen.findByText("Couldn't reach the server — please try again."),
+    ).toBeTruthy();
+    // Neither message erased the other…
+    expect(screen.getByText("slug: template slugs must be unique")).toBeTruthy();
+    // …and the list-load band (with its Retry) renders above the action one.
+    const retry = screen.getByRole("button", { name: "Retry" });
+    const formError = screen.getByText("slug: template slugs must be unique");
+    expect(
+      retry.compareDocumentPosition(formError) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
   });
 });

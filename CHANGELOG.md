@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: the admin catalog's template list no longer lets unrelated
+  form or row activity erase its load failure (#582).** A failed template
+  load keeps its error and Retry through any open/close of the template
+  form, and never renders the false "No templates yet" claim for a list
+  that did not load. Refreshing the list after a successful row action no
+  longer clears an open form's validation message, and both failures show
+  together when both are live. No API or config changes.
+
 - **Fixed: dismissing a dialog no longer navigates after its request
   completes (#578).** Closing the upgrade, new-workspace or invite
   (Manage seats) dialog while its request is in flight used to send the
