@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: the account menu's subscription and sign-out actions no longer
+  fail silently (#583).** A failed "Manage subscription" request — a
+  network failure, an error response, or a response without a portal URL —
+  now shows a retryable inline message under the items and leaves the menu
+  open. Sign out handles both a transport failure and a returned client
+  error the same way, staying put instead of navigating to a login page
+  the user was not signed out of. Both actions ignore a second click while
+  one is in flight. No API or config changes.
+
 - **Fixed: the admin catalog's template list no longer lets unrelated
   form or row activity erase its load failure (#582).** A failed template
   load keeps its error and Retry through any open/close of the template
