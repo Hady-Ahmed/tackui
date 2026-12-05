@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { authClient } from "@/lib/auth/auth-client";
 import { ModalShell } from "@/components/modal-shell";
 import { useDialogFocus } from "@/components/use-dialog-focus";
@@ -30,9 +30,9 @@ import { useDialogFocus } from "@/components/use-dialog-focus";
  *
  * Focus (#539): role="dialog" + aria-modal named by the aria-label,
  * opens on the name field (the form convention's first field), Tab
- * trapped inside, restore on close. Dismissal stays this dialog's own
- * backdrop-click + Cancel; no Escape contract here (#527 owns any
- * Escape change).
+ * trapped inside, restore on close. Dismissal (#563): backdrop click,
+ * Escape and Cancel all close; Escape and the backdrop lock while the
+ * create round-trip is in flight (the #527 idiom).
  */
 export function NewWorkspaceDialog({
   open,
@@ -53,6 +53,22 @@ function NewWorkspaceDialogBody({ onClose }: { onClose: () => void }) {
   const panelRef = useRef<HTMLDivElement>(null);
   const nameRef = useRef<HTMLInputElement>(null);
   useDialogFocus(panelRef, { initialFocus: () => nameRef.current });
+
+  // Escape = the backdrop's dismissal (#563, the #527 idiom): `onClose`
+  // gated on the same busy flag the overlay's onClick reads — the
+  // listener detaches while the create round-trip is in flight,
+  // mirroring the backdrop's `busy ? undefined : onClose`. The focus
+  // hook owns only Tab (it ignores every other key), so this window
+  // listener composes with the trap rather than fighting it.
+  const busy = submitting;
+  useEffect(() => {
+    if (busy) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [busy, onClose]);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -79,7 +95,7 @@ function NewWorkspaceDialogBody({ onClose }: { onClose: () => void }) {
       label="New workspace"
       panelRef={panelRef}
       panelClassName="w-full max-w-sm"
-      onDismiss={onClose}
+      onDismiss={busy ? undefined : onClose}
     >
       <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50">
         New workspace

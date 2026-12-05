@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { UpgradeDialog } from "./upgrade-dialog";
 
 /**
@@ -9,8 +9,8 @@ import { UpgradeDialog } from "./upgrade-dialog";
  * useDialogFocus contract (opens on Cancel — the safe action, since
  * every other focusable is a committed checkout that navigates away to
  * Stripe — Tab trapped, focus restored on close). The dismissal
- * contracts are pinned AS-IS: backdrop + Cancel close, no Escape (#527
- * owns any Escape change).
+ * contract (#563): backdrop, Escape and Cancel close; Escape and the
+ * backdrop lock while a checkout round-trip is in flight.
  *
  * The billing/orgs hooks are mocked at the module boundary (the dialog
  * is a client component; the page owns the real hooks); no fetch runs in
@@ -86,6 +86,7 @@ describe("UpgradeDialog — focus management (#539)", () => {
   const mountedBackgrounds: HTMLButtonElement[] = [];
   afterEach(() => {
     cleanup();
+    vi.unstubAllGlobals();
     // cleanup() unmounts React trees but not manually-appended nodes —
     // without this a background button leaks into the next test's DOM.
     for (const el of mountedBackgrounds.splice(0)) el.remove();
@@ -147,12 +148,42 @@ describe("UpgradeDialog — focus management (#539)", () => {
     trigger.remove();
   });
 
-  it("Escape stays this dialog's own business — the focus hook adds no dismissal", () => {
+  it("Escape dismisses the dialog (#563) — the same close the backdrop performs", () => {
     const { onClose } = renderDialog();
-    fireEvent.keyDown(document.body, { key: "Escape" });
-    // Pinned as-is: this dialog's dismissal is backdrop + Cancel only;
-    // the focus work must not change that (#527 owns any Escape change).
+    fireEvent.keyDown(window, { key: "Escape" });
+    // #563 flipped this suite's deliberate no-op pin: Escape now
+    // dismisses the dialog exactly like the backdrop click (same
+    // onClose).
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("Escape and the backdrop are inert while a checkout is in flight — Cancel still closes", async () => {
+    // The checkout POST never resolves, so `submitting` — the flag the
+    // overlay's onClick and the Escape listener both gate on — stays
+    // true for the whole assertion.
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<never>(() => {})));
+    const { onClose, renderResult } = renderDialog();
+
+    fireEvent.click(screen.getByRole("button", { name: /upgrade to pro/i }));
+    await waitFor(() => {
+      const redirecting = screen.getByRole("button", {
+        name: "Redirecting…",
+      }) as HTMLButtonElement;
+      expect(redirecting.disabled).toBe(true);
+    });
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.click(renderResult.container.firstElementChild as HTMLElement);
+    // Mirrors the overlay's busy suppression: neither dismissal lands
+    // while the round-trip is in flight.
     expect(onClose).not.toHaveBeenCalled();
+
+    const cancel = screen.getByRole("button", {
+      name: "Cancel",
+    }) as HTMLButtonElement;
+    expect(cancel.disabled).toBe(false);
+    fireEvent.click(cancel);
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it("backdrop dismissal stays intact: the overlay closes, a click on the panel never does", () => {

@@ -13,8 +13,9 @@ import { InviteDialog } from "./invite-dialog";
  * Component-level a11y wiring of the invite dialog (#539): the
  * role="dialog" + aria-modal render, the accessible name, the shared
  * useDialogFocus contract (opens on the email field, Tab trapped, focus
- * restored on close), the dismissal contracts pinned AS-IS (backdrop +
- * Cancel close, no Escape — #527 owns any Escape change), and the
+ * restored on close), the dismissal contract (#563: backdrop, Escape and
+ * Cancel close; Escape and the backdrop lock while an invite or the
+ * Manage seats portal call is in flight), and the
  * success banner naming the recipient it actually emailed — including a
  * second invite after reopening (the open-gated body remount presents a
  * fresh form; the always-mounted body it replaced stranded the form
@@ -103,6 +104,7 @@ describe("InviteDialog — focus management (#539)", () => {
   const mountedBackgrounds: HTMLButtonElement[] = [];
   afterEach(() => {
     cleanup();
+    vi.unstubAllGlobals();
     // cleanup() unmounts React trees but not manually-appended nodes —
     // without this a background button leaks into the next test's DOM.
     for (const el of mountedBackgrounds.splice(0)) el.remove();
@@ -157,12 +159,44 @@ describe("InviteDialog — focus management (#539)", () => {
     trigger.remove();
   });
 
-  it("Escape stays this dialog's own business — the focus hook adds no dismissal", () => {
+  it("Escape dismisses the dialog (#563) — the same close the backdrop performs", () => {
     const { onClose } = renderDialog();
-    fireEvent.keyDown(document.body, { key: "Escape" });
-    // Pinned as-is: this dialog's dismissal is backdrop + Cancel only;
-    // the focus work must not change that (#527 owns any Escape change).
+    fireEvent.keyDown(window, { key: "Escape" });
+    // #563 flipped this suite's deliberate no-op pin: Escape now
+    // dismisses the dialog exactly like the backdrop click (same
+    // onClose).
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("Escape and the backdrop are inert while an invite is in flight — Cancel still closes", async () => {
+    // The invite round-trip never resolves, so `submitting` (half of the
+    // composed busy flag the overlay's onClick and the Escape listener
+    // both gate on) stays true for the whole assertion.
+    inviteMember.mockImplementationOnce(() => new Promise<never>(() => {}));
+    const { onClose, renderResult } = renderDialog();
+
+    fireEvent.change(emailInput(), { target: { value: "ada@test.dev" } });
+    fireEvent.submit(document.querySelector("form") as HTMLFormElement);
+    await waitFor(() => {
+      const send = screen.getByRole("button", {
+        name: "Sending…",
+      }) as HTMLButtonElement;
+      expect(send.disabled).toBe(true);
+    });
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.click(renderResult.container.firstElementChild as HTMLElement);
+    // Mirrors the overlay's busy suppression: neither dismissal lands
+    // while the round-trip is in flight.
     expect(onClose).not.toHaveBeenCalled();
+
+    // Cancel is the explicit exit and stays enabled mid-flight.
+    const cancel = screen.getByRole("button", {
+      name: "Cancel",
+    }) as HTMLButtonElement;
+    expect(cancel.disabled).toBe(false);
+    fireEvent.click(cancel);
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it("backdrop dismissal stays intact: the overlay closes, a click on the panel never does", () => {
@@ -412,6 +446,41 @@ describe("InviteDialog — the at-cap pane keeps an exit and a seat path (#551)"
     expect(manage.textContent).toBe("Opening…");
     fireEvent.click(manage);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("Escape dismisses from the at-cap pane too (#563)", () => {
+    const { onClose } = renderDialog();
+    // The listener is pane-independent (mounted at the body root), so the
+    // at-cap pane closes on Escape exactly like the form pane.
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("Escape and the backdrop are inert while Manage seats is in flight — Cancel still closes (#563)", async () => {
+    const fetchMock = vi.fn(() => new Promise<never>(() => {}));
+    vi.stubGlobal("fetch", fetchMock);
+    const { onClose, renderResult } = renderDialog();
+    const manage = screen.getByRole("button", {
+      name: "Manage seats",
+    }) as HTMLButtonElement;
+
+    fireEvent.click(manage);
+    await waitFor(() => expect(manage.disabled).toBe(true));
+    expect(manage.textContent).toBe("Opening…");
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.click(renderResult.container.firstElementChild as HTMLElement);
+    // `managingSeats` is part of the composed busy flag, so the portal
+    // round-trip locks both dismissals exactly like an in-flight invite.
+    expect(onClose).not.toHaveBeenCalled();
+
+    // #551 keeps Cancel enabled at cap — including mid-portal-call.
+    const cancel = screen.getByRole("button", {
+      name: "Cancel",
+    }) as HTMLButtonElement;
+    expect(cancel.disabled).toBe(false);
+    fireEvent.click(cancel);
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it("a rejected fetch shows the transport copy without throwing", async () => {
