@@ -208,13 +208,15 @@ to succeed asserts on the UI outcome instead.
   dialogs; the invite spec still pins the overlay `div.fixed.inset-0` by
   its content, a bare-div-days leftover that may be hardened to the role) —
   and the form is awaited visible AND enabled before it is filled or
-  submitted, never a fixed sleep. When a flake does strike, the e2e job uploads
-  `test-results/` on every run (`if: always()` — the retained
-  `trace: "retain-on-failure"` artifacts include a failed attempt's trace
-  even when a later retry passes, and the flaky-green run that masks the
-  root cause exits 0, so a `failure()` condition would miss exactly that
-  case; a green run uploads nothing, since hidden files are excluded):
-  pull that artifact before guessing at a root cause.
+  submitted, never a fixed sleep. When a flake does strike, both CI jobs
+  that run the suite upload `test-results/` on every run (`if: always()` —
+  the retained `trace: "retain-on-failure"` artifacts include a failed
+  attempt's trace even when a later retry passes, and the flaky-green run
+  that masks the root cause exits 0, so a `failure()` condition would miss
+  exactly that case; a green run uploads nothing, since hidden files are
+  excluded; artifact `playwright-traces` from the `e2e` job,
+  `playwright-traces-image` from the `image` job): pull that artifact
+  before guessing at a root cause.
 
 ## The parallel-mutation rule
 
