@@ -47,6 +47,7 @@ import { listAgents, createAgent, deleteAgent } from "@/lib/agents/agent-store";
 import type { CreateAgentInput } from "@/lib/agents/agent-store";
 import { getSyntheticAdmin } from "@/lib/auth/context";
 import { runMigrations } from "@/lib/db/migrate";
+import { query } from "@/lib/db/pg";
 import { assertSafeUrl, UnsafeUrlError } from "@/lib/net/safe-fetch";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import { NextResponse } from "next/server";
@@ -566,6 +567,110 @@ describe("DELETE /api/agents/[id]", () => {
     expect(copy).not.toBeNull();
     expect(copy!.templateRemovedAt).toBeTruthy();
     expect(toPublicAgent(copy!).templateRemovedAt).toBeTruthy();
+  });
+
+  it("a twin-in-org id collision's delete leaves the foreign listing live and unstamped (#439)", async () => {
+    // The cascades resolve the listing GLOBALLY by source_agent_id while
+    // agent rows are keyed (id, org_id) — the same theoretical twin-org
+    // collision the publish routes re-proof against (#439). Fixture shape
+    // mirrors the publish-route #439 suite: ids are server-generated, so
+    // the twin row (same id, second org) is raw-inserted — the composite
+    // PK permits exactly this. The caller (testOrg) deletes THEIR twin;
+    // the listing the global lookup resolves is stamped to the foreign
+    // org, so the cascade must treat it as no-listing: no unpublish, no
+    // #481 tombstone stamp — and the local delete still proceeds.
+    const { createAgent, getAgent, toPublicAgent } = await import(
+      "@/lib/agents/agent-store"
+    );
+    const {
+      publishBuilderTemplate,
+      installBuilderTemplate,
+      getBuilderTemplateBySourceAgentId,
+    } = await import("@/lib/catalog/template-store");
+    const synthetic = await getSyntheticAdmin();
+    // The foreign org's REAL agent (same id, other org) — the listing's
+    // install source read resolves through the claimed (sourceAgentId,
+    // authorOrgId) pair, so this row carries the requirements snapshot.
+    const source = await createAgent(
+      {
+        name: "Collision Source",
+        description: "The foreign org's agent",
+        endpoint: "http://localhost:8000/agent",
+        authMode: "none",
+        origin: "builder",
+        authorUserId: "author-user-439",
+        remoteAgentId: "remote-439-src",
+        requirements: {
+          model: {
+            provider: "openai",
+            id: "gpt-4o-mini",
+            platformTier: false,
+            requiresKey: true,
+            depKey: "openai_api_key",
+            name: "OpenAIChat",
+          },
+          tools: [],
+          connectors: [],
+        },
+      },
+      AUTHOR_ORG,
+    );
+    const { listing } = await publishBuilderTemplate({
+      sourceAgentId: source.id,
+      authorUserId: "author-user-439",
+      authorOrgId: AUTHOR_ORG,
+      card: { name: "Foreign Listing", tagline: "t", description: "d" },
+    });
+    // The twin in the CALLER's org — the collision state.
+    await query(
+      `INSERT INTO agents (id, name, description, endpoint, org_id, origin, author_user_id, remote_agent_id, auth_mode)
+       VALUES ($1, 'Collision Twin', '', '', $2, 'builder', $3, 'remote-439-twin', 'none')`,
+      [source.id, testOrg, synthetic.id],
+    );
+    // Arm the platform mocks the real install composes (knowledge-less
+    // config → the "none" KB state) — same fixture as the #481 test.
+    const { getAgentosComponent, getAgentosCurrentConfig, createAgentosComponent } =
+      await import("@/lib/agents/builder");
+    vi.mocked(getAgentosComponent).mockResolvedValue({
+      component_id: "remote-439-src",
+      component_type: "agent",
+      name: "Collision Source",
+      description: "The foreign org's agent",
+      current_version: 3,
+      deleted_at: null,
+    });
+    vi.mocked(getAgentosCurrentConfig).mockResolvedValue({
+      instructions: ["Be helpful."],
+    });
+    vi.mocked(createAgentosComponent).mockResolvedValue({
+      component_id: "remote-439-copy",
+      component_type: "agent",
+      name: "Foreign Listing",
+      description: "d",
+      current_version: 1,
+      deleted_at: null,
+    });
+    const install = await installBuilderTemplate(listing, testOrg, "installer-user-439");
+
+    const res = await DELETE(
+      new Request(`http://localhost/api/agents/${source.id}`, {
+        method: "DELETE",
+      }),
+      makeParams(source.id),
+    );
+    // The local delete proceeded — the skip must not block it.
+    expect(res.status).toBe(204);
+    expect(await getAgent(source.id, testOrg)).toBeNull();
+    // The foreign listing was NOT unpublishsed, and its installed copy
+    // (sitting in the deleting org) was NOT stamped into Removed — the
+    // #497 consequence the stamp would have widened.
+    const untouched = await getBuilderTemplateBySourceAgentId(source.id);
+    expect(untouched?.isActive).toBe(true);
+    expect(untouched?.authorOrgId).toBe(AUTHOR_ORG);
+    const copy = await getAgent(install.agent.id, testOrg);
+    expect(copy).not.toBeNull();
+    expect(copy!.templateRemovedAt).toBeUndefined();
+    expect(toPublicAgent(copy!).templateRemovedAt).toBeUndefined();
   });
 });
 

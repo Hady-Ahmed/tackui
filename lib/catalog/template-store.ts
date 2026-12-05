@@ -1265,8 +1265,10 @@ export function deriveTemplateSlug(name: string): string {
  * write by source_agent_id alone and rely on the route gate for this.
  * The two agent-delete cascade consumers (the auto-unpublish in
  * app/api/agents/[id]/route.ts and app/api/agents/builder/[id]/route.ts)
- * rely on the by-construction argument: the caller acts on the in-org
- * agent row, whose listing is the one resolved here. The same holds
+ * run the same re-proof before their unpublish/stamp (#498): on a
+ * mismatch the listing reads as no-listing — the flip and the #481
+ * tombstone stamp are skipped and only the local delete proceeds. The
+ * same holds
  * for the remaining by-construction consumers — the install/KB-preview
  * source read (readBuilderSourceSnapshot) and the /agents badge
  * detection (builderUpdateAvailable / builderUpdatePreview in

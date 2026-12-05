@@ -51,7 +51,11 @@ import type { UpdateBuilderAgentInput } from "@/lib/agents/agent-store";
 import { agentosErrorResponse } from "@/lib/agents/builder";
 import { logError } from "@/lib/log/error";
 import { validationFailedResponse } from "@/lib/api/validation";
-import { unpublishBuilderTemplate } from "@/lib/catalog/template-store";
+import {
+  unpublishBuilderTemplate,
+  getBuilderTemplateBySourceAgentId,
+  isListingForOrg,
+} from "@/lib/catalog/template-store";
 
 export async function PATCH(
   request: Request,
@@ -603,13 +607,26 @@ export async function DELETE(
   // lands them in the existing Removed state (deleteTemplate's machinery,
   // atomic with the flip) while the listing row survives for attribution.
   try {
-    // The deleting actor rides along for the report queue's bookkeeping
-    // (#415): the flip auto-resolves the listing's open reports as
-    // 'taken_down', stamped with whoever deleted the agent.
-    await unpublishBuilderTemplate(id, {
-      actorUserId: user.id,
-      tombstoneInstalls: true,
-    });
+    // #439 re-proof — the same predicate the publish routes run before
+    // reading or writing a listing. The listing resolves GLOBALLY by
+    // source_agent_id while agent rows are keyed (id, org_id), so under
+    // the theoretical twin-org id collision the row resolved here could
+    // be a foreign org's listing. A mismatch reads as no-listing: the
+    // unpublish AND the tombstone stamp are skipped entirely and only
+    // the local delete proceeds. The flip below resolves the same key
+    // this read just proved, and one listing per source agent is a DB
+    // invariant (0019's partial unique index), so it can only hit the
+    // row the proof checked.
+    const listing = await getBuilderTemplateBySourceAgentId(id);
+    if (listing && isListingForOrg(listing, existing.orgId)) {
+      // The deleting actor rides along for the report queue's bookkeeping
+      // (#415): the flip auto-resolves the listing's open reports as
+      // 'taken_down', stamped with whoever deleted the agent.
+      await unpublishBuilderTemplate(id, {
+        actorUserId: user.id,
+        tombstoneInstalls: true,
+      });
+    }
   } catch (err) {
     logError("[builder] listing auto-unpublish failed", err, {
       agentId: id,
