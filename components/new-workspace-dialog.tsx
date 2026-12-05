@@ -2,6 +2,7 @@
 
 import { useRef, useState } from "react";
 import { authClient } from "@/lib/auth/auth-client";
+import { ModalShell } from "@/components/modal-shell";
 import { useDialogFocus } from "@/components/use-dialog-focus";
 
 /**
@@ -74,56 +75,49 @@ function NewWorkspaceDialogBody({ onClose }: { onClose: () => void }) {
   }
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
-      onClick={onClose}
+    <ModalShell
+      label="New workspace"
+      panelRef={panelRef}
+      panelClassName="w-full max-w-sm"
+      onDismiss={onClose}
     >
-      <div
-        ref={panelRef}
-        className="w-full max-w-sm rounded-xl border border-zinc-200 bg-white p-6 shadow-xl dark:border-zinc-800 dark:bg-zinc-950"
-        onClick={(e) => e.stopPropagation()}
-        role="dialog"
-        aria-modal="true"
-        aria-label="New workspace"
-      >
-        <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50">
-          New workspace
-        </h2>
-        <p className="mt-1 text-sm text-zinc-500">
-          Workspaces start on the Free plan. Switch to a workspace and upgrade it to Team for collaboration.
-        </p>
+      <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50">
+        New workspace
+      </h2>
+      <p className="mt-1 text-sm text-zinc-500">
+        Workspaces start on the Free plan. Switch to a workspace and upgrade it to Team for collaboration.
+      </p>
 
-        <form onSubmit={submit} className="mt-4 space-y-3">
-          <input
-            ref={nameRef}
-            type="text"
-            required
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="Workspace name"
-            className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-          />
-          {error && (
-            <p className="text-xs text-red-600 dark:text-red-400">{error}</p>
-          )}
-          <div className="flex gap-2">
-            <button
-              type="submit"
-              disabled={submitting || !name.trim()}
-              className="flex-1 rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white disabled:opacity-50"
-            >
-              {submitting ? "Creating…" : "Create workspace"}
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-lg border border-zinc-300 px-3 py-2 text-sm font-medium text-zinc-700 dark:border-zinc-700 dark:text-zinc-300"
-            >
-              Cancel
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
+      <form onSubmit={submit} className="mt-4 space-y-3">
+        <input
+          ref={nameRef}
+          type="text"
+          required
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          placeholder="Workspace name"
+          className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+        />
+        {error && (
+          <p className="text-xs text-red-600 dark:text-red-400">{error}</p>
+        )}
+        <div className="flex gap-2">
+          <button
+            type="submit"
+            disabled={submitting || !name.trim()}
+            className="flex-1 rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white disabled:opacity-50"
+          >
+            {submitting ? "Creating…" : "Create workspace"}
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg border border-zinc-300 px-3 py-2 text-sm font-medium text-zinc-700 dark:border-zinc-700 dark:text-zinc-300"
+          >
+            Cancel
+          </button>
+        </div>
+      </form>
+    </ModalShell>
   );
 }
