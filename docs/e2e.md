@@ -205,8 +205,9 @@ to succeed asserts on the UI outcome instead.
   (#517).** Every click and assertion of a dialog journey resolves against
   the dialog's container — `getByRole("dialog")`, which every dialog now
   carries (#539 gave the role to the invite, upgrade, and new-workspace
-  dialogs; the invite spec still pins the overlay `div.fixed.inset-0` by
-  its content, a bare-div-days leftover that may be hardened to the role) —
+  dialogs; the invite spec scopes by `{ name: "Invite member" }`, the
+  `aria-label` on the panel, which the shared `ModalShell` has carried
+  since #552) —
   and the form is awaited visible AND enabled before it is filled or
   submitted, never a fixed sleep. When a flake does strike, both CI jobs
   that run the suite upload `test-results/` on every run (`if: always()` —
