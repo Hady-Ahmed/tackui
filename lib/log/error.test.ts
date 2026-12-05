@@ -287,3 +287,178 @@ describe("cause chains", () => {
     expect(Object.keys(logged)).toEqual(["provider", "causeChain", "error"]);
   });
 });
+
+describe("hostile cause values", () => {
+  it("degrades a null-prototype cause to the marker and still walks past it", () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    // String() on a null-prototype object raises TypeError — the level
+    // must degrade, not throw out of the seam, and the walk must still
+    // reach the link below it.
+    const nullProto = Object.assign(
+      Object.create(null) as Record<string, unknown>,
+      { cause: "root reason" },
+    );
+
+    logError("[agents] create failed", new Error("wrapped", { cause: nullProto }), {
+      orgId: "org_1",
+    });
+    logWarn(
+      "[credentials] knowledge signal failed",
+      new Error("wrapped", { cause: nullProto }),
+    );
+
+    const logged = errSpy.mock.calls[0]?.[1] as Record<string, unknown>;
+    expect(logged.causeChain).toBe("[unrenderable cause] <- root reason");
+    expect(logged.error).toBe("wrapped");
+    expect(Object.keys(logged)).toEqual(["orgId", "causeChain", "error"]);
+    const warned = warnSpy.mock.calls[0]?.[1] as Record<string, unknown>;
+    expect(warned.causeChain).toBe("[unrenderable cause] <- root reason");
+    expect(warned.error).toBe("wrapped");
+  });
+
+  it("causeStack keeps riding the deepest level that RENDERED — the healthy Error below a degraded level", () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    // Hostile middle level (degrades) whose own cause is a healthy Error
+    // the walk still reaches: causeChain marks the middle, but causeStack
+    // must come from `root` — the last level whose text actually rendered.
+    const middle = Object.create(null) as Record<string, unknown>;
+    middle.cause = new Error("root");
+
+    logError("[agents] create failed", new Error("wrapped", { cause: middle }));
+
+    const logged = errSpy.mock.calls[0]?.[1] as Record<string, unknown>;
+    expect(logged.causeChain).toBe("[unrenderable cause] <- Error: root");
+    expect(logged.error).toBe("wrapped");
+    expect(typeof logged.causeStack).toBe("string");
+    expect(logged.causeStack).toContain("root");
+  });
+
+  it("degrades causes whose toString or Symbol.toPrimitive throws", () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const toStringBoom: { toString(): string } = {
+      toString(): string {
+        throw new Error("toString boom");
+      },
+    };
+    const toPrimitiveBoom = {
+      [Symbol.toPrimitive](): string {
+        throw new Error("toPrimitive boom");
+      },
+    };
+
+    logError("[agents] create failed", new Error("wrapped", { cause: toStringBoom }));
+    logError(
+      "[agents] create failed",
+      new Error("wrapped", { cause: toPrimitiveBoom }),
+    );
+
+    const [viaToString, viaToPrimitive] = errSpy.mock.calls.map(
+      (call) => call[1] as Record<string, unknown>,
+    );
+    expect(viaToString.causeChain).toBe("[unrenderable cause]");
+    expect(viaToString.error).toBe("wrapped");
+    expect(viaToPrimitive.causeChain).toBe("[unrenderable cause]");
+    expect(viaToPrimitive.error).toBe("wrapped");
+  });
+
+  it("degrades a throwing cause accessor on the thrown value to the unreadable marker", () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const hostile: Error = new Error("outer");
+    Object.defineProperty(hostile, "cause", {
+      get() {
+        throw new Error("cause getter boom");
+      },
+      enumerable: true,
+    });
+
+    logError("[agents] create failed", hostile);
+    logWarn("[credentials] knowledge signal failed", hostile);
+
+    // A read that throws structurally can't advance, so the chain ends
+    // marked instead of crashing the seam.
+    const logged = errSpy.mock.calls[0]?.[1] as Record<string, unknown>;
+    expect(logged.causeChain).toBe("[cause unreadable]");
+    expect(logged.error).toBe("outer");
+    const warned = warnSpy.mock.calls[0]?.[1] as Record<string, unknown>;
+    expect(warned.causeChain).toBe("[cause unreadable]");
+    expect(warned.error).toBe("outer");
+  });
+
+  it("ends the chain marked when a mid-chain cause link throws on read", () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const wrapper = Object.defineProperty({}, "cause", {
+      get() {
+        throw new Error("mid-chain getter boom");
+      },
+      enumerable: true,
+    });
+
+    logError("[agents] create failed", new Error("wrapped", { cause: wrapper }));
+
+    const logged = errSpy.mock.calls[0]?.[1] as Record<string, unknown>;
+    // Levels rendered before the unreadable link survive; the marker
+    // terminates the chain where the read threw.
+    expect(logged.causeChain).toBe("[object Object] <- [cause unreadable]");
+    expect(logged.error).toBe("wrapped");
+  });
+
+  it("counts degraded levels toward the depth cap and still terminates", () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    let link: Record<string, unknown> = Object.create(null) as Record<
+      string,
+      unknown
+    >;
+    for (let i = 0; i < 7; i++) {
+      const parent: Record<string, unknown> = Object.create(null) as Record<
+        string,
+        unknown
+      >;
+      parent.cause = link;
+      link = parent;
+    }
+
+    logError("[agents] create failed", new Error("outer", { cause: link }));
+
+    const logged = errSpy.mock.calls[0]?.[1] as Record<string, unknown>;
+    const degraded = Array.from(
+      { length: CAUSE_DEPTH },
+      () => "[unrenderable cause]",
+    ).join(" <- ");
+    expect(logged.causeChain).toBe(
+      `${degraded} <- [chain truncated at depth ${CAUSE_DEPTH}]`,
+    );
+  });
+
+  it("drops causeStack instead of throwing when the deepest level's stack read throws", () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const root = new Error("root");
+    Object.defineProperty(root, "stack", {
+      get() {
+        throw new Error("stack getter boom");
+      },
+    });
+
+    logError("[agents] create failed", new Error("wrapped", { cause: root }));
+
+    const logged = errSpy.mock.calls[0]?.[1] as Record<string, unknown>;
+    expect(logged.causeChain).toBe("Error: root");
+    expect(logged.causeStack).toBeUndefined();
+    expect(logged.error).toBe("wrapped");
+  });
+
+  it("still detects a cycle through an unrenderable level", () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const looping = Object.create(null) as Record<string, unknown>;
+    looping.cause = looping;
+
+    logError("[agents] create failed", new Error("wrapped", { cause: looping }));
+
+    const logged = errSpy.mock.calls[0]?.[1] as Record<string, unknown>;
+    // The degraded level is still visited — the cycle guard catches the
+    // loop on the next iteration instead of re-rendering forever.
+    expect(logged.causeChain).toBe("[unrenderable cause] <- [cause cycle]");
+    expect(logged.error).toBe("wrapped");
+  });
+});

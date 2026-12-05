@@ -72,9 +72,11 @@ All notable changes to this project will be documented in this file. The format 
   (bounded to five levels, cycle-safe) and log each level's
   `Name: message` in a `causeChain` field plus the deepest level's stack
   in `causeStack`. The fields are additive: a thrown value without a
-  cause logs exactly as before, so nothing consuming these logs needs to
-  change — but a wrapped failure's root cause (driver message, constraint
-  name, upstream status) now lands in the same log line as the symptom.
+  cause logs exactly as before — but a wrapped failure's root cause
+  (driver message, constraint name, upstream status) now lands in the
+  same log line as the symptom, and a hostile cause degrades to an
+  `[unrenderable cause]` / `[cause unreadable]` marker instead of
+  throwing.
 
 - **Fixed: the builder form's edit-panel delete now asks through the
   same styled dialog as the /agents row action (#501).** The "Delete

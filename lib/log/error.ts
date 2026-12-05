@@ -71,14 +71,28 @@ function nextCause(value: unknown): unknown {
  * exactly the pre-chain shape. The walk stops at a value it has already
  * seen (marked `[cause cycle]` in the line): chains are built by
  * wrapping, but a bug can loop one, and a log seam must never hang or
- * throw for it.
+ * throw for it — for a hostile value (#524) either. A level that refuses
+ * to render (a null-prototype object, a throwing `toString` /
+ * `Symbol.toPrimitive`) degrades to `[unrenderable cause]` while the walk
+ * still advances past it; a `cause` link that throws when read cannot be
+ * advanced past, so it ends the chain marked `[cause unreadable]`; a
+ * stack the deepest level refuses to yield is dropped. Each
+ * user-code-reading step is guarded on its own — render, link read,
+ * stack read — so a hostile level costs its own text, not the levels
+ * that did render.
  */
 function causeChainFields(err: unknown): Record<string, unknown> {
   const visited = new Set<unknown>([err]);
   const parts: string[] = [];
   let deepest: unknown;
-  let current = nextCause(err);
   let marker: string | undefined;
+
+  let current: unknown;
+  try {
+    current = nextCause(err);
+  } catch {
+    return { causeChain: "[cause unreadable]" };
+  }
 
   while (current !== undefined && current !== null) {
     if (visited.has(current)) {
@@ -90,9 +104,21 @@ function causeChainFields(err: unknown): Record<string, unknown> {
       break;
     }
     visited.add(current);
-    parts.push(boundedCauseLevel(current));
-    deepest = current;
-    current = nextCause(current);
+    try {
+      parts.push(boundedCauseLevel(current));
+      deepest = current;
+    } catch {
+      // The level still counts toward CAUSE_DEPTH and the walk still
+      // advances below; causeStack keeps riding the deepest level that
+      // actually rendered.
+      parts.push("[unrenderable cause]");
+    }
+    try {
+      current = nextCause(current);
+    } catch {
+      marker = "[cause unreadable]";
+      break;
+    }
   }
 
   if (parts.length === 0 && marker === undefined) return {};
@@ -100,8 +126,13 @@ function causeChainFields(err: unknown): Record<string, unknown> {
   const fields: Record<string, unknown> = {
     causeChain: (marker ? [...parts, marker] : parts).join(" <- "),
   };
-  if (deepest instanceof Error && deepest.stack) {
-    fields.causeStack = deepest.stack.slice(0, TEXT_LIMIT);
+  try {
+    if (deepest instanceof Error && deepest.stack) {
+      fields.causeStack = deepest.stack.slice(0, TEXT_LIMIT);
+    }
+  } catch {
+    // causeStack is additive: a stack the level refuses to yield is
+    // dropped, not fatal — causeChain already records where the walk got.
   }
   return fields;
 }
