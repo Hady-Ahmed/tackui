@@ -80,6 +80,26 @@ const LEGACY: KbFixture = {
 
 type Route = { status: number; body: unknown };
 
+/**
+ * A fetch call the stub must REJECT instead of resolving — the
+ * thrown-fetch path (the request never answered: network down, proxy
+ * reset) whose `catch` branches set the component's "Couldn't reach
+ * the server" fallback copy. The resolve-only route knobs above can't
+ * reach those branches: every one of them returns a Response.
+ */
+type ThrowSpec = {
+  /** The fetch method to match ("GET", "POST", …); omitted matches any. */
+  method?: string;
+  /** The exact request URL (String(input) equality): "/api/kb" is the
+   *  list/create route, "/api/kb/<id>" the detail/PATCH/DELETE route,
+   *  "/api/kb/<id>/content" the docs/upload route, and
+   *  "/api/kb/<id>/content/<docId>" the doc-delete route. The match is
+   *  against the RAW string the component sends — write ids pre-encoded
+   *  (e.g. "/api/kb/kb-own/content/c%201"), since the route matcher
+   *  decodes them but this check does not. */
+  url: string;
+};
+
 type StubOptions = {
   kbs?: () => KbFixture[];
   listStatus?: number;
@@ -97,6 +117,13 @@ type StubOptions = {
   deleteResults?: Record<string, Route>;
   uploadResults?: Route[];
   contentDeleteResults?: Route[];
+  /**
+   * Fetch calls that reject instead of resolving (see ThrowSpec).
+   * Every matching call rejects every time — retries included — and no
+   * route branch runs for it, so nothing lands in `calls`. Default:
+   * nothing throws; existing tests are untouched.
+   */
+  throwOn?: ThrowSpec[];
 };
 
 function stubKbFetch(options: StubOptions) {
@@ -112,6 +139,16 @@ function stubKbFetch(options: StubOptions) {
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input instanceof Request ? input.url : input);
     const method = init?.method ?? "GET";
+    // The throw-injection knob fires before route matching: a fetch
+    // that rejects never produces a Response, so no route branch (or
+    // its `calls` recording) runs — the component's bare `catch {}`
+    // branches are the only thing that can observe the rejection.
+    const thrown = options.throwOn?.find(
+      (t) => (t.method === undefined || t.method === method) && t.url === url,
+    );
+    if (thrown) {
+      throw new Error(`stubKbFetch: injected fetch failure (${method} ${url})`);
+    }
     const json = (body: unknown, status = 200) => ({
       ok: status >= 200 && status < 300,
       status,
@@ -257,6 +294,18 @@ describe("KnowledgeManager — the list + lazy counts", () => {
     expect(screen.queryByText(/No knowledge bases yet/)).toBeNull();
   });
 
+  it("a thrown list fetch renders the catch copy + retry, never the empty state", async () => {
+    // The thrown-fetch twin of the 502 test above: the request never
+    // answered, so the !ok branch's extractErrorMessage fallback is
+    // bypassed and the catch's own copy is what renders.
+    stubKbFetch({ throwOn: [{ url: "/api/kb", method: "GET" }] });
+    renderManager();
+
+    await screen.findByText("Couldn't reach the server — please try again.");
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(screen.queryByText(/No knowledge bases yet/)).toBeNull();
+  });
+
   it("an empty org shows the empty state with a create affordance", async () => {
     stubKbFetch({ kbs: () => [] });
     renderManager();
@@ -294,6 +343,19 @@ describe("KnowledgeManager — create / rename", () => {
     // The list re-fetched (the stub's kbs() was mutated by the test
     // setup? No — the refresh is the assertion here).
     await waitFor(() => expect(calls.listGets).toBeGreaterThanOrEqual(2));
+  });
+
+  it("a thrown create fetch surfaces the catch copy and keeps the form open", async () => {
+    stubKbFetch({ kbs: () => [], throwOn: [{ url: "/api/kb", method: "POST" }] });
+    renderManager();
+
+    fireEvent.click(await screen.findByRole("button", { name: "+ New knowledge base" }));
+    fireEvent.change(screen.getByLabelText("Knowledge base name"), { target: { value: "Handbook" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    // The catch branch's fallback copy — the POST never answered — and
+    // no false success: the form stays open for another attempt.
+    await screen.findByText("Couldn't reach the server — please try again.");
+    expect(screen.getByLabelText("Knowledge base name")).toBeTruthy();
   });
 
   it("rename: the inline input prefills, PATCHes the display name, and the refreshed list shows it", async () => {
@@ -532,6 +594,32 @@ describe("KnowledgeManager — the delete dialog", () => {
     );
     expect(within(dialog).getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(within(dialog).getAllByRole("button", { name: "Cancel" })).toHaveLength(1);
+  });
+
+  it("a thrown used-by fetch renders the same load-error pane — the catch copy, a Retry, and one Cancel", async () => {
+    // The throw twin of the #561 pin above: the fetch REJECTS (network
+    // failure) instead of answering 500, so the pane's copy is the
+    // catch branch's own fallback — no route message to lean on. The
+    // same URL also serves the row's lazy counts fill, whose catch
+    // renders its own (different) fallback behind the dialog.
+    stubKbFetch({ kbs: () => [OWN], throwOn: [{ url: "/api/kb/kb-own", method: "GET" }] });
+    renderManager();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete Handbook" });
+    await waitFor(() =>
+      expect(within(dialog).getByText("Couldn't reach the server — please try again.")).toBeTruthy(),
+    );
+    expect(within(dialog).getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(within(dialog).getAllByRole("button", { name: "Cancel" })).toHaveLength(1);
+    // The shared throw also landed on the row's lazy counts fill — the
+    // counts catch's per-row fallback rides the retry chips' tooltips
+    // (CountCell renders "— retry", the message as the title).
+    const countRetries = await screen.findAllByRole("button", { name: "retry" });
+    expect(countRetries).toHaveLength(2);
+    for (const chip of countRetries) {
+      expect(chip.getAttribute("title")).toBe("Couldn't reach the server — try again shortly.");
+    }
   });
 });
 
@@ -866,6 +954,18 @@ describe("KnowledgeManager — the curation panel", () => {
     expect(screen.queryByRole("link", { name: "Manage keys →" })).toBeNull();
   });
 
+  it("a thrown docs fetch renders the panel's catch copy with a Retry", async () => {
+    // The docs-load catch branch — its copy differs from the manager's
+    // other catch sites ("try again shortly", no "please"), so it is a
+    // distinct string to pin.
+    stubKbFetch({ kbs: () => [OWN], throwOn: [{ url: "/api/kb/kb-own/content", method: "GET" }] });
+    renderManager({ currentUserId: "user-1", canManage: false });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Open" }));
+    await screen.findByText("Couldn't reach the server — try again shortly.");
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+  });
+
   it("doc delete opens the styled confirm naming the document; confirming DELETEs the KB-addressed route, and the reload is the truth", async () => {
     const docs: KnowledgeDocRow[] = [DOC_DONE];
     const { calls } = stubKbFetch({
@@ -985,6 +1085,22 @@ describe("KnowledgeManager — the shareable-on-publish toggle (#414)", () => {
     // The failure reverts the flip and surfaces the retryable error.
     await waitFor(() => expect((toggle as HTMLInputElement).checked).toBe(false));
     await screen.findByText(/rate limit exceeded/i);
+  });
+
+  it("a thrown toggle PATCH reverts the optimistic flip and surfaces the catch copy", async () => {
+    stubKbFetch({ kbs: () => [OWN], throwOn: [{ url: "/api/kb/kb-own", method: "PATCH" }] });
+    renderManager({ currentUserId: "user-1", canManage: false });
+
+    const toggle = await screen.findByRole("switch", {
+      name: /shareable on publish — handbook/i,
+    });
+    fireEvent.click(toggle);
+    expect((toggle as HTMLInputElement).checked).toBe(true);
+    // The catch branch keeps the same promise the !ok branch does — the
+    // optimistic flip reverts when the request never answers — before
+    // surfacing its fallback copy.
+    await waitFor(() => expect((toggle as HTMLInputElement).checked).toBe(false));
+    await screen.findByText("Couldn't reach the server — please try again.");
   });
 
   it("an org admin can flip a KB they don't own — the PATCH succeeds and the row keeps the new state", async () => {
