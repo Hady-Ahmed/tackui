@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: server error/warn logs now include `Error.cause` chains
+  (#520).** `logError`/`logWarn` walk the thrown value's cause chain
+  (bounded to five levels, cycle-safe) and log each level's
+  `Name: message` in a `causeChain` field plus the deepest level's stack
+  in `causeStack`. The fields are additive: a thrown value without a
+  cause logs exactly as before, so nothing consuming these logs needs to
+  change — but a wrapped failure's root cause (driver message, constraint
+  name, upstream status) now lands in the same log line as the symptom.
+
 - **Fixed: the builder form's edit-panel delete now asks through the
   same styled dialog as the /agents row action (#501).** The "Delete
   agent" button no longer pops the browser's native `confirm()` chrome
