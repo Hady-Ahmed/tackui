@@ -629,9 +629,9 @@ describe("KnowledgeManager — the delete dialog's focus (#503, adopted #526)", 
     fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
     await screen.findByRole("dialog", { name: "Delete Handbook" });
     fireEvent.keyDown(document.body, { key: "Escape" });
-    // Pinned as-is: this confirm's dismissal is backdrop/Cancel-only
-    // today; the focus work must not change that (#527 owns any Escape
-    // change).
+    // Pinned as-is: Escape is a no-op — this confirm keeps its
+    // backdrop/Cancel dismissal contract (adjudicated in #527; the
+    // publish and builder-update dialogs are the Escape-enabled ones).
     expect(screen.queryByRole("dialog", { name: "Delete Handbook" })).toBeTruthy();
   });
 });
