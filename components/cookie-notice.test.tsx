@@ -17,12 +17,17 @@ import { CookieNotice } from "./cookie-notice";
  * class-string level below: the fixed container must carry the
  * top-center utilities and must NOT carry the old `bottom-4`. That is a
  * deliberate regression pin; the "why" lives in the component docstring.
+ *
+ * Since #512 the notice renders through the shared notice stack
+ * (see notice-stack.test.tsx for the cross-notice stacking pins): the
+ * fixed container found below is the stack host, and the card itself
+ * keeps only its visual identity + pointer-events opt-in.
  */
 
 const NOTICE_TEXT = /We use essential cookies for authentication/;
 const STORAGE_KEY = "cookie-notice-dismissed";
 
-/** The fixed-positioned notice container (the text sits two divs deep). */
+/** The fixed-positioned notice container — the shared stack host since #512 (the text sits three divs deep). */
 function noticeContainer(): Element {
   const container = screen.getByText(NOTICE_TEXT).closest("div.fixed");
   if (!container) throw new Error("the cookie notice is not fixed-positioned");
@@ -65,18 +70,30 @@ describe("CookieNotice", () => {
     expect(screen.queryByRole("button", { name: "OK" })).toBeNull();
   });
 
-  it("placement: fixed top-center of the viewport — never re-anchored to the bottom over the composer (#480 regression pin)", () => {
+  it("placement: fixed top-center of the viewport via the shared notice stack — never re-anchored to the bottom over the composer (#480/#512 regression pins)", () => {
     // Deliberate regression pin: jsdom can't test viewport overlap, so
     // the position is pinned at the class-string level. The bottom of
     // the chat surface belongs to the composer at every viewport — the
-    // notice must stay top-center (see the component docstring).
+    // notice must stay top-center (see the component docstring). Since
+    // #512 the fixed container is the shared stack host, and the card
+    // itself no longer carries its own fixed positioning (the stack
+    // supplies it) — it keeps its visual identity and opts pointer
+    // events back in.
     render(<CookieNotice />);
-    const notice = noticeContainer();
-    expect(hasClass(notice, "fixed")).toBe(true);
-    expect(hasClass(notice, "top-4")).toBe(true);
-    expect(hasClass(notice, "left-1/2")).toBe(true);
-    expect(hasClass(notice, "-translate-x-1/2")).toBe(true);
-    expect(hasClass(notice, "z-50")).toBe(true);
-    expect(hasClass(notice, "bottom-4")).toBe(false);
+    const host = noticeContainer();
+    expect(host.id).toBe("notice-stack");
+    expect(hasClass(host, "fixed")).toBe(true);
+    expect(hasClass(host, "top-4")).toBe(true);
+    expect(hasClass(host, "left-1/2")).toBe(true);
+    expect(hasClass(host, "-translate-x-1/2")).toBe(true);
+    expect(hasClass(host, "z-50")).toBe(true);
+    expect(hasClass(host, "bottom-4")).toBe(false);
+    const card = host.firstElementChild;
+    if (!card) throw new Error("the cookie notice card is missing");
+    expect(hasClass(card, "fixed")).toBe(false);
+    expect(hasClass(card, "pointer-events-auto")).toBe(true);
+    expect(hasClass(card, "rounded-lg")).toBe(true);
+    expect(hasClass(card, "p-3")).toBe(true);
+    expect(hasClass(card, "shadow-lg")).toBe(true);
   });
 });

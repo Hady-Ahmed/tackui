@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: the cookie notice and the post-checkout upgrade banner no
+  longer overlap (#512).** Both notices pinned the same top-center
+  viewport spot, so a first-session SaaS visit landing straight from
+  Stripe checkout had the paid-upgrade confirmation hidden behind the
+  cookie notice. Viewport notices now render through one shared stack
+  that lays live notices out in a column — each keeps its own card,
+  dismissal, and the top-center placement above the composer (#480),
+  and no notice covers another.
+
 - **Changed: the app's last native `confirm()` dialogs are replaced with
   the styled confirm (#518).** Eight deletes still on the browser's raw
   chrome — sidebar conversation, API key, connector, knowledge-base

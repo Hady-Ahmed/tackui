@@ -198,3 +198,8 @@ setting `RESEND_API_KEY` + `EMAIL_FROM`. Behavior details:
   `BILLING_ENABLED` at request time (not baked at build time).
 - `components/cookie-notice.tsx` — minimal EU cookie notice, rendered in
   the root layout only under SaaS mode, dismissible (localStorage).
+  Renders through the shared notice stack (`components/notice-stack.tsx`,
+  #512), so it never overlaps another live viewport notice — e.g. the
+  post-checkout `?upgraded=` banner on a first-session checkout return.
+  All viewport notices share one top-center band (#480: the bottom of the
+  chat surface belongs to the composer).

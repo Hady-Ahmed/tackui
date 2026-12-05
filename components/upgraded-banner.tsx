@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { NoticeSlot } from "@/components/notice-stack";
 
 /**
  * Post-checkout success banner (#482). Stripe checkout's `success_url`
@@ -23,7 +24,9 @@ import { useEffect, useRef, useState } from "react";
  * Positioned top-center of the viewport (same #480 rationale as the
  * cookie notice): the bottom of the chat surface belongs to the
  * composer at every viewport, so a bottom-anchored notice would
- * intercept the user's first click/keystroke.
+ * intercept the user's first click/keystroke. The placement is supplied
+ * by the shared notice stack (#512) the card renders through, which
+ * also stacks it below any other live notice instead of overlapping.
  *
  * Rendered from `app/app/page.tsx`; with no `upgraded` param it renders
  * null. No billing-mode gate: the param only exists after a Stripe
@@ -62,22 +65,24 @@ export function UpgradedBanner() {
   }
 
   return (
-    <div
-      role="status"
-      className="fixed top-4 left-1/2 z-50 w-[calc(100%-2rem)] max-w-xl -translate-x-1/2 rounded-lg border border-green-200 bg-green-50 p-3 shadow-lg dark:border-green-900 dark:bg-green-950"
-    >
-      <div className="flex items-start gap-3">
-        <div className="flex-1 text-sm text-green-700 dark:text-green-300">
-          <p className="font-medium">{tierLineFor(plan)}</p>
-          <p>If your plan hasn&apos;t updated yet, give it a few seconds and refresh.</p>
+    <NoticeSlot>
+      <div
+        role="status"
+        className="pointer-events-auto rounded-lg border border-green-200 bg-green-50 p-3 shadow-lg dark:border-green-900 dark:bg-green-950"
+      >
+        <div className="flex items-start gap-3">
+          <div className="flex-1 text-sm text-green-700 dark:text-green-300">
+            <p className="font-medium">{tierLineFor(plan)}</p>
+            <p>If your plan hasn&apos;t updated yet, give it a few seconds and refresh.</p>
+          </div>
+          <button
+            onClick={dismiss}
+            className="shrink-0 rounded px-2 py-1 text-xs font-medium text-green-700 hover:bg-green-100 dark:text-green-300 dark:hover:bg-green-900"
+          >
+            Dismiss
+          </button>
         </div>
-        <button
-          onClick={dismiss}
-          className="shrink-0 rounded px-2 py-1 text-xs font-medium text-green-700 hover:bg-green-100 dark:text-green-300 dark:hover:bg-green-900"
-        >
-          Dismiss
-        </button>
       </div>
-    </div>
+    </NoticeSlot>
   );
 }
