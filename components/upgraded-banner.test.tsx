@@ -103,4 +103,18 @@ describe("UpgradedBanner", () => {
     render(<UpgradedBanner />);
     expect(screen.queryByRole("status")).toBeNull();
   });
+
+  it("the card renders through the shared notice stack (#512), keeping its status role and green card styling", () => {
+    setUrl("?upgraded=team");
+    render(<UpgradedBanner />);
+    const card = screen.getByRole("status");
+    expect(card.parentElement?.id).toBe("notice-stack");
+    expect(card.classList.contains("pointer-events-auto")).toBe(true);
+    expect(card.classList.contains("rounded-lg")).toBe(true);
+    expect(card.classList.contains("p-3")).toBe(true);
+    expect(card.classList.contains("shadow-lg")).toBe(true);
+    // The fixed positioning the card used to carry itself is the stack's
+    // job now — the card must not double-anchor.
+    expect(card.classList.contains("fixed")).toBe(false);
+  });
 });
