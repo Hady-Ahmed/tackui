@@ -510,4 +510,70 @@ describe("CatalogAdmin — the template delete confirm (#518)", () => {
     fireEvent.click(within(ask).getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("dialog")).toBeNull();
   });
+
+  it("a REJECTED DELETE (offline) closes the dialog with the transport copy on the error band, and the delete can be retried (#529)", async () => {
+    // The confirmed DELETE's fetch rejects with no Response at all (the
+    // transport failed, not the route): without a catch the rejection
+    // escaped the handler unhandled (vitest fails the run on one — this
+    // passing test is the pin) and the dialog merely re-enabled, the
+    // template un-deleted with no signal why. The catch must land the
+    // transport copy on the section's error band behind the dismissed
+    // dialog — and release everything so the delete can be retried.
+    let deleteCalls = 0;
+    let templateGets = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      const method = init?.method ?? "GET";
+      const json = (body: unknown, status = 200) => ({
+        ok: status >= 200 && status < 300,
+        status,
+        json: async () => body,
+      });
+      if (url === "/api/catalog?all=1" && method === "GET") {
+        templateGets += 1;
+        return json(TEMPLATES);
+      }
+      if (url === "/api/catalog/reports" && method === "GET") return json([]);
+      if (url === "/api/catalog/tpl-1" && method === "GET") return json({ installCount: 0 });
+      if (url === "/api/catalog/tpl-1" && method === "DELETE") {
+        deleteCalls += 1;
+        // First attempt: the transport itself fails — reject, don't 500.
+        if (deleteCalls === 1) throw new TypeError("Failed to fetch");
+        return json({});
+      }
+      return json({ error: `unrouted fetch: ${method} ${url}` }, 500);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderAdmin();
+    await screen.findByText("Flight Finder");
+
+    const confirmDialog = async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+      fireEvent.click(
+        within(
+          await screen.findByRole("dialog", {
+            name: 'Delete catalog template "Flight Finder"',
+          }),
+        ).getByRole("button", { name: "Delete" }),
+      );
+    };
+
+    await confirmDialog();
+    await waitFor(() => expect(deleteCalls).toBe(1));
+    // The dialog closed on the transport failure; the section's error
+    // band carries the failure copy.
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(
+      screen.getByText("Couldn't reach the server — please try again."),
+    ).toBeTruthy();
+    // No false success: the table wasn't refetched.
+    expect(templateGets).toBe(1);
+
+    // The guards released — the delete can be retried; the second
+    // attempt succeeds and refetches the table.
+    await confirmDialog();
+    await waitFor(() => expect(deleteCalls).toBe(2));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(templateGets).toBe(2));
+  });
 });

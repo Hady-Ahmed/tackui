@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: a network failure during a catalog template delete now says
+  so instead of silently doing nothing (#529).** The platform-admin
+  delete's confirmed round-trip had no transport-failure handling:
+  offline or a dropped connection just re-enabled the confirm dialog —
+  the delete hadn't run and nothing said why. The failure now lands on
+  the section's error band ("Couldn't reach the server — please try
+  again.") behind the dismissed dialog, like every other delete on the
+  page, and the delete can be retried.
+
 - **Fixed: an org admin deleting a member's published agent now sees
   the installer blast radius before confirming (#502).** The delete
   confirm's warning that installed copies will be removed ("their
