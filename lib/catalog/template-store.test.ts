@@ -83,7 +83,7 @@ import {
   type KbEntry,
 } from "@/lib/agents/kb-store";
 import { AgentosError } from "@/lib/agents/builder";
-import type { CreateTemplateInput } from "./template-store";
+import type { CreateTemplateInput, BuilderInstallResult } from "./template-store";
 import { TemplateInstallConflictError, TemplateInstallVanishedError } from "./template-store";
 import type { AgentTemplate } from "./catalog.config";
 import { runMigrations } from "@/lib/db/migrate";
@@ -3265,20 +3265,24 @@ describe("installBuilderTemplate (owned-copy installs)", () => {
     // Replay the race against the committed winner: every lookup misses
     // twice then hits (mirroring the platform path's tests), every INSERT
     // raises the unique violation. The loser's INSERT fires BEFORE any KB
-    // work, so it must unwind nothing and copy nothing.
+    // work, so it must unwind nothing and copy nothing. The 23505 is
+    // injected at the tx-client seam (#499 moved the INSERT inside the
+    // re-proof transaction) — it throws INSTEAD of executing, so the
+    // runner's ROLLBACK has nothing to undo and pg-mem stays honest here.
     let lookups = 0;
     pgScript.queryScript = (text) => {
-      if (text.startsWith("INSERT INTO agents")) {
-        throw Object.assign(
-          new Error('duplicate key value violates unique constraint "agents_org_template_uniq"'),
-          { code: "23505" },
-        );
-      }
       if (text.includes("source_template_id = $2")) {
         lookups += 1;
         return lookups < 3 ? { rows: [] } : { rows: [{ id: winner.agent.id }] };
       }
       return undefined;
+    };
+    pgScript.txFailure = {
+      match: "INSERT INTO agents",
+      error: Object.assign(
+        new Error('duplicate key value violates unique constraint "agents_org_template_uniq"'),
+        { code: "23505" },
+      ),
     };
     try {
       const loser = await installBuilderTemplate(listing, OTHER_ORG, INSTALLER);
@@ -3287,6 +3291,7 @@ describe("installBuilderTemplate (owned-copy installs)", () => {
       expect(loser.agent.id).toBe(winner.agent.id);
     } finally {
       pgScript.queryScript = null;
+      pgScript.txFailure = null;
     }
 
     // Exactly one row, one KB row, one corpus copy — the winner's.
@@ -3298,10 +3303,13 @@ describe("installBuilderTemplate (owned-copy installs)", () => {
   it("loses-race fallback: a winner invisible to BOTH lookups surfaces as the typed conflict, not the raw 23505", async () => {
     await seedSource({ withKnowledge: false });
     const listing = await seedListing();
+    // Same tx-client seam as the race above (#499 moved the INSERT into
+    // the re-proof transaction).
+    pgScript.txFailure = {
+      match: "INSERT INTO agents",
+      error: Object.assign(new Error("dup"), { code: "23505" }),
+    };
     pgScript.queryScript = (text) => {
-      if (text.startsWith("INSERT INTO agents")) {
-        throw Object.assign(new Error("dup"), { code: "23505" });
-      }
       if (text.includes("source_template_id = $2")) return { rows: [] };
       return undefined;
     };
@@ -3311,6 +3319,7 @@ describe("installBuilderTemplate (owned-copy installs)", () => {
       );
     } finally {
       pgScript.queryScript = null;
+      pgScript.txFailure = null;
     }
     // No half-installed row, no KB artifacts.
     expect(await listAgents(OTHER_ORG)).toHaveLength(0);
@@ -3462,6 +3471,36 @@ describe("installBuilderTemplate (owned-copy installs)", () => {
     expect(await listAgents(OTHER_ORG)).toHaveLength(0);
   });
 
+  it("re-proves the listing at INSERT — an author-delete cascade committing after the caller's read refuses the install (#499)", async () => {
+    const agent = await seedSource({ withKnowledge: false });
+    const listing = await seedListing();
+
+    // The route's pre-insert read: active at this moment. Everything the
+    // race delivers to the store is THIS object — the DB row is about to
+    // diverge from it.
+    const routeRead = await getTemplate(listing.id);
+    expect(routeRead?.isActive).toBe(true);
+
+    // The race: the author deletes their agent between the route's read
+    // and the install INSERT — the cascade commits the flip AND the #481
+    // tombstone stamp in that gap. A copy inserted now would land after
+    // the stamp ran and escape it forever (Paused behind a listing no one
+    // can re-publish).
+    await unpublishBuilderTemplate(agent.id, { tombstoneInstalls: true });
+
+    // The store is called with the route's STALE active listing object —
+    // exactly the race's shape. The re-proof must read the committed flip
+    // and refuse, never trust the caller's snapshot.
+    await expect(
+      installBuilderTemplate(routeRead!, OTHER_ORG, INSTALLER),
+    ).rejects.toBeInstanceOf(BuilderSourceUnavailableError);
+    // The INSERT never landed: no installer copy, nothing findable, and
+    // no component created behind a refused install.
+    expect(await listAgents(OTHER_ORG)).toHaveLength(0);
+    expect(await findInstalledAgentId(listing.id, OTHER_ORG)).toBeNull();
+    expect(builderMocks.createComponent).not.toHaveBeenCalled();
+  });
+
   it("same-org install: the author's org installing gets its own copy (uniform rule)", async () => {
     await seedSource({ withKnowledge: true });
     await seedKb({ shareable: true });
@@ -3492,6 +3531,210 @@ describe("installBuilderTemplate (owned-copy installs)", () => {
 
     const result = await installBuilderTemplate(listing, OTHER_ORG, INSTALLER);
     expect(result.kbState).toBe("empty");
+  });
+});
+
+describe("installBuilderTemplate listing re-proof (real Postgres, #499)", () => {
+  // The re-proof's lock semantics are the point: a committed flip must be
+  // SEEN at insert time, and a mid-flight flip must make the install WAIT.
+  // pg-mem has no row locking and only emulates READ COMMITTED, so the
+  // interleavings below are only honest against real Postgres.
+  const INSTALLER = "installer-user-1";
+  const AUTHOR = "author-user-1";
+  let sourceAgent: AgentEntry;
+
+  const sourceRequirements: AgentRequirements = {
+    model: {
+      provider: "openai",
+      id: "gpt-4o-mini",
+      platformTier: true,
+      requiresKey: true,
+      depKey: "openai_api_key",
+      name: "OpenAIChat",
+    },
+    tools: [],
+    connectors: [],
+  };
+
+  const componentFixture = {
+    component_id: "comp-src-1",
+    component_type: "agent",
+    name: "Source Agent",
+    description: "The author's agent",
+    current_version: 3,
+    deleted_at: null,
+  };
+
+  /** The author's agent row + component/config mocks + the listing — the
+   *  no-knowledge shape (the race test needs no KB machinery). */
+  async function seedSource(): Promise<AgentEntry> {
+    sourceAgent = await createAgent(
+      {
+        name: "Source Agent",
+        description: "The author's agent",
+        endpoint: "http://agentos.test/agui/comp-src-1",
+        authMode: "jwt",
+        origin: "builder",
+        authorUserId: AUTHOR,
+        remoteAgentId: "comp-src-1",
+        requirements: sourceRequirements,
+      },
+      TEST_ORG,
+    );
+    builderMocks.getComponent.mockResolvedValue(componentFixture);
+    builderMocks.getCurrentConfig.mockResolvedValue({
+      id: "comp-src-1",
+      name: "Source Agent",
+      model: { id: "gpt-4o-mini", name: "OpenAIChat" },
+      instructions: ["Be helpful."],
+    });
+    builderMocks.createComponent.mockResolvedValue({
+      ...componentFixture,
+      component_id: "comp-new-1",
+      name: "Weather Pro",
+      current_version: 1,
+    });
+    builderMocks.fetchKnowledgeConfig.mockResolvedValue({
+      enabled: true,
+      provider: "openai",
+      model: "text-embedding-3-small",
+    });
+    return sourceAgent;
+  }
+
+  async function seedListing(): Promise<AgentTemplate> {
+    const { listing } = await publishBuilderTemplate({
+      sourceAgentId: sourceAgent.id,
+      authorUserId: AUTHOR,
+      authorOrgId: TEST_ORG,
+      card: { name: "Weather Pro", tagline: "Live forecasts", description: "Forecasts by city" },
+    });
+    return listing;
+  }
+
+  /** The container persists across this file's real-PG tests and
+   *  beforeEach's cleanup ran against pg-mem — clear the tables the
+   *  fixtures touch. */
+  async function resetTables() {
+    await query(`DELETE FROM agents`);
+    await query(`DELETE FROM agent_templates`);
+    await query(`DELETE FROM knowledge_bases`);
+  }
+
+  it("an install whose re-proof runs while the delete flip is mid-flight WAITS on the listing lock, then refuses — it never proceeds on the state the caller's read saw (real Postgres)", async (ctx) => {
+    const restore = await useRealPostgres();
+    if (!restore) {
+      ctx.skip(); // Docker-less local environment only; CI must never skip
+      return;
+    }
+    try {
+      await resetTables();
+      await seedSource();
+      const listing = await seedListing();
+      // The route's read: active. The flip below commits BEFORE the
+      // install's re-proof acquires the lock (the holder keeps it
+      // uncommitted until it deliberately releases), so the re-proof's
+      // FOR UPDATE wait must end on the NEWEST committed row.
+      const routeRead = await getTemplate(listing.id);
+      expect(routeRead?.isActive).toBe(true);
+
+      let pending!: Promise<BuilderInstallResult>;
+      await withTransaction(async (holder) => {
+        // The cascade's flip, mid-flight: uncommitted, holding the
+        // listing row the re-proof's FOR UPDATE wants.
+        await holder.query(
+          `UPDATE agent_templates SET is_active = FALSE WHERE id = $1`,
+          [listing.id],
+        );
+        pending = installBuilderTemplate(routeRead!, OTHER_ORG, INSTALLER);
+        // Let the install reach its lock wait, then release (COMMIT) —
+        // from here the re-proof re-reads the row and must see FALSE.
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      });
+
+      await expect(pending).rejects.toBeInstanceOf(
+        BuilderSourceUnavailableError,
+      );
+      // No copy was minted behind the flip.
+      expect(await listAgents(OTHER_ORG)).toHaveLength(0);
+      expect(await findInstalledAgentId(listing.id, OTHER_ORG)).toBeNull();
+      expect(builderMocks.createComponent).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
+  });
+
+  it("an install racing a live author-delete cascade NEVER lands an unstamped copy behind the flipped listing — whichever writer wins the listing lock (real Postgres)", async (ctx) => {
+    const restore = await useRealPostgres();
+    if (!restore) {
+      ctx.skip(); // Docker-less local environment only; CI must never skip
+      return;
+    }
+    try {
+      await resetTables();
+      const agent = await seedSource();
+      const listing = await seedListing();
+      const routeRead = await getTemplate(listing.id);
+
+      // Both writers queued while the holder owns the listing row: the
+      // install (its re-proof queues on FOR UPDATE) and the REAL
+      // author-delete cascade (its flip — the cascade's FIRST statement —
+      // queues on the same row). Releasing the holder lets them fight for
+      // the lock; Postgres grants it to one of them and the fix makes
+      // BOTH orders safe:
+      //   - the cascade wins → its flip+stamp commit first → the
+      //     install's re-proof reads the committed flip and refuses;
+      //   - the install wins → its re-proof reads the still-live listing,
+      //     the INSERT commits, and the cascade's flip — blocked on the
+      //     lock this whole time — unblocks only AFTER that commit, so its
+      //     tombstone stamp (which runs after the flip) snapshots the
+      //     just-committed copy and stamps it like every other install.
+      // The forbidden outcome — a committed copy with template_deleted_at
+      // NULL behind is_active FALSE — is what the assertions pin either
+      // way. (As a MUTATION test this kill is order-dependent: with the
+      // refusal disabled, only the cascade-won order mints the forbidden
+      // unstamped copy — in the install-won order the cascade's stamp
+      // catches the copy and satisfies the disjunction. The committed-flip
+      // pg-mem test and the lock-wait test above are the deterministic
+      // mutant-killers.)
+      let pendingInstall!: Promise<BuilderInstallResult>;
+      let pendingCascade!: Promise<AgentTemplate | null>;
+      await withTransaction(async (holder) => {
+        await holder.query(
+          `SELECT id FROM agent_templates WHERE id = $1 FOR UPDATE`,
+          [listing.id],
+        );
+        pendingInstall = installBuilderTemplate(routeRead!, OTHER_ORG, INSTALLER);
+        pendingCascade = unpublishBuilderTemplate(agent.id, {
+          tombstoneInstalls: true,
+        });
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      });
+
+      const cascadeResult = await pendingCascade;
+      expect(cascadeResult).not.toBeNull();
+      expect(cascadeResult!.isActive).toBe(false);
+
+      const settled = await pendingInstall.then(
+        (value) => ({ ok: true as const, value }),
+        (reason) => ({ ok: false as const, reason }),
+      );
+      if (settled.ok) {
+        // The install won the lock: its copy committed before the
+        // cascade's stamp statement ran, so the stamp caught it.
+        expect(settled.value.installed).toBe(true);
+        const copy = await getAgent(settled.value.agent.id, OTHER_ORG);
+        expect(copy?.templateRemovedAt).not.toBeNull();
+        expect(copy?.templateRemovedAt).toBeInstanceOf(Date);
+      } else {
+        // The cascade won: the re-proof read the committed flip and
+        // refused with the route's 400 posture — no copy exists at all.
+        expect(settled.reason).toBeInstanceOf(BuilderSourceUnavailableError);
+        expect(await listAgents(OTHER_ORG)).toHaveLength(0);
+      }
+    } finally {
+      restore();
+    }
   });
 });
 
