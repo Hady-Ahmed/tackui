@@ -29,7 +29,9 @@ import { useDialogFocus } from "@/components/use-dialog-focus";
  * stranded the form until a page reload (#539).
  *
  * Focus (#539): role="dialog" + aria-modal named by the aria-label,
- * opens on the email field (the form convention's first field), Tab
+ * opens on the email field (the form convention's first field) for the
+ * form pane, and on Cancel for the at-cap pane — the safe action, since
+ * Manage seats navigates away (the confirm/upgrade convention). Tab
  * trapped inside, restore on close. Dismissal stays this dialog's own
  * backdrop-click + Cancel; there is no Escape contract here (#527 owns
  * any Escape change).
@@ -56,14 +58,52 @@ function InviteDialogBody({ onClose }: { onClose: () => void }) {
   // banner renders (the form swaps out for it), so naming `{email}`
   // read "Invitation sent to the invitee." (#539).
   const [sentTo, setSentTo] = useState<string | null>(null);
-
-  const panelRef = useRef<HTMLDivElement>(null);
-  const emailRef = useRef<HTMLInputElement>(null);
-  useDialogFocus(panelRef, { initialFocus: () => emailRef.current });
+  const [managingSeats, setManagingSeats] = useState(false);
+  const [seatsError, setSeatsError] = useState<string | null>(null);
 
   const seatsRemaining =
     seats === null ? Infinity : Math.max(0, seats - memberCount);
   const atCap = seats !== null && seatsRemaining <= 0;
+
+  const panelRef = useRef<HTMLDivElement>(null);
+  const emailRef = useRef<HTMLInputElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  // Re-place focus when the pane changes: a seats value that loads after
+  // mount switches the form out for the at-cap pane, so the initial focus
+  // would otherwise be stranded on the unmounted email input.
+  const paneKey = atCap ? "at-cap" : sentTo !== null ? "sent" : "form";
+  useDialogFocus(panelRef, {
+    initialFocus: () => (atCap ? cancelRef.current : emailRef.current),
+    resetKey: paneKey,
+  });
+
+  async function manageSeats() {
+    if (managingSeats) return;
+    setManagingSeats(true);
+    setSeatsError(null);
+    try {
+      const res = await fetch("/api/billing/portal", { method: "POST" });
+      const data = (await res.json().catch(() => null)) as
+        | { url?: string }
+        | null;
+      if (!res.ok) {
+        // One friendly, retryable copy for every non-ok outcome — the
+        // route's own strings ("Forbidden", "Not available") are
+        // developer text, not something to surface to the user.
+        setSeatsError("Couldn't open the billing portal — please try again.");
+        return;
+      }
+      if (data?.url) {
+        window.location.assign(data.url);
+        return;
+      }
+      setSeatsError("Couldn't open the billing portal — please try again.");
+    } catch {
+      setSeatsError("Couldn't reach the server — please try again.");
+    } finally {
+      setManagingSeats(false);
+    }
+  }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -106,9 +146,37 @@ function InviteDialogBody({ onClose }: { onClose: () => void }) {
       </p>
 
       {atCap ? (
-        <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-700 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-300">
-          You&apos;ve used all {seats} seat{seats === 1 ? "" : "s"}. Add more
-          in the customer portal to invite additional members.
+        <div className="mt-4 space-y-3">
+          <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-700 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-300">
+            You&apos;ve used all {seats} seat{seats === 1 ? "" : "s"}. Add more
+            in the customer portal to invite additional members.
+          </div>
+          {seatsError && (
+            <p
+              className="text-xs text-red-600 dark:text-red-400"
+              role="alert"
+            >
+              {seatsError}
+            </p>
+          )}
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={manageSeats}
+              disabled={managingSeats}
+              className="flex-1 rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white disabled:opacity-50"
+            >
+              {managingSeats ? "Opening…" : "Manage seats"}
+            </button>
+            <button
+              type="button"
+              ref={cancelRef}
+              onClick={onClose}
+              className="rounded-lg border border-zinc-300 px-3 py-2 text-sm font-medium text-zinc-700 dark:border-zinc-700 dark:text-zinc-300"
+            >
+              Cancel
+            </button>
+          </div>
         </div>
       ) : sentTo !== null ? (
         <div className="mt-4 rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-700 dark:border-green-900 dark:bg-green-950 dark:text-green-300">

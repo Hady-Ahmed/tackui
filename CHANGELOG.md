@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: an at-cap invite dialog keeps a way out and a way to add
+  seats (#551).** When an org has used its last Team seat, the dialog
+  used to replace its whole form — Cancel included — with the amber cap
+  banner, leaving keyboard and screen-reader users inside a dialog with
+  nothing focusable. The pane now keeps the banner plus Cancel and a
+  **Manage seats** button that opens the Stripe Customer Portal (`POST
+  /api/billing/portal`), shows a friendly retryable error if it can't
+  open, and keeps the button enabled for a retry. Initial focus lands on
+  Cancel; self-host workspaces (unlimited seats) still show the normal
+  invite form.
+
 - **Fixed: the knowledge-base delete confirm no longer shows two Cancel
   buttons when its usage check fails (#545).** The load-error pane
   rendered a small inline Cancel next to Retry alongside the footer

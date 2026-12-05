@@ -156,7 +156,12 @@ providers are exposed to the login UI via `GET /api/auth/config`
   owners/admins. Calls `authClient.organization.inviteMember`. Shows a
   live seats-remaining counter from `/api/org`; the server-side
   `membershipLimit` is the backstop (returns
-  `ORGANIZATION_MEMBERSHIP_LIMIT_REACHED` past the cap).
+  `ORGANIZATION_MEMBERSHIP_LIMIT_REACHED` past the cap). At the cap the
+  pane keeps the cap banner and its Cancel exit and offers a **Manage
+  seats** button that opens the Stripe Customer Portal (`POST
+  /api/billing/portal`) — the only place seats actually increase — with
+  a friendly retryable error shown inline if the portal can't open.
+  Self-host (`seats: null`) still shows the normal form.
 - `app/app/invitations/page.tsx` — accept/reject pending invitations
   (`authClient.organization.listUserInvitations` +
   `acceptInvitation`/`rejectInvitation`). Reads `organizationName`
