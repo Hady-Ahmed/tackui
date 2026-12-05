@@ -25,6 +25,7 @@ function safeRedirect(value: string | null): string {
 }
 
 function LoginContent() {
+  const TRANSPORT_ERROR = "Couldn't reach the server — please try again.";
   const router = useRouter();
   const params = useSearchParams();
   const [email, setEmail] = useState("");
@@ -49,8 +50,18 @@ function LoginContent() {
     setLoading(true);
     setError(null);
     setNeedsVerification(false);
-    const result = await authClient.signIn.email({ email, password });
-    setLoading(false);
+    let result: Awaited<ReturnType<typeof authClient.signIn.email>>;
+    try {
+      result = await authClient.signIn.email({ email, password });
+    } catch {
+      // Only the request can reject: the result branches (including the
+      // success navigation) sit outside the try so a throw there is not
+      // mislabeled a transport failure.
+      setError(TRANSPORT_ERROR);
+      return;
+    } finally {
+      setLoading(false);
+    }
     if (result.error) {
       // Better Auth returns 403 when email verification is required
       // but the user's email is not verified. Show a targeted message
@@ -71,24 +82,33 @@ function LoginContent() {
   const handleResendVerification = async () => {
     setResending(true);
     setResendMessage(null);
-    const result = await authClient.sendVerificationEmail({
-      email,
-      callbackURL: "/verify-email",
-    });
-    setResending(false);
-    if (result.error) {
-      setResendMessage("Failed to resend. Please try signing up again.");
-    } else {
-      setResendMessage("Verification email sent. Check your inbox.");
+    try {
+      const result = await authClient.sendVerificationEmail({
+        email,
+        callbackURL: "/verify-email",
+      });
+      if (result.error) {
+        setResendMessage("Failed to resend. Please try signing up again.");
+      } else {
+        setResendMessage("Verification email sent. Check your inbox.");
+      }
+    } catch {
+      setResendMessage(TRANSPORT_ERROR);
+    } finally {
+      setResending(false);
     }
   };
 
   const handleSocial = async (provider: string) => {
     setError(null);
-    await authClient.signIn.social({
-      provider,
-      callbackURL: redirect,
-    });
+    try {
+      await authClient.signIn.social({
+        provider,
+        callbackURL: redirect,
+      });
+    } catch {
+      setError(TRANSPORT_ERROR);
+    }
   };
 
   return (

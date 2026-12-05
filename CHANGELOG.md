@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: a network failure during sign-in or sign-up now says so instead
+  of leaving the form stuck (#592).** The login page's email sign-in,
+  resend-verification and social buttons, and the signup page's email and
+  social buttons, catch a failed request, show "Couldn't reach the
+  server — please try again." in the existing message line, and reset the
+  busy state so the form is retryable. Successful sign-in, sign-up,
+  verification prompts and returned server errors behave as before. No
+  API or config changes.
+
 - **Fixed: the account menu's subscription and sign-out actions no longer
   fail silently (#583).** A failed "Manage subscription" request — a
   network failure, an error response, or a response without a portal URL —
