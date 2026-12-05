@@ -27,6 +27,13 @@
  *   listener; consumers must not co-mount (the app's dialogs are
  *   state-driven single-dialog renders), or two traps fight over Tab.
  *
+ * Testing note: placement (and resetKey re-placement) runs in a passive
+ * effect, so a dialog that opens asynchronously can be in the DOM — and
+ * RTL's `findBy*`/`waitFor` poll can resolve on it — before the effect
+ * has flushed. Tests asserting placement after an async open must await
+ * it (`await waitFor(() => expect(document.activeElement)...)) rather
+ * than asserting on the resolved element (#543, #555).
+ *
  * Initial-focus choice per dialog kind (the convention the app's dialogs
  * follow, and the one for dialogs added after #503): forms focus their
  * first field; confirms focus Cancel — the safe action, so Enter can't

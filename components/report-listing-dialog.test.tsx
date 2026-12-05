@@ -222,7 +222,15 @@ describe("ReportListingDialog — dialog focus management (#503, adopted #526)",
     await screen.findByText("Report filed");
     // The pane is the reset key: the success pane's only focusable gets
     // focus, the trigger keeps the close-restore claim (pinned below).
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Close" }));
+    // The success pane lands in an async commit (the POST's fetch
+    // resolving): the "Report filed" text is in the DOM before the
+    // hook's re-placement effect lands (parallel load can let the poll
+    // win that race), so wait for the placement explicitly instead of
+    // assuming findByText implies it — the old "await it, then placement
+    // has happened" assumption is the #543-class race CI hit (#555).
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Close" })),
+    );
   });
 
   it("closing returns focus to the control that opened the dialog", async () => {
