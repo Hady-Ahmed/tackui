@@ -501,3 +501,65 @@ describe("proxy — cookie gate (AUTH_DISABLED=false)", () => {
     );
   });
 });
+
+describe("proxy — SAAS_PUBLIC_ROUTES mode matrix", () => {
+  // #521 pinned `/` both ways; this matrix pins the remaining four
+  // SAAS_PUBLIC_ROUTES entries across BOTH modes. The mode split is the
+  // whole point of the two-branch PUBLIC_ROUTES (docs/saas-mode.md
+  // "Route layout"): the marketing pages are public only under SaaS mode
+  // and auth-gated under self-host. A regression that drops a route from
+  // the SaaS branch makes its cookie-less GET 307 (failing the SaaS pin
+  // below); one that leaks a route into the shared AUTH_ROUTES branch
+  // makes its self-host GET 200 (failing the self-host pin). /catalog is
+  // pinned at the gate only (200/307) — its page rendering is SaaS-aware
+  // elsewhere and irrelevant here.
+  const SAAS_MARKETING_ROUTES = ["/terms", "/privacy", "/pricing", "/catalog"];
+
+  // #521's re-import pattern: the proxy evaluates env into consts at
+  // module load, so every case gets a fresh import under the env it
+  // pins, restored afterwards with the guarded delete-or-restore idiom
+  // (a bare assignment would leave the string "undefined" set when the
+  // var started unset).
+  async function importProxyForMode(saasMode: boolean) {
+    const origSaas = process.env.SAAS_MODE;
+    const origAuth = process.env.AUTH_DISABLED;
+    if (saasMode) process.env.SAAS_MODE = "true";
+    else delete process.env.SAAS_MODE;
+    process.env.AUTH_DISABLED = "false";
+    try {
+      return await importProxy();
+    } finally {
+      if (origSaas === undefined) delete process.env.SAAS_MODE;
+      else process.env.SAAS_MODE = origSaas;
+      if (origAuth === undefined) delete process.env.AUTH_DISABLED;
+      else process.env.AUTH_DISABLED = origAuth;
+    }
+  }
+
+  it.each(SAAS_MARKETING_ROUTES)(
+    "SAAS_MODE=true: cookie-less GET %s passes the cookie gate (public)",
+    async (route) => {
+      const proxy = await importProxyForMode(true);
+      mockGetSessionCookie.mockReturnValue(null);
+      // The gate must actually be running in this module instance: a
+      // cookie-less API request 401s (with the solo-mode short-circuit
+      // still bound it would 200, making the pin below vacuous). Same
+      // env-pinning guard as #521's SaaS-mode test.
+      const gated = await proxy(makeRequest("/api/agents", { ip: "1.2.3.4" }));
+      expect(gated.status).toBe(401);
+      const res = await proxy(makeRequest(route, { ip: "1.2.3.4" }));
+      expect(res.status).toBe(200);
+    },
+  );
+
+  it.each(SAAS_MARKETING_ROUTES)(
+    "self-host: cookie-less GET %s is gated (307 to /login)",
+    async (route) => {
+      const proxy = await importProxyForMode(false);
+      mockGetSessionCookie.mockReturnValue(null);
+      const res = await proxy(makeRequest(route, { ip: "1.2.3.4" }));
+      expect(res.status).toBe(307);
+      expect(res.headers.get("Location")).toContain("/login");
+    },
+  );
+});
