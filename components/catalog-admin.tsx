@@ -383,6 +383,15 @@ export function CatalogAdmin() {
       if (editingId === pendingDelete.template.id) resetForm();
       setPendingDelete(null);
       await fetchTemplates();
+    } catch {
+      // The DELETE — or the post-delete refetch — rejected (offline,
+      // reset connection): there is no Response to parse, so the non-ok
+      // branch's extractErrorMessage doesn't apply. Surface the same
+      // transport-failure copy the takedown/dismiss handlers use, and
+      // close the dialog like every other outcome (the finally lifts
+      // the busy lock, so the delete can be retried).
+      setError("Couldn't reach the server — please try again.");
+      setPendingDelete(null);
     } finally {
       setDeleting(false);
     }
