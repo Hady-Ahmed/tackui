@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import type { PublicAgent } from "@/lib/agents/agents.config";
 import { extractErrorMessage } from "@/components/builder/builder-config";
+import { ModalShell } from "@/components/modal-shell";
 import { useDialogFocus } from "@/components/use-dialog-focus";
 
 /**
@@ -243,122 +244,115 @@ export function BuilderUpdateDialog({
   }
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
-      onClick={submitting ? undefined : onClose}
+    <ModalShell
+      label={`Update ${agent.name}`}
+      panelRef={panelRef}
+      panelClassName="max-h-[90vh] w-full max-w-md overflow-y-auto"
+      onDismiss={submitting ? undefined : onClose}
     >
-      <div
-        ref={panelRef}
-        className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-xl border border-zinc-200 bg-white p-6 shadow-xl dark:border-zinc-800 dark:bg-zinc-950"
-        onClick={(e) => e.stopPropagation()}
-        role="dialog"
-        aria-modal="true"
-        aria-label={`Update ${agent.name}`}
-      >
-        <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50">
-          The author updated this agent
-        </h2>
-        <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
-          Sync “{agent.name}” with the author&apos;s latest configuration.
-        </p>
+      <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50">
+        The author updated this agent
+      </h2>
+      <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
+        Sync “{agent.name}” with the author&apos;s latest configuration.
+      </p>
 
-        {preview && (
-          <ul className="mt-4 space-y-1.5 text-sm text-zinc-700 dark:text-zinc-300">
-            {preview.instructionsUpdated && (
-              <li>Instructions updated</li>
-            )}
-            {preview.modelFrom && preview.modelTo && (
-              <li>
-                Model updated: {preview.modelFrom} → {preview.modelTo}
-              </li>
-            )}
-            {preview.toolsAdded.length > 0 && (
-              <li>Adds tools: {preview.toolsAdded.join(", ")}</li>
-            )}
-            {preview.toolsRemoved.length > 0 && (
-              <li>Removes tools: {preview.toolsRemoved.join(", ")}</li>
-            )}
-            {preview.knowledgeContractChanged && (
-              <li>
-                The author&apos;s agent uses a different knowledge setup — your
-                copy keeps its own knowledge base and embedder.
-              </li>
-            )}
-          </ul>
-        )}
+      {preview && (
+        <ul className="mt-4 space-y-1.5 text-sm text-zinc-700 dark:text-zinc-300">
+          {preview.instructionsUpdated && (
+            <li>Instructions updated</li>
+          )}
+          {preview.modelFrom && preview.modelTo && (
+            <li>
+              Model updated: {preview.modelFrom} → {preview.modelTo}
+            </li>
+          )}
+          {preview.toolsAdded.length > 0 && (
+            <li>Adds tools: {preview.toolsAdded.join(", ")}</li>
+          )}
+          {preview.toolsRemoved.length > 0 && (
+            <li>Removes tools: {preview.toolsRemoved.join(", ")}</li>
+          )}
+          {preview.knowledgeContractChanged && (
+            <li>
+              The author&apos;s agent uses a different knowledge setup — your
+              copy keeps its own knowledge base and embedder.
+            </li>
+          )}
+        </ul>
+      )}
 
-        {/* The optional author-documents merge (#436) — an ACTION, not a
-            preview fact: the facts list above does not change. Opt-in per
-            update, unchecked by default (the corpus is the installer's
-            property), and shown only when both sides carry knowledge
-            contracts to merge. */}
-        {preview?.knowledgeMergeAvailable && (
-          <label className="mt-4 flex items-start gap-2.5 text-sm text-zinc-700 dark:text-zinc-300">
-            <input
-              type="checkbox"
-              checked={mergeDocuments}
-              onChange={(e) => setMergeDocuments(e.target.checked)}
-              disabled={submitting}
-              className="mt-0.5 h-4 w-4 shrink-0 accent-blue-600"
-            />
-            <span>{MERGE_LABEL}</span>
-          </label>
-        )}
-
-        {preview?.newCredentialNeeds.map((need) => (
-          <p
-            key={need.tool}
-            className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-700 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-300"
-          >
-            {need.credentials.length > 1 ? (
-              <>
-                Adds {need.tool}, which needs {need.providerLabel}{" "}
-                credentials —{" "}
-              </>
-            ) : (
-              <>
-                Adds {need.tool}, which needs a {need.providerLabel} key —{" "}
-              </>
-            )}
-            <Link
-              href="/app/credentials"
-              className="font-medium underline underline-offset-2"
-            >
-              Manage keys
-            </Link>
-          </p>
-        ))}
-
-        <p className="mt-4 text-xs text-zinc-500 dark:text-zinc-400">
-          Your conversations and knowledge base stay yours.
-        </p>
-
-        {error && (
-          <div className="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
-            {error}
-          </div>
-        )}
-
-        <div className="mt-5 flex justify-end gap-2">
-          <button
-            type="button"
-            ref={cancelButtonRef}
-            onClick={onClose}
+      {/* The optional author-documents merge (#436) — an ACTION, not a
+          preview fact: the facts list above does not change. Opt-in per
+          update, unchecked by default (the corpus is the installer's
+          property), and shown only when both sides carry knowledge
+          contracts to merge. */}
+      {preview?.knowledgeMergeAvailable && (
+        <label className="mt-4 flex items-start gap-2.5 text-sm text-zinc-700 dark:text-zinc-300">
+          <input
+            type="checkbox"
+            checked={mergeDocuments}
+            onChange={(e) => setMergeDocuments(e.target.checked)}
             disabled={submitting}
-            className="rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+            className="mt-0.5 h-4 w-4 shrink-0 accent-blue-600"
+          />
+          <span>{MERGE_LABEL}</span>
+        </label>
+      )}
+
+      {preview?.newCredentialNeeds.map((need) => (
+        <p
+          key={need.tool}
+          className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-700 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-300"
+        >
+          {need.credentials.length > 1 ? (
+            <>
+              Adds {need.tool}, which needs {need.providerLabel}{" "}
+              credentials —{" "}
+            </>
+          ) : (
+            <>
+              Adds {need.tool}, which needs a {need.providerLabel} key —{" "}
+            </>
+          )}
+          <Link
+            href="/app/credentials"
+            className="font-medium underline underline-offset-2"
           >
-            Cancel
-          </button>
-          <button
-            type="button"
-            onClick={sync}
-            disabled={submitting}
-            className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
-          >
-            {submitting ? "Updating…" : "Update now"}
-          </button>
+            Manage keys
+          </Link>
+        </p>
+      ))}
+
+      <p className="mt-4 text-xs text-zinc-500 dark:text-zinc-400">
+        Your conversations and knowledge base stay yours.
+      </p>
+
+      {error && (
+        <div className="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
+          {error}
         </div>
+      )}
+
+      <div className="mt-5 flex justify-end gap-2">
+        <button
+          type="button"
+          ref={cancelButtonRef}
+          onClick={onClose}
+          disabled={submitting}
+          className="rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          onClick={sync}
+          disabled={submitting}
+          className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
+        >
+          {submitting ? "Updating…" : "Update now"}
+        </button>
       </div>
-    </div>
+    </ModalShell>
   );
 }

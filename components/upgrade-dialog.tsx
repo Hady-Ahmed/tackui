@@ -3,6 +3,7 @@
 import { useRef, useState } from "react";
 import { useBilling } from "@/lib/billing/use-billing";
 import { useOrgs } from "@/lib/billing/use-orgs";
+import { ModalShell } from "@/components/modal-shell";
 import { useDialogFocus } from "@/components/use-dialog-focus";
 
 /**
@@ -110,108 +111,101 @@ function UpgradeDialogBody({ onClose }: { onClose: () => void }) {
   ];
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
-      onClick={onClose}
+    <ModalShell
+      label="Upgrade plan"
+      panelRef={panelRef}
+      panelClassName="w-full max-w-md"
+      onDismiss={onClose}
     >
-      <div
-        ref={panelRef}
-        className="w-full max-w-md rounded-xl border border-zinc-200 bg-white p-6 shadow-xl dark:border-zinc-800 dark:bg-zinc-950"
-        onClick={(e) => e.stopPropagation()}
-        role="dialog"
-        aria-modal="true"
-        aria-label="Upgrade plan"
-      >
-        <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50">
-          Upgrade plan
-        </h2>
-        <p className="mt-1 text-sm text-zinc-500">
-          {"You're upgrading "}<span className="font-medium text-zinc-700 dark:text-zinc-300">{activeOrgName}</span> (currently on the {billing?.limits?.label ?? currentPlan} plan).
-        </p>
+      <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50">
+        Upgrade plan
+      </h2>
+      <p className="mt-1 text-sm text-zinc-500">
+        {"You're upgrading "}<span className="font-medium text-zinc-700 dark:text-zinc-300">{activeOrgName}</span> (currently on the {billing?.limits?.label ?? currentPlan} plan).
+      </p>
 
-        {error && (
-          <div className="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
-            {error}
-          </div>
-        )}
+      {error && (
+        <div className="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
+          {error}
+        </div>
+      )}
 
-        <div className="mt-4 space-y-3">
-          {tiers.map((tier) => {
-            const isCurrent = currentPlan === tier.id;
-            return (
-              <div
-                key={tier.id}
-                className={`rounded-lg border p-4 ${
-                  isCurrent
-                    ? "border-zinc-200 opacity-60 dark:border-zinc-800"
-                    : "border-zinc-200 dark:border-zinc-800"
-                }`}
-              >
-                <div className="flex items-center justify-between">
-                  <div>
-                    <p className="font-medium text-zinc-900 dark:text-zinc-50">{tier.name}</p>
-                    <p className="text-xs text-zinc-500">{tier.price}</p>
-                  </div>
-                  {isCurrent ? (
-                    <span className="text-xs font-medium text-zinc-500">Current</span>
-                  ) : (
-                    <button
-                      onClick={() => checkout(tier.id)}
-                      disabled={submitting !== null}
-                      className="rounded-lg bg-blue-600 px-3 py-1.5 text-sm font-medium text-white disabled:opacity-50"
-                    >
-                      {submitting === tier.id ? "Redirecting…" : `Upgrade to ${tier.name}`}
-                    </button>
-                  )}
+      <div className="mt-4 space-y-3">
+        {tiers.map((tier) => {
+          const isCurrent = currentPlan === tier.id;
+          return (
+            <div
+              key={tier.id}
+              className={`rounded-lg border p-4 ${
+                isCurrent
+                  ? "border-zinc-200 opacity-60 dark:border-zinc-800"
+                  : "border-zinc-200 dark:border-zinc-800"
+              }`}
+            >
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="font-medium text-zinc-900 dark:text-zinc-50">{tier.name}</p>
+                  <p className="text-xs text-zinc-500">{tier.price}</p>
                 </div>
-                {tier.id === "team" && !isCurrent && (
-                  <div>
-                    <div className="mt-3 flex items-center gap-2 text-sm">
-                      <label className="text-zinc-600 dark:text-zinc-400" htmlFor="seats">
-                        Seats
-                      </label>
-                      <input
-                        id="seats"
-                        type="number"
-                        min={2}
-                        max={1000}
-                        value={seats}
-                        onChange={(e) => setSeats(Math.max(2, Number(e.target.value) || 2))}
-                        className="w-20 rounded border border-zinc-300 px-2 py-1 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-                      />
-                      <span className="text-xs text-zinc-500">
-                        Starts at 2 (you + 1 collaborator). Add more later in the customer portal.
-                      </span>
-                    </div>
-                    <p className="mt-2 rounded bg-blue-50 px-2 py-1.5 text-xs text-blue-700 dark:bg-blue-950 dark:text-blue-300">
-                      Tip: Team workspaces are for collaboration. If this is your personal workspace, consider creating a new team workspace first (via the workspace switcher) so your personal and team spaces stay separate.
-                    </p>
-                  </div>
+                {isCurrent ? (
+                  <span className="text-xs font-medium text-zinc-500">Current</span>
+                ) : (
+                  <button
+                    onClick={() => checkout(tier.id)}
+                    disabled={submitting !== null}
+                    className="rounded-lg bg-blue-600 px-3 py-1.5 text-sm font-medium text-white disabled:opacity-50"
+                  >
+                    {submitting === tier.id ? "Redirecting…" : `Upgrade to ${tier.name}`}
+                  </button>
                 )}
-                <ul className="mt-3 space-y-1 text-xs text-zinc-600 dark:text-zinc-400">
-                  {tier.features.map((f) => (
-                    <li key={f} className="flex items-start gap-1.5">
-                      <span className="text-blue-600 dark:text-blue-400">✓</span>
-                      <span>{f}</span>
-                    </li>
-                  ))}
-                </ul>
               </div>
-            );
-          })}
-        </div>
-
-        <div className="mt-5 flex justify-end">
-          <button
-            type="button"
-            ref={cancelRef}
-            onClick={onClose}
-            className="rounded-lg border border-zinc-300 px-3 py-2 text-sm font-medium text-zinc-700 dark:border-zinc-700 dark:text-zinc-300"
-          >
-            Cancel
-          </button>
-        </div>
+              {tier.id === "team" && !isCurrent && (
+                <div>
+                  <div className="mt-3 flex items-center gap-2 text-sm">
+                    <label className="text-zinc-600 dark:text-zinc-400" htmlFor="seats">
+                      Seats
+                    </label>
+                    <input
+                      id="seats"
+                      type="number"
+                      min={2}
+                      max={1000}
+                      value={seats}
+                      onChange={(e) => setSeats(Math.max(2, Number(e.target.value) || 2))}
+                      className="w-20 rounded border border-zinc-300 px-2 py-1 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                    />
+                    <span className="text-xs text-zinc-500">
+                      Starts at 2 (you + 1 collaborator). Add more later in the customer portal.
+                    </span>
+                  </div>
+                  <p className="mt-2 rounded bg-blue-50 px-2 py-1.5 text-xs text-blue-700 dark:bg-blue-950 dark:text-blue-300">
+                    Tip: Team workspaces are for collaboration. If this is your personal workspace, consider creating a new team workspace first (via the workspace switcher) so your personal and team spaces stay separate.
+                  </p>
+                </div>
+              )}
+              <ul className="mt-3 space-y-1 text-xs text-zinc-600 dark:text-zinc-400">
+                {tier.features.map((f) => (
+                  <li key={f} className="flex items-start gap-1.5">
+                    <span className="text-blue-600 dark:text-blue-400">✓</span>
+                    <span>{f}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          );
+        })}
       </div>
-    </div>
+
+      <div className="mt-5 flex justify-end">
+        <button
+          type="button"
+          ref={cancelRef}
+          onClick={onClose}
+          className="rounded-lg border border-zinc-300 px-3 py-2 text-sm font-medium text-zinc-700 dark:border-zinc-700 dark:text-zinc-300"
+        >
+          Cancel
+        </button>
+      </div>
+    </ModalShell>
   );
 }

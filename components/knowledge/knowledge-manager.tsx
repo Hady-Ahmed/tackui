@@ -39,6 +39,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { ConfirmDialog } from "@/components/confirm-dialog";
+import { ModalShell } from "@/components/modal-shell";
 import { useDialogFocus } from "@/components/use-dialog-focus";
 import {
   buildKnowledgeUploadForm,
@@ -1565,100 +1566,93 @@ function KbDeleteDialog({
   useDialogFocus(panelRef, { initialFocus: () => cancelRef.current });
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
-      onClick={deleting ? undefined : onClose}
+    <ModalShell
+      label={`Delete ${kb.name}`}
+      panelRef={panelRef}
+      panelClassName="w-full max-w-md"
+      onDismiss={deleting ? undefined : onClose}
     >
-      <div
-        ref={panelRef}
-        className="w-full max-w-md rounded-xl border border-zinc-200 bg-white p-6 shadow-xl dark:border-zinc-800 dark:bg-zinc-950"
-        onClick={(e) => e.stopPropagation()}
-        role="dialog"
-        aria-modal="true"
-        aria-label={`Delete ${kb.name}`}
-      >
-        <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50">
-          Delete &ldquo;{kb.name}&rdquo;?
-        </h2>
+      <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50">
+        Delete &ldquo;{kb.name}&rdquo;?
+      </h2>
 
-        {loadError ? (
-          <div className="mt-3">
-            <p className="text-sm text-red-700 dark:text-red-300">{loadError}</p>
-            <div className="mt-3 flex gap-2">
-              <button
-                type="button"
-                onClick={() => void loadUsedBy()}
-                className="rounded-lg border border-red-200 px-3 py-1.5 text-xs font-medium text-red-700 transition-colors hover:bg-red-100 dark:border-red-800 dark:text-red-300 dark:hover:bg-red-900"
-              >
-                Retry
-              </button>
-            </div>
+      {loadError ? (
+        <div className="mt-3">
+          <p className="text-sm text-red-700 dark:text-red-300">{loadError}</p>
+          <div className="mt-3 flex gap-2">
+            <button
+              type="button"
+              onClick={() => void loadUsedBy()}
+              className="rounded-lg border border-red-200 px-3 py-1.5 text-xs font-medium text-red-700 transition-colors hover:bg-red-100 dark:border-red-800 dark:text-red-300 dark:hover:bg-red-900"
+            >
+              Retry
+            </button>
           </div>
-        ) : usedBy === null ? (
-          <p className="mt-3 text-sm text-zinc-500 dark:text-zinc-400">
-            Checking which agents use it…
-          </p>
-        ) : (
-          <>
-            <p className="mt-3 text-sm text-zinc-600 dark:text-zinc-300">
-              Deleting this knowledge base detaches every agent using it,
-              permanently deletes{" "}
-              {docCount === null
-                ? "its documents"
-                : docCount === 1
-                  ? "its 1 document"
-                  : `its ${docCount} documents`}
-              , and removes the knowledge base itself. This cannot be
-              undone. Every agent is re-checked at deletion time, so
-              nothing that still uses this knowledge base is missed.
-            </p>
-            <div className="mt-3 rounded-lg border border-zinc-200 px-3 py-2 dark:border-zinc-700">
-              <p className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
-                Agents using it now ({usedBy.length})
-              </p>
-              {usedBy.length === 0 ? (
-                <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-                  No agents are using it.
-                </p>
-              ) : (
-                <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs text-zinc-600 dark:text-zinc-300">
-                  {usedBy.map((agent) => (
-                    <li key={agent.id}>{agent.name}</li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          </>
-        )}
-
-        {error && (
-          <p className="mt-3 text-sm text-red-700 dark:text-red-300">{error}</p>
-        )}
-
-        <div className="mt-4 flex justify-end gap-2">
-          <button
-            type="button"
-            ref={cancelRef}
-            onClick={onClose}
-            disabled={deleting}
-            className="rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            // Deleting with the blast radius unknown (the used-by fetch
-            // failed or is still in flight) defeats the confirm's
-            // purpose — Delete stays disabled until the list resolves.
-            disabled={deleting || usedBy === null}
-            onClick={() => void handleDelete()}
-            className="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-red-700 disabled:opacity-50"
-          >
-            {deleting ? "Deleting…" : "Delete knowledge base"}
-          </button>
         </div>
+      ) : usedBy === null ? (
+        <p className="mt-3 text-sm text-zinc-500 dark:text-zinc-400">
+          Checking which agents use it…
+        </p>
+      ) : (
+        <>
+          <p className="mt-3 text-sm text-zinc-600 dark:text-zinc-300">
+            Deleting this knowledge base detaches every agent using it,
+            permanently deletes{" "}
+            {docCount === null
+              ? "its documents"
+              : docCount === 1
+                ? "its 1 document"
+                : `its ${docCount} documents`}
+            , and removes the knowledge base itself. This cannot be
+            undone. Every agent is re-checked at deletion time, so
+            nothing that still uses this knowledge base is missed.
+          </p>
+          <div className="mt-3 rounded-lg border border-zinc-200 px-3 py-2 dark:border-zinc-700">
+            <p className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
+              Agents using it now ({usedBy.length})
+            </p>
+            {usedBy.length === 0 ? (
+              <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+                No agents are using it.
+              </p>
+            ) : (
+              <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs text-zinc-600 dark:text-zinc-300">
+                {usedBy.map((agent) => (
+                  <li key={agent.id}>{agent.name}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </>
+      )}
+
+      {error && (
+        <p className="mt-3 text-sm text-red-700 dark:text-red-300">{error}</p>
+      )}
+
+      <div className="mt-4 flex justify-end gap-2">
+        <button
+          type="button"
+          ref={cancelRef}
+          onClick={onClose}
+          disabled={deleting}
+          className="rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          // Deleting with the blast radius unknown (the used-by fetch
+          // failed or is still in flight) defeats the confirm's
+          // purpose — Delete stays disabled until the list resolves.
+          disabled={deleting || usedBy === null}
+          onClick={() => void handleDelete()}
+          className="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-red-700 disabled:opacity-50"
+        >
+          {deleting ? "Deleting…" : "Delete knowledge base"}
+        </button>
       </div>
-    </div>
+    </ModalShell>
   );
 }
 

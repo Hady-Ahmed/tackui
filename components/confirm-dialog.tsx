@@ -1,17 +1,18 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import { ModalShell } from "@/components/modal-shell";
 import { useDialogFocus } from "@/components/use-dialog-focus";
 
 /**
  * ConfirmDialog — the app's styled confirm shell (#518), extracted from
  * the agent delete dialog (#484/#501) so every destructive ask renders
- * the same chrome: a centered panel over a dimmed backdrop, one
- * paragraph of surface-specific copy, a Cancel button and one
- * destructive action. Escape and a backdrop click both dismiss = cancel;
- * while the confirmed action's round-trip is in flight (`busy`) the
- * buttons and dismissals lock (the publish dialog's busy posture), so a
- * double-click can't fire the action twice. Focus is managed by the
+ * the same chrome (since #552 the shared ModalShell): a centered panel
+ * over a dimmed backdrop, one paragraph of surface-specific copy, a
+ * Cancel button and one destructive action. Escape and a backdrop click
+ * both dismiss = cancel; while the confirmed action's round-trip is in
+ * flight (`busy`) the buttons and dismissals lock (the publish dialog's
+ * busy posture), so a double-click can't fire the action twice. Focus is managed by the
  * shared useDialogFocus (#503): opens on Cancel — the safe action on a
  * destructive ask, so Enter can't confirm by accident — traps Tab while
  * open, and returns focus to the control that opened it on close.
@@ -60,39 +61,32 @@ export function ConfirmDialog({
   }, [busy, onCancel]);
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
-      onClick={busy ? undefined : onCancel}
+    <ModalShell
+      label={label}
+      panelRef={panelRef}
+      panelClassName="max-h-[90vh] w-full max-w-lg overflow-y-auto"
+      onDismiss={busy ? undefined : onCancel}
     >
-      <div
-        ref={panelRef}
-        className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border border-zinc-200 bg-white p-6 shadow-xl dark:border-zinc-800 dark:bg-zinc-950"
-        onClick={(e) => e.stopPropagation()}
-        role="dialog"
-        aria-modal="true"
-        aria-label={label}
-      >
-        <p className="text-sm text-zinc-600 dark:text-zinc-300">{message}</p>
-        <div className="mt-5 flex justify-end gap-2">
-          <button
-            type="button"
-            ref={cancelButtonRef}
-            onClick={onCancel}
-            disabled={busy}
-            className="rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            onClick={onConfirm}
-            disabled={busy}
-            className="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-red-700 disabled:opacity-50"
-          >
-            {busy ? confirmingLabel : confirmLabel}
-          </button>
-        </div>
+      <p className="text-sm text-zinc-600 dark:text-zinc-300">{message}</p>
+      <div className="mt-5 flex justify-end gap-2">
+        <button
+          type="button"
+          ref={cancelButtonRef}
+          onClick={onCancel}
+          disabled={busy}
+          className="rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          onClick={onConfirm}
+          disabled={busy}
+          className="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-red-700 disabled:opacity-50"
+        >
+          {busy ? confirmingLabel : confirmLabel}
+        </button>
       </div>
-    </div>
+    </ModalShell>
   );
 }

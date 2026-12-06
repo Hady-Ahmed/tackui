@@ -64,6 +64,7 @@ import type { PublicBuilderListing } from "@/lib/catalog/template-store";
 import { authClient } from "@/lib/auth/auth-client";
 import { useOrgs } from "@/lib/billing/use-orgs";
 import { extractErrorMessage } from "@/components/builder/builder-config";
+import { ModalShell } from "@/components/modal-shell";
 import { useDialogFocus } from "@/components/use-dialog-focus";
 
 /** The attached KB as the dialog reads it — a subset of the full KbEntry
@@ -472,96 +473,89 @@ export function PublishDialog({
   }, [busy, onClose]);
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
-      onClick={busy ? undefined : onClose}
+    <ModalShell
+      label={`Publish ${agent.name}`}
+      panelRef={panelRef}
+      panelClassName="max-h-[90vh] w-full max-w-lg overflow-y-auto"
+      onDismiss={busy ? undefined : onClose}
     >
-      <div
-        ref={panelRef}
-        className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border border-zinc-200 bg-white p-6 shadow-xl dark:border-zinc-800 dark:bg-zinc-950"
-        onClick={(e) => e.stopPropagation()}
-        role="dialog"
-        aria-modal="true"
-        aria-label={`Publish ${agent.name}`}
-      >
-        {state.kind === "loading" ? (
-          <p className="text-sm text-zinc-400">Loading…</p>
-        ) : state.kind === "error" ? (
-          <div>
-            <p className="text-sm text-red-700 dark:text-red-300">{state.error}</p>
-            <div className="mt-4 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={onClose}
-                className="rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={retry}
-                className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700"
-              >
-                Retry
-              </button>
-            </div>
+      {state.kind === "loading" ? (
+        <p className="text-sm text-zinc-400">Loading…</p>
+      ) : state.kind === "error" ? (
+        <div>
+          <p className="text-sm text-red-700 dark:text-red-300">{state.error}</p>
+          <div className="mt-4 flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={retry}
+              className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700"
+            >
+              Retry
+            </button>
           </div>
-        ) : pane === "form" ? (
-          <PublishFormPane
-            key={listing?.id ?? "new"}
-            agent={agent}
-            listing={listing}
-            editing={editing}
-            authorName={authorName}
-            orgName={orgName}
-            kbState={kbState}
-            kbError={kbError}
-            currentUserId={currentUserId}
-            submitting={submitting}
-            error={error}
-            initialFocusRef={formNameRef}
-            onToggleShareable={toggleShareable}
-            onRetryKb={() => void loadKb()}
-            onSubmit={editing ? handleEditListing : handlePublish}
-            onCancel={
-              editing
-                ? () => {
-                    setError(null);
-                    setPaneOverride("published");
-                  }
-                : onClose
-            }
-          />
-        ) : pane === "published" && listing ? (
-          <PublishedPane
-            listing={listing}
-            error={error}
-            submitting={submitting}
-            onEdit={() => {
-              setError(null);
-              setPaneOverride("form");
-            }}
-            onUnpublish={() => {
-              setError(null);
-              setPaneOverride("confirm");
-            }}
-            onClose={onClose}
-          />
-        ) : pane === "confirm" && listing ? (
-          <UnpublishConfirmPane
-            listing={listing}
-            error={error}
-            submitting={submitting}
-            cancelRef={confirmCancelRef}
-            onUnpublish={handleUnpublish}
-            onCancel={() => {
-              setError(null);
-              setPaneOverride("published");
-            }}
-          />
-        ) : null}
-      </div>
-    </div>
+        </div>
+      ) : pane === "form" ? (
+        <PublishFormPane
+          key={listing?.id ?? "new"}
+          agent={agent}
+          listing={listing}
+          editing={editing}
+          authorName={authorName}
+          orgName={orgName}
+          kbState={kbState}
+          kbError={kbError}
+          currentUserId={currentUserId}
+          submitting={submitting}
+          error={error}
+          initialFocusRef={formNameRef}
+          onToggleShareable={toggleShareable}
+          onRetryKb={() => void loadKb()}
+          onSubmit={editing ? handleEditListing : handlePublish}
+          onCancel={
+            editing
+              ? () => {
+                  setError(null);
+                  setPaneOverride("published");
+                }
+              : onClose
+          }
+        />
+      ) : pane === "published" && listing ? (
+        <PublishedPane
+          listing={listing}
+          error={error}
+          submitting={submitting}
+          onEdit={() => {
+            setError(null);
+            setPaneOverride("form");
+          }}
+          onUnpublish={() => {
+            setError(null);
+            setPaneOverride("confirm");
+          }}
+          onClose={onClose}
+        />
+      ) : pane === "confirm" && listing ? (
+        <UnpublishConfirmPane
+          listing={listing}
+          error={error}
+          submitting={submitting}
+          cancelRef={confirmCancelRef}
+          onUnpublish={handleUnpublish}
+          onCancel={() => {
+            setError(null);
+            setPaneOverride("published");
+          }}
+        />
+      ) : null}
+    </ModalShell>
   );
 }
 
