@@ -54,6 +54,19 @@ vi.mock("@/lib/connectors/platform-sync", () => ({
   ensurePlatformConnectors: (...a: unknown[]) => mockEnsureConnectors(...a),
 }));
 
+// Passthrough mock of the delete cascade: every existing test keeps
+// running the real store code (the mock delegates by default). Only the
+// abortable-500 test (#588) swaps in a rejection for a single call.
+vi.mock("@/lib/catalog/template-store", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/catalog/template-store")>();
+  return {
+    ...actual,
+    unpublishListingForDeletedSourceAgent: vi.fn(
+      actual.unpublishListingForDeletedSourceAgent,
+    ),
+  };
+});
+
 import { PATCH, DELETE } from "./route";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import { AgentosError } from "@/lib/agents/builder";
@@ -68,11 +81,13 @@ import {
   publishBuilderTemplate,
   installBuilderTemplate,
   getBuilderTemplateBySourceAgentId,
+  unpublishListingForDeletedSourceAgent,
 } from "@/lib/catalog/template-store";
 import type { AgentEntry } from "@/lib/agents/agents.config";
 import { getSyntheticAdmin } from "@/lib/auth/context";
 import { runMigrations } from "@/lib/db/migrate";
 import { query } from "@/lib/db/pg";
+
 
 const MODELS = [
   { provider: "openai", id: "gpt-4o-mini", platform_tier: true, requires_key: true, dep_key: "openai_api_key", name: "OpenAIChat" },
@@ -203,6 +218,9 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  // Vitest 4's mockReset() restores the `vi.fn(impl)` original and clears
+  // once-impls, so the one-shot rejection in the #588 test cannot leak.
+  vi.mocked(unpublishListingForDeletedSourceAgent).mockReset();
   for (const org of [testOrg, AUTHOR_ORG]) {
     for (const a of await listAgents(org, { bypassOrgScope: true })) {
       await deleteAgent(a.id, org, { bypassOrgScope: true });
@@ -703,6 +721,34 @@ describe("DELETE /api/agents/builder/[id]", () => {
     // The listing row remains (attribution) but is unpublished.
     const listing = await getBuilderTemplateBySourceAgentId(agent.id);
     expect(listing?.isActive).toBe(false);
+  });
+
+  it("aborts with a retryable 500 when the auto-unpublish cascade fails — no AgentOS or local delete (#588)", async () => {
+    // The cascade is abortable and runs FIRST after the author/sealed
+    // gates: its failure must leave both the AgentOS component and the
+    // local row untouched so the retry is safe. A regression that
+    // swallowed the error (or proceeded to the deletes) could leave a
+    // live listing behind a deleted source.
+    await publishBuilderTemplate({
+      sourceAgentId: agent.id,
+      authorUserId: authorId,
+      authorOrgId: testOrg,
+      card: { name: "Fixture Listing", tagline: "t", description: "d" },
+    });
+    // One-shot DB failure through the passthrough mock; every other test
+    // in this file still runs the real cascade.
+    vi.mocked(unpublishListingForDeletedSourceAgent).mockRejectedValueOnce(
+      new Error("db down"),
+    );
+    const res = await deleteAgentById(agent.id);
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({
+      error: "Couldn't delete the agent — please try again.",
+    });
+    // Nothing after the cascade ran: the component is intact and the
+    // local row is still there for the retry.
+    expect(mockDeleteComponent).not.toHaveBeenCalled();
+    expect(await getAgent(agent.id, testOrg)).not.toBeNull();
   });
 
   it("auto-unpublish resolves the listing's open reports as taken_down, stamped by the deleting actor (#415)", async () => {
