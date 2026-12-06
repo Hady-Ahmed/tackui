@@ -24,6 +24,8 @@ export function AccountMenu({ collapsed = false }: { collapsed?: boolean } = {})
   const [inviteOpen, setInviteOpen] = useState(false);
   const [upgradeOpen, setUpgradeOpen] = useState(false);
   const [newWorkspaceOpen, setNewWorkspaceOpen] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionBusy, setActionBusy] = useState<null | "portal" | "signout">(null);
   const [popupPos, setPopupPos] = useState<{ left: number; bottom: number } | null>(null);
   const ref = useRef<HTMLDivElement>(null);
   const btnRef = useRef<HTMLButtonElement>(null);
@@ -31,7 +33,10 @@ export function AccountMenu({ collapsed = false }: { collapsed?: boolean } = {})
   useEffect(() => {
     function onClick(e: MouseEvent) {
       if (ref.current && !ref.current.contains(e.target as Node)) {
+        // A failure belongs to the open session that produced it: drop it
+        // with the popup so a stale copy can't reappear on reopen (#583).
         setOpen(false);
+        setActionError(null);
       }
     }
     document.addEventListener("mousedown", onClick);
@@ -63,6 +68,8 @@ export function AccountMenu({ collapsed = false }: { collapsed?: boolean } = {})
   // Shared popup plumbing — hoisted above the solo-mode branch so the
   // synthetic admin identity gets the same dropdown mechanics.
   const handleToggle = () => {
+    // Closing (or reopening) retires the previous session's failure copy.
+    setActionError(null);
     if (!open && collapsed && btnRef.current) {
       const rect = btnRef.current.getBoundingClientRect();
       setPopupPos({ left: rect.right + 8, bottom: window.innerHeight - rect.top + 4 });
@@ -135,6 +142,58 @@ export function AccountMenu({ collapsed = false }: { collapsed?: boolean } = {})
   const initials = (session.user.name || session.user.email || "?")
     .charAt(0)
     .toUpperCase();
+
+  // Menu action failures are inline (not the page notice stack) and keep
+  // the menu open so the same item can be retried (#583). A rejection is
+  // a transport failure (the auth client's fetch wrapper does not catch
+  // them — better-auth leaves `catchAllError` unset); a returned client
+  // `{ error }` already carries the server's response.
+  const TRANSPORT_ERROR = "Couldn't reach the server — please try again.";
+  const PORTAL_ERROR = "Couldn't open the billing portal — please try again.";
+  const SIGNOUT_ERROR = "Couldn't sign out — please try again.";
+
+  const openBillingPortal = async () => {
+    if (actionBusy) return;
+    setActionError(null);
+    setActionBusy("portal");
+    try {
+      const res = await fetch("/api/billing/portal", { method: "POST" });
+      if (!res.ok) {
+        setActionError(PORTAL_ERROR);
+        return;
+      }
+      // A malformed 2xx body is not a transport failure; fall through to
+      // the friendly copy instead of the catch's "couldn't reach" text.
+      const { url } = (await res.json().catch(() => ({}))) as { url?: string };
+      // Success without a URL is still a dead end — offer the retry copy
+      // rather than silently doing nothing.
+      if (url) window.location.assign(url);
+      else setActionError(PORTAL_ERROR);
+    } catch {
+      setActionError(TRANSPORT_ERROR);
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  const signOut = async () => {
+    if (actionBusy) return;
+    setActionError(null);
+    setActionBusy("signout");
+    try {
+      const { error } = await authClient.signOut();
+      if (error) {
+        setActionError(SIGNOUT_ERROR);
+        return;
+      }
+      router.push("/login");
+      router.refresh();
+    } catch {
+      setActionError(TRANSPORT_ERROR);
+    } finally {
+      setActionBusy(null);
+    }
+  };
 
   return (
     <div ref={ref} className="relative">
@@ -287,16 +346,9 @@ export function AccountMenu({ collapsed = false }: { collapsed?: boolean } = {})
               )}
               {billing.plan !== "free" && canManage && (
                 <button
-                  onClick={async () => {
-                    const res = await fetch("/api/billing/portal", {
-                      method: "POST",
-                    });
-                    if (res.ok) {
-                      const { url } = await res.json();
-                      if (url) window.location.assign(url);
-                    }
-                  }}
-                  className="block w-full px-3 py-2 text-left text-sm text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                  onClick={() => void openBillingPortal()}
+                  disabled={actionBusy !== null}
+                  className="block w-full px-3 py-2 text-left text-sm text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:text-zinc-300 dark:hover:bg-zinc-800"
                 >
                   Manage subscription
                 </button>
@@ -304,15 +356,20 @@ export function AccountMenu({ collapsed = false }: { collapsed?: boolean } = {})
             </>
           )}
           <button
-            onClick={async () => {
-              await authClient.signOut();
-              router.push("/login");
-              router.refresh();
-            }}
-            className="block w-full px-3 py-2 text-left text-sm text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
+            onClick={() => void signOut()}
+            disabled={actionBusy !== null}
+            className="block w-full px-3 py-2 text-left text-sm text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:text-zinc-300 dark:hover:bg-zinc-800"
           >
             Sign out
           </button>
+          {actionError && (
+            <p
+              role="alert"
+              className="px-3 py-2 text-xs text-red-600 dark:text-red-400"
+            >
+              {actionError}
+            </p>
+          )}
         </div>
       )}
     </div>
