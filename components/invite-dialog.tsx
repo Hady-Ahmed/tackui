@@ -37,6 +37,10 @@ import { useDialogFocus } from "@/components/use-dialog-focus";
  * Tab trapped inside, restore on close. Dismissal (#563): backdrop click,
  * Escape and Cancel all close; Escape and the backdrop lock while an
  * invite or the Manage seats portal call is in flight (the #527 idiom).
+ * At the cap, Cancel stays available mid-portal-call (#551); a portal
+ * response that lands after the dialog is gone is ignored — the redirect
+ * is gated on the body still being mounted, so no late navigation
+ * surprises the user (#578).
  */
 export function InviteDialog({
   open,
@@ -76,6 +80,19 @@ function InviteDialogBody({ onClose }: { onClose: () => void }) {
   const emailRef = useRef<HTMLInputElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const doneRef = useRef<HTMLButtonElement>(null);
+
+  // The portal round-trip survives a dismissal (Cancel stays enabled at
+  // the cap, #551), but its completion must not navigate once the body
+  // is gone (#578). The body is open-gated, so unmount is the dismissal
+  // signal.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
   // Re-place focus when the pane changes: a seats value that loads after
   // mount switches the form out for the at-cap pane, so the initial focus
   // would otherwise be stranded on the unmounted email input. The success
@@ -129,7 +146,7 @@ function InviteDialogBody({ onClose }: { onClose: () => void }) {
         return;
       }
       if (data?.url) {
-        window.location.assign(data.url);
+        if (mounted.current) window.location.assign(data.url);
         return;
       }
       setSeatsError("Couldn't open the billing portal — please try again.");

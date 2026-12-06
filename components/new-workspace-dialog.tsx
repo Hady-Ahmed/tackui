@@ -32,7 +32,10 @@ import { useDialogFocus } from "@/components/use-dialog-focus";
  * opens on the name field (the form convention's first field), Tab
  * trapped inside, restore on close. Dismissal (#563): backdrop click,
  * Escape and Cancel all close; Escape and the backdrop lock while the
- * create round-trip is in flight (the #527 idiom).
+ * create round-trip is in flight (the #527 idiom). A create that
+ * resolves after the user dismissed the dialog is ignored — the success
+ * path (close + `/app` navigation) is gated on the body still being
+ * mounted (#578). The workspace still appears on the next load.
  */
 export function NewWorkspaceDialog({
   open,
@@ -53,6 +56,17 @@ function NewWorkspaceDialogBody({ onClose }: { onClose: () => void }) {
   const panelRef = useRef<HTMLDivElement>(null);
   const nameRef = useRef<HTMLInputElement>(null);
   useDialogFocus(panelRef, { initialFocus: () => nameRef.current });
+
+  // The create round-trip survives a dismissal (Cancel always closes),
+  // but its completion must not close/navigate once the body is gone
+  // (#578). The body is open-gated, so unmount is the dismissal signal.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   // Escape = the backdrop's dismissal (#563, the #527 idiom): `onClose`
   // gated on the same busy flag the overlay's onClick reads — the
@@ -84,6 +98,10 @@ function NewWorkspaceDialogBody({ onClose }: { onClose: () => void }) {
       setError(err.message ?? "Failed to create workspace");
       return;
     }
+    // The user dismissed the dialog while the create was in flight: skip
+    // the close and the hard navigate. The new workspace is still there
+    // on the next load (#578).
+    if (!mounted.current) return;
     setName("");
     onClose();
     // Hard navigate so the new active org takes effect across the app. The

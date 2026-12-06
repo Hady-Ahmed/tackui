@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: dismissing a dialog no longer navigates after its request
+  completes (#578).** Closing the upgrade, new-workspace or invite
+  (Manage seats) dialog while its request is in flight used to send the
+  user to Stripe Checkout, `/app`, or the billing portal anyway when the
+  response arrived. A completion that lands after the dialog closes is
+  now ignored: the action still completes server-side, but the browser
+  stays where it was. A workspace created this way appears on the next
+  load. Cancel stays available in every dialog while the request runs.
+
 - **Fixed: the invite dialog's success pane now has keyboard exits (#576).**
   After an invite went out, the pane kept only its confirmation banner —
   nothing focusable — so keyboard and screen-reader users could not close

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -516,6 +517,46 @@ describe("InviteDialog — the at-cap pane keeps an exit and a seat path (#551)"
     expect(fetchMock).toHaveBeenCalledWith("/api/billing/portal", {
       method: "POST",
     });
+  });
+
+  it("does not navigate when the portal response lands after dismissal (#578)", async () => {
+    let resolvePortal!: (value: {
+      ok: boolean;
+      json: () => Promise<{ url: string }>;
+    }) => void;
+    const portal = new Promise<{
+      ok: boolean;
+      json: () => Promise<{ url: string }>;
+    }>((resolve) => {
+      resolvePortal = resolve;
+    });
+    vi.stubGlobal("fetch", vi.fn(() => portal));
+    const { onClose, renderResult } = renderDialog();
+
+    fireEvent.click(screen.getByRole("button", { name: "Manage seats" }));
+    await waitFor(() =>
+      expect(
+        (screen.getByRole("button", { name: "Opening…" }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(true),
+    );
+
+    // #551 keeps Cancel enabled at the cap — including mid-portal-call.
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    renderResult.rerender(<InviteDialog open={false} onClose={onClose} />);
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    await act(async () => {
+      resolvePortal({
+        ok: true,
+        json: async () => ({ url: "https://billing.stripe.com/x" }),
+      });
+    });
+
+    // The portal opened server-side, but the dismissed dialog does not
+    // take the user there after the fact.
+    expect(assign).not.toHaveBeenCalled();
   });
 
   it("a non-ok portal response shows one friendly retryable error, not the server string", async () => {
