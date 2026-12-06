@@ -18,15 +18,30 @@ import { AccountMenu } from "./account-menu";
  * repo's component-test template (components/catalog-admin.test.tsx).
  */
 
-const { signOut, push, refresh } = vi.hoisted(() => ({
-  signOut: vi.fn(
-    async (): Promise<{ error: { message?: string } | null }> => ({
-      error: null,
-    }),
-  ),
-  push: vi.fn(),
-  refresh: vi.fn(),
-}));
+const { signOut, push, refresh, sessionState, authConfig, orgSwitcherState } =
+  vi.hoisted(() => ({
+    signOut: vi.fn(
+      async (): Promise<{ error: { message?: string } | null }> => ({
+        error: null,
+      }),
+    ),
+    push: vi.fn(),
+    refresh: vi.fn(),
+    sessionState: {
+      session: {
+        user: {
+          name: "Ada Lovelace",
+          email: "ada@example.com",
+          role: "user",
+        },
+      } as { user: { name: string; email: string; role: string } } | null,
+    },
+    authConfig: {
+      authDisabled: false,
+      user: null as { name?: string; email?: string } | null,
+    },
+    orgSwitcherState: { real: false },
+  }));
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push, refresh }),
@@ -35,22 +50,29 @@ vi.mock("next/navigation", () => ({
 vi.mock("@/lib/auth/auth-client", () => ({
   authClient: {
     useSession: () => ({
-      data: {
-        user: {
-          name: "Ada Lovelace",
-          email: "ada@example.com",
-          role: "user",
-        },
-      },
+      data: sessionState.session,
       isPending: false,
     }),
+    useListOrganizations: () => ({
+      data: [
+        { id: "org-1", name: "Personal", slug: "personal" },
+        { id: "org-2", name: "Tack UI", slug: "tack-ui" },
+      ],
+      isPending: false,
+    }),
+    useActiveOrganization: () => ({
+      data: { id: "org-1", name: "Personal", slug: "personal" },
+    }),
+    organization: {
+      setActive: async () => ({ error: null }),
+    },
     signOut,
   },
 }));
 
 vi.mock("@/lib/auth/use-auth-config", () => ({
   useAuthConfig: () => ({
-    config: { authDisabled: false },
+    config: authConfig,
     loading: false,
   }),
 }));
@@ -83,7 +105,42 @@ vi.mock("@/lib/billing/use-invitations", () => ({
   useInvitations: () => ({ count: 0, invitations: [], refresh: () => {} }),
 }));
 
-vi.mock("@/components/org-switcher", () => ({ OrgSwitcher: () => null }));
+vi.mock("@/lib/billing/use-orgs", () => ({
+  useOrgs: () => ({
+    orgs: [
+      {
+        id: "org-1",
+        name: "Personal",
+        slug: "personal",
+        role: "owner",
+        plan: "free",
+        seats: null,
+        memberCount: 1,
+      },
+      {
+        id: "org-2",
+        name: "Tack UI",
+        slug: "tack-ui",
+        role: "owner",
+        plan: "free",
+        seats: null,
+        memberCount: 1,
+      },
+    ],
+    activeOrgId: "org-1",
+    canCreateOrg: true,
+    seats: null,
+    memberCount: 1,
+    refresh: () => {},
+  }),
+}));
+
+vi.mock("@/components/org-switcher", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./org-switcher")>();
+  return {
+    OrgSwitcher: () => (orgSwitcherState.real ? <actual.OrgSwitcher /> : null),
+  };
+});
 vi.mock("@/components/invite-dialog", () => ({ InviteDialog: () => null }));
 vi.mock("@/components/upgrade-dialog", () => ({ UpgradeDialog: () => null }));
 vi.mock("@/components/new-workspace-dialog", () => ({
@@ -121,6 +178,11 @@ describe("AccountMenu — inline action failures (#583)", () => {
     signOut.mockResolvedValue({ error: null });
     push.mockReset();
     refresh.mockReset();
+    sessionState.session = {
+      user: { name: "Ada Lovelace", email: "ada@example.com", role: "user" },
+    };
+    authConfig.authDisabled = false;
+    authConfig.user = null;
     assign = vi.fn();
     delete (window as { location?: Location }).location;
     (window as { location?: Location }).location = {
@@ -359,6 +421,291 @@ describe("AccountMenu — inline action failures (#583)", () => {
     await waitFor(() => expect(push).toHaveBeenCalledWith("/login"));
     expect(refresh).toHaveBeenCalled();
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+});
+
+/**
+ * The #606 disclosure popup: Escape and focus-out dismissal, the trigger's
+ * aria-expanded state, and the pointer guards that keep the two in step.
+ */
+describe("AccountMenu — keyboard dismissal and trigger state (#606)", () => {
+  beforeEach(() => {
+    signOut.mockReset();
+    signOut.mockResolvedValue({ error: null });
+    push.mockReset();
+    refresh.mockReset();
+    sessionState.session = {
+      user: { name: "Ada Lovelace", email: "ada@example.com", role: "user" },
+    };
+    authConfig.authDisabled = false;
+    authConfig.user = null;
+    orgSwitcherState.real = false;
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    orgSwitcherState.real = false;
+  });
+
+  it("the trigger reports aria-expanded as the popup opens and closes", () => {
+    render(<AccountMenu collapsed />);
+    const trigger = screen.getByRole("button", { name: "Ada Lovelace" });
+
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(trigger);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(trigger);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull();
+  });
+
+  it("a pointer press on the open trigger closes it and its click does not reopen it", () => {
+    renderMenu();
+    const trigger = screen.getByRole("button", { name: "Ada Lovelace" });
+
+    fireEvent.mouseDown(trigger);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(trigger, { detail: 1 });
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull();
+
+    // A new, independent activation opens it again.
+    fireEvent.click(trigger, { detail: 1 });
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole("button", { name: "Sign out" })).toBeTruthy();
+  });
+
+  it("a pointer press on the closed trigger still opens it", () => {
+    render(<AccountMenu collapsed />);
+    const trigger = screen.getByRole("button", { name: "Ada Lovelace" });
+
+    fireEvent.mouseDown(trigger);
+    fireEvent.click(trigger, { detail: 1 });
+
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole("button", { name: "Sign out" })).toBeTruthy();
+  });
+
+  it("a pointer press whose click never lands does not swallow the next activation", () => {
+    renderMenu();
+    const trigger = screen.getByRole("button", { name: "Ada Lovelace" });
+
+    fireEvent.mouseDown(trigger);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+
+    // The pointer was released off the trigger, so no click followed.
+    fireEvent.mouseDown(trigger);
+    fireEvent.click(trigger, { detail: 1 });
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("a stale pointer gate does not swallow a keyboard activation", () => {
+    renderMenu();
+    const trigger = screen.getByRole("button", { name: "Ada Lovelace" });
+
+    fireEvent.mouseDown(trigger);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    fireEvent.click(trigger, { detail: 0 });
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("a lone click on the open trigger still closes it (keyboard activation)", () => {
+    renderMenu();
+    const trigger = screen.getByRole("button", { name: "Ada Lovelace" });
+
+    fireEvent.click(trigger);
+
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull();
+  });
+
+  it("Escape closes the popup and returns focus to the trigger", () => {
+    renderMenu();
+    const trigger = screen.getByRole("button", { name: "Ada Lovelace" });
+    const item = screen.getByRole("button", { name: "Sign out" });
+    item.focus();
+
+    fireEvent.keyDown(item, { key: "Escape" });
+
+    expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull();
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("Escape while the popup is closed is a no-op", () => {
+    render(<AccountMenu collapsed />);
+    const trigger = screen.getByRole("button", { name: "Ada Lovelace" });
+
+    fireEvent.keyDown(trigger, { key: "Escape" });
+
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull();
+  });
+
+  it("focus leaving the wrapper closes the popup, including when it lands on the trigger", () => {
+    renderMenu();
+    const trigger = screen.getByRole("button", { name: "Ada Lovelace" });
+
+    fireEvent.focusOut(screen.getByRole("button", { name: "Sign out" }), {
+      relatedTarget: trigger,
+    });
+    expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull();
+
+    fireEvent.click(trigger);
+    const outside = document.createElement("button");
+    document.body.appendChild(outside);
+    try {
+      outside.focus();
+      fireEvent.focusOut(screen.getByRole("button", { name: "Sign out" }), {
+        relatedTarget: outside,
+      });
+      expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull();
+      expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    } finally {
+      outside.remove();
+    }
+  });
+
+  it("moving focus between popup items does not close the popup", () => {
+    renderMenu();
+
+    fireEvent.focusOut(
+      screen.getByRole("button", { name: "Manage subscription" }),
+      { relatedTarget: screen.getByRole("button", { name: "Sign out" }) },
+    );
+
+    expect(screen.getByRole("button", { name: "Sign out" })).toBeTruthy();
+    expect(
+      screen
+        .getByRole("button", { name: "Ada Lovelace" })
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
+  });
+
+  it("a pointer press inside the popup with a null blur target keeps the menu and its error", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new TypeError("Failed to fetch");
+      }),
+    );
+
+    renderMenu();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Manage subscription" }),
+    );
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      TRANSPORT_COPY,
+    );
+    const trigger = screen.getByRole("button", { name: "Ada Lovelace" });
+
+    // A press on inert content (the plan label) moves focus to body in a
+    // browser; that is not a departure from the popup.
+    fireEvent.pointerDown(screen.getByText("Plan"));
+    fireEvent.focusOut(screen.getByRole("button", { name: "Sign out" }), {
+      relatedTarget: null,
+    });
+
+    expect(screen.getByRole("alert").textContent).toBe(TRANSPORT_COPY);
+    expect(screen.getByRole("button", { name: "Sign out" })).toBeTruthy();
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+
+    // Escape must still work while focus sits on body inside the popup.
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("a null blur target with no pointer press inside closes the menu", () => {
+    renderMenu();
+    const trigger = screen.getByRole("button", { name: "Ada Lovelace" });
+
+    fireEvent.focusOut(screen.getByRole("button", { name: "Sign out" }), {
+      relatedTarget: null,
+    });
+
+    expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull();
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("solo mode's trigger exposes aria-expanded and Escape closes its popup", () => {
+    sessionState.session = null;
+    authConfig.authDisabled = true;
+    authConfig.user = { name: "Local Admin", email: "admin@local" };
+
+    render(<AccountMenu collapsed />);
+    const trigger = screen.getByRole("button", { name: "Local Admin" });
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(trigger);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+
+    const item = screen.getByRole("button", { name: "Admin settings" });
+    item.focus();
+    fireEvent.keyDown(item, { key: "Escape" });
+
+    expect(screen.queryByRole("button", { name: "Admin settings" })).toBeNull();
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("Escape after a failed action closes the popup and clears the stale inline error", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new TypeError("Failed to fetch");
+      }),
+    );
+
+    renderMenu();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Manage subscription" }),
+    );
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      TRANSPORT_COPY,
+    );
+
+    const item = screen.getByRole("button", { name: "Sign out" });
+    item.focus();
+    fireEvent.keyDown(item, { key: "Escape" });
+
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Ada Lovelace" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("Escape closes the nested org popup first, then the account menu", () => {
+    orgSwitcherState.real = true;
+    render(<AccountMenu collapsed />);
+    const accountTrigger = screen.getByRole("button", { name: "Ada Lovelace" });
+    fireEvent.click(accountTrigger);
+
+    const orgTrigger = screen.getByRole("button", { name: /Personal/ });
+    fireEvent.click(orgTrigger);
+
+    expect(screen.getByRole("button", { name: /Tack UI/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Sign out" })).toBeTruthy();
+
+    // The org's document capture listener consumes the first Escape.
+    fireEvent.keyDown(screen.getByRole("button", { name: /Tack UI/ }), {
+      key: "Escape",
+    });
+    expect(screen.queryByRole("button", { name: /Tack UI/ })).toBeNull();
+    expect(document.activeElement).toBe(orgTrigger);
+    expect(screen.getByRole("button", { name: "Sign out" })).toBeTruthy();
+    expect(accountTrigger.getAttribute("aria-expanded")).toBe("true");
+
+    // The second Escape reaches the account's document bubble listener.
+    fireEvent.keyDown(orgTrigger, { key: "Escape" });
+    expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull();
+    expect(accountTrigger.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(accountTrigger);
   });
 });
 

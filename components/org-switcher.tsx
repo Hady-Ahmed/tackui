@@ -1,6 +1,10 @@
 "use client";
 
 import { useState, useRef, useEffect } from "react";
+import type {
+  FocusEvent as ReactFocusEvent,
+  KeyboardEvent as ReactKeyboardEvent,
+} from "react";
 import { useRouter } from "next/navigation";
 import { authClient } from "@/lib/auth/auth-client";
 import { useOrgs } from "@/lib/billing/use-orgs";
@@ -30,16 +34,79 @@ export function OrgSwitcher() {
   const [error, setError] = useState<string | null>(null);
   const [switching, setSwitching] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const pointerToggled = useRef(false);
+  const pointerDownInside = useRef(false);
 
   useEffect(() => {
-    function onClick(e: MouseEvent) {
+    function onMouseDown(e: MouseEvent) {
       if (ref.current && !ref.current.contains(e.target as Node)) {
         setOpen(false);
       }
     }
-    document.addEventListener("mousedown", onClick);
-    return () => document.removeEventListener("mousedown", onClick);
+    document.addEventListener("mousedown", onMouseDown);
+    return () => document.removeEventListener("mousedown", onMouseDown);
   }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    function onPointerDown(e: PointerEvent) {
+      // Arm on pointerdown: it precedes the focus move that an inert press
+      // causes, and it fires even when mousedown is swallowed.
+      pointerDownInside.current =
+        ref.current?.contains(e.target as Node) ?? false;
+    }
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      pointerDownInside.current = false;
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key !== "Escape") return;
+      // Capture phase: this switcher is nested inside the account menu's
+      // popup, so the innermost open popup consumes Escape first.
+      e.stopPropagation();
+      setOpen(false);
+      btnRef.current?.focus();
+    }
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => document.removeEventListener("keydown", onKeyDown, true);
+  }, [open]);
+
+  const handleTriggerMouseDown = () => {
+    // A press that never produced a click must not leave the gate armed.
+    pointerToggled.current = false;
+    if (!open) return;
+    // Close before the browser moves focus off the item, so the focus-out
+    // handler sees a closed menu; the follow-up click is swallowed below.
+    pointerToggled.current = true;
+    setOpen(false);
+  };
+
+  const handleMenuKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Enter" || e.key === " ") {
+      pointerToggled.current = false;
+    }
+  };
+
+  const handleMenuBlur = (e: ReactFocusEvent<HTMLDivElement>) => {
+    if (!open) return;
+    const next = e.relatedTarget as Node | null;
+    // A null target after a pointer press inside the popup is the browser
+    // moving focus to body (inert content), not a departure.
+    const leftWrapper = next !== null && !e.currentTarget.contains(next);
+    if (
+      next === btnRef.current ||
+      leftWrapper ||
+      (next === null && !pointerDownInside.current)
+    ) {
+      setOpen(false);
+    }
+  };
 
   const list = orgs ?? orgsWithRoles ?? [];
   // Wait for both data sources before rendering. better-auth's
@@ -51,6 +118,7 @@ export function OrgSwitcher() {
   if (list.length <= 1) return null;
 
   async function switchTo(orgId: string) {
+    // aria-disabled does not block a second activation; this guard does.
     if (switching) return;
     setSwitching(true);
     setError(null);
@@ -85,9 +153,25 @@ export function OrgSwitcher() {
   const activeOrgInfo = orgsWithRoles.find((o) => o.id === (activeOrg?.id ?? ""));
 
   return (
-    <div ref={ref} className="relative">
+    <div
+      ref={ref}
+      className="relative"
+      onKeyDown={handleMenuKeyDown}
+      onBlur={handleMenuBlur}
+    >
       <button
-        onClick={() => setOpen((v) => !v)}
+        ref={btnRef}
+        onClick={() => {
+          // The pointer press already closed the menu; its click must not
+          // toggle it back open.
+          if (pointerToggled.current) {
+            pointerToggled.current = false;
+            return;
+          }
+          setOpen((v) => !v);
+        }}
+        onMouseDown={handleTriggerMouseDown}
+        aria-expanded={open}
         className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-800"
       >
         <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded bg-zinc-200 text-xs font-medium text-zinc-700 dark:bg-zinc-700 dark:text-zinc-200">
@@ -113,6 +197,9 @@ export function OrgSwitcher() {
       {open && (
         <div className="absolute bottom-full left-0 right-0 mb-1 rounded-lg border border-zinc-200 bg-white py-1 shadow-lg dark:border-zinc-800 dark:bg-zinc-950">
           <div className="max-h-60 overflow-y-auto">
+            {/* Rows stay focusable while switching (aria-disabled, not
+                disabled): a native disable blurs the focused row, closing
+                the popup before a failed switch can show its error (#606). */}
             {list.map((org) => {
               const info = orgsWithRoles.find((o) => o.id === org.id);
               const plan = info?.plan ?? "free";
@@ -120,8 +207,8 @@ export function OrgSwitcher() {
                 <button
                   key={org.id}
                   onClick={() => switchTo(org.id)}
-                  disabled={switching}
-                  className="flex w-full items-center justify-between px-3 py-2 text-left text-sm text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                  aria-disabled={switching || undefined}
+                  className={`flex w-full items-center justify-between px-3 py-2 text-left text-sm text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800${switching ? " opacity-50" : ""}`}
                 >
                   <div className="min-w-0 flex-1">
                     <span className="truncate">{org.name}</span>
