@@ -30,22 +30,35 @@ interface Invitation {
 }
 
 export default function InvitationsPage() {
+  const TRANSPORT_ERROR = "Couldn't reach the server — please try again.";
   const { refresh: refreshOrgs } = useOrgs();
   const { refresh: refreshInvites } = useInvitations();
   const [invitations, setInvitations] = useState<Invitation[]>([]);
+  const [listLoaded, setListLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
   const [actioning, setActioning] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   async function load() {
     setLoading(true);
-    const { data, error } = await authClient.organization.listUserInvitations({});
-    if (error) {
-      setError(error.message ?? "Failed to load invitations");
-    } else {
-      setInvitations((data ?? []) as unknown as Invitation[]);
+    setError(null);
+    let result: Awaited<
+      ReturnType<typeof authClient.organization.listUserInvitations>
+    >;
+    try {
+      result = await authClient.organization.listUserInvitations({});
+    } catch {
+      setError(TRANSPORT_ERROR);
+      return;
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
+    if (result.error) {
+      setError(result.error.message ?? "Failed to load invitations");
+    } else {
+      setInvitations((result.data ?? []) as unknown as Invitation[]);
+      setListLoaded(true);
+    }
   }
 
   // Indirect call via a ref — avoids the react-hooks/set-state-in-effect
@@ -61,12 +74,22 @@ export default function InvitationsPage() {
 
   async function accept(id: string) {
     setActioning(id);
-    const { error } = await authClient.organization.acceptInvitation({
-      invitationId: id,
-    });
-    setActioning(null);
-    if (error) {
-      setError(error.message ?? "Failed to accept");
+    setError(null);
+    let result: Awaited<
+      ReturnType<typeof authClient.organization.acceptInvitation>
+    >;
+    try {
+      result = await authClient.organization.acceptInvitation({
+        invitationId: id,
+      });
+    } catch {
+      setError(TRANSPORT_ERROR);
+      return;
+    } finally {
+      setActioning(null);
+    }
+    if (result.error) {
+      setError(result.error.message ?? "Failed to accept");
       return;
     }
     refreshOrgs();
@@ -76,12 +99,22 @@ export default function InvitationsPage() {
 
   async function reject(id: string) {
     setActioning(id);
-    const { error } = await authClient.organization.rejectInvitation({
-      invitationId: id,
-    });
-    setActioning(null);
-    if (error) {
-      setError(error.message ?? "Failed to reject");
+    setError(null);
+    let result: Awaited<
+      ReturnType<typeof authClient.organization.rejectInvitation>
+    >;
+    try {
+      result = await authClient.organization.rejectInvitation({
+        invitationId: id,
+      });
+    } catch {
+      setError(TRANSPORT_ERROR);
+      return;
+    } finally {
+      setActioning(null);
+    }
+    if (result.error) {
+      setError(result.error.message ?? "Failed to reject");
       return;
     }
     refreshInvites();
@@ -111,14 +144,7 @@ export default function InvitationsPage() {
 
       {loading ? (
         <p className="mt-8 text-sm text-zinc-500">Loading…</p>
-      ) : invitations.length === 0 ? (
-        <p className="mt-8 text-sm text-zinc-500">
-          No pending invitations.{" "}
-          <Link href="/app" className="text-blue-600 hover:underline dark:text-blue-400">
-            Back to chat
-          </Link>
-        </p>
-      ) : (
+      ) : invitations.length > 0 ? (
         <ul className="mt-6 space-y-3">
             {invitations.map((inv) => (
             <li
@@ -154,7 +180,14 @@ export default function InvitationsPage() {
             </li>
           ))}
         </ul>
-      )}
+      ) : listLoaded ? (
+        <p className="mt-8 text-sm text-zinc-500">
+          No pending invitations.{" "}
+          <Link href="/app" className="text-blue-600 hover:underline dark:text-blue-400">
+            Back to chat
+          </Link>
+        </p>
+      ) : null}
       </div>
     </div>
   );
