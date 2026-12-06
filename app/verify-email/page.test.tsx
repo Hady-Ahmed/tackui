@@ -10,13 +10,15 @@ import {
 import VerifyEmailPage from "./page";
 
 /**
- * Wires the verify-email page's resend transport handling (#597), the
- * sibling of the login/signup fix (#592). Better Auth's client rejects on
- * a transport failure (the #583 probe pinned that, and the #597 probe
- * confirmed it for `sendVerificationEmail`), so the unguarded await left
- * `resending` stuck and produced an unhandled rejection. The rejection now
- * shows the shared retry copy in the existing message line and resets the
- * busy flag in `finally`; the `{ error }` and success paths are unchanged.
+ * Wires the verify-email page's resend transport handling (#597) and its
+ * narrowed try (#604), the sibling of the login/signup fix (#592). Better
+ * Auth's client rejects on a transport failure (the #583 probe pinned
+ * that, and the #597 probe confirmed it for `sendVerificationEmail`), so
+ * only the await sits in the try: a rejection shows the shared retry copy
+ * and resets the busy flag in `finally`, while the result branches run
+ * after it. A resolved-but-unusable value (undefined or null) is treated
+ * as a failed request and shows the same retry copy, never the
+ * confirmation.
  *
  * The auth client, router and search params are mocked at the module
  * boundary. RTL cleanup runs in afterEach (vitest's `globals: false`
@@ -74,6 +76,44 @@ describe("VerifyEmailPage — resend transport failures (#597)", () => {
     expect(await screen.findByText(TRANSPORT_COPY)).toBeTruthy();
     // Without the `finally`, the rejected call skips setResending(false)
     // and the button stays disabled on "Sending...".
+    await waitFor(() =>
+      expect(
+        (
+          screen.getByRole("button", {
+            name: "Resend verification email",
+          }) as HTMLButtonElement
+        ).disabled,
+      ).toBe(false),
+    );
+    expect(screen.queryByText(SUCCESS_COPY)).toBeNull();
+  });
+
+  it("an undefined resolved value shows the transport copy and re-enables the button", async () => {
+    sendVerificationEmail.mockResolvedValueOnce(undefined);
+
+    render(<VerifyEmailPage />);
+    fillAndSubmitResend();
+
+    expect(await screen.findByText(TRANSPORT_COPY)).toBeTruthy();
+    await waitFor(() =>
+      expect(
+        (
+          screen.getByRole("button", {
+            name: "Resend verification email",
+          }) as HTMLButtonElement
+        ).disabled,
+      ).toBe(false),
+    );
+    expect(screen.queryByText(SUCCESS_COPY)).toBeNull();
+  });
+
+  it("a null resolved value shows the transport copy, not the confirmation", async () => {
+    sendVerificationEmail.mockResolvedValueOnce(null);
+
+    render(<VerifyEmailPage />);
+    fillAndSubmitResend();
+
+    expect(await screen.findByText(TRANSPORT_COPY)).toBeTruthy();
     await waitFor(() =>
       expect(
         (

@@ -30,20 +30,29 @@ function VerifyEmailContent() {
     e.preventDefault();
     setResending(true);
     setResendMessage(null);
+    let result: Awaited<ReturnType<typeof authClient.sendVerificationEmail>>;
     try {
-      const result = await authClient.sendVerificationEmail({
+      result = await authClient.sendVerificationEmail({
         email: resendEmail,
         callbackURL: "/verify-email",
       });
-      if (result.error) {
-        setResendMessage(result.error.message ?? "Failed to resend verification email.");
-      } else {
-        setResendMessage("If an account exists, a new verification link has been sent.");
-      }
     } catch {
+      // Only the request can reject: the result branches sit outside the
+      // try so a throw there is not mislabeled a transport failure.
       setResendMessage(TRANSPORT_ERROR);
+      return;
     } finally {
       setResending(false);
+    }
+    if (!result) {
+      // An unusable response is a failed request, not a sent email.
+      setResendMessage(TRANSPORT_ERROR);
+      return;
+    }
+    if (result.error) {
+      setResendMessage(result.error.message ?? "Failed to resend verification email.");
+    } else {
+      setResendMessage("If an account exists, a new verification link has been sent.");
     }
   };
 
