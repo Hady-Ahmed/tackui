@@ -689,3 +689,109 @@ describe("InviteDialog — the at-cap pane keeps an exit and a seat path (#551)"
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("InviteDialog — transport failures (#603)", () => {
+  afterEach(() => {
+    cleanup();
+  });
+  beforeEach(() => {
+    inviteMember.mockClear();
+    refreshOrgs.mockClear();
+  });
+
+  type InviteResponse = {
+    error: { code?: string; message?: string } | null;
+  };
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (reason?: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  function submitInvite(address = "ada@test.dev") {
+    fireEvent.change(emailInput(), { target: { value: address } });
+    fireEvent.submit(document.querySelector("form") as HTMLFormElement);
+  }
+
+  it("a rejected invite shows the transport copy, keeps the form and does not refresh", async () => {
+    inviteMember.mockRejectedValueOnce(new Error("offline"));
+    const { onClose, renderResult } = renderDialog();
+    submitInvite();
+
+    await screen.findByText("Couldn't reach the server — please try again.");
+
+    // The form (not the success pane) owns the failure: the button is
+    // re-enabled for a retry and the recipient is still in the input.
+    expect(screen.queryByText(/invitation sent/i)).toBeNull();
+    const send = screen.getByRole("button", {
+      name: "Send invite",
+    }) as HTMLButtonElement;
+    expect(send.disabled).toBe(false);
+    expect(emailInput().value).toBe("ada@test.dev");
+    expect(refreshOrgs).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole("dialog", { name: "Invite member" }),
+    ).toBeTruthy();
+    expect(onClose).not.toHaveBeenCalled();
+
+    // The finally's busy reset also re-arms the backdrop, not just Escape.
+    fireEvent.click(renderResult.container.firstElementChild as HTMLElement);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("locks Escape while the invite is in flight and unlocks it after the rejection", async () => {
+    const pending = deferred<InviteResponse>();
+    inviteMember.mockImplementationOnce(() => pending.promise);
+    const { onClose } = renderDialog();
+    submitInvite();
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Sending…" })).toBeTruthy(),
+    );
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+
+    await act(async () => {
+      pending.reject(new Error("offline"));
+    });
+    await screen.findByText("Couldn't reach the server — please try again.");
+
+    // The finally reset is what re-arms the Escape listener after a failed
+    // send; without it the dialog stays locked until Cancel.
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("a successful retry clears the transport copy and shows the success pane", async () => {
+    inviteMember.mockRejectedValueOnce(new Error("offline"));
+    renderDialog();
+    submitInvite();
+    await screen.findByText("Couldn't reach the server — please try again.");
+
+    const retry = deferred<InviteResponse>();
+    inviteMember.mockImplementationOnce(() => retry.promise);
+    fireEvent.submit(document.querySelector("form") as HTMLFormElement);
+
+    // setError(null) at handler start drops the stale banner while the
+    // retry is still pending.
+    expect(
+      screen.queryByText("Couldn't reach the server — please try again."),
+    ).toBeNull();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Sending…" })).toBeTruthy(),
+    );
+
+    await act(async () => {
+      retry.resolve({ error: null });
+    });
+
+    await screen.findByText("Invitation sent to ada@test.dev.");
+    expect(refreshOrgs).toHaveBeenCalledTimes(1);
+    expect(inviteMember).toHaveBeenCalledTimes(2);
+  });
+});

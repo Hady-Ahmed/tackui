@@ -21,12 +21,14 @@ import { useOrgs } from "@/lib/billing/use-orgs";
  * to /app so server components + the runner re-scope to the new org.
  */
 export function OrgSwitcher() {
+  const TRANSPORT_ERROR = "Couldn't reach the server — please try again.";
   const { data: orgs, isPending: orgsLoading } = authClient.useListOrganizations();
   const { data: activeOrg } = authClient.useActiveOrganization();
   const { orgs: orgsWithRoles } = useOrgs();
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [switching, setSwitching] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -49,14 +51,27 @@ export function OrgSwitcher() {
   if (list.length <= 1) return null;
 
   async function switchTo(orgId: string) {
-    setOpen(false);
-    const { error } = await authClient.organization.setActive({
-      organizationId: orgId,
-    });
-    if (error) {
-      setError(error.message ?? "Failed to switch workspace");
+    if (switching) return;
+    setSwitching(true);
+    setError(null);
+    let result: Awaited<ReturnType<typeof authClient.organization.setActive>>;
+    try {
+      result = await authClient.organization.setActive({
+        organizationId: orgId,
+      });
+    } catch {
+      // Keep the menu open: its inline error is the only surface the user
+      // can see, and a closed menu would make the failure a silent no-op.
+      setError(TRANSPORT_ERROR);
+      return;
+    } finally {
+      setSwitching(false);
+    }
+    if (result.error) {
+      setError(result.error.message ?? "Failed to switch workspace");
       return;
     }
+    setOpen(false);
     // The refresh is kept in case the navigation below is ever blocked; the
     // full reload is what resets client state the refresh cannot — the
     // CopilotKit provider's thread/agent selection and the use-orgs module
@@ -105,6 +120,7 @@ export function OrgSwitcher() {
                 <button
                   key={org.id}
                   onClick={() => switchTo(org.id)}
+                  disabled={switching}
                   className="flex w-full items-center justify-between px-3 py-2 text-left text-sm text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
                 >
                   <div className="min-w-0 flex-1">

@@ -54,6 +54,7 @@ export function InviteDialog({
 }
 
 function InviteDialogBody({ onClose }: { onClose: () => void }) {
+  const TRANSPORT_ERROR = "Couldn't reach the server — please try again.";
   const { seats, memberCount, refresh } = useOrgs();
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<"member" | "admin">("member");
@@ -162,11 +163,19 @@ function InviteDialogBody({ onClose }: { onClose: () => void }) {
     if (!email.trim() || atCap) return;
     setSubmitting(true);
     setError(null);
-    const { error: err } = await authClient.organization.inviteMember({
-      email: email.trim(),
-      role,
-    });
-    setSubmitting(false);
+    let result: Awaited<ReturnType<typeof authClient.organization.inviteMember>>;
+    try {
+      result = await authClient.organization.inviteMember({
+        email: email.trim(),
+        role,
+      });
+    } catch {
+      setError(TRANSPORT_ERROR);
+      return;
+    } finally {
+      setSubmitting(false);
+    }
+    const { error: err } = result;
     if (err) {
       setError(
         err.code === "ORGANIZATION_MEMBERSHIP_LIMIT_REACHED"
