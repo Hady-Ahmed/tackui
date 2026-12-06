@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { NewWorkspaceDialog } from "./new-workspace-dialog";
 
 /**
@@ -8,8 +8,8 @@ import { NewWorkspaceDialog } from "./new-workspace-dialog";
  * role="dialog" + aria-modal render, the accessible name, and the shared
  * useDialogFocus contract (opens on the name field — the form
  * convention's first field — Tab trapped, focus restored on close). The
- * dismissal contracts are pinned AS-IS: backdrop + Cancel close, no
- * Escape (#527 owns any Escape change).
+ * dismissal contract (#563): backdrop, Escape and Cancel close; Escape
+ * and the backdrop lock while the create round-trip is in flight.
  *
  * The auth client is mocked at the module boundary (the dialog is a
  * client component; the page owns the real hook); no create round-trip
@@ -114,12 +114,43 @@ describe("NewWorkspaceDialog — focus management (#539)", () => {
     trigger.remove();
   });
 
-  it("Escape stays this dialog's own business — the focus hook adds no dismissal", () => {
+  it("Escape dismisses the dialog (#563) — the same close the backdrop performs", () => {
     const { onClose } = renderDialog();
-    fireEvent.keyDown(document.body, { key: "Escape" });
-    // Pinned as-is: this dialog's dismissal is backdrop + Cancel only;
-    // the focus work must not change that (#527 owns any Escape change).
+    fireEvent.keyDown(window, { key: "Escape" });
+    // #563 flipped this suite's deliberate no-op pin: Escape now
+    // dismisses the dialog exactly like the backdrop click (same
+    // onClose).
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("Escape and the backdrop are inert while a create is in flight — Cancel still closes", async () => {
+    // The create round-trip never resolves, so `submitting` — the flag
+    // the overlay's onClick and the Escape listener both gate on — stays
+    // true for the whole assertion.
+    createOrg.mockImplementationOnce(() => new Promise<never>(() => {}));
+    const { onClose, renderResult } = renderDialog();
+
+    fireEvent.change(nameInput(), { target: { value: "Design" } });
+    fireEvent.submit(document.querySelector("form") as HTMLFormElement);
+    await waitFor(() => {
+      const creating = screen.getByRole("button", {
+        name: "Creating…",
+      }) as HTMLButtonElement;
+      expect(creating.disabled).toBe(true);
+    });
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.click(renderResult.container.firstElementChild as HTMLElement);
+    // Mirrors the overlay's busy suppression: neither dismissal lands
+    // while the round-trip is in flight.
     expect(onClose).not.toHaveBeenCalled();
+
+    const cancel = screen.getByRole("button", {
+      name: "Cancel",
+    }) as HTMLButtonElement;
+    expect(cancel.disabled).toBe(false);
+    fireEvent.click(cancel);
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it("backdrop dismissal stays intact: the overlay closes, a click on the panel never does", () => {

@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: Escape now dismisses the invite, upgrade and new-workspace
+  dialogs, like the publish and builder-update dialogs (#563).** Escape
+  and a backdrop click both close them; both lock while an invite,
+  checkout, workspace-create or Manage seats round-trip is in flight,
+  leaving Cancel as the explicit exit.
+
 - **Fixed: an at-cap invite dialog keeps a way out and a way to add
   seats (#551).** When an org has used its last Team seat, the dialog
   used to replace its whole form — Cancel included — with the amber cap

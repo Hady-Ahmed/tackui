@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { authClient } from "@/lib/auth/auth-client";
 import { useOrgs } from "@/lib/billing/use-orgs";
 import { ModalShell } from "@/components/modal-shell";
@@ -32,9 +32,9 @@ import { useDialogFocus } from "@/components/use-dialog-focus";
  * opens on the email field (the form convention's first field) for the
  * form pane, and on Cancel for the at-cap pane — the safe action, since
  * Manage seats navigates away (the confirm/upgrade convention). Tab
- * trapped inside, restore on close. Dismissal stays this dialog's own
- * backdrop-click + Cancel; there is no Escape contract here (#527 owns
- * any Escape change).
+ * trapped inside, restore on close. Dismissal (#563): backdrop click,
+ * Escape and Cancel all close; Escape and the backdrop lock while an
+ * invite or the Manage seats portal call is in flight (the #527 idiom).
  */
 export function InviteDialog({
   open,
@@ -76,6 +76,23 @@ function InviteDialogBody({ onClose }: { onClose: () => void }) {
     initialFocus: () => (atCap ? cancelRef.current : emailRef.current),
     resetKey: paneKey,
   });
+
+  // Escape = the backdrop's dismissal (#563, the #527 idiom): `onClose`
+  // from any pane, gated on the same busy flag the overlay's onClick
+  // reads — the listener detaches while an invite or the Manage seats
+  // portal call is in flight, mirroring the backdrop's `busy ? undefined
+  // : onClose`. The focus hook owns only Tab (it ignores every other
+  // key), so this window listener composes with the trap rather than
+  // fighting it.
+  const busy = submitting || managingSeats;
+  useEffect(() => {
+    if (busy) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [busy, onClose]);
 
   async function manageSeats() {
     if (managingSeats) return;
@@ -134,7 +151,7 @@ function InviteDialogBody({ onClose }: { onClose: () => void }) {
       label="Invite member"
       panelRef={panelRef}
       panelClassName="w-full max-w-sm"
-      onDismiss={onClose}
+      onDismiss={busy ? undefined : onClose}
     >
       <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50">
         Invite member

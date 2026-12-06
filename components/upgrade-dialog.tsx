@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useBilling } from "@/lib/billing/use-billing";
 import { useOrgs } from "@/lib/billing/use-orgs";
 import { ModalShell } from "@/components/modal-shell";
@@ -31,9 +31,9 @@ import { useDialogFocus } from "@/components/use-dialog-focus";
  * committed actions (a checkout navigates away to Stripe), so
  * Enter-on-open must not be able to fire one, mirroring the confirm
  * convention; the seats field sits mid-pane in the Team card. Tab
- * trapped inside, restore on close. Dismissal stays this dialog's own
- * backdrop-click + Cancel; no Escape contract here (#527 owns any
- * Escape change).
+ * trapped inside, restore on close. Dismissal (#563): backdrop click,
+ * Escape and Cancel all close; Escape and the backdrop lock while a
+ * checkout round-trip is in flight (the #527 idiom).
  */
 export function UpgradeDialog({
   open,
@@ -57,6 +57,22 @@ function UpgradeDialogBody({ onClose }: { onClose: () => void }) {
   const panelRef = useRef<HTMLDivElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   useDialogFocus(panelRef, { initialFocus: () => cancelRef.current });
+
+  // Escape = the backdrop's dismissal (#563, the #527 idiom): `onClose`
+  // gated on the same busy flag the overlay's onClick reads — the
+  // listener detaches while the checkout round-trip is in flight,
+  // mirroring the backdrop's `busy ? undefined : onClose`. The focus
+  // hook owns only Tab (it ignores every other key), so this window
+  // listener composes with the trap rather than fighting it.
+  const busy = submitting !== null;
+  useEffect(() => {
+    if (busy) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [busy, onClose]);
 
   const currentPlan = billing?.plan ?? "free";
 
@@ -115,7 +131,7 @@ function UpgradeDialogBody({ onClose }: { onClose: () => void }) {
       label="Upgrade plan"
       panelRef={panelRef}
       panelClassName="w-full max-w-md"
-      onDismiss={onClose}
+      onDismiss={busy ? undefined : onClose}
     >
       <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50">
         Upgrade plan
