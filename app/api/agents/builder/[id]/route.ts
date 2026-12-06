@@ -51,11 +51,7 @@ import type { UpdateBuilderAgentInput } from "@/lib/agents/agent-store";
 import { agentosErrorResponse } from "@/lib/agents/builder";
 import { logError } from "@/lib/log/error";
 import { validationFailedResponse } from "@/lib/api/validation";
-import {
-  unpublishBuilderTemplate,
-  getBuilderTemplateBySourceAgentId,
-  isListingForOrg,
-} from "@/lib/catalog/template-store";
+import { unpublishListingForDeletedSourceAgent } from "@/lib/catalog/template-store";
 
 export async function PATCH(
   request: Request,
@@ -592,41 +588,18 @@ export async function DELETE(
     );
   }
 
-  // Auto-unpublish (#416): live-tracking needs a live source — a listing
-  // must not stay published behind a deleted agent. The flip runs FIRST
-  // (before the AgentOS + local deletes) and is abortable: nothing else
-  // has happened yet, so a transient failure 500s a retry-safe request.
-  // Any other ordering could leave a LIVE listing behind a deleted agent
-  // (the one unrecoverable outcome — re-publish needs the live agent
-  // row, 404 once deleted, so the orphaned listing would sit live with
-  // no way to correct it). Unpublishing an already-unpublished listing
-  // is a no-op; no listing at all skips the write.
-  // tombstoneInstalls (#481): the author's agent is being DELETED, so the
-  // listing can never be re-published — installed copies must not sit in
-  // the recoverable "Paused — it may come back" state forever. The stamp
-  // lands them in the existing Removed state (deleteTemplate's machinery,
-  // atomic with the flip) while the listing row survives for attribution.
+  // Auto-unpublish (#416) and the #481 install tombstone run through the
+  // shared author-delete cascade helper (single-sourced with the standard
+  // /api/agents/[id] DELETE, #537). It runs FIRST (before the AgentOS +
+  // local deletes) and is abortable: nothing else has happened yet, so a
+  // transient failure 500s a retry-safe request. The one unrecoverable
+  // outcome is a LIVE listing behind a deleted agent — a retry cannot
+  // re-publish once the agent row is gone.
   try {
-    // #439 re-proof — the same predicate the publish routes run before
-    // reading or writing a listing. The listing resolves GLOBALLY by
-    // source_agent_id while agent rows are keyed (id, org_id), so under
-    // the theoretical twin-org id collision the row resolved here could
-    // be a foreign org's listing. A mismatch reads as no-listing: the
-    // unpublish AND the tombstone stamp are skipped entirely and only
-    // the local delete proceeds. The flip below resolves the same key
-    // this read just proved, and one listing per source agent is a DB
-    // invariant (0019's partial unique index), so it can only hit the
-    // row the proof checked.
-    const listing = await getBuilderTemplateBySourceAgentId(id);
-    if (listing && isListingForOrg(listing, existing.orgId)) {
-      // The deleting actor rides along for the report queue's bookkeeping
-      // (#415): the flip auto-resolves the listing's open reports as
-      // 'taken_down', stamped with whoever deleted the agent.
-      await unpublishBuilderTemplate(id, {
-        actorUserId: user.id,
-        tombstoneInstalls: true,
-      });
-    }
+    await unpublishListingForDeletedSourceAgent(id, {
+      authorOrgId: existing.orgId,
+      actorUserId: user.id,
+    });
   } catch (err) {
     logError("[builder] listing auto-unpublish failed", err, {
       agentId: id,
