@@ -95,13 +95,20 @@ export default function CatalogPage() {
   const atCap = maxAgents !== null && liveAgentCount >= maxAgents;
 
   const load = useCallback(async () => {
-    const [tplRes, agentRes] = await Promise.all([
-      fetch("/api/catalog"),
-      fetch("/api/agents"),
-    ]);
-    if (tplRes.ok) setEntries(await tplRes.json());
-    if (agentRes.ok) setAgents(await agentRes.json());
-    setLoading(false);
+    try {
+      const [tplRes, agentRes] = await Promise.all([
+        fetch("/api/catalog"),
+        fetch("/api/agents"),
+      ]);
+      if (tplRes.ok) setEntries(await tplRes.json());
+      if (agentRes.ok) setAgents(await agentRes.json());
+    } catch {
+      // A rejected list read (offline, reset connection) must not strand
+      // the page on "Loading catalog..." or escape unhandled.
+      setError("Couldn't reach the server — please try again.");
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
   // Ref indirection (same pattern as the agents page) so the initial

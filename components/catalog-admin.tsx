@@ -140,6 +140,8 @@ export function CatalogAdmin() {
   const [editingHasJwtSecret, setEditingHasJwtSecret] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  /** The row whose publish/unpublish PATCH is in flight (#549). */
+  const [togglingId, setTogglingId] = useState<string | null>(null);
   const { formTest, rowTests, runFormTest, runRowTest, resetFormTest } =
     useTestResults();
   const [formOpen, setFormOpen] = useState(false);
@@ -164,9 +166,21 @@ export function CatalogAdmin() {
 
   const fetchTemplates = useCallback(async () => {
     setLoading(true);
-    const res = await fetch("/api/catalog?all=1");
-    if (res.ok) setTemplates(await res.json());
-    setLoading(false);
+    try {
+      const res = await fetch("/api/catalog?all=1");
+      if (res.ok) {
+        setTemplates(await res.json());
+        setError(null);
+      } else {
+        setError("Couldn't load the templates.");
+      }
+    } catch {
+      // A rejected list read (offline, reset connection) must not strand
+      // the section on "Loading..." or escape as an unhandled rejection.
+      setError("Couldn't reach the server — please try again.");
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
   const fetchReports = useCallback(async () => {
@@ -306,25 +320,44 @@ export function CatalogAdmin() {
         setError(extractErrorMessage(data, `Request failed (${res.status})`));
         return;
       }
-      await fetchTemplates();
+      // Reset before the refetch so the list reload gets the last word on
+      // the band: resetForm clears it, then a failed post-save refetch
+      // leaves its own copy up and a successful one leaves it clear.
       resetForm();
+      await fetchTemplates();
+    } catch {
+      // The create/update POST rejected (offline, reset connection): no
+      // Response to parse, so surface the transport copy and leave the
+      // form open with its values for a retry. The post-save refetch runs
+      // after resetForm and catches its own failure, so it never reaches
+      // here.
+      setError("Couldn't reach the server — please try again.");
     } finally {
       setSubmitting(false);
     }
   };
 
   const handleToggleActive = async (template: PublicAgentTemplate) => {
-    const res = await fetch(`/api/catalog/${template.id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ isActive: !template.isActive }),
-    });
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      setError(extractErrorMessage(data, "Failed to update publish state"));
-      return;
+    if (togglingId) return;
+    setTogglingId(template.id);
+    setError(null);
+    try {
+      const res = await fetch(`/api/catalog/${template.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ isActive: !template.isActive }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setError(extractErrorMessage(data, "Failed to update publish state"));
+        return;
+      }
+      await fetchTemplates();
+    } catch {
+      setError("Couldn't reach the server — please try again.");
+    } finally {
+      setTogglingId(null);
     }
-    await fetchTemplates();
   };
 
   /** The template-delete ask's copy (#518): names the victim AND, when
@@ -372,6 +405,10 @@ export function CatalogAdmin() {
   const confirmDelete = async () => {
     if (!pendingDelete || deleting) return;
     setDeleting(true);
+    // Clear any band left by a previous failed attempt: the outcome —
+    // success or a fresh failure — owns the band (the same posture as
+    // confirmTakedown/handleReportDismiss).
+    setError(null);
     try {
       const res = await fetch(`/api/catalog/${pendingDelete.template.id}`, { method: "DELETE" });
       if (!res.ok) {
@@ -384,12 +421,13 @@ export function CatalogAdmin() {
       setPendingDelete(null);
       await fetchTemplates();
     } catch {
-      // The DELETE — or the post-delete refetch — rejected (offline,
-      // reset connection): there is no Response to parse, so the non-ok
-      // branch's extractErrorMessage doesn't apply. Surface the same
-      // transport-failure copy the takedown/dismiss handlers use, and
-      // close the dialog like every other outcome (the finally lifts
-      // the busy lock, so the delete can be retried).
+      // The DELETE rejected (offline, reset connection): there is no
+      // Response to parse, so the non-ok branch's extractErrorMessage
+      // doesn't apply. Surface the same transport-failure copy the
+      // takedown/dismiss handlers use, and close the dialog like every
+      // other outcome (the finally lifts the busy lock, so the delete
+      // can be retried). The post-delete refetch owns its own band now
+      // (fetchTemplates catches), so it never reaches this catch.
       setError("Couldn't reach the server — please try again.");
       setPendingDelete(null);
     } finally {
@@ -489,6 +527,21 @@ export function CatalogAdmin() {
       {error && (
         <div className="mb-6 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
           {error}
+          {/* A failed list load is the one failure with no other way
+              forward (the band is all that renders — see the list area
+              below); the Retry re-runs it. A failed create leaves the
+              form open with its own Publish button, a failed row action
+              leaves the row's control — neither needs this. */}
+          {templates.length === 0 && !formOpen && (
+            <button
+              type="button"
+              onClick={() => void fetchTemplates()}
+              disabled={loading}
+              className="mt-3 rounded-lg border border-red-200 px-3 py-1.5 text-xs font-medium text-red-700 transition-colors hover:bg-red-100 disabled:opacity-50 dark:border-red-800 dark:text-red-300 dark:hover:bg-red-900"
+            >
+              Retry
+            </button>
+          )}
         </div>
       )}
 
@@ -854,21 +907,28 @@ export function CatalogAdmin() {
       {loading ? (
         <p className="text-sm text-zinc-400">Loading...</p>
       ) : templates.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-zinc-200 px-6 py-8 text-center dark:border-zinc-800">
-          <p className="text-sm text-zinc-400">
-            No templates yet — publish one to make it installable from{" "}
-            <code className="rounded bg-zinc-100 px-1 py-0.5 dark:bg-zinc-900">/app/catalog</code>.
-          </p>
-          {!formOpen && (
-            <button
-              type="button"
-              onClick={toggleForm}
-              className="mt-3 rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
-            >
-              Publish your first template
-            </button>
-          )}
-        </div>
+        // A failed load must never render the "No templates yet" claim
+        // (the templates may exist) — the band above carries the failure
+        // and its Retry instead. Same no-false-empty rule as
+        // app/agents/page.tsx:321-325, though that page swaps in a
+        // dedicated error pane rather than keeping a band above the list.
+        !error && (
+          <div className="rounded-xl border border-dashed border-zinc-200 px-6 py-8 text-center dark:border-zinc-800">
+            <p className="text-sm text-zinc-400">
+              No templates yet — publish one to make it installable from{" "}
+              <code className="rounded bg-zinc-100 px-1 py-0.5 dark:bg-zinc-900">/app/catalog</code>.
+            </p>
+            {!formOpen && (
+              <button
+                type="button"
+                onClick={toggleForm}
+                className="mt-3 rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+              >
+                Publish your first template
+              </button>
+            )}
+          </div>
+        )
       ) : (
         <div className="overflow-x-auto rounded-xl border border-zinc-200 dark:border-zinc-800">
           <table className="w-full text-left text-sm">
@@ -922,14 +982,24 @@ export function CatalogAdmin() {
                       </button>
                       <button
                         onClick={() => handleToggleActive(template)}
-                        className="mr-2 text-xs font-medium text-zinc-600 hover:underline dark:text-zinc-400"
+                        // One toggle in flight blocks EVERY row's publish
+                        // button (the handler's `if (togglingId) return`
+                        // guard makes the others no-ops) — the UI never
+                        // offers a click that does nothing (the reports
+                        // queue's posture above).
+                        disabled={togglingId !== null}
+                        className="mr-2 text-xs font-medium text-zinc-600 hover:underline disabled:opacity-50 dark:text-zinc-400"
                         title={
                           template.isActive
                             ? "Unpublish — hides from the catalog and pauses runs for everyone (reversible; past chats stay viewable)"
                             : "Publish — makes it installable and resumes runs"
                         }
                       >
-                        {template.isActive ? "Unpublish" : "Publish"}
+                        {togglingId === template.id
+                          ? "Working…"
+                          : template.isActive
+                            ? "Unpublish"
+                            : "Publish"}
                       </button>
                       <button
                         onClick={() => runRowTest(template.id, template.endpoint)}
