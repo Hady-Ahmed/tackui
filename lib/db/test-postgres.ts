@@ -30,10 +30,16 @@
  *
  * The reaper cannot cover a `kill -9` of the whole process group: ryuk
  * dies with the socket before it reaps, and its session's containers keep
- * running with no owner. `sweepOrphanedTestcontainers()` is the bounded
- * startup backstop for that edge — it removes old Postgres testcontainers
- * whose session has no running ryuk, and leaves the normal path untouched.
+ * running with no owner. Each container therefore carries the creating
+ * process's pid + process start token (`tackui.test-pid`,
+ * `tackui.test-pid-start`), and `sweepOrphanedTestcontainers()` is the
+ * bounded startup backstop for that edge — it removes old Postgres
+ * testcontainers only when the owning process is provably dead (pid plus
+ * boot-time/start-ticks pair, so PID reuse cannot fool it), and leaves the
+ * normal path untouched. Where `/proc` is unavailable (macOS) the labels
+ * are absent and the sweep falls back to the session/running-ryuk rule.
  */
+import { readFileSync } from "node:fs";
 import { setTestDb, getPoolOrTestClient, type PgClient } from "./pg";
 import { runMigrations } from "./migrate";
 import { logWarn } from "@/lib/log/error";
@@ -77,6 +83,132 @@ const POSTGRES_TEST_IMAGE = /(^|\/)postgres:16-alpine$/;
 const LABEL_TESTCONTAINERS = "org.testcontainers";
 const LABEL_TESTCONTAINERS_SESSION_ID = "org.testcontainers.session-id";
 const LABEL_TESTCONTAINERS_RYUK = "org.testcontainers.ryuk";
+const LABEL_TEST_OWNER_PID = "tackui.test-pid";
+const LABEL_TEST_OWNER_START = "tackui.test-pid-start";
+
+/** `/proc/<pid>/stat` field 22 (starttime) is index 19 after field 3 (`state`). */
+const STAT_STARTTIME_INDEX = 22 - 3;
+
+/** Read a file, returning undefined on any error. */
+function tryReadFile(path: string): string | undefined {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The kernel's per-boot identity from sysfs, or undefined. Unlike
+ * `btime` — which a wall-clock step moves (`settimeofday` changes the
+ * value `getboottime64` derives at read time) — this is stable for the
+ * whole boot, so a live owner cannot look dead after an NTP step.
+ * Cached: it cannot change without a reboot, which ends this process.
+ */
+let cachedBootIdentity: string | undefined;
+function readBootIdentity(): string | undefined {
+  if (cachedBootIdentity !== undefined) return cachedBootIdentity;
+  const id = tryReadFile("/proc/sys/kernel/random/boot_id")?.trim();
+  // boot_id is a UUID; reject whitespace/colons so it can't break the
+  // `boot:startTicks` token shape.
+  if (!id || /[\s:]/.test(id)) return undefined;
+  cachedBootIdentity = id;
+  return id;
+}
+
+/**
+ * The `${bootId}:${startTicks}` identity token in a `/proc/<pid>/stat`
+ * line, or undefined when the line cannot be parsed. Slice after the LAST
+ * `)` because the comm field can itself contain spaces and parentheses;
+ * field 22 (starttime, clock ticks) is then index 19 of the remainder.
+ * No Hz conversion: both sides of a comparison read the same raw ticks.
+ */
+function startTokenFromStat(
+  stat: string,
+  bootIdentity: string,
+): string | undefined {
+  const commEnd = stat.lastIndexOf(")");
+  if (commEnd < 0) return undefined;
+  const startTicks = stat.slice(commEnd + 1).trim().split(" ")[
+    STAT_STARTTIME_INDEX
+  ];
+  if (!startTicks || !/^\d+$/.test(startTicks)) return undefined;
+  return `${bootIdentity}:${startTicks}`;
+}
+
+/**
+ * Labels identifying this test process as the container's owner, or {}
+ * where the platform cannot provide a stable identity (non-Linux).
+ *
+ * Read `/proc/${process.pid}/stat` — explicitly the process pid, never
+ * `/proc/self/stat`: under worker threads `/proc/self` is the thread tid and
+ * its starttime differs from the process's, which would make the container
+ * look owned by a process that dies with the thread. Pairing the per-boot
+ * identity with the process's start ticks yields a token PID reuse cannot
+ * collide with.
+ */
+export function ownerLabels(): Record<string, string> {
+  if (process.platform !== "linux") return {};
+  const bootIdentity = readBootIdentity();
+  const stat = tryReadFile(`/proc/${process.pid}/stat`);
+  if (bootIdentity === undefined || stat === undefined) return {};
+  const token = startTokenFromStat(stat, bootIdentity);
+  if (!token) return {};
+  return {
+    [LABEL_TEST_OWNER_PID]: String(process.pid),
+    [LABEL_TEST_OWNER_START]: token,
+  };
+}
+
+/** Resolves who owns a container: `true`/`false` when provable, `undefined`
+ *  where the platform cannot tell. */
+export type OwnerProbe = (
+  pid: number,
+  startToken: string,
+) => boolean | undefined;
+
+/**
+ * Is the process that owns a container still the SAME process (not a
+ * recycled pid)? `true`/`false` are proven answers; `undefined` means this
+ * platform cannot tell (non-Linux — the caller falls back to the ryuk
+ * rule). Fail toward protecting the container: only a missing
+ * `/proc/<pid>/stat` (ENOENT), or an unreaped zombie that cannot own
+ * cleanup, proves death; any other read error, parse failure, or
+ * malformed token returns `true` rather than guess.
+ */
+export function ownerProcessAlive(
+  pid: number,
+  startToken: string,
+): boolean | undefined {
+  if (process.platform !== "linux") return undefined;
+  if (!/^[^:\s]+:\d+$/.test(startToken)) return true;
+  // Probe procfs BEFORE trusting ENOENT: if the boot identity is
+  // unreadable, `/proc` is not mounted/readable and every pid would look
+  // absent — a whole-procfs failure must not sweep every container.
+  const bootIdentity = readBootIdentity();
+  if (bootIdentity === undefined) return true;
+  let stat: string;
+  try {
+    stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "ENOENT" ? false : true;
+  }
+  // A zombie keeps its starttime until its parent reaps it, but it can
+  // never own cleanup: treat it as dead.
+  const commEnd = stat.lastIndexOf(")");
+  if (commEnd < 0) return true;
+  if (stat.slice(commEnd + 1).trim().split(" ")[0] === "Z") return false;
+  const current = startTokenFromStat(stat, bootIdentity);
+  if (!current) return true;
+  return current === startToken;
+}
+
+/** A positive integer pid from the label, or undefined when malformed. */
+function parseOwnerPid(raw: string | undefined): number | undefined {
+  if (!raw || !/^\d+$/.test(raw)) return undefined;
+  const pid = Number(raw);
+  return Number.isSafeInteger(pid) && pid > 0 ? pid : undefined;
+}
 
 export interface SweepCandidate {
   Id: string;
@@ -93,19 +225,22 @@ export interface SweepClient {
 
 /**
  * Removes old testcontainers left behind when a hard kill took ryuk down
- * before it could reap its session. A live session always has a RUNNING
- * ryuk container with the same session-id, so anything with a live ryuk is
- * skipped (its containers belong to a running or still-graceful suite).
- * That ryuk container is the only liveness proxy available — testcontainers
- * records no owner pid — so the proxy has two blind spots: a session whose
- * ryuk died while its Node process still lives looks ownerless and its old
- * (>1h) containers are removed, and a wedged ryuk that stays running keeps
- * its session's containers forever. Non-testcontainers are never touched.
- * Best-effort: failures are logged and the sweep continues.
+ * before it could reap its session. On Linux the primary liveness signal is
+ * the container's owner labels: pid + process start token. A live owner pid
+ * protects its containers regardless of ryuk state (a session whose ryuk
+ * was killed while Node still lives is safe), and a provably dead owner
+ * (pid gone, or the pid was reused — token mismatch) makes the container
+ * eligible even when a wedged ryuk still runs for its session. Containers
+ * without owner labels (all pre-#585 containers, and every platform without
+ * `/proc`) fall back to the ryuk rule: a RUNNING ryuk with the same
+ * session-id protects the session. That fallback still has both blind spots
+ * on macOS. Non-testcontainers are never touched. Best-effort: failures are
+ * logged and the sweep continues.
  */
 export async function sweepOrphanedTestcontainers(
   client: SweepClient,
   now: number,
+  probe: OwnerProbe = ownerProcessAlive,
 ): Promise<string[]> {
   const containers = await client.list();
 
@@ -129,10 +264,24 @@ export async function sweepOrphanedTestcontainers(
     if (labels[LABEL_TESTCONTAINERS_RYUK] === "true") return false;
     if (!POSTGRES_TEST_IMAGE.test(c.Image)) return false;
     if (c.Created >= cutoffSeconds) return false;
+
+    const ownerPid = parseOwnerPid(labels[LABEL_TEST_OWNER_PID]);
+    const ownerStart = labels[LABEL_TEST_OWNER_START];
+    if (ownerPid !== undefined && ownerStart) {
+      const alive = probe(ownerPid, ownerStart);
+      if (alive === true) return false; // live owner always protects
+      if (alive === false) return true; // provably dead — even under a wedged ryuk
+      // Unknown platform: fall through to the ryuk rule.
+    }
+
     const sessionId = labels[LABEL_TESTCONTAINERS_SESSION_ID];
     return !sessionId || !liveRyukSessions.has(sessionId);
   });
 
+  // The cap is the only bound: at most 25 force-removes run before this
+  // file's container starts in the first real-PG `beforeEach` — well under
+  // the 60s `hookTimeout` because force-remove does not stop first. Re-check
+  // that budget if SWEEP_MAX_REMOVALS is ever raised.
   const batch = candidates.slice(0, SWEEP_MAX_REMOVALS);
   const removed: string[] = [];
   for (const c of batch) {
@@ -215,7 +364,9 @@ async function ensureStarted(): Promise<boolean> {
       try {
         await sweepOrphanedOnce();
         const { PostgreSqlContainer } = await import("@testcontainers/postgresql");
-        const c = await new PostgreSqlContainer("postgres:16-alpine").start();
+        const c = await new PostgreSqlContainer("postgres:16-alpine")
+          .withLabels(ownerLabels())
+          .start();
         const { Pool } = await import("pg");
         // Pool sizing honors PG_POOL_MAX / PG_CONNECT_TIMEOUT when a test
         // file sets them inline (never env files) to prove pool-exhaustion

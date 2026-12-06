@@ -86,12 +86,19 @@ no Docker required, no cleanup between runs (see `vitest.config.mjs`).
   the process exits, by design. The one edge ryuk cannot cover is a
   hard kill that takes the reaper down with the process group:
   `lib/db/test-postgres.ts` therefore runs a bounded, logged,
-  non-fatal sweep before starting its container, removing Postgres
-  testcontainers older than 1 hour whose session has no running
-  ryuk (never non-testcontainers, never containers young enough for
-  a parallel run to own). That threshold must stay well above the
-  grace window. Don't tune `RYUK_*` timeouts or add stop wiring
-  (#312).
+  non-fatal sweep before starting its container. Each container
+  carries the creating process's pid + start token
+  (`tackui.test-pid`, `tackui.test-pid-start`), and the sweep removes
+  a Postgres testcontainer older than 1 hour only when that owner is
+  provably dead — pid gone, or the pid was reused (start-token
+  mismatch). A live owner protects its containers regardless of ryuk
+  state. Where `/proc` is unavailable (macOS) the labels are absent;
+  like pre-#585 containers and any host where the labels could not be
+  read, those fall back to the running-ryuk rule (never removes a
+  session with a running ryuk). Never non-testcontainers, never containers
+  young enough for a parallel run to own. That threshold must stay
+  well above the grace window. Don't tune `RYUK_*` timeouts or add
+  stop wiring (#312).
 - **Security-critical code** (`lib/auth`, `lib/billing`, `lib/net`,
   `lib/ratelimit`) — test the bypass attempt, not just the happy path.
 - **E2E (Playwright)** — `npm run test:e2e` runs the Tier 1 smoke suite
