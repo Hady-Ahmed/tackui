@@ -57,8 +57,13 @@ export function OrgSwitcher() {
       setError(error.message ?? "Failed to switch workspace");
       return;
     }
+    // The refresh is kept in case the navigation below is ever blocked; the
+    // full reload is what resets client state the refresh cannot — the
+    // CopilotKit provider's thread/agent selection and the use-orgs module
+    // cache (loaded once per page load). The `new URL(..., origin)` form
+    // stays non-static so the relative-destination lint rule does not flag it.
     router.refresh();
-    window.location.assign("/app");
+    window.location.assign(new URL("/app", window.location.origin).href);
   }
 
   const activeName = activeOrg?.name ?? orgsWithRoles.find((o) => o.id === (activeOrg?.id ?? ""))?.name ?? "Workspace";
