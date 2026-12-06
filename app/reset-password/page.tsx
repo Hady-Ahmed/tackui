@@ -6,6 +6,7 @@ import Link from "next/link";
 import { authClient } from "@/lib/auth/auth-client";
 
 function ResetPasswordContent() {
+  const TRANSPORT_ERROR = "Couldn't reach the server — please try again.";
   const router = useRouter();
   const params = useSearchParams();
   const token = params.get("token");
@@ -29,11 +30,21 @@ function ResetPasswordContent() {
     }
     setLoading(true);
     setFormError(null);
-    const result = await authClient.resetPassword({
-      newPassword,
-      token: token!,
-    });
-    setLoading(false);
+    let result: Awaited<ReturnType<typeof authClient.resetPassword>>;
+    try {
+      result = await authClient.resetPassword({
+        newPassword,
+        token: token!,
+      });
+    } catch {
+      // Only the request can reject: the result branches (including the
+      // success navigation) sit outside the try so a throw there is not
+      // mislabeled a transport failure.
+      setFormError(TRANSPORT_ERROR);
+      return;
+    } finally {
+      setLoading(false);
+    }
     if (result.error) {
       setFormError(result.error.message ?? "Password reset failed.");
     } else {

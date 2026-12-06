@@ -5,18 +5,27 @@ import Link from "next/link";
 import { authClient } from "@/lib/auth/auth-client";
 
 export default function ForgotPasswordPage() {
+  const TRANSPORT_ERROR = "Couldn't reach the server — please try again.";
   const [email, setEmail] = useState("");
   const [loading, setLoading] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
-    await authClient.requestPasswordReset({
-      email,
-      redirectTo: "/reset-password",
-    });
-    setLoading(false);
+    setError(null);
+    try {
+      await authClient.requestPasswordReset({
+        email,
+        redirectTo: "/reset-password",
+      });
+    } catch {
+      setError(TRANSPORT_ERROR);
+      return;
+    } finally {
+      setLoading(false);
+    }
     setSubmitted(true);
   };
 
@@ -31,6 +40,12 @@ export default function ForgotPasswordPage() {
             Enter your email and we&apos;ll send you a reset link
           </p>
         </div>
+
+        {error && (
+          <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
+            {error}
+          </div>
+        )}
 
         {submitted ? (
           <div className="rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-700 dark:border-green-900 dark:bg-green-950 dark:text-green-300">

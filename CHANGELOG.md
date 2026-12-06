@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: a network failure on the email-verification, forgot-password
+  and reset-password pages now says so instead of leaving the form stuck
+  (#597).** A failed request shows "Couldn't reach the server — please try
+  again." in an inline error/message line, unlocks the button, and does
+  not claim anything was sent or reset. Successful requests, the
+  forgot-password confirmation and returned server errors behave as
+  before. The forgot-password page gains the inline error line the message
+  needs. No API or config changes.
+
 - **Fixed: a chat run that fails after it starts because of a dead agent
   backend or an undecryptable stored credential now shows the
   author-actionable message instead of the generic "try again shortly"
