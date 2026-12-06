@@ -183,9 +183,12 @@ describe("AccountMenu — inline action failures (#583)", () => {
       expect(portal.getAttribute("aria-disabled")).toBe("true"),
     );
     expect(signOutButton.getAttribute("aria-disabled")).toBe("true");
-    // The item stays natively enabled and focused while in flight (#593) —
-    // that is what keeps the keyboard user's place for a retry.
+    // Both items stay natively enabled and keep the old muted look while
+    // in flight (#593). jsdom only blurs natively disabled elements, so
+    // the activeElement check is a proxy — the browser check is manual.
     expect(portal.disabled).toBe(false);
+    expect(signOutButton.disabled).toBe(false);
+    expect(portal.className).toContain("opacity-50");
     expect(document.activeElement).toBe(portal);
 
     fireEvent.click(portal);
@@ -196,7 +199,7 @@ describe("AccountMenu — inline action failures (#583)", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("a failed action clears aria-disabled and keeps focus on the item for a retry", async () => {
+  it("a failed action clears aria-disabled and one more activation retries without tabbing away", async () => {
     let calls = 0;
     const fetchMock = vi.fn(() => {
       calls += 1;
@@ -217,6 +220,8 @@ describe("AccountMenu — inline action failures (#583)", () => {
       TRANSPORT_COPY,
     );
     expect(portal.getAttribute("aria-disabled")).toBeNull();
+    // jsdom does not blur an aria-disabled element, so this is a proxy
+    // for browser focus retention, not proof of it.
     expect(document.activeElement).toBe(portal);
 
     // One activation (what Enter on a focused button dispatches) retries
