@@ -15,6 +15,7 @@ interface AuthConfig {
 }
 
 export default function SignupPage() {
+  const TRANSPORT_ERROR = "Couldn't reach the server — please try again.";
   const router = useRouter();
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -35,8 +36,18 @@ export default function SignupPage() {
     e.preventDefault();
     setLoading(true);
     setError(null);
-    const result = await authClient.signUp.email({ name, email, password });
-    setLoading(false);
+    let result: Awaited<ReturnType<typeof authClient.signUp.email>>;
+    try {
+      result = await authClient.signUp.email({ name, email, password });
+    } catch {
+      // Only the request can reject: the result branches (including the
+      // success navigation) sit outside the try so a throw there is not
+      // mislabeled a transport failure.
+      setError(TRANSPORT_ERROR);
+      return;
+    } finally {
+      setLoading(false);
+    }
     if (result.error) {
       setError(result.error.message ?? "Sign up failed");
     } else if (config?.emailVerification) {
@@ -58,7 +69,11 @@ export default function SignupPage() {
 
   const handleSocial = async (provider: string) => {
     setError(null);
-    await authClient.signIn.social({ provider, callbackURL: "/app" });
+    try {
+      await authClient.signIn.social({ provider, callbackURL: "/app" });
+    } catch {
+      setError(TRANSPORT_ERROR);
+    }
   };
 
   useEffect(() => {
