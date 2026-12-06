@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: the account menu's "Manage subscription" and "Sign out" items
+  no longer drop keyboard focus while an action is in flight (#593).**
+  Both stay focusable and keep their muted look, so a failed action can be
+  retried with Enter instead of tabbing back through the page. The
+  double-fire guard and the inline failure messages are unchanged.
+
 - **Fixed: a network failure on the email-verification, forgot-password
   and reset-password pages now says so instead of leaving the form stuck
   (#597).** A failed request shows "Couldn't reach the server — please try

@@ -161,10 +161,11 @@ describe("AccountMenu — inline action failures (#583)", () => {
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
   });
 
-  it("an in-flight action disables both items and a second click cannot double-fire", async () => {
+  it("an in-flight action marks both items aria-disabled and a second activation cannot double-fire", async () => {
     // A never-resolving request is the only way to observe the lock: the
-    // handler's `if (actionBusy) return` and the disabled props are both
-    // load-bearing, and without this test deleting either stays green.
+    // handler's `if (actionBusy) return` and the aria-disabled state are
+    // both load-bearing — deleting the guard double-fires the fetch, and
+    // deleting the state drops the attributes asserted here.
     const fetchMock = vi.fn(() => new Promise<Response>(() => {}));
     vi.stubGlobal("fetch", fetchMock);
 
@@ -176,9 +177,16 @@ describe("AccountMenu — inline action failures (#583)", () => {
       name: "Sign out",
     }) as HTMLButtonElement;
 
+    portal.focus();
     fireEvent.click(portal);
-    await waitFor(() => expect(portal.disabled).toBe(true));
-    expect(signOutButton.disabled).toBe(true);
+    await waitFor(() =>
+      expect(portal.getAttribute("aria-disabled")).toBe("true"),
+    );
+    expect(signOutButton.getAttribute("aria-disabled")).toBe("true");
+    // The item stays natively enabled and focused while in flight (#593) —
+    // that is what keeps the keyboard user's place for a retry.
+    expect(portal.disabled).toBe(false);
+    expect(document.activeElement).toBe(portal);
 
     fireEvent.click(portal);
     fireEvent.click(signOutButton);
@@ -186,6 +194,37 @@ describe("AccountMenu — inline action failures (#583)", () => {
     expect(signOut).not.toHaveBeenCalled();
     // No error line for a request that is still in flight.
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("a failed action clears aria-disabled and keeps focus on the item for a retry", async () => {
+    let calls = 0;
+    const fetchMock = vi.fn(() => {
+      calls += 1;
+      return calls === 1
+        ? Promise.reject(new TypeError("Failed to fetch"))
+        : new Promise<Response>(() => {});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderMenu();
+    const portal = screen.getByRole("button", {
+      name: "Manage subscription",
+    }) as HTMLButtonElement;
+
+    portal.focus();
+    fireEvent.click(portal);
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      TRANSPORT_COPY,
+    );
+    expect(portal.getAttribute("aria-disabled")).toBeNull();
+    expect(document.activeElement).toBe(portal);
+
+    // One activation (what Enter on a focused button dispatches) retries
+    // without tabbing back through the page.
+    fireEvent.click(portal);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(portal.getAttribute("aria-disabled")).toBe("true");
+    expect(document.activeElement).toBe(portal);
   });
 
   it("a retry clears the previous error before the new attempt settles", async () => {
