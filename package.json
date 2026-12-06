@@ -64,6 +64,7 @@
     "jsdom": "^31.0.1",
     "pg-mem": "^3.0.14",
     "tailwindcss": "^4",
+    "testcontainers": "^12.2.1",
     "typescript": "^5",
     "vitest": "^4.1.11"
   }
