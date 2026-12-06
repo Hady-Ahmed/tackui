@@ -13,10 +13,14 @@ interface UserRow {
 }
 
 export function UsersAdmin() {
+  const TRANSPORT_ERROR = "Couldn't reach the server — please try again.";
   const { data: session } = authClient.useSession();
   const [users, setUsers] = useState<UserRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // A failed list load must never render "Users (0)" / "No users found."
+  // — that claims an empty list we never saw (same rule as #582).
+  const [listLoaded, setListLoaded] = useState(false);
 
   const loadUsers = useCallback(async () => {
     setLoading(true);
@@ -25,6 +29,9 @@ export function UsersAdmin() {
       const res = await fetch("/api/auth/config");
       const config = await res.json();
       if (config.authDisabled) {
+        // Auth is off by design: there is no user list to load, so the
+        // empty state is truthful here.
+        setListLoaded(true);
         setLoading(false);
         return;
       }
@@ -32,26 +39,31 @@ export function UsersAdmin() {
       // ignore
     }
 
-    const result = await authClient.admin.listUsers({
-      query: { limit: 100 },
-    });
+    try {
+      const result = await authClient.admin.listUsers({
+        query: { limit: 100 },
+      });
 
-    if (result.error) {
-      setError(result.error.message ?? "Failed to load users");
+      if (result.error) {
+        setError(result.error.message ?? "Failed to load users");
+        return;
+      }
+
+      const rows: UserRow[] = (result.data?.users ?? []).map((u) => ({
+        id: u.id,
+        name: u.name,
+        email: u.email,
+        role: u.role ?? "user",
+        banned: u.banned ?? false,
+        createdAt: u.createdAt ? new Date(u.createdAt) : null,
+      }));
+      setUsers(rows);
+      setListLoaded(true);
+    } catch {
+      setError(TRANSPORT_ERROR);
+    } finally {
       setLoading(false);
-      return;
     }
-
-    const rows: UserRow[] = (result.data?.users ?? []).map((u) => ({
-      id: u.id,
-      name: u.name,
-      email: u.email,
-      role: u.role ?? "user",
-      banned: u.banned ?? false,
-      createdAt: u.createdAt ? new Date(u.createdAt) : null,
-    }));
-    setUsers(rows);
-    setLoading(false);
   }, []);
 
   useEffect(() => {
@@ -71,7 +83,14 @@ export function UsersAdmin() {
   }
 
   const handleSetRole = async (userId: string, role: "user" | "admin") => {
-    const result = await authClient.admin.setRole({ userId, role });
+    setError(null);
+    let result: Awaited<ReturnType<typeof authClient.admin.setRole>>;
+    try {
+      result = await authClient.admin.setRole({ userId, role });
+    } catch {
+      setError(TRANSPORT_ERROR);
+      return;
+    }
     if (result.error) {
       setError(result.error.message ?? "Failed to set role");
       return;
@@ -80,18 +99,22 @@ export function UsersAdmin() {
   };
 
   const handleToggleBan = async (userId: string, currentlyBanned: boolean) => {
-    if (currentlyBanned) {
-      const result = await authClient.admin.unbanUser({ userId });
-      if (result.error) {
-        setError(result.error.message ?? "Failed to unban user");
-        return;
-      }
-    } else {
-      const result = await authClient.admin.banUser({ userId });
-      if (result.error) {
-        setError(result.error.message ?? "Failed to ban user");
-        return;
-      }
+    setError(null);
+    let result: Awaited<ReturnType<typeof authClient.admin.banUser>>;
+    try {
+      result = currentlyBanned
+        ? await authClient.admin.unbanUser({ userId })
+        : await authClient.admin.banUser({ userId });
+    } catch {
+      setError(TRANSPORT_ERROR);
+      return;
+    }
+    if (result.error) {
+      setError(
+        result.error.message ??
+          (currentlyBanned ? "Failed to unban user" : "Failed to ban user"),
+      );
+      return;
     }
     await loadUsers();
   };
@@ -110,7 +133,7 @@ export function UsersAdmin() {
   return (
     <section className="mb-10">
       <h2 className="mb-4 text-sm font-semibold uppercase tracking-wide text-zinc-400">
-        Users ({users.length})
+        Users{listLoaded ? ` (${users.length})` : ""}
       </h2>
       {error && (
         <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
@@ -118,7 +141,9 @@ export function UsersAdmin() {
         </div>
       )}
       {users.length === 0 ? (
-        <p className="text-sm text-zinc-400">No users found.</p>
+        listLoaded ? (
+          <p className="text-sm text-zinc-400">No users found.</p>
+        ) : null
       ) : (
         <>
           {/* Desktop table — hidden on mobile. */}

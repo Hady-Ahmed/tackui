@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: a network failure while managing users no longer leaves the admin
+  page's user list stuck on "Loading..." or makes the role, ban and unban
+  actions fail silently (#603).** The list and actions now show "Couldn't
+  reach the server — please try again." in the section's error banner, and
+  the loading state clears on failure. A load that never succeeded no longer
+  claims there are no users. A failed action leaves the table unchanged; a successful one
+  still reloads it, and a retried action clears the stale banner. No API or
+  config changes.
+
 - **Fixed: a network failure on the invitations page no longer leaves it
   stuck on "Loading…", freezes an invitation's Accept/Reject buttons, or
   claims "No pending invitations" for a list that never loaded (#603).**
