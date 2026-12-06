@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: a chat run that fails after it starts because of a dead agent
+  backend or an undecryptable stored credential now shows the
+  author-actionable message instead of the generic "try again shortly"
+  banner (#599).** The SSRF-guard backend failure ("This agent's backend
+  isn't responding. The author may need to fix it.") and the credential
+  failure (an admin must re-save the agent's JWT secret) reach the chat
+  verbatim. Transient failures (connection refused/timeout, backend 5xx)
+  keep the generic retry copy. No API or config changes.
+
 - **Fixed: a network failure during sign-in or sign-up now says so instead
   of leaving the form stuck (#592).** The login page's email sign-in,
   resend-verification and social buttons, and the signup page's email and

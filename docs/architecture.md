@@ -302,10 +302,16 @@ the same assumption as the boot-time reset).
 Failure handling is split by a `preRun` flag: **pre-run failures** (historic
 read, parent-run resolution) release the lock and rethrow — the run stream
 *errors*, matching the old contract; **mid-run failures** persist
-best-effort, release, and complete the stream. The ENTIRE mid-run unwind
-(finalize events, persistence, snapshot capture) is one guarded block so a
-throw from any step — including `finalizeRunEvents` — can't skip the
-teardown. `instrumentation.ts` also resets stale
+best-effort, release, and complete the stream. The finished run's synthesized
+`RUN_ERROR` carries `AGENT_ENDPOINT_UNREACHABLE_MESSAGE` or
+`AGENT_CREDENTIAL_UNDECRYPTABLE_MESSAGE` when the caught error's message is
+exactly one of those constants (the chat classifier's author-actionable
+branch); any other caught error keeps the generic abrupt-end copy, so
+arbitrary messages never reach the browser. A stop-requested run keeps its
+own `RUN_FINISHED` terminal regardless of what the abort surfaced. The ENTIRE
+mid-run unwind (finalize events, persistence, snapshot capture) is one
+guarded block so a throw from any step — including `finalizeRunEvents` —
+can't skip the teardown. `instrumentation.ts` also resets stale
 `is_running = true` rows at boot (single-instance constraint: no run can be
 in flight in a process that is still starting), so a crash no longer leaves
 threads permanently "already running".
