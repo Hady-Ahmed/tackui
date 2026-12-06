@@ -146,23 +146,19 @@ function accountMenuButton(page: Page, email: string) {
   return page.getByRole("button", { name: new RegExp(email.replace(/\./g, "\\.")) });
 }
 
-/** The invite dialog's container. Every dialog-internal step of the
- * invite interaction is scoped to it (#517): a click or assertion can
- * only resolve inside the dialog, so a dialog that closed spuriously
- * fails here fast instead of timing out ambiguously against the page
- * root. components/invite-dialog.tsx is a bare styled div — no
- * role="dialog" to locate by (it predates the #484/#518 confirm
- * conversions, and this test-side fix deliberately touches no product
- * code) — so the container is the full-screen overlay the dialog
- * renders, pinned by its content: /app always keeps a second
- * fixed-inset-0 element mounted (the hidden mobile drawer backdrop,
- * components/agent-sidebar.tsx), and only the invite dialog's overlay
- * contains its heading. The heading stays rendered in the success state
- * too, so the scoping holds across the form → banner swap. */
+/** The invite dialog's panel. Every dialog-internal step of the invite
+ * interaction is scoped to it (#517): a click or assertion can only
+ * resolve inside the dialog, so a dialog that closed spuriously fails
+ * here fast instead of timing out ambiguously against the page root.
+ * The dialog renders through the shared ModalShell (#552); the
+ * role="dialog", aria-modal="true" and aria-label="Invite member"
+ * contract dates from #539 and sits on the panel itself — so role+name
+ * is the stable scope, and it resolves to the panel, not the full-screen
+ * backdrop. The same panel persists across every pane (only its children
+ * swap between the form, success and at-cap states), so the scoping does
+ * not depend on which pane is showing. */
 function inviteDialog(page: Page) {
-  return page.locator("div.fixed.inset-0").filter({
-    has: page.getByRole("heading", { name: "Invite member", exact: true }),
-  });
+  return page.getByRole("dialog", { name: "Invite member" });
 }
 
 /** The desktop /agents table row for one agent (the mobile card list is
