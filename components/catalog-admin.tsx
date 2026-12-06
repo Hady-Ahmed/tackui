@@ -138,7 +138,18 @@ export function CatalogAdmin() {
   const [form, setForm] = useState<FormState>(emptyForm);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingHasJwtSecret, setEditingHasJwtSecret] = useState(false);
+  // The action band (form validation + row mutation copy). Deliberately
+  // separate from `listError`: a form lifecycle change or a successful
+  // background refetch must never erase another surface's message (#582).
   const [error, setError] = useState<string | null>(null);
+  // The list-load band, owned solely by fetchTemplates. Its Retry is the
+  // failure's only recovery path, so no other surface clears it (#582).
+  const [listError, setListError] = useState<string | null>(null);
+  // Which surface last wrote `error` (the one action band). A row action
+  // may clear its own stale copy, but not an open form's validation
+  // message — and a form submit may replace a row's (#582). `formOpen`
+  // alone cannot tell them apart when both coexist.
+  const errorOwner = useRef<"form" | "row" | null>(null);
   const [submitting, setSubmitting] = useState(false);
   /** The row whose publish/unpublish PATCH is in flight (#549). */
   const [togglingId, setTogglingId] = useState<string | null>(null);
@@ -170,14 +181,14 @@ export function CatalogAdmin() {
       const res = await fetch("/api/catalog?all=1");
       if (res.ok) {
         setTemplates(await res.json());
-        setError(null);
+        setListError(null);
       } else {
-        setError("Couldn't load the templates.");
+        setListError("Couldn't load the templates.");
       }
     } catch {
       // A rejected list read (offline, reset connection) must not strand
       // the section on "Loading..." or escape as an unhandled rejection.
-      setError("Couldn't reach the server — please try again.");
+      setListError("Couldn't reach the server — please try again.");
     } finally {
       setLoading(false);
     }
@@ -251,6 +262,7 @@ export function CatalogAdmin() {
       isActive: template.isActive,
     });
     setError(null);
+    errorOwner.current = null;
     resetFormTest();
     setFormOpen(true);
   };
@@ -260,6 +272,7 @@ export function CatalogAdmin() {
     setEditingId(null);
     setEditingHasJwtSecret(false);
     setError(null);
+    errorOwner.current = null;
     resetFormTest();
     setFormOpen(false);
   };
@@ -271,6 +284,7 @@ export function CatalogAdmin() {
       resetForm();
     } else {
       setError(null);
+      errorOwner.current = null;
       setFormOpen(true);
     }
   };
@@ -279,6 +293,9 @@ export function CatalogAdmin() {
     e.preventDefault();
     setSubmitting(true);
     setError(null);
+    // The form owns the band for the duration of this submit: a row
+    // action must not clear the rejection copy it produces (#582).
+    errorOwner.current = "form";
 
     // Clearable optional fields send explicit null when empty (blank
     // means "remove"), except jwtSecret which blank-preserves.
@@ -320,9 +337,10 @@ export function CatalogAdmin() {
         setError(extractErrorMessage(data, `Request failed (${res.status})`));
         return;
       }
-      // Reset before the refetch so the list reload gets the last word on
-      // the band: resetForm clears it, then a failed post-save refetch
-      // leaves its own copy up and a successful one leaves it clear.
+      // Reset before the refetch so the form's action band is clear: the
+      // refetch owns only the list band, so a failed post-save refresh
+      // keeps its own copy up and a successful one clears only that
+      // (#582 split).
       resetForm();
       await fetchTemplates();
     } catch {
@@ -340,7 +358,14 @@ export function CatalogAdmin() {
   const handleToggleActive = async (template: PublicAgentTemplate) => {
     if (togglingId) return;
     setTogglingId(template.id);
-    setError(null);
+    // Clear a stale band from this row action's OWN previous failure — a
+    // form's validation copy is not ours to erase (#582). The success
+    // path then leaves the form's message intact, and a retry can never
+    // leave a now-false row error behind.
+    if (errorOwner.current !== "form") {
+      setError(null);
+      errorOwner.current = null;
+    }
     try {
       const res = await fetch(`/api/catalog/${template.id}`, {
         method: "PATCH",
@@ -350,11 +375,13 @@ export function CatalogAdmin() {
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
         setError(extractErrorMessage(data, "Failed to update publish state"));
+        errorOwner.current = "row";
         return;
       }
       await fetchTemplates();
     } catch {
       setError("Couldn't reach the server — please try again.");
+      errorOwner.current = "row";
     } finally {
       setTogglingId(null);
     }
@@ -405,15 +432,20 @@ export function CatalogAdmin() {
   const confirmDelete = async () => {
     if (!pendingDelete || deleting) return;
     setDeleting(true);
-    // Clear any band left by a previous failed attempt: the outcome —
-    // success or a fresh failure — owns the band (the same posture as
-    // confirmTakedown/handleReportDismiss).
-    setError(null);
+    // Clear any band left by this delete's OWN previous attempt (the
+    // same posture as confirmTakedown/handleReportDismiss). An open
+    // form's validation copy is not ours to clear (#582) — see the
+    // `errorOwner` note above.
+    if (errorOwner.current !== "form") {
+      setError(null);
+      errorOwner.current = null;
+    }
     try {
       const res = await fetch(`/api/catalog/${pendingDelete.template.id}`, { method: "DELETE" });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
         setError(extractErrorMessage(data, "Delete failed"));
+        errorOwner.current = "row";
         setPendingDelete(null);
         return;
       }
@@ -429,6 +461,7 @@ export function CatalogAdmin() {
       // can be retried). The post-delete refetch owns its own band now
       // (fetchTemplates catches), so it never reaches this catch.
       setError("Couldn't reach the server — please try again.");
+      errorOwner.current = "row";
       setPendingDelete(null);
     } finally {
       setDeleting(false);
@@ -524,24 +557,33 @@ export function CatalogAdmin() {
         unpublishing hides the card and pauses runs (reversible).
       </p>
 
+      {/* Two bands, two concerns (#582). The list-load band owns the
+          load failure and its Retry: the failure is independent of the
+          form, so the Retry stays available in every open/close
+          sequence (the old formOpen gate let a close resurrect the
+          false "No templates yet" claim) and only a successful
+          fetchTemplates clears it. */}
+      {listError && (
+        <div className="mb-6 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
+          {listError}
+          <button
+            type="button"
+            onClick={() => void fetchTemplates()}
+            disabled={loading}
+            className="mt-3 rounded-lg border border-red-200 px-3 py-1.5 text-xs font-medium text-red-700 transition-colors hover:bg-red-100 disabled:opacity-50 dark:border-red-800 dark:text-red-300 dark:hover:bg-red-900"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      {/* The action band carries form-validation and row-mutation copy;
+          it has no Retry (those surfaces keep their own controls). Both
+          bands render when both concerns are live — they describe
+          different things. */}
       {error && (
         <div className="mb-6 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
           {error}
-          {/* A failed list load is the one failure with no other way
-              forward (the band is all that renders — see the list area
-              below); the Retry re-runs it. A failed create leaves the
-              form open with its own Publish button, a failed row action
-              leaves the row's control — neither needs this. */}
-          {templates.length === 0 && !formOpen && (
-            <button
-              type="button"
-              onClick={() => void fetchTemplates()}
-              disabled={loading}
-              className="mt-3 rounded-lg border border-red-200 px-3 py-1.5 text-xs font-medium text-red-700 transition-colors hover:bg-red-100 disabled:opacity-50 dark:border-red-800 dark:text-red-300 dark:hover:bg-red-900"
-            >
-              Retry
-            </button>
-          )}
         </div>
       )}
 
@@ -908,11 +950,15 @@ export function CatalogAdmin() {
         <p className="text-sm text-zinc-400">Loading...</p>
       ) : templates.length === 0 ? (
         // A failed load must never render the "No templates yet" claim
-        // (the templates may exist) — the band above carries the failure
-        // and its Retry instead. Same no-false-empty rule as
+        // (the templates may exist) — the list-error band above owns the
+        // failure and its Retry. Same no-false-empty rule as
         // app/agents/page.tsx:321-325, though that page swaps in a
         // dedicated error pane rather than keeping a band above the list.
-        !error && (
+        !listError &&
+        // With the form open, "No templates yet — publish one" is both
+        // redundant and odd next to a create error; the form is the
+        // publish affordance (#582).
+        !formOpen && (
           <div className="rounded-xl border border-dashed border-zinc-200 px-6 py-8 text-center dark:border-zinc-800">
             <p className="text-sm text-zinc-400">
               No templates yet — publish one to make it installable from{" "}
