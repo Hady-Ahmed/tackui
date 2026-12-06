@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: the invite dialog's success pane now has keyboard exits (#576).**
+  After an invite went out, the pane kept only its confirmation banner —
+  nothing focusable — so keyboard and screen-reader users could not close
+  the dialog or invite anyone else without a page reload. It now offers
+  **Invite another** (returns to a fresh form with the confirmation kept
+  above it) and **Done** (closes), and initial focus lands on Done. The
+  pane appears in every mode; a failed second invite keeps the earlier
+  confirmation visible alongside the error. No API or config changes.
+
 - **Fixed: the admin catalog's error band now covers transport failures
   (#549).** Creating or updating a template and the per-row publish /
   unpublish toggle no longer fail silently when the browser cannot reach

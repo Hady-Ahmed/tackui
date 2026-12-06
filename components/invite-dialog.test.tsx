@@ -23,6 +23,10 @@ import { InviteDialog } from "./invite-dialog";
  *
  * The at-cap pane (#551) keeps a Cancel exit and offers a Manage seats
  * path to the Stripe portal, so the dialog is never a focus dead end.
+ * The success pane (#576) is not a dead end either: it keeps the
+ * confirmation and offers **Invite another** (back to a fresh form, the
+ * confirmation kept above it) and **Done** (close), with initial focus
+ * on Done — the safe action after a completed invite.
  *
  * The auth client and the orgs hook are mocked at the module boundary
  * (the dialog is a client component; the page owns the real hooks). RTL
@@ -32,7 +36,11 @@ import { InviteDialog } from "./invite-dialog";
  */
 
 const { inviteMember, refreshOrgs, orgState } = vi.hoisted(() => ({
-  inviteMember: vi.fn(async () => ({ error: null })),
+  inviteMember: vi.fn(
+    async (): Promise<{
+      error: { code?: string; message?: string } | null;
+    }> => ({ error: null }),
+  ),
   refreshOrgs: vi.fn(),
   // Mutable per-test seat shape: self-host (null) by default, at-cap when
   // a test sets seats === memberCount.
@@ -264,6 +272,132 @@ describe("InviteDialog — the success banner names the recipient (#539)", () =>
       email: "grace@test.dev",
       role: "member",
     });
+  });
+});
+
+describe("InviteDialog — the success pane keeps an exit (#576)", () => {
+  afterEach(() => {
+    cleanup();
+  });
+  beforeEach(() => {
+    inviteMember.mockClear();
+    refreshOrgs.mockClear();
+  });
+
+  async function sendTo(address: string) {
+    fireEvent.change(emailInput(), { target: { value: address } });
+    fireEvent.submit(document.querySelector("form") as HTMLFormElement);
+    await screen.findByText(`Invitation sent to ${address}.`);
+  }
+
+  it("offers Invite another and Done, and starts on Done", async () => {
+    renderDialog();
+    await sendTo("ada@test.dev");
+
+    expect(
+      screen.getByRole("button", { name: "Invite another" }),
+    ).toBeTruthy();
+    const done = screen.getByRole("button", { name: "Done" });
+    // The invite just completed, so re-entering must not start another
+    // one: Done is the safe initial focus (the confirm convention).
+    await waitFor(() => expect(document.activeElement).toBe(done));
+    expect(screen.queryByPlaceholderText("teammate@example.com")).toBeNull();
+  });
+
+  it("Done closes the dialog", async () => {
+    const { onClose } = renderDialog();
+    await sendTo("ada@test.dev");
+
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("Invite another returns to a fresh form, keeps the confirmation and focuses email", async () => {
+    renderDialog();
+    // Send as admin so the reset below is observable: a genuinely fresh
+    // form starts on the Member default, like a close/reopen does.
+    fireEvent.change(screen.getByRole("combobox"), {
+      target: { value: "admin" },
+    });
+    await sendTo("ada@test.dev");
+
+    fireEvent.click(screen.getByRole("button", { name: "Invite another" }));
+
+    // Fresh form (the email cleared on success, role back to Member) with
+    // the earlier confirmation riding above it, focus on the first field.
+    expect(emailInput().value).toBe("");
+    expect((screen.getByRole("combobox") as HTMLSelectElement).value).toBe(
+      "member",
+    );
+    expect(screen.getByText("Invitation sent to ada@test.dev.")).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(emailInput()));
+
+    fireEvent.change(emailInput(), { target: { value: "grace@test.dev" } });
+    fireEvent.submit(document.querySelector("form") as HTMLFormElement);
+    await screen.findByText("Invitation sent to grace@test.dev.");
+    expect(inviteMember).toHaveBeenLastCalledWith({
+      email: "grace@test.dev",
+      role: "member",
+    });
+    // The success pane is back for the new recipient.
+    expect(screen.queryByRole("button", { name: "Send invite" })).toBeNull();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: "Done" }),
+      ),
+    );
+  });
+
+  it("the at-cap pane wins if the last seat fills after a successful invite", async () => {
+    // The success pane sits below at-cap in the pane order: a refresh that
+    // fills the final seat must show the cap + its exits, not a stale
+    // "sent" pane whose only actions assume another invite is possible.
+    orgState.seats = 4;
+    orgState.memberCount = 3;
+    const { renderResult, onClose } = renderDialog();
+    await sendTo("ada@test.dev");
+    expect(screen.getByRole("button", { name: "Done" })).toBeTruthy();
+
+    orgState.seats = 3;
+    renderResult.rerender(<InviteDialog open onClose={onClose} />);
+
+    expect(screen.queryByRole("button", { name: "Done" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Manage seats" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
+  });
+
+  it("a failed second invite keeps the earlier confirmation and the form", async () => {
+    renderDialog();
+    await sendTo("ada@test.dev");
+    fireEvent.click(screen.getByRole("button", { name: "Invite another" }));
+
+    inviteMember.mockResolvedValueOnce({
+      error: { code: "INVITE_FAILED", message: "Could not send that invite." },
+    });
+    fireEvent.change(emailInput(), { target: { value: "grace@test.dev" } });
+    fireEvent.submit(document.querySelector("form") as HTMLFormElement);
+
+    await screen.findByText("Could not send that invite.");
+    // The previous confirmation survives the failed retry; the form (not
+    // the success pane) owns the error.
+    expect(screen.getByText("Invitation sent to ada@test.dev.")).toBeTruthy();
+    expect(emailInput()).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Done" })).toBeNull();
+  });
+
+  it("appears with a finite seat count too (SaaS, below the cap)", async () => {
+    orgState.seats = 10;
+    orgState.memberCount = 3;
+    renderDialog();
+    await sendTo("ada@test.dev");
+
+    // The only mode-dependent copy is the seats line above the pane.
+    expect(screen.getByText("Team seats: 3/10 used")).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Invite another" }),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Done" })).toBeTruthy();
   });
 });
 

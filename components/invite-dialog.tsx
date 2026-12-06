@@ -31,8 +31,10 @@ import { useDialogFocus } from "@/components/use-dialog-focus";
  * Focus (#539): role="dialog" + aria-modal named by the aria-label,
  * opens on the email field (the form convention's first field) for the
  * form pane, and on Cancel for the at-cap pane — the safe action, since
- * Manage seats navigates away (the confirm/upgrade convention). Tab
- * trapped inside, restore on close. Dismissal (#563): backdrop click,
+ * Manage seats navigates away (the confirm/upgrade convention). The
+ * success pane (#576) opens on Done, its safe action, and offers Invite
+ * another — which returns to a fresh form with the confirmation kept.
+ * Tab trapped inside, restore on close. Dismissal (#563): backdrop click,
  * Escape and Cancel all close; Escape and the backdrop lock while an
  * invite or the Manage seats portal call is in flight (the #527 idiom).
  */
@@ -54,10 +56,15 @@ function InviteDialogBody({ onClose }: { onClose: () => void }) {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // The recipient the banner names — captured at submit time, before the
-  // form's state clears. The input's `email` is gone by the time the
-  // banner renders (the form swaps out for it), so naming `{email}`
-  // read "Invitation sent to the invitee." (#539).
+  // form's input clears. The input's `email` is gone by the time the
+  // banner renders (the form swaps out for it, or — after "Invite
+  // another" — the banner rides above the fresh form), so naming
+  // `{email}` read "Invitation sent to the invitee." (#539).
   const [sentTo, setSentTo] = useState<string | null>(null);
+  // The success pane's "Invite another" (#576): flips back to a fresh
+  // form while `sentTo` stays set, so the confirmation rides above the
+  // form. A successful send clears it to show the success pane again.
+  const [invitingAnother, setInvitingAnother] = useState(false);
   const [managingSeats, setManagingSeats] = useState(false);
   const [seatsError, setSeatsError] = useState<string | null>(null);
 
@@ -68,12 +75,23 @@ function InviteDialogBody({ onClose }: { onClose: () => void }) {
   const panelRef = useRef<HTMLDivElement>(null);
   const emailRef = useRef<HTMLInputElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
+  const doneRef = useRef<HTMLButtonElement>(null);
   // Re-place focus when the pane changes: a seats value that loads after
   // mount switches the form out for the at-cap pane, so the initial focus
-  // would otherwise be stranded on the unmounted email input.
-  const paneKey = atCap ? "at-cap" : sentTo !== null ? "sent" : "form";
+  // would otherwise be stranded on the unmounted email input. The success
+  // pane's Done is the safe action — the invite just completed, so
+  // re-entering should not start another one — and "Invite another"
+  // switches back to the form, moving focus to its empty email field.
+  const paneKey = atCap
+    ? "at-cap"
+    : sentTo !== null && !invitingAnother
+      ? "sent"
+      : "form";
   useDialogFocus(panelRef, {
-    initialFocus: () => (atCap ? cancelRef.current : emailRef.current),
+    initialFocus: () =>
+      atCap ? cancelRef.current : sentTo !== null && !invitingAnother
+        ? doneRef.current
+        : emailRef.current,
     resetKey: paneKey,
   });
 
@@ -127,7 +145,6 @@ function InviteDialogBody({ onClose }: { onClose: () => void }) {
     if (!email.trim() || atCap) return;
     setSubmitting(true);
     setError(null);
-    setSentTo(null);
     const { error: err } = await authClient.organization.inviteMember({
       email: email.trim(),
       role,
@@ -142,6 +159,7 @@ function InviteDialogBody({ onClose }: { onClose: () => void }) {
       return;
     }
     setSentTo(email.trim());
+    setInvitingAnother(false);
     setEmail("");
     refresh();
   }
@@ -195,12 +213,43 @@ function InviteDialogBody({ onClose }: { onClose: () => void }) {
             </button>
           </div>
         </div>
-      ) : sentTo !== null ? (
-        <div className="mt-4 rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-700 dark:border-green-900 dark:bg-green-950 dark:text-green-300">
-          Invitation sent to {sentTo}.
+      ) : sentTo !== null && !invitingAnother ? (
+        <div className="mt-4 space-y-3">
+          <div className="rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-700 dark:border-green-900 dark:bg-green-950 dark:text-green-300">
+            Invitation sent to {sentTo}.
+          </div>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setError(null);
+                // "A fresh form" includes the role: a bulk admin invite
+                // stays a deliberate per-invite choice, not a carried-over
+                // default from the previous send.
+                setRole("member");
+                setInvitingAnother(true);
+              }}
+              className="flex-1 rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white"
+            >
+              Invite another
+            </button>
+            <button
+              type="button"
+              ref={doneRef}
+              onClick={onClose}
+              className="rounded-lg border border-zinc-300 px-3 py-2 text-sm font-medium text-zinc-700 dark:border-zinc-700 dark:text-zinc-300"
+            >
+              Done
+            </button>
+          </div>
         </div>
       ) : (
         <form onSubmit={submit} className="mt-4 space-y-3">
+          {sentTo !== null && (
+            <div className="rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-700 dark:border-green-900 dark:bg-green-950 dark:text-green-300">
+              Invitation sent to {sentTo}.
+            </div>
+          )}
           <input
             ref={emailRef}
             type="email"
