@@ -488,6 +488,16 @@ the textarea's auto-grow still owns height, growing up to its max and then
 scrolling internally. It is keyed on `data-layout="expanded"` so it goes
 dormant if CopilotKit stops forcing that layout on mobile.
 
+Enter is context-dependent (#621). CopilotKit hard-codes "unshifted Enter
+sends" and exposes no setting, so `ChatShell` passes
+`input={{ textArea: MobileAwareTextArea }}` to `CopilotChat`.
+`components/mobile-aware-textarea.tsx` wraps the default textarea: on a
+coarse primary pointer (phones/tablets) it leaves an unshifted,
+non-composing Enter to the browser, which inserts a newline; the send
+button is the mobile submit path. Fine-pointer devices (desktop) keep
+Enter-to-send, Shift+Enter is a newline everywhere, and IME-composing
+Enter is never intercepted.
+
 ### Human-in-the-loop interrupts
 
 `useInterrupt` (CopilotKit v2) with the handlers in

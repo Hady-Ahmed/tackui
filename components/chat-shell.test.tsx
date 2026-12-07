@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { ChatShell } from "./chat-shell";
+import { MobileAwareTextArea } from "./mobile-aware-textarea";
 
 /**
  * Class-level pin for the mobile-viewport contract (#617/#618). jsdom has
@@ -19,10 +20,22 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn() }),
 }));
 
+const { chatProps } = vi.hoisted(() => ({
+  chatProps: [] as Array<{
+    className?: string;
+    input?: { textArea?: unknown };
+  }>,
+}));
+
 vi.mock("@copilotkit/react-core/v2", () => ({
-  CopilotChat: ({ className }: { className?: string }) => (
-    <div data-testid="copilot-chat" className={className} />
-  ),
+  CopilotChat: (props: {
+    className?: string;
+    input?: { textArea?: unknown };
+  }) => {
+    chatProps.push(props);
+    return <div data-testid="copilot-chat" className={props.className} />;
+  },
+  CopilotChatInput: { TextArea: () => null },
   useCopilotKit: () => ({
     copilotkit: { getAgent: () => null },
   }),
@@ -52,6 +65,7 @@ describe("ChatShell — mobile viewport contract", () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+    chatProps.length = 0;
   });
 
   it("locks the shell to the dynamic viewport and keeps the chat root shrinkable", async () => {
@@ -84,5 +98,8 @@ describe("ChatShell — mobile viewport contract", () => {
     expect(shell.className).not.toContain("h-screen");
 
     expect(screen.getByTestId("copilot-chat").className).toContain("min-h-0");
+    // #621: the composer's Enter handling is customized through the input
+    // slot; losing this prop silently restores Enter-to-send on phones.
+    expect(chatProps.at(-1)?.input?.textArea).toBe(MobileAwareTextArea);
   });
 });

@@ -5,12 +5,17 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { CopilotChat, useCopilotKit } from "@copilotkit/react-core/v2";
 import { AgentSidebar } from "./agent-sidebar";
+import { MobileAwareTextArea } from "./mobile-aware-textarea";
 import { HitlHandlers } from "./hitl/approval-card";
 import { ToolRenders } from "./tools/tool-renders";
 import { useBilling } from "@/lib/billing/use-billing";
 import { UpgradeDialog } from "./upgrade-dialog";
 import { classifyRunFailure } from "@/lib/agents/run-failure-copy";
 import type { PublicAgent } from "@/lib/agents/agents.config";
+
+/** Stable slot identity so CopilotChat's memoized input slot doesn't churn
+ *  on every ChatShell render. */
+const CHAT_INPUT_SLOT = { textArea: MobileAwareTextArea };
 
 export function ChatShell() {
   const router = useRouter();
@@ -343,6 +348,7 @@ function AgentChat({
       agentId={agentId}
       threadId={threadId}
       className="min-h-0 flex-1"
+      input={CHAT_INPUT_SLOT}
       onError={(event) => {
         // CopilotChat's onError is a union: either the AG-UI error event
         // ({ error, code, context }) or a passthrough React SyntheticEvent.

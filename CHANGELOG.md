@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: on phones, Enter on the on-screen keyboard now inserts a
+  newline instead of sending the message (#621).** The send button still
+  sends, and desktop keeps Enter-to-send with Shift+Enter for a newline.
+
 - **Changed: the chat composer sits at its natural single-line height on
   phones (#620).** The add and send controls now share the textarea's row
   instead of occupying a second row, so an empty composer is ~56px tall

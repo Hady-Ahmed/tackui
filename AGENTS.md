@@ -153,6 +153,15 @@ no Docker required, no cleanup between runs (see `vitest.config.mjs`).
   moves grid children; the textarea's auto-grow JS still owns height. Remove
   it only if CopilotKit stops forcing expanded on mobile, and check on a
   phone.
+- **Enter-to-send is per-input-device, not per-width** — CopilotKit's
+  `ChatInput` hard-codes "unshifted Enter sends" with no setting, so
+  `ChatShell` passes `input={{ textArea: MobileAwareTextArea }}`
+  (`components/mobile-aware-textarea.tsx`). On a coarse primary pointer it
+  leaves Enter to the browser (newline); on a fine pointer it delegates, so
+  desktop still sends and Shift+Enter is a newline everywhere. Don't drop the
+  slot or replace it with a width check — a narrow desktop window must still
+  send on Enter (#621). See `docs/architecture.md` → "Mobile viewport and
+  the composer".
 - **The `app/globals.css` Streamdown table shim is load-bearing** — Streamdown
   1.6.x (pinned transitively by CopilotKit) has an attribute bug that breaks
   chat-table layout, and the shim is the fix. Don't "clean it up" without
