@@ -152,6 +152,13 @@ export function AccountMenu({ collapsed = false }: { collapsed?: boolean } = {})
   const PORTAL_ERROR = "Couldn't open the billing portal — please try again.";
   const SIGNOUT_ERROR = "Couldn't sign out — please try again.";
 
+  // The action items stay focusable while one is in flight (#593): a native
+  // `disabled` attribute moves keyboard focus to the document body, so a
+  // failed action could not be retried without tabbing back. aria-disabled
+  // carries the affordance; the handlers' `if (actionBusy) return` is the
+  // double-fire guard.
+  const actionClassName = `block w-full px-3 py-2 text-left text-sm text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800${actionBusy !== null ? " opacity-50" : ""}`;
+
   const openBillingPortal = async () => {
     if (actionBusy) return;
     setActionError(null);
@@ -347,8 +354,8 @@ export function AccountMenu({ collapsed = false }: { collapsed?: boolean } = {})
               {billing.plan !== "free" && canManage && (
                 <button
                   onClick={() => void openBillingPortal()}
-                  disabled={actionBusy !== null}
-                  className="block w-full px-3 py-2 text-left text-sm text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                  aria-disabled={actionBusy !== null || undefined}
+                  className={actionClassName}
                 >
                   Manage subscription
                 </button>
@@ -357,8 +364,8 @@ export function AccountMenu({ collapsed = false }: { collapsed?: boolean } = {})
           )}
           <button
             onClick={() => void signOut()}
-            disabled={actionBusy !== null}
-            className="block w-full px-3 py-2 text-left text-sm text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:text-zinc-300 dark:hover:bg-zinc-800"
+            aria-disabled={actionBusy !== null || undefined}
+            className={actionClassName}
           >
             Sign out
           </button>
