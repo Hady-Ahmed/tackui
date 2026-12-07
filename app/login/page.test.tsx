@@ -10,12 +10,16 @@ import {
 import LoginPage from "./page";
 
 /**
- * Wires the login page's transport-failure handling (#592). Better Auth's
- * client rejects on a transport failure (the #583 probe pinned that), so an
- * unguarded `await authClient.*` left the submit locked and produced an
- * unhandled rejection. Each handler now catches the rejection, shows the
- * shared retry copy in the page's existing line, and resets its busy flag
- * in `finally` — success and returned `{ error }` paths are unchanged.
+ * Wires the login page's transport-failure handling (#592) and the resend
+ * handler's narrowed try (#604). Better Auth's client rejects on a
+ * transport failure (the #583 probe pinned that), so an unguarded
+ * `await authClient.*` left the submit locked and produced an unhandled
+ * rejection. Each handler catches the rejection, shows the shared retry
+ * copy in the page's existing line, and resets its busy flag in `finally`;
+ * success and returned `{ error }` paths are unchanged. The resend handler
+ * keeps only the await in the try: its result branches run after the
+ * `finally`, and a resolved-but-unusable value (undefined) is treated as a
+ * failed request, showing the retry copy instead of the confirmation.
  *
  * The auth client, router and auth-config hook are mocked at the module
  * boundary. `window.location` is stubbed with the delete/reassign pattern
@@ -137,6 +141,65 @@ describe("LoginPage — transport failures (#592)", () => {
     // disabled ("Sending...").
     await waitFor(() => expect(resend.disabled).toBe(false));
     expect(screen.getByText("Resend verification email")).toBeTruthy();
+  });
+
+  it("a malformed resend response shows the transport copy, not the confirmation", async () => {
+    signInEmail.mockResolvedValueOnce({ error: { status: 403 } });
+    sendVerificationEmail.mockResolvedValueOnce(undefined);
+
+    render(<LoginPage />);
+    fillAndSubmitSignIn();
+
+    const resend = (await screen.findByRole("button", {
+      name: "Resend verification email",
+    })) as HTMLButtonElement;
+    fireEvent.click(resend);
+
+    expect(await screen.findByText(TRANSPORT_COPY)).toBeTruthy();
+    await waitFor(() => expect(resend.disabled).toBe(false));
+    expect(
+      screen.queryByText("Verification email sent. Check your inbox."),
+    ).toBeNull();
+    expect(
+      screen.queryByText("Failed to resend. Please try signing up again."),
+    ).toBeNull();
+  });
+
+  it("a successful resend keeps the confirmation copy", async () => {
+    signInEmail.mockResolvedValueOnce({ error: { status: 403 } });
+    sendVerificationEmail.mockResolvedValueOnce({ error: null });
+
+    render(<LoginPage />);
+    fillAndSubmitSignIn();
+
+    const resend = (await screen.findByRole("button", {
+      name: "Resend verification email",
+    })) as HTMLButtonElement;
+    fireEvent.click(resend);
+
+    expect(
+      await screen.findByText("Verification email sent. Check your inbox."),
+    ).toBeTruthy();
+    await waitFor(() => expect(resend.disabled).toBe(false));
+    expect(screen.queryByText(TRANSPORT_COPY)).toBeNull();
+  });
+
+  it("a returned resend error keeps the handler's fallback copy", async () => {
+    signInEmail.mockResolvedValueOnce({ error: { status: 403 } });
+    sendVerificationEmail.mockResolvedValueOnce({ error: {} });
+
+    render(<LoginPage />);
+    fillAndSubmitSignIn();
+
+    const resend = (await screen.findByRole("button", {
+      name: "Resend verification email",
+    })) as HTMLButtonElement;
+    fireEvent.click(resend);
+
+    expect(
+      await screen.findByText("Failed to resend. Please try signing up again."),
+    ).toBeTruthy();
+    expect(screen.queryByText(TRANSPORT_COPY)).toBeNull();
   });
 
   it("social sign-in rejection shows the transport copy in the page error line", async () => {

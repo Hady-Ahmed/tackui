@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: the email-verification page and the login page's "Resend
+  verification email" action treat a missing response as a failed request
+  (#604).** The retry message appears in the message line, the button
+  re-enables, and nothing claims the email was sent. Valid responses,
+  returned server errors and genuine network failures behave exactly as
+  before. No API or config changes.
+
 - **Fixed: a network failure in the invite-member and new-workspace dialogs
   no longer leaves Escape and the backdrop locked until Cancel, and the org
   switcher now keeps its menu open with an inline error (#603).** A failed
