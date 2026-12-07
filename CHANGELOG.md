@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: the admin user list and the invitations page no longer blank
+  out after a successful role, ban, unban, accept or reject while the list
+  reloads (#610).** The old rows stay on screen with a small "Refreshing…"
+  indicator, a row-level busy state, and preserved scroll position and
+  keyboard focus. The auth-disabled check now runs only on the first load.
+  If that reload fails, the list keeps the previous rows and says
+  "Couldn't refresh the list — the change was saved." instead of showing
+  the action-failure message.
+
 - **Fixed: the account menu and the workspace switcher now close on Escape
   and when keyboard focus leaves them, and their triggers expose the open
   state with `aria-expanded` (#606).** Escape returns focus to the trigger,

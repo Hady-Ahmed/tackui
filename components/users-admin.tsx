@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { authClient } from "@/lib/auth/auth-client";
 
 interface UserRow {
@@ -14,55 +14,88 @@ interface UserRow {
 
 export function UsersAdmin() {
   const TRANSPORT_ERROR = "Couldn't reach the server — please try again.";
+  const REFRESH_ERROR = "Couldn't refresh the list — the change was saved.";
   const { data: session } = authClient.useSession();
   const [users, setUsers] = useState<UserRow[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [initialLoading, setInitialLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [actioning, setActioning] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
   // A failed list load must never render "Users (0)" / "No users found."
   // — that claims an empty list we never saw (same rule as #582).
   const [listLoaded, setListLoaded] = useState(false);
+  // The auth-disabled decision is fixed for the session, so the initial
+  // probe's answer is cached: action-triggered refreshes skip that
+  // round-trip. `null` means the probe failed and nothing is known.
+  const authDisabledRef = useRef<boolean | null>(null);
 
-  const loadUsers = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await fetch("/api/auth/config");
-      const config = await res.json();
-      if (config.authDisabled) {
-        // Auth is off by design: there is no user list to load, so the
-        // empty state is truthful here.
-        setListLoaded(true);
-        setLoading(false);
-        return;
-      }
-    } catch {
-      // ignore
+  const loadUsers = useCallback(async (mode: "initial" | "refresh") => {
+    if (mode === "initial") {
+      setInitialLoading(true);
+      setError(null);
+    } else {
+      setRefreshing(true);
+      setRefreshError(null);
     }
 
     try {
-      const result = await authClient.admin.listUsers({
-        query: { limit: 100 },
-      });
-
-      if (result.error) {
-        setError(result.error.message ?? "Failed to load users");
+      if (mode === "initial") {
+        try {
+          const res = await fetch("/api/auth/config");
+          const config = await res.json();
+          authDisabledRef.current = config.authDisabled === true;
+          if (authDisabledRef.current) {
+            // Auth is off by design: there is no user list to load, so the
+            // empty state is truthful here.
+            setListLoaded(true);
+            return;
+          }
+        } catch {
+          // The probe is advisory: a failure leaves the decision unknown
+          // and the list still loads.
+        }
+      } else if (authDisabledRef.current === true) {
+        // There is no list in auth-disabled mode, so a refresh has nothing
+        // to fetch — and must never re-run the probe.
         return;
       }
 
-      const rows: UserRow[] = (result.data?.users ?? []).map((u) => ({
-        id: u.id,
-        name: u.name,
-        email: u.email,
-        role: u.role ?? "user",
-        banned: u.banned ?? false,
-        createdAt: u.createdAt ? new Date(u.createdAt) : null,
-      }));
-      setUsers(rows);
-      setListLoaded(true);
-    } catch {
-      setError(TRANSPORT_ERROR);
+      try {
+        const result = await authClient.admin.listUsers({
+          query: { limit: 100 },
+        });
+
+        if (result.error) {
+          if (mode === "initial") {
+            setError(result.error.message ?? "Failed to load users");
+          } else {
+            // The action succeeded; a stale list plus this copy is honest
+            // about which half failed.
+            setRefreshError(REFRESH_ERROR);
+          }
+          return;
+        }
+
+        const rows: UserRow[] = (result.data?.users ?? []).map((u) => ({
+          id: u.id,
+          name: u.name,
+          email: u.email,
+          role: u.role ?? "user",
+          banned: u.banned ?? false,
+          createdAt: u.createdAt ? new Date(u.createdAt) : null,
+        }));
+        setUsers(rows);
+        setListLoaded(true);
+        setRefreshError(null);
+      } catch {
+        if (mode === "initial") setError(TRANSPORT_ERROR);
+        else setRefreshError(REFRESH_ERROR);
+        return;
+      }
     } finally {
-      setLoading(false);
+      if (mode === "initial") setInitialLoading(false);
+      else setRefreshing(false);
     }
   }, []);
 
@@ -70,7 +103,7 @@ export function UsersAdmin() {
     let cancelled = false;
     const load = async () => {
       if (cancelled) return;
-      await loadUsers();
+      await loadUsers("initial");
     };
     load();
     return () => {
@@ -83,43 +116,59 @@ export function UsersAdmin() {
   }
 
   const handleSetRole = async (userId: string, role: "user" | "admin") => {
+    if (actioning === userId) return;
+    setActioning(userId);
     setError(null);
-    let result: Awaited<ReturnType<typeof authClient.admin.setRole>>;
+    setRefreshError(null);
     try {
-      result = await authClient.admin.setRole({ userId, role });
-    } catch {
-      setError(TRANSPORT_ERROR);
-      return;
+      let result: Awaited<ReturnType<typeof authClient.admin.setRole>>;
+      try {
+        result = await authClient.admin.setRole({ userId, role });
+      } catch {
+        setError(TRANSPORT_ERROR);
+        return;
+      }
+      if (result.error) {
+        setError(result.error.message ?? "Failed to set role");
+        return;
+      }
+      // The row stays busy until the follow-up refresh settles.
+      await loadUsers("refresh");
+    } finally {
+      setActioning(null);
     }
-    if (result.error) {
-      setError(result.error.message ?? "Failed to set role");
-      return;
-    }
-    await loadUsers();
   };
 
   const handleToggleBan = async (userId: string, currentlyBanned: boolean) => {
+    if (actioning === userId) return;
+    setActioning(userId);
     setError(null);
-    let result: Awaited<ReturnType<typeof authClient.admin.banUser>>;
+    setRefreshError(null);
     try {
-      result = currentlyBanned
-        ? await authClient.admin.unbanUser({ userId })
-        : await authClient.admin.banUser({ userId });
-    } catch {
-      setError(TRANSPORT_ERROR);
-      return;
+      let result: Awaited<ReturnType<typeof authClient.admin.banUser>>;
+      try {
+        result = currentlyBanned
+          ? await authClient.admin.unbanUser({ userId })
+          : await authClient.admin.banUser({ userId });
+      } catch {
+        setError(TRANSPORT_ERROR);
+        return;
+      }
+      if (result.error) {
+        setError(
+          result.error.message ??
+            (currentlyBanned ? "Failed to unban user" : "Failed to ban user"),
+        );
+        return;
+      }
+      // The row stays busy until the follow-up refresh settles.
+      await loadUsers("refresh");
+    } finally {
+      setActioning(null);
     }
-    if (result.error) {
-      setError(
-        result.error.message ??
-          (currentlyBanned ? "Failed to unban user" : "Failed to ban user"),
-      );
-      return;
-    }
-    await loadUsers();
   };
 
-  if (loading) {
+  if (initialLoading) {
     return (
       <section className="mb-10">
         <h2 className="mb-4 text-sm font-semibold uppercase tracking-wide text-zinc-400">
@@ -132,12 +181,25 @@ export function UsersAdmin() {
 
   return (
     <section className="mb-10">
-      <h2 className="mb-4 text-sm font-semibold uppercase tracking-wide text-zinc-400">
-        Users{listLoaded ? ` (${users.length})` : ""}
-      </h2>
+      <div className="mb-4 flex items-baseline justify-between gap-3">
+        <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-400">
+          Users{listLoaded ? ` (${users.length})` : ""}
+        </h2>
+        {refreshing && (
+          <span className="text-xs text-zinc-400">Refreshing…</span>
+        )}
+      </div>
       {error && (
         <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
           {error}
+        </div>
+      )}
+      {refreshError && (
+        <div
+          role="status"
+          className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-300"
+        >
+          {refreshError}
         </div>
       )}
       {users.length === 0 ? (
@@ -147,7 +209,10 @@ export function UsersAdmin() {
       ) : (
         <>
           {/* Desktop table — hidden on mobile. */}
-          <div className="hidden overflow-hidden rounded-xl border border-zinc-200 md:block dark:border-zinc-800">
+          <div
+            aria-busy={refreshing || undefined}
+            className="hidden overflow-hidden rounded-xl border border-zinc-200 md:block dark:border-zinc-800"
+          >
             <table className="w-full text-left text-sm">
               <thead className="bg-zinc-100 text-xs uppercase tracking-wide text-zinc-500 dark:bg-zinc-900 dark:text-zinc-400">
                 <tr>
@@ -160,7 +225,11 @@ export function UsersAdmin() {
               </thead>
               <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800">
                 {users.map((user) => (
-                  <tr key={user.id} className="bg-white dark:bg-zinc-950">
+                  <tr
+                    key={user.id}
+                    aria-busy={actioning === user.id || undefined}
+                    className={`bg-white dark:bg-zinc-950${actioning === user.id ? " opacity-50" : ""}`}
+                  >
                     <td className="px-4 py-3 font-medium text-zinc-900 dark:text-zinc-50">
                       {user.name}
                       {user.id === session.user.id && (
@@ -175,6 +244,7 @@ export function UsersAdmin() {
                         value={user.role}
                         onChange={(e) => handleSetRole(user.id, e.target.value as "user" | "admin")}
                         disabled={user.id === session.user.id}
+                        aria-disabled={actioning === user.id || undefined}
                         className="rounded border border-zinc-200 px-2 py-1 text-xs dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-50 disabled:opacity-50"
                       >
                         <option value="user">user</option>
@@ -196,6 +266,7 @@ export function UsersAdmin() {
                       <button
                         onClick={() => handleToggleBan(user.id, user.banned)}
                         disabled={user.id === session.user.id}
+                        aria-disabled={actioning === user.id || undefined}
                         className="text-xs font-medium text-zinc-600 hover:underline disabled:opacity-50 dark:text-zinc-400"
                       >
                         {user.banned ? "Unban" : "Ban"}
@@ -208,11 +279,12 @@ export function UsersAdmin() {
           </div>
 
           {/* Mobile card list — stacked per user. Hidden on desktop. */}
-          <ul className="space-y-3 md:hidden">
+          <ul aria-busy={refreshing || undefined} className="space-y-3 md:hidden">
             {users.map((user) => (
               <li
                 key={user.id}
-                className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950"
+                aria-busy={actioning === user.id || undefined}
+                className={`rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950${actioning === user.id ? " opacity-50" : ""}`}
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
@@ -241,6 +313,7 @@ export function UsersAdmin() {
                     value={user.role}
                     onChange={(e) => handleSetRole(user.id, e.target.value as "user" | "admin")}
                     disabled={user.id === session.user.id}
+                    aria-disabled={actioning === user.id || undefined}
                     className="rounded border border-zinc-200 px-2 py-1 text-xs dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-50 disabled:opacity-50"
                   >
                     <option value="user">user</option>
@@ -249,6 +322,7 @@ export function UsersAdmin() {
                   <button
                     onClick={() => handleToggleBan(user.id, user.banned)}
                     disabled={user.id === session.user.id}
+                    aria-disabled={actioning === user.id || undefined}
                     className="text-xs font-medium text-zinc-600 hover:underline disabled:opacity-50 dark:text-zinc-400"
                   >
                     {user.banned ? "Unban" : "Ban"}

@@ -11,17 +11,16 @@ import {
 import InvitationsPage from "./page";
 
 /**
- * Wires the invitations page's transport handling (#603), the first of the
- * #597-pattern follow-ups. Better Auth's client rejects on a transport
- * failure (pinned by the #583 probe and the #597 probes), so the unguarded
- * awaits left the page on "Loading…" forever after a failed list fetch and
- * left a row's Accept/Reject buttons disabled forever after a failed
- * action, both with an unhandled rejection. Each handler now clears any
- * earlier error, catches the rejection, shows the shared retry copy in the
- * page's existing error banner, and resets its busy flag in `finally`;
- * success and returned-`{ error }` paths are unchanged. The empty-list copy
- * renders only after a successful load, so a failed fetch never claims
- * there are no pending invitations.
+ * Wires the invitations page's transport handling (#603) plus the
+ * post-action refresh behavior (#610): the list stays mounted while a
+ * successful accept/reject reloads, the accepting row stays busy until the
+ * reload settles (aria-disabled, never a native disable, so focus stays on
+ * the button), and a failed reload shows "the change was saved" copy
+ * instead of the transport copy. Better Auth's client rejects on a
+ * transport failure (pinned by the #583 probe and the #597 probes), so the
+ * unguarded awaits left the page on "Loading…" forever after a failed list
+ * fetch and left a row's Accept/Reject buttons disabled forever after a
+ * failed action, both with an unhandled rejection.
  *
  * The auth client and the org/invitation hooks are mocked at the module
  * boundary. The page's only other import is the next/link-only BackToChat,
@@ -63,6 +62,7 @@ vi.mock("@/lib/billing/use-invitations", () => ({
 }));
 
 const TRANSPORT_COPY = "Couldn't reach the server — please try again.";
+const REFRESH_COPY = "Couldn't refresh the list — the change was saved.";
 
 const ACME_INVITE = {
   id: "inv-acme",
@@ -154,8 +154,12 @@ describe("InvitationsPage — transport failures (#603)", () => {
 
     expect(await screen.findByText(TRANSPORT_COPY)).toBeTruthy();
     // Without the `finally`, `actioning` stays set to this row's id and
-    // both buttons stay disabled.
-    await waitFor(() => expect(accept.disabled).toBe(false));
+    // both buttons stay aria-disabled. Native disabled is never set (#610).
+    await waitFor(() =>
+      expect(accept.getAttribute("aria-disabled")).toBeNull(),
+    );
+    expect(accept.disabled).toBe(false);
+    expect(reject.getAttribute("aria-disabled")).toBeNull();
     expect(reject.disabled).toBe(false);
     // A failed accept must not move the membership/seat state or reload.
     expect(refreshOrgs).not.toHaveBeenCalled();
@@ -180,7 +184,9 @@ describe("InvitationsPage — transport failures (#603)", () => {
     })) as HTMLButtonElement;
     fireEvent.click(accept);
     expect(await screen.findByText(TRANSPORT_COPY)).toBeTruthy();
-    await waitFor(() => expect(accept.disabled).toBe(false));
+    await waitFor(() =>
+      expect(accept.getAttribute("aria-disabled")).toBeNull(),
+    );
 
     fireEvent.click(accept);
     // The handler clears the prior error before its request, so the banner
@@ -214,7 +220,10 @@ describe("InvitationsPage — transport failures (#603)", () => {
     fireEvent.click(reject);
 
     expect(await screen.findByText(TRANSPORT_COPY)).toBeTruthy();
-    await waitFor(() => expect(reject.disabled).toBe(false));
+    await waitFor(() =>
+      expect(reject.getAttribute("aria-disabled")).toBeNull(),
+    );
+    expect(accept.getAttribute("aria-disabled")).toBeNull();
     expect(accept.disabled).toBe(false);
     expect(refreshInvites).not.toHaveBeenCalled();
     expect(refreshOrgs).not.toHaveBeenCalled();
@@ -256,7 +265,10 @@ describe("InvitationsPage — transport failures (#603)", () => {
 
     expect(await screen.findByText("No seats left")).toBeTruthy();
     expect(screen.queryByText(TRANSPORT_COPY)).toBeNull();
-    await waitFor(() => expect(accept.disabled).toBe(false));
+    await waitFor(() =>
+      expect(accept.getAttribute("aria-disabled")).toBeNull(),
+    );
+    expect(accept.disabled).toBe(false);
     expect(refreshOrgs).not.toHaveBeenCalled();
     expect(listUserInvitations).toHaveBeenCalledTimes(1);
   });
@@ -279,7 +291,10 @@ describe("InvitationsPage — transport failures (#603)", () => {
 
     expect(await screen.findByText("Invitation already handled")).toBeTruthy();
     expect(screen.queryByText(TRANSPORT_COPY)).toBeNull();
-    await waitFor(() => expect(reject.disabled).toBe(false));
+    await waitFor(() =>
+      expect(reject.getAttribute("aria-disabled")).toBeNull(),
+    );
+    expect(reject.disabled).toBe(false);
     expect(refreshInvites).not.toHaveBeenCalled();
     expect(refreshOrgs).not.toHaveBeenCalled();
     expect(listUserInvitations).toHaveBeenCalledTimes(1);
@@ -319,7 +334,7 @@ describe("InvitationsPage — transport failures (#603)", () => {
     expect(screen.queryByText(TRANSPORT_COPY)).toBeNull();
   });
 
-  it("a failed reload after a successful accept keeps the stale list and claims no empty state", async () => {
+  it("a failed refresh after a successful accept keeps the stale list and shows the refresh copy", async () => {
     listUserInvitations
       .mockResolvedValueOnce({
         data: [ACME_INVITE, GLOBEX_INVITE],
@@ -335,12 +350,102 @@ describe("InvitationsPage — transport failures (#603)", () => {
     fireEvent.click(within(acmeRow).getByRole("button", { name: "Accept" }));
 
     // The accept succeeded but the follow-up reload failed: the stale list
-    // must stay mounted — never a false "No pending invitations" — with the
-    // transport banner explaining the failed refresh.
-    expect(await screen.findByText(TRANSPORT_COPY)).toBeTruthy();
+    // must stay mounted — never a false "No pending invitations" — and the
+    // copy must say the change was saved, not blame the action.
+    expect(await screen.findByText(REFRESH_COPY)).toBeTruthy();
+    expect(screen.queryByText(TRANSPORT_COPY)).toBeNull();
     expect(screen.getByText("Acme")).toBeTruthy();
     expect(screen.getByText("Globex")).toBeTruthy();
     expect(screen.queryByText(/No pending invitations/)).toBeNull();
+  });
+
+  it("keeps the list mounted with a busy indicator while a post-accept refresh runs", async () => {
+    const refresh = deferred<{ data: unknown[]; error: null }>();
+    listUserInvitations
+      .mockResolvedValueOnce({
+        data: [ACME_INVITE, GLOBEX_INVITE],
+        error: null,
+      })
+      .mockReturnValueOnce(refresh.promise);
+    acceptInvitation.mockResolvedValueOnce({ error: null });
+
+    render(<InvitationsPage />);
+
+    await screen.findByText("Acme");
+    fireEvent.click(within(rowFor("Acme")).getByRole("button", { name: "Accept" }));
+
+    await waitFor(() =>
+      expect(listUserInvitations).toHaveBeenCalledTimes(2),
+    );
+    // Both stale rows and the list wrapper stay mounted; only the inline
+    // indicator and busy state change — never the full-area spinner.
+    expect(screen.getByText("Acme")).toBeTruthy();
+    expect(screen.getByText("Globex")).toBeTruthy();
+    expect(screen.queryByText("Loading…")).toBeNull();
+    expect(screen.getByText("Refreshing…")).toBeTruthy();
+    expect(screen.getByRole("list").getAttribute("aria-busy")).toBe("true");
+
+    refresh.resolve({ data: [GLOBEX_INVITE], error: null });
+    await waitFor(() => expect(screen.queryByText("Refreshing…")).toBeNull());
+    expect(screen.queryByText("Acme")).toBeNull();
+    expect(screen.getByText("Globex")).toBeTruthy();
+    expect(screen.getByRole("list").getAttribute("aria-busy")).toBeNull();
+  });
+
+  it("a returned list error on a post-accept refresh also uses the refresh copy", async () => {
+    listUserInvitations
+      .mockResolvedValueOnce({
+        data: [ACME_INVITE, GLOBEX_INVITE],
+        error: null,
+      })
+      .mockResolvedValueOnce({
+        data: null,
+        error: { message: "Invitations are unavailable" },
+      });
+    acceptInvitation.mockResolvedValueOnce({ error: null });
+
+    render(<InvitationsPage />);
+
+    await screen.findByText("Acme");
+    fireEvent.click(within(rowFor("Acme")).getByRole("button", { name: "Accept" }));
+
+    expect(await screen.findByText(REFRESH_COPY)).toBeTruthy();
+    // The list's server message describes the refresh, not the action —
+    // the pinned copy is the useful one here.
+    expect(screen.queryByText("Invitations are unavailable")).toBeNull();
+    expect(screen.queryByText(TRANSPORT_COPY)).toBeNull();
+    expect(screen.getByText("Acme")).toBeTruthy();
+  });
+
+  it("keeps focus on Accept and only aria-disables its row through the refresh", async () => {
+    const refresh = deferred<{ data: unknown[]; error: null }>();
+    listUserInvitations
+      .mockResolvedValueOnce({ data: [ACME_INVITE], error: null })
+      .mockReturnValueOnce(refresh.promise);
+    acceptInvitation.mockResolvedValueOnce({ error: null });
+
+    render(<InvitationsPage />);
+
+    await screen.findByText("Acme");
+    const accept = within(rowFor("Acme")).getByRole("button", {
+      name: "Accept",
+    }) as HTMLButtonElement;
+    accept.focus();
+    fireEvent.click(accept);
+
+    await waitFor(() =>
+      expect(listUserInvitations).toHaveBeenCalledTimes(2),
+    );
+    // The row is still stale-mounted while the refresh runs: focus stays
+    // on the button because it is aria-disabled, never natively disabled.
+    expect(rowFor("Acme").getAttribute("aria-busy")).toBe("true");
+    expect(accept.getAttribute("aria-disabled")).toBe("true");
+    expect(accept.disabled).toBe(false);
+    expect(document.activeElement).toBe(accept);
+
+    refresh.resolve({ data: [], error: null });
+    await waitFor(() => expect(screen.queryByText("Acme")).toBeNull());
+    expect(await screen.findByText(/No pending invitations/)).toBeTruthy();
   });
 
   it("a successful reject refreshes the invitations and reloads without refreshing orgs", async () => {
