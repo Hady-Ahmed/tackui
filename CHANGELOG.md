@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: the chat composer sits at its natural single-line height on
+  phones (#620).** The add and send controls now share the textarea's row
+  instead of occupying a second row, so an empty composer is ~56px tall
+  instead of ~114px. It still grows with the message and scrolls internally
+  at its existing max height; desktop is unchanged.
+
 - **Fixed: the chat composer now stays fully on screen on phones, above the
   browser chrome and the on-screen keyboard (#617, #618).** The chat surface
   uses the dynamic viewport height, the document no longer scrolls (the

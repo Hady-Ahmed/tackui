@@ -477,6 +477,17 @@ textarea — the "tap the composer and the page jumps to the top" bug (#618).
 With it the layout viewport shrinks, `dvh` follows, and the composer stays
 anchored above the keyboard.
 
+The composer is also compact on phones (#620). CopilotKit's `ChatInput` has
+a one-row `compact` layout and a two-row `expanded` layout, but its
+`evaluateLayout()` forces `expanded` at ≤767px — an empty one-line composer
+renders ~114px tall with a dead controls row beneath the placeholder. An
+unlayered `@media (max-width: 767px)` shim in `app/globals.css` relocates the
+add, textarea and send grid children onto one row and trims the row to
+~56px, matching natural single-line composers. The shim is placement-only:
+the textarea's auto-grow still owns height, growing up to its max and then
+scrolling internally. It is keyed on `data-layout="expanded"` so it goes
+dormant if CopilotKit stops forcing that layout on mobile.
+
 ### Human-in-the-loop interrupts
 
 `useInterrupt` (CopilotKit v2) with the handlers in
