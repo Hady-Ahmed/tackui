@@ -39,6 +39,27 @@ export const AGENT_CREDENTIAL_UNDECRYPTABLE_MESSAGE =
 export const GENERIC_RUN_FAILURE_MESSAGE =
   "Agent failed to respond — try again shortly.";
 
+/**
+ * The author-actionable constant a failure carries, when its message is
+ * one of ours — the one exact-match set shared by the client classifier
+ * and the runner's mid-run RUN_ERROR forwarding. Anything else yields
+ * `undefined`, so arbitrary thrown text never crosses the wire.
+ */
+export function authorActionableRunFailureMessage(
+  error: unknown,
+): string | undefined {
+  const message =
+    typeof error === "string"
+      ? error
+      : error instanceof Error
+        ? error.message
+        : undefined;
+  return message === AGENT_ENDPOINT_UNREACHABLE_MESSAGE ||
+    message === AGENT_CREDENTIAL_UNDECRYPTABLE_MESSAGE
+    ? message
+    : undefined;
+}
+
 export type RunFailureInput = {
   /** HTTP status when the failure is HTTP-backed (429/402/410 gates). */
   status?: number;
@@ -69,11 +90,9 @@ export function classifyRunFailure({
   code,
   errorMessage,
 }: RunFailureInput): RunFailureClassification {
-  if (
-    errorMessage === AGENT_ENDPOINT_UNREACHABLE_MESSAGE ||
-    errorMessage === AGENT_CREDENTIAL_UNDECRYPTABLE_MESSAGE
-  ) {
-    return { message: errorMessage };
+  const authorActionable = authorActionableRunFailureMessage(errorMessage);
+  if (authorActionable) {
+    return { message: authorActionable };
   }
   if (status === 429 || status === 402 || status === 410) {
     // Status-specific fallbacks — a bare 402 isn't "too many requests"

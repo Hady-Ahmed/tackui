@@ -21,6 +21,7 @@ import { query, withTransaction } from "@/lib/db/pg";
 import { withKeyedLock } from "@/lib/db/keyed-lock";
 import { TEXT_LIMIT, logError } from "@/lib/log/error";
 import { getReservedDepKeys, getRunnerUser } from "@/lib/auth/request-context";
+import { authorActionableRunFailureMessage } from "./run-failure-copy";
 
 interface AgentRunRecord {
   id: number;
@@ -1291,8 +1292,19 @@ export class PostgresAgentRunner extends AgentRunner {
         // leaving the SSE subjects open. Every fallible step of the
         // mid-run unwind is inside the try; the teardown ALWAYS runs.
         try {
+          const stopRequested = myConnection.stopRequested ?? false;
+          // A user stop keeps its own terminal (RUN_FINISHED), never the
+          // failure copy; otherwise only the two server-minted constants
+          // replace finalizeRunEvents' generic abrupt-end message — an
+          // arbitrary thrown message would leak internals to the browser.
+          const authorActionableMessage = stopRequested
+            ? undefined
+            : authorActionableRunFailureMessage(err);
           const appendedEvents = finalizeRunEvents(currentRunEvents, {
-            stopRequested: myConnection.stopRequested ?? false,
+            stopRequested,
+            ...(authorActionableMessage !== undefined
+              ? { interruptionMessage: authorActionableMessage }
+              : {}),
           });
           for (const event of appendedEvents) {
             runSubject.next(event);

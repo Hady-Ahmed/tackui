@@ -14,6 +14,10 @@ import {
 import { runMigrations } from "@/lib/db/migrate";
 import { useRealPostgres } from "@/lib/db/test-postgres";
 import { TEXT_LIMIT } from "@/lib/log/error";
+import {
+  AGENT_CREDENTIAL_UNDECRYPTABLE_MESSAGE,
+  AGENT_ENDPOINT_UNREACHABLE_MESSAGE,
+} from "./run-failure-copy";
 
 const user1: RequestUser = {
   id: "user-1",
@@ -2551,7 +2555,12 @@ describe("PostgresAgentRunner — run lock + teardown lifecycle", () => {
   function controlledAgent(
     threadId: string,
     runId: string,
-    opts: { throwOnRelease?: boolean; abortReleases?: boolean } = {},
+    opts: {
+      throwOnRelease?: boolean;
+      throwWith?: string;
+      abortReleases?: boolean;
+      openToolCall?: boolean;
+    } = {},
   ) {
     let release!: () => void;
     const blocker = new Promise<void>((resolve) => {
@@ -2571,9 +2580,18 @@ describe("PostgresAgentRunner — run lock + teardown lifecycle", () => {
         hooks.onEvent({
           event: { type: EventType.RUN_STARTED, threadId, runId } as unknown as BaseEvent,
         });
+        if (opts.openToolCall) {
+          hooks.onEvent({
+            event: {
+              type: EventType.TOOL_CALL_START,
+              toolCallId: "tc-stop",
+              toolCallName: "test",
+            } as unknown as BaseEvent,
+          });
+        }
         await blocker;
         if (opts.throwOnRelease) {
-          throw new Error("model exploded");
+          throw new Error(opts.throwWith ?? "model exploded");
         }
         hooks.onEvent({
           event: { type: EventType.RUN_FINISHED, threadId, runId } as unknown as BaseEvent,
@@ -2586,7 +2604,12 @@ describe("PostgresAgentRunner — run lock + teardown lifecycle", () => {
   function startControlled(
     threadId: string,
     runId: string,
-    opts: { throwOnRelease?: boolean; abortReleases?: boolean } = {},
+    opts: {
+      throwOnRelease?: boolean;
+      throwWith?: string;
+      abortReleases?: boolean;
+      openToolCall?: boolean;
+    } = {},
   ) {
     const { agent, release, abortRun } = controlledAgent(threadId, runId, opts);
     const events: BaseEvent[] = [];
@@ -3106,6 +3129,108 @@ describe("PostgresAgentRunner — run lock + teardown lifecycle", () => {
     );
     expect(state.rows[0]?.is_running).toBe(false);
     spy.mockRestore();
+  });
+
+  for (const [label, message] of [
+    ["endpoint-unreachable", AGENT_ENDPOINT_UNREACHABLE_MESSAGE],
+    ["credential-undecryptable", AGENT_CREDENTIAL_UNDECRYPTABLE_MESSAGE],
+  ] as const) {
+    it(`a mid-run ${label} throw reaches the live stream as its RUN_ERROR copy`, async (ctx) => {
+      ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+      // #599: the two server-minted constants are thrown DURING
+      // agent.runAgent (the SSRF fetch guard / the credential middleware),
+      // so finalizeRunEvents used to append only its generic abrupt-end
+      // RUN_ERROR and the client classifier never exact-matched the
+      // constant. The caught message must become the RUN_ERROR message —
+      // and the persisted copy must match the live stream.
+      const threadId = `t-midrun-${label}`;
+      const runId = `run-midrun-${label}`;
+      const failed = startControlled(threadId, runId, {
+        throwOnRelease: true,
+        throwWith: message,
+      });
+      await failed.started;
+      failed.release();
+      await failed.settled;
+
+      const runError = failed.events.find(
+        (event) => event.type === EventType.RUN_ERROR,
+      ) as { message?: string; code?: string } | undefined;
+      expect(runError?.message).toBe(message);
+      expect(runError?.code).toBe("INCOMPLETE_STREAM");
+
+      const persisted = await query<{ events: BaseEvent[] }>(
+        `SELECT events FROM agent_runs WHERE thread_id = $1 AND run_id = $2`,
+        [threadId, runId],
+      );
+      expect(JSON.stringify(persisted.rows[0]?.events)).toContain(message);
+    });
+  }
+
+  it("a generic mid-run throw keeps the abrupt-end copy and never leaks its message", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    // Only the two shared constants may cross the wire as author-facing
+    // text. A raw connection-level message must stay on the server: the
+    // RUN_ERROR keeps finalizeRunEvents' generic abrupt-end copy.
+    const raw = "connect ECONNREFUSED 10.1.2.3:5432 (internal pool)";
+    const failed = startControlled("t-midrun-generic", "run-midrun-generic", {
+      throwOnRelease: true,
+      throwWith: raw,
+    });
+    await failed.started;
+    failed.release();
+    await failed.settled;
+
+    const runError = failed.events.find(
+      (event) => event.type === EventType.RUN_ERROR,
+    ) as { message?: string; code?: string } | undefined;
+    expect(runError?.message).toBe(
+      "Run ended without emitting a terminal event",
+    );
+    expect(runError?.code).toBe("INCOMPLETE_STREAM");
+    expect(JSON.stringify(failed.events)).not.toContain(raw);
+  });
+
+  it("a stop-requested run that throws still ends with the stop terminal", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    // stopRequested wins over the author-actionable branch: a user stop
+    // keeps the existing RUN_FINISHED terminal (and no error banner),
+    // even when the abort surfaces an SSRF/credential throw. The open tool
+    // call makes the guard observable: finalize's synthetic result carries
+    // the stop copy, so dropping the guard stamps the author-actionable
+    // constant into the tool result instead.
+    const failed = startControlled("t-midrun-stop", "run-midrun-stop", {
+      throwOnRelease: true,
+      throwWith: AGENT_ENDPOINT_UNREACHABLE_MESSAGE,
+      abortReleases: true,
+      openToolCall: true,
+    });
+    await failed.started;
+    const stopped = await runWithUser(user1, () =>
+      runner.stop({ threadId: "t-midrun-stop" }),
+    );
+    expect(stopped).toBe(true);
+    await failed.settled;
+
+    expect(
+      failed.events.some((event) => event.type === EventType.RUN_ERROR),
+    ).toBe(false);
+    expect(failed.events[failed.events.length - 1]?.type).toBe(
+      EventType.RUN_FINISHED,
+    );
+    const stoppedResult = failed.events.find(
+      (event) =>
+        event.type === EventType.TOOL_CALL_RESULT &&
+        (event as { toolCallId?: string }).toolCallId === "tc-stop",
+    ) as { content?: string } | undefined;
+    expect(JSON.parse(stoppedResult?.content ?? "{}")).toEqual({
+      status: "stopped",
+      reason: "stop_requested",
+      message: "Run stopped by user",
+    });
+    expect(JSON.stringify(failed.events)).not.toContain(
+      AGENT_ENDPOINT_UNREACHABLE_MESSAGE,
+    );
   });
 
   it("refreshes the events cache when a run persists (sync readers see the new run)", async (ctx) => {

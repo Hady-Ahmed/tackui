@@ -3,8 +3,35 @@ import {
   AGENT_CREDENTIAL_UNDECRYPTABLE_MESSAGE,
   AGENT_ENDPOINT_UNREACHABLE_MESSAGE,
   GENERIC_RUN_FAILURE_MESSAGE,
+  authorActionableRunFailureMessage,
   classifyRunFailure,
 } from "./run-failure-copy";
+
+describe("authorActionableRunFailureMessage", () => {
+  it("returns the endpoint-unreachable constant for an Error carrying it", () => {
+    expect(
+      authorActionableRunFailureMessage(
+        new Error(AGENT_ENDPOINT_UNREACHABLE_MESSAGE),
+      ),
+    ).toBe(AGENT_ENDPOINT_UNREACHABLE_MESSAGE);
+  });
+
+  it("returns the credential-undecryptable constant for an Error carrying it", () => {
+    expect(
+      authorActionableRunFailureMessage(
+        new Error(AGENT_CREDENTIAL_UNDECRYPTABLE_MESSAGE),
+      ),
+    ).toBe(AGENT_CREDENTIAL_UNDECRYPTABLE_MESSAGE);
+  });
+
+  it("returns undefined for any other or non-Error input", () => {
+    expect(
+      authorActionableRunFailureMessage(new Error("fetch failed")),
+    ).toBeUndefined();
+    expect(authorActionableRunFailureMessage("fetch failed")).toBeUndefined();
+    expect(authorActionableRunFailureMessage(undefined)).toBeUndefined();
+  });
+});
 
 describe("classifyRunFailure", () => {
   it("returns the endpoint-unreachable copy as-is (exact constant match)", () => {
