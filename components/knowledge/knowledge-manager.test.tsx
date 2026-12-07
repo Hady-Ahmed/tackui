@@ -827,6 +827,26 @@ describe("KnowledgeManager — the curation panel", () => {
     expect(screen.getByText("Advanced — chunk size and overlap")).toBeTruthy();
   });
 
+  it("document names claim a full row on phones instead of collapsing beside the meta (#622)", async () => {
+    stubKbFetch({ kbs: () => [OWN], docsByKb: { "kb-own": [DOC_DONE] } });
+    renderManager({ currentUserId: "user-1", canManage: false });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Open" }));
+    const name = await screen.findByText("handbook.pdf");
+    // Below `sm` the name spans the row and the chip/size/date/Delete
+    // wrap beneath it; `sm:basis-auto` restores the inline layout on
+    // desktop. Without the basis pin, four `shrink-0` siblings squeezed
+    // the name to ~68px and `break-words` stacked it per fragment.
+    expect(name.className).toContain("basis-full");
+    expect(name.className).toContain("sm:basis-auto");
+    expect(name.className).toContain("break-words");
+    // The meta items survived the wrap instead of being crowded out
+    // (the KB list row above also carries a Delete — scope to the doc).
+    expect(screen.getByText("Ready")).toBeTruthy();
+    const docRow = name.closest("div")!;
+    expect(within(docRow).getByRole("button", { name: "Delete" })).toBeTruthy();
+  });
+
   it("the panel header shows the created date + a labeled Storage-key tooltip, never the raw key (#486)", async () => {
     stubKbFetch({ kbs: () => [OWN] });
     renderManager({ currentUserId: "user-1", canManage: false });

@@ -2988,7 +2988,9 @@ function KnowledgeDocRowView({
   return (
     <div className="rounded-lg border border-zinc-200 px-3 py-2 text-sm dark:border-zinc-700">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="min-w-0 flex-1 break-words font-medium text-zinc-900 dark:text-zinc-50">
+        {/* Same mobile full-width name line as /knowledge (#622) — the
+            builder live view duplicates this row. */}
+        <span className="min-w-0 flex-1 basis-full break-words font-medium text-zinc-900 sm:basis-auto dark:text-zinc-50">
           {doc.name}
         </span>
         {chip && (

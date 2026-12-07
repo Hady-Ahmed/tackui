@@ -1628,6 +1628,24 @@ describe("BuilderForm — the Knowledge section", () => {
     expect(screen.queryByText(/Needs your OpenAI key/)).toBeNull();
   });
 
+  it("document names claim a full row on phones instead of collapsing beside the meta (#622)", async () => {
+    stubKnowledgeFetch({
+      attached: () => KB_ONE,
+      list: () => [kbRow({ name: "Onboarding checklist.md" })],
+    });
+    render(
+      <BuilderForm
+        {...editProps({ credentials: credentialsWith(["openai"]) })}
+      />,
+    );
+    const name = await screen.findByText("Onboarding checklist.md");
+    // The live view duplicates /knowledge's doc row (#622): below `sm`
+    // the name owns the line, at `sm`+ it shares it with the meta.
+    expect(name.className).toContain("basis-full");
+    expect(name.className).toContain("sm:basis-auto");
+    expect(name.className).toContain("break-words");
+  });
+
   it("an unattached agent shows no key badge — uploads need an attached KB first", async () => {
     stubKnowledgeFetch({ kbs: () => [KB_ONE], attached: () => null });
     render(<BuilderForm {...editProps()} />);

@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: knowledge-base document rows on phones keep filenames readable
+  (#622).** The name gets its own full-width line and the status chip, size,
+  date and Delete wrap beneath it, instead of the name being squeezed into
+  one fragment per line; from `sm` up the row stays on one line. Applies to
+  both the `/knowledge` management page and the agent builder's live
+  Knowledge view.
+
 - **Changed: on phones, Enter on the on-screen keyboard now inserts a
   newline instead of sending the message (#621).** The send button still
   sends, and desktop keeps Enter-to-send with Shift+Enter for a newline.

@@ -310,7 +310,12 @@ Rename and Delete.
   OWN content routes. Owner + org admins mutate; other org members get
   the read-only list with a one-line explanation. Empty KBs are legal
   and manageable — a KB may exist before any attachment and before any
-  document lands.
+  document lands. Document rows give the filename its own full-width
+  line below `sm` and wrap the chip/size/date/Delete meta beneath it
+  (#622) — sharing one line squeezed the name to a few characters at
+  phone widths; `sm:basis-auto` restores the inline row on desktop. The
+  builder form's live view duplicates this markup and follows the same
+  rule.
 - **Sidebar**: a "Knowledge bases" icon-link to `/knowledge` in the
   chat sidebar's expanded header row (alongside Browse catalog) and in
   the collapsed rail's bottom link group — both spots, same pattern.

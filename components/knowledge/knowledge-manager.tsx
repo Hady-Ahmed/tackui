@@ -1404,7 +1404,12 @@ function DocRowView({
   return (
     <div className="rounded-lg border border-zinc-200 px-3 py-2 text-sm dark:border-zinc-700">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="min-w-0 flex-1 break-words font-medium text-zinc-900 dark:text-zinc-50">
+        {/* Phones put the name on its own full-width line (#622): with every
+            meta item `shrink-0`, a shared line collapsed the name to ~68px
+            and `break-words` stacked it one fragment per line. `basis-full`
+            claims the row below `sm`, `sm:basis-auto` restores the inline
+            layout at desktop widths. */}
+        <span className="min-w-0 flex-1 basis-full break-words font-medium text-zinc-900 sm:basis-auto dark:text-zinc-50">
           {doc.name}
         </span>
         {chip && (
