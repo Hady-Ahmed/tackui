@@ -6,6 +6,7 @@ import Link from "next/link";
 import { authClient } from "@/lib/auth/auth-client";
 
 function VerifyEmailContent() {
+  const TRANSPORT_ERROR = "Couldn't reach the server — please try again.";
   const router = useRouter();
   const params = useSearchParams();
   const error = params.get("error");
@@ -29,15 +30,20 @@ function VerifyEmailContent() {
     e.preventDefault();
     setResending(true);
     setResendMessage(null);
-    const result = await authClient.sendVerificationEmail({
-      email: resendEmail,
-      callbackURL: "/verify-email",
-    });
-    setResending(false);
-    if (result.error) {
-      setResendMessage(result.error.message ?? "Failed to resend verification email.");
-    } else {
-      setResendMessage("If an account exists, a new verification link has been sent.");
+    try {
+      const result = await authClient.sendVerificationEmail({
+        email: resendEmail,
+        callbackURL: "/verify-email",
+      });
+      if (result.error) {
+        setResendMessage(result.error.message ?? "Failed to resend verification email.");
+      } else {
+        setResendMessage("If an account exists, a new verification link has been sent.");
+      }
+    } catch {
+      setResendMessage(TRANSPORT_ERROR);
+    } finally {
+      setResending(false);
     }
   };
 
