@@ -38,6 +38,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { ExpandableText } from "@/components/expandable-text";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { ModalShell } from "@/components/modal-shell";
 import { useDialogFocus } from "@/components/use-dialog-focus";
@@ -1466,9 +1467,11 @@ function DocRowView({
         )}
       </div>
       {doc.description ? (
-        <p className="mt-1 truncate text-xs text-zinc-500 dark:text-zinc-400">
-          {doc.description}
-        </p>
+        <ExpandableText
+          text={doc.description}
+          lines={2}
+          className="mt-1 text-xs text-zinc-500 dark:text-zinc-400"
+        />
       ) : null}
       {doc.status === "failed" && (
         <div className="mt-1 space-y-1 text-[11px] text-zinc-500 dark:text-zinc-400">

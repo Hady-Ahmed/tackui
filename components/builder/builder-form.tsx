@@ -3016,12 +3016,14 @@ function KnowledgeDocRowView({
         )}
       </div>
       {doc.description ? (
-        // Single truncated line — a description can be long and the row
-        // stays one card (the full text is metadata, not the identity the
-        // name already carries).
-        <p className="mt-1 truncate text-xs text-zinc-500 dark:text-zinc-400">
-          {doc.description}
-        </p>
+        // Two clamped lines with a Show more/less toggle when the text
+        // overflows (#625) — the old single truncate line cut a long
+        // description off with no way to read the rest.
+        <ExpandableText
+          text={doc.description}
+          lines={2}
+          className="mt-1 text-xs text-zinc-500 dark:text-zinc-400"
+        />
       ) : null}
       {doc.status === "failed" && (
         <div className="mt-1 space-y-1 text-[11px] text-zinc-500 dark:text-zinc-400">

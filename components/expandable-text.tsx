@@ -80,6 +80,7 @@ export function ExpandableText({
         <button
           type="button"
           onClick={() => setExpandedText(expanded ? null : text)}
+          aria-expanded={expanded}
           className="mt-1 text-xs font-medium text-blue-600 hover:underline dark:text-blue-400"
         >
           {expanded ? "Show less" : "Show more"}

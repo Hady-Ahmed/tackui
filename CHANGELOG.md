@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: long knowledge-base document descriptions no longer cut off
+  silently (#625).** The description clamps to two lines and offers
+  Show more / Show less when it overflows, in both `/knowledge` and the
+  builder's live Knowledge view. Short descriptions show no control.
+
 - **Changed: the knowledge-base panel now labels its sections (#624).**
   "Add documents" heads the upload form and "Existing documents (N)" heads
   the document list, so the two halves stop reading as one long form. The

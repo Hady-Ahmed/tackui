@@ -322,7 +322,10 @@ row's right edge.
   (#622) — sharing one line squeezed the name to a few characters at
   phone widths; `sm:basis-auto` restores the inline row on desktop. The
   builder form's live view duplicates this markup and follows the same
-  rule.
+  rule. A row's description clamps to two lines through the shared
+  `ExpandableText` component (#625); when the text overflows, a
+  Show more / Show less toggle reveals it, and a short description
+  renders no control.
 - **Sidebar**: a "Knowledge bases" icon-link to `/knowledge` in the
   chat sidebar's expanded header row (alongside Browse catalog) and in
   the collapsed rail's bottom link group — both spots, same pattern.
