@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: a network failure in the invite-member and new-workspace dialogs
+  no longer leaves Escape and the backdrop locked until Cancel, and the org
+  switcher now keeps its menu open with an inline error (#603).** A failed
+  invite or create shows "Couldn't reach the server — please try again." in
+  the dialog's error line and re-enables the form, so a retry still works.
+  The switcher no longer closes before the switch request settles: it shows
+  the transport copy (or the server's message) inside the open menu, closes
+  only on success, and ignores a second click while a switch is pending. No
+  API or config changes.
+
 - **Fixed: a network failure while managing users no longer leaves the admin
   page's user list stuck on "Loading..." or makes the role, ban and unban
   actions fail silently (#603).** The list and actions now show "Couldn't

@@ -251,3 +251,118 @@ describe("NewWorkspaceDialog — a create completion after dismissal is ignored 
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("NewWorkspaceDialog — transport failures (#603)", () => {
+  // Same delete/reassign location stub as the #578 suite: the retry's
+  // success path reads `origin` and calls `assign`.
+  const originalLocation = window.location;
+  let assign: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    createOrg.mockClear();
+    assign = vi.fn();
+    delete (window as { location?: Location }).location;
+    (window as { location?: Location }).location = {
+      origin: originalLocation.origin,
+      assign,
+    } as unknown as Location;
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    cleanup();
+    delete (window as { location?: Location }).location;
+    (window as { location?: Location }).location = originalLocation;
+  });
+
+  type CreateResponse = { error: { code?: string; message?: string } | null };
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (reason?: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  function submitCreate(workspaceName = "Design") {
+    fireEvent.change(nameInput(), { target: { value: workspaceName } });
+    fireEvent.submit(document.querySelector("form") as HTMLFormElement);
+  }
+
+  it("a rejected create shows the transport copy, keeps the dialog open and does not navigate", async () => {
+    createOrg.mockRejectedValueOnce(new Error("offline"));
+    const { onClose, renderResult } = renderDialog();
+    submitCreate();
+
+    await screen.findByText("Couldn't reach the server — please try again.");
+
+    const create = screen.getByRole("button", {
+      name: "Create workspace",
+    }) as HTMLButtonElement;
+    expect(create.disabled).toBe(false);
+    expect(nameInput().value).toBe("Design");
+    expect(
+      screen.getByRole("dialog", { name: "New workspace" }),
+    ).toBeTruthy();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(assign).not.toHaveBeenCalled();
+
+    // The finally's busy reset also re-arms the backdrop, not just Escape.
+    fireEvent.click(renderResult.container.firstElementChild as HTMLElement);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it("locks Escape while the create is in flight and unlocks it after the rejection", async () => {
+    const pending = deferred<CreateResponse>();
+    createOrg.mockImplementationOnce(() => pending.promise);
+    const { onClose } = renderDialog();
+    submitCreate();
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Creating…" })).toBeTruthy(),
+    );
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+
+    await act(async () => {
+      pending.reject(new Error("offline"));
+    });
+    await screen.findByText("Couldn't reach the server — please try again.");
+
+    // Without the finally reset the dialog would stay locked after the
+    // failed create.
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("a successful retry clears the copy, closes and navigates to /app", async () => {
+    createOrg.mockRejectedValueOnce(new Error("offline"));
+    const { onClose } = renderDialog();
+    submitCreate();
+    await screen.findByText("Couldn't reach the server — please try again.");
+
+    const retry = deferred<CreateResponse>();
+    createOrg.mockImplementationOnce(() => retry.promise);
+    fireEvent.submit(document.querySelector("form") as HTMLFormElement);
+
+    expect(
+      screen.queryByText("Couldn't reach the server — please try again."),
+    ).toBeNull();
+
+    await act(async () => {
+      retry.resolve({ error: null });
+    });
+
+    await waitFor(() =>
+      expect(assign).toHaveBeenCalledWith(
+        new URL("/app", originalLocation.origin).href,
+      ),
+    );
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(createOrg).toHaveBeenCalledTimes(2);
+  });
+});

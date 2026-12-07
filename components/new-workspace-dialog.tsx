@@ -49,6 +49,7 @@ export function NewWorkspaceDialog({
 }
 
 function NewWorkspaceDialogBody({ onClose }: { onClose: () => void }) {
+  const TRANSPORT_ERROR = "Couldn't reach the server — please try again.";
   const [name, setName] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -89,11 +90,19 @@ function NewWorkspaceDialogBody({ onClose }: { onClose: () => void }) {
     if (!name.trim()) return;
     setSubmitting(true);
     setError(null);
-    const { error: err } = await authClient.organization.create({
-      name: name.trim(),
-      slug: name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""),
-    });
-    setSubmitting(false);
+    let result: Awaited<ReturnType<typeof authClient.organization.create>>;
+    try {
+      result = await authClient.organization.create({
+        name: name.trim(),
+        slug: name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""),
+      });
+    } catch {
+      setError(TRANSPORT_ERROR);
+      return;
+    } finally {
+      setSubmitting(false);
+    }
+    const { error: err } = result;
     if (err) {
       setError(err.message ?? "Failed to create workspace");
       return;
