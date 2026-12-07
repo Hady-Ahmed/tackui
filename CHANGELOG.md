@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: a network failure on the invitations page no longer leaves it
+  stuck on "Loading…", freezes an invitation's Accept/Reject buttons, or
+  claims "No pending invitations" for a list that never loaded (#603).**
+  Failed list loads, accepts and rejects now show "Couldn't reach the
+  server — please try again." in the page's error banner, and the empty-list
+  message appears only after a successful load. A retried action clears the
+  stale banner, and returned server errors still show their own message.
+  No API or config changes.
+
 - **Fixed: the account menu's "Manage subscription" and "Sign out" items
   no longer drop keyboard focus while an action is in flight (#593).**
   Both stay focusable and keep their muted look, so a failed action can be
