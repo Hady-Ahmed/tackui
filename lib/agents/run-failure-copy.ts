@@ -2,13 +2,22 @@
  * User-facing copy for chat run failures, shared by the server (which
  * mints the messages) and the client (which classifies them).
  *
- * Why a shared module: the CopilotKit v2 runtime forwards a thrown
- * error across the AG-UI wire as the RUN_ERROR event's `message` — and
- * ONLY the message (no code field, ever). So the only client-side
- * signal for a server-minted failure is the exact string. Both sides
- * import the same constants: the server throws them, the client
- * exact-matches them — no arbitrary-text sniffing, and non-HTTP errors
- * still never leak internal details (URLs, stack fragments) to the UI.
+ * Why a shared module: the AG-UI wire has two failure paths, and the
+ * only client-side signal for server-minted copy is the exact string.
+ *
+ * - A `RUN_ERROR` event minted by our runner crosses the wire as
+ *   written: one of the two author-actionable constants below becomes
+ *   its `message` verbatim, and the event can carry a `code` (the
+ *   mid-run abrupt-end finalizer sets `INCOMPLETE_STREAM`).
+ * - A thrown/observable error is flattened by the CopilotKit runtime's
+ *   `writeRunError` to `"Agent run failed"` with no code — only the
+ *   thread-busy and thread-access-denied special cases keep a
+ *   message/code — so a pre-run throw cannot carry server-minted copy.
+ *
+ * Both sides import the same constants: the server mints them, the
+ * client exact-matches them — no arbitrary-text sniffing, and non-HTTP
+ * errors still never leak internal details (URLs, stack fragments) to
+ * the UI.
  *
  * Client-safe by construction: plain string constants and a pure
  * classifier, no server imports, no secrets.
