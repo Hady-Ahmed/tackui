@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: the chat composer now stays fully on screen on phones, above the
+  browser chrome and the on-screen keyboard (#617, #618).** The chat surface
+  uses the dynamic viewport height, the document no longer scrolls (the
+  message thread does), and the page declares
+  `interactive-widget=resizes-content`, so tapping the composer no longer
+  jumps the page to the top. Desktop and the textarea's existing
+  grow-then-scroll behaviour are unchanged.
+
+- **Fixed: the agent builder's Tools and Connectors pickers now show readable
+  names at phone widths (#619).** A toolkit's key badge and Connect action
+  wrap below its name instead of squeezing it out, connector names get their
+  own line above the URL, and the section hints state how many tools and
+  connectors are available. Desktop layout is unchanged.
+
 - **Fixed: the admin user list and the invitations page no longer blank
   out after a successful role, ban, unban, accept or reject while the list
   reloads (#610).** The old rows stay on screen with a small "Refreshing…"

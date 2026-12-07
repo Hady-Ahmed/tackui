@@ -161,7 +161,11 @@ export function ChatShell() {
     (runError?.code === "PLAN_AGENT_LOCKED" || billing.plan === "free");
 
   return (
-    <div className="flex h-screen w-full overflow-hidden bg-zinc-50 dark:bg-black">
+    // h-dvh, not h-screen: on phones 100vh includes the strip behind the
+    // browser's URL bar/toolbar, so an h-screen shell grows past the
+    // visible viewport and the document scrolls — the composer's bottom
+    // ends up under the browser chrome. dvh tracks the visible viewport.
+    <div className="flex h-dvh w-full overflow-hidden overscroll-none bg-zinc-50 dark:bg-black">
       <AgentSidebar
         agents={agents}
         activeAgent={activeAgent}
@@ -174,10 +178,11 @@ export function ChatShell() {
         mobileOpen={mobileOpen}
         onCloseMobile={() => setMobileOpen(false)}
       />
-      <main className="flex flex-1 flex-col overflow-hidden">
+      <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
         {/* Mobile top bar — hamburger + active agent name. Hidden on
-            desktop (md+). */}
-        <div className="flex items-center gap-2 border-b border-zinc-200 px-3 py-2 md:hidden dark:border-zinc-800">
+            desktop (md+). shrink-0 keeps it from being squeezed when the
+            message area needs the remaining height. */}
+        <div className="flex shrink-0 items-center gap-2 border-b border-zinc-200 px-3 py-2 md:hidden dark:border-zinc-800">
           <button
             onClick={() => setMobileOpen(true)}
             className="rounded-lg p-1.5 text-zinc-600 transition-colors hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
@@ -337,7 +342,7 @@ function AgentChat({
       key={`${agentId}:${threadId}`}
       agentId={agentId}
       threadId={threadId}
-      className="flex-1"
+      className="min-h-0 flex-1"
       onError={(event) => {
         // CopilotChat's onError is a union: either the AG-UI error event
         // ({ error, code, context }) or a passthrough React SyntheticEvent.

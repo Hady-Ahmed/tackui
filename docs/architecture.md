@@ -461,6 +461,22 @@ agent's in-memory messages on unmount — this prevents duplicate messages on
 switch, since CopilotKit's `/connect` replays all historic events and
 `AbstractAgent.apply()` appends content to existing messages.
 
+### Mobile viewport and the composer
+
+The chat shell is `h-dvh`, not `h-screen`. On phones `100vh` is the large
+viewport (it includes the strip behind the browser URL bar/toolbar), so an
+`h-screen` shell grows past the visible area and the document scrolls — the
+composer's bottom ends up under the browser chrome (#617). The shell owns the
+height; the document must not scroll and only the message thread may. Flex
+children that shrink with the keyboard need `min-h-0`.
+
+The root layout declares `viewport.interactiveWidget = "resizes-content"`
+(`app/layout.tsx`). Without it Chromium resizes only the visual viewport when
+the on-screen keyboard opens and scrolls the document to reveal the focused
+textarea — the "tap the composer and the page jumps to the top" bug (#618).
+With it the layout viewport shrinks, `dvh` follows, and the composer stays
+anchored above the keyboard.
+
 ### Human-in-the-loop interrupts
 
 `useInterrupt` (CopilotKit v2) with the handlers in

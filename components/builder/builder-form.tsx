@@ -1703,8 +1703,10 @@ export function BuilderForm({
           asGroup
           info="Many tools increase the context sent with every run — slower responses, higher cost."
           hint={
-            form.tools.length > 0
-              ? `${form.tools.length} tools selected — the agent can use them at run time.`
+            tools && tools.length > 0
+              ? form.tools.length > 0
+                ? `${form.tools.length} of ${tools.length} tools selected — the agent can use them at run time.`
+                : `${tools.length} tools available — select the ones the agent can use at run time.`
               : "Select tools — the agent can use them at run time."
           }
           error={errors.tools}
@@ -1798,7 +1800,11 @@ export function BuilderForm({
         <Field
           label="Connectors"
           asGroup
-          hint="MCP servers the agent can use at run time — managed by org admins."
+          hint={
+            connectors && connectors.length > 0 && !connectorsError
+              ? `${connectors.length} available — MCP servers the agent can use at run time, managed by org admins.`
+              : "MCP servers the agent can use at run time — managed by org admins."
+          }
           error={errors.connectors}
         >
           <div className="space-y-2">
@@ -1846,23 +1852,33 @@ export function BuilderForm({
               (connectors ?? []).map((c) => (
                 <label
                   key={c.name}
-                  className="flex cursor-pointer items-center gap-2 rounded-lg border border-zinc-200 px-3 py-2 text-sm transition-colors hover:bg-zinc-50 dark:border-zinc-700 dark:hover:bg-zinc-900"
+                  className="flex cursor-pointer items-start gap-2 rounded-lg border border-zinc-200 px-3 py-2 text-sm transition-colors hover:bg-zinc-50 dark:border-zinc-700 dark:hover:bg-zinc-900"
                 >
                   <input
                     type="checkbox"
                     checked={form.connectors.includes(c.name)}
                     onChange={() => toggleConnector(c.name)}
-                    className="h-4 w-4 rounded border-zinc-300 text-blue-600 dark:border-zinc-600"
+                    className="mt-0.5 h-4 w-4 shrink-0 rounded border-zinc-300 text-blue-600 dark:border-zinc-600"
                   />
-                  <span className="min-w-0 truncate font-medium text-zinc-900 dark:text-zinc-50">
-                    {c.name}
-                  </span>
-                  <span className="min-w-0 truncate text-xs text-zinc-400">{c.url}</span>
-                  {c.hasToken ? (
-                    <span className="ml-auto shrink-0 rounded-full bg-green-100 px-1.5 py-0.5 text-[10px] font-medium text-green-700 dark:bg-green-950 dark:text-green-300">
-                      token ✓
+                  {/* Name and URL get their own lines: on one line at
+                      phone widths the two truncating spans both collapsed
+                      to a few characters ("conte…" / "https://mcp.conte…")
+                      and the row stopped identifying its connector (#619). */}
+                  <span className="min-w-0 flex-1">
+                    <span className="flex min-w-0 items-start gap-2">
+                      <span className="min-w-0 break-all font-medium text-zinc-900 dark:text-zinc-50">
+                        {c.name}
+                      </span>
+                      {c.hasToken ? (
+                        <span className="shrink-0 rounded-full bg-green-100 px-1.5 py-0.5 text-[10px] font-medium text-green-700 dark:bg-green-950 dark:text-green-300">
+                          token ✓
+                        </span>
+                      ) : null}
                     </span>
-                  ) : null}
+                    <span className="mt-0.5 block truncate text-xs text-zinc-400">
+                      {c.url}
+                    </span>
+                  </span>
                 </label>
               ))
             )}
@@ -2521,7 +2537,7 @@ function ToolkitRow({
   };
   return (
     <div className="rounded-lg border border-zinc-200 dark:border-zinc-700">
-      <div className="flex items-center gap-2 px-3 py-2 text-sm">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 text-sm">
         <input
           ref={inputRef}
           type="checkbox"
@@ -2540,7 +2556,11 @@ function ToolkitRow({
           type="button"
           onClick={onExpand}
           aria-expanded={expanded}
-          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
+          // min-w keeps the name readable when the key badge is long: the
+          // badge (shrink-0) wraps below rather than squeezing the name to
+          // zero at phone widths (#619 — #483's truncate alone let this
+          // happen).
+          className="flex min-w-[7rem] flex-1 cursor-pointer items-center gap-2 text-left"
         >
           <span className="min-w-0 truncate font-medium text-zinc-900 dark:text-zinc-50">
             {group.label}
@@ -2549,9 +2569,6 @@ function ToolkitRow({
             {total} tools
           </span>
         </button>
-        {/* The degenerate group has no header badge — null keyState
-            renders nothing; each row inside owns its own. */}
-        {keyState && <KeyBadge state={keyState} onConnect={onConnect} />}
         <button
           type="button"
           onClick={onExpand}
@@ -2576,6 +2593,11 @@ function ToolkitRow({
             />
           </svg>
         </button>
+        {/* The degenerate group has no header badge — null keyState
+            renders nothing; each row inside owns its own. Kept LAST and
+            allowed to wrap: at phone widths it takes its own line
+            (right-aligned) instead of crowding out the toolkit name. */}
+        {keyState && <KeyBadge state={keyState} onConnect={onConnect} />}
       </div>
       {expanded && (
         <div className="space-y-2 border-t border-zinc-200 px-3 py-2 dark:border-zinc-700">
@@ -2615,7 +2637,7 @@ function BuilderToolRow({
 }) {
   return (
     <label
-      className={`flex cursor-pointer items-start gap-2 rounded-lg border px-3 py-2 text-sm transition-colors hover:bg-zinc-50 dark:hover:bg-zinc-900 ${
+      className={`flex flex-wrap cursor-pointer items-start gap-x-2 gap-y-1 rounded-lg border px-3 py-2 text-sm transition-colors hover:bg-zinc-50 dark:hover:bg-zinc-900 ${
         checked
           ? "border-blue-200 dark:border-blue-900"
           : "border-zinc-200 dark:border-zinc-700"
@@ -2628,7 +2650,7 @@ function BuilderToolRow({
         onChange={onToggle}
         className="mt-0.5 h-4 w-4 shrink-0 rounded border-zinc-300 text-blue-600 dark:border-zinc-600"
       />
-      <div className="min-w-0 flex-1">
+      <div className="min-w-[7rem] flex-1">
         <span className="block truncate font-medium text-zinc-900 dark:text-zinc-50">
           {tool.label}
         </span>

@@ -137,6 +137,14 @@ no Docker required, no cleanup between runs (see `vitest.config.mjs`).
   from `@copilotkit/react-core/v2` (v2 version with `agentId`/`threadId`
   props), NOT from `@copilotkit/react-ui` (the v1 version without those
   props).
+- **The chat shell is `h-dvh`, never `h-screen`** — on mobile Chromium
+  `100vh` is the large viewport, so an `h-screen` shell grows past the visible
+  area and the document scrolls, hiding the composer's bottom behind the
+  browser chrome. The document must not scroll on `/app` (only the message
+  thread does), and `app/layout.tsx` declares
+  `interactiveWidget: "resizes-content"` so the composer stays above the
+  on-screen keyboard instead of the page jumping to the top (#617/#618). See
+  `docs/architecture.md` → "Mobile viewport and the composer".
 - **The `app/globals.css` Streamdown table shim is load-bearing** — Streamdown
   1.6.x (pinned transitively by CopilotKit) has an attribute bug that breaks
   chat-table layout, and the shim is the fix. Don't "clean it up" without

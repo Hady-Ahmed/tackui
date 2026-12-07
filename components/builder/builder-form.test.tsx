@@ -555,7 +555,7 @@ const TOOLKIT_TOOLS: BuilderToolOption[] = [
   },
 ];
 
-describe("BuilderForm — the Tools palette name spans (#483)", () => {
+describe("BuilderForm — the Tools palette name spans (#483, #619)", () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
@@ -569,6 +569,17 @@ describe("BuilderForm — the Tools palette name spans (#483)", () => {
     const header = screen.getByText("Tavily");
     expect(header.className).toContain("truncate");
     expect(header.className).not.toContain("break-words");
+    // #619: truncate alone let the key badge squeeze the name to zero at
+    // phone widths. The header row now wraps, the name button keeps a
+    // minimum width, and the badge is the last child so it drops to its
+    // own line instead of crowding the name out.
+    const nameButton = header.closest("button") as HTMLButtonElement;
+    expect(nameButton.className).toContain("min-w-[7rem]");
+    const headerRow = nameButton.parentElement as HTMLElement;
+    expect(headerRow.className).toContain("flex-wrap");
+    const badge = screen.getByText(/Needs your Tavily key/).parentElement as HTMLElement;
+    expect(badge.className).toContain("ml-auto");
+    expect(headerRow.lastElementChild).toBe(badge);
     // The individual tool rows render only once the toolkit is expanded.
     fireEvent.click(screen.getByRole("button", { name: "Expand Tavily" }));
     const row = screen.getByText("Web search (Tavily)");
@@ -586,6 +597,43 @@ describe("BuilderForm — the Tools palette name spans (#483)", () => {
         }) as HTMLInputElement
       ).getAttribute("aria-label"),
     ).toBe("Web search (Tavily)");
+  });
+
+  it("connector rows give the name and URL their own lines — the name keeps its full text in the DOM", () => {
+    const connectorName = "context7-docs-server";
+    const connectorUrl = "https://mcp.context7.com/mcp";
+    render(
+      <BuilderForm
+        {...builderProps({
+          connectors: [
+            {
+              id: "c1",
+              name: connectorName,
+              url: connectorUrl,
+              hasToken: true,
+              tokenUndecryptable: false,
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
+            },
+          ],
+        })}
+      />,
+    );
+    const name = screen.getByText(connectorName);
+    const url = screen.getByText(connectorUrl);
+    // The name sits in a flex line beside its token chip and wraps rather
+    // than ellipsizing (a truncated slug is exactly the unreadable state
+    // #619 fixes); the URL is a block beneath it.
+    expect(name.className).toContain("break-all");
+    expect(name.textContent).toBe(connectorName);
+    expect(name.parentElement?.className).toContain("flex");
+    expect(url.className).toContain("block");
+    expect(url.className).toContain("truncate");
+    expect(url.textContent).toBe(connectorUrl);
+    // The catalog size is legible even before anything is selected.
+    expect(
+      screen.getByText(/1 available — MCP servers the agent can use at run time/),
+    ).toBeTruthy();
   });
 });
 
