@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: the account menu and the workspace switcher now close on Escape
+  and when keyboard focus leaves them, and their triggers expose the open
+  state with `aria-expanded` (#606).** Escape returns focus to the trigger,
+  so either popup can be dismissed without a pointer; with nested popups,
+  Escape closes the inner one first. No API or config changes.
+
 - **Fixed: the email-verification page and the login page's "Resend
   verification email" action treat a missing response as a failed request
   (#604).** The retry message appears in the message line, the button

@@ -1,6 +1,10 @@
 "use client";
 
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useCallback } from "react";
+import type {
+  FocusEvent as ReactFocusEvent,
+  KeyboardEvent as ReactKeyboardEvent,
+} from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import { authClient } from "@/lib/auth/auth-client";
@@ -29,19 +33,50 @@ export function AccountMenu({ collapsed = false }: { collapsed?: boolean } = {})
   const [popupPos, setPopupPos] = useState<{ left: number; bottom: number } | null>(null);
   const ref = useRef<HTMLDivElement>(null);
   const btnRef = useRef<HTMLButtonElement>(null);
+  const pointerToggled = useRef(false);
+  const pointerDownInside = useRef(false);
+
+  const closeMenu = useCallback(() => {
+    setOpen(false);
+    // A failure belongs to the open session that produced it (#583).
+    setActionError(null);
+  }, []);
 
   useEffect(() => {
-    function onClick(e: MouseEvent) {
+    function onMouseDown(e: MouseEvent) {
       if (ref.current && !ref.current.contains(e.target as Node)) {
-        // A failure belongs to the open session that produced it: drop it
-        // with the popup so a stale copy can't reappear on reopen (#583).
-        setOpen(false);
-        setActionError(null);
+        closeMenu();
       }
     }
-    document.addEventListener("mousedown", onClick);
-    return () => document.removeEventListener("mousedown", onClick);
-  }, []);
+    document.addEventListener("mousedown", onMouseDown);
+    return () => document.removeEventListener("mousedown", onMouseDown);
+  }, [closeMenu]);
+
+  useEffect(() => {
+    if (!open) return;
+    function onPointerDown(e: PointerEvent) {
+      // Arm on pointerdown: it precedes the focus move that an inert press
+      // causes, and it fires even when mousedown is swallowed.
+      pointerDownInside.current =
+        ref.current?.contains(e.target as Node) ?? false;
+    }
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      pointerDownInside.current = false;
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key !== "Escape") return;
+      closeMenu();
+      btnRef.current?.focus();
+    }
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [open, closeMenu]);
 
   // The login-redirect gate keys on VALUE primitives, not the
   // session/config objects (#473): whether it re-runs must not depend
@@ -68,6 +103,12 @@ export function AccountMenu({ collapsed = false }: { collapsed?: boolean } = {})
   // Shared popup plumbing — hoisted above the solo-mode branch so the
   // synthetic admin identity gets the same dropdown mechanics.
   const handleToggle = () => {
+    // The pointer press already closed the menu; its click must not toggle
+    // it back open.
+    if (pointerToggled.current) {
+      pointerToggled.current = false;
+      return;
+    }
     // Closing (or reopening) retires the previous session's failure copy.
     setActionError(null);
     if (!open && collapsed && btnRef.current) {
@@ -75,6 +116,37 @@ export function AccountMenu({ collapsed = false }: { collapsed?: boolean } = {})
       setPopupPos({ left: rect.right + 8, bottom: window.innerHeight - rect.top + 4 });
     }
     setOpen((v) => !v);
+  };
+
+  const handleTriggerMouseDown = () => {
+    // A press that never produced a click must not leave the gate armed.
+    pointerToggled.current = false;
+    if (!open) return;
+    // Close before the browser moves focus off the item, so the focus-out
+    // handler sees a closed menu; the follow-up click is swallowed above.
+    pointerToggled.current = true;
+    closeMenu();
+  };
+
+  const handleMenuKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Enter" || e.key === " ") {
+      pointerToggled.current = false;
+    }
+  };
+
+  const handleMenuBlur = (e: ReactFocusEvent<HTMLDivElement>) => {
+    if (!open) return;
+    const next = e.relatedTarget as Node | null;
+    // A null target after a pointer press inside the popup is the browser
+    // moving focus to body (inert content), not a departure.
+    const leftWrapper = next !== null && !e.currentTarget.contains(next);
+    if (
+      next === btnRef.current ||
+      leftWrapper ||
+      (next === null && !pointerDownInside.current)
+    ) {
+      closeMenu();
+    }
   };
 
   const popupClassName = collapsed
@@ -89,10 +161,17 @@ export function AccountMenu({ collapsed = false }: { collapsed?: boolean } = {})
     const synth = config.user;
     const initials = (synth?.name || "?").charAt(0).toUpperCase();
     return (
-      <div ref={ref} className="relative">
+      <div
+        ref={ref}
+        className="relative"
+        onKeyDown={handleMenuKeyDown}
+        onBlur={handleMenuBlur}
+      >
         <button
           ref={btnRef}
           onClick={handleToggle}
+          onMouseDown={handleTriggerMouseDown}
+          aria-expanded={open}
           className={`${collapsed ? "flex h-9 w-9 items-center justify-center" : "flex w-full items-center gap-2 px-2 py-1.5"} rounded-lg text-left transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-800`}
           title={collapsed ? synth?.name ?? "Local user" : undefined}
           aria-label={synth?.name ?? "Local user"}
@@ -203,10 +282,17 @@ export function AccountMenu({ collapsed = false }: { collapsed?: boolean } = {})
   };
 
   return (
-    <div ref={ref} className="relative">
+    <div
+      ref={ref}
+      className="relative"
+      onKeyDown={handleMenuKeyDown}
+      onBlur={handleMenuBlur}
+    >
       <button
         ref={btnRef}
         onClick={handleToggle}
+        onMouseDown={handleTriggerMouseDown}
+        aria-expanded={open}
         className={`${collapsed ? "flex h-9 w-9 items-center justify-center" : "flex w-full items-center gap-2 px-2 py-1.5"} rounded-lg text-left transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-800`}
         title={collapsed ? session.user.name : undefined}
         aria-label={collapsed ? session.user.name : undefined}
