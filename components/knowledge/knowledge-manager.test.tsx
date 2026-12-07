@@ -263,6 +263,24 @@ describe("KnowledgeManager — the list + lazy counts", () => {
     expect(screen.getByText("0 docs")).toBeTruthy();
   });
 
+  it("row actions are one non-wrapping group — Open/Rename/Delete can't split across lines (#623)", async () => {
+    stubKbFetch({ kbs: () => [OWN] });
+    renderManager();
+
+    const open = await screen.findByRole("button", { name: "Open" });
+    const rename = screen.getByRole("button", { name: "Rename" });
+    const del = screen.getByRole("button", { name: "Delete" });
+    // They share one parent (the action group), not the row's wrapping
+    // cluster: a wrapping ancestor used to strand Open while Rename and
+    // Delete dropped to the next line.
+    const group = open.parentElement as HTMLElement;
+    expect(rename.parentElement).toBe(group);
+    expect(del.parentElement).toBe(group);
+    expect(group.className).toContain("flex");
+    expect(group.className).toContain("items-center");
+    expect(group.className).not.toContain("flex-wrap");
+  });
+
   it("a count that can't be read renders — with a retry, never 0; retry refills", async () => {
     const detailBodies: Record<string, unknown> = {
       "kb-own": { error: "The agent builder is unavailable right now — please try again shortly." },

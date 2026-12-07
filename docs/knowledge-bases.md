@@ -257,9 +257,13 @@ it is the ONLY surface for create/rename/delete (the agent edit page is
 a picker + live view + link-out; locked decision). Per row: name, the
 ownership relation ("Owned by you" / "Owned by another member" / "No
 recorded owner — org admins manage it"; the roster's names aren't
-client-resolvable, the raw id rides the tooltip), doc + used-by counts,
-the shareable-on-publish cell (#414), Open, and — curators only —
-Rename and Delete.
+client-resolvable, the raw id rides the tooltip), doc + used-by counts
+on the meta line, the shareable-on-publish cell (#414), and the Open /
+Rename / Delete action group (curators see the latter two). The actions
+are one nowrap group (#623): an ancestor wrap can't strand Open while
+Rename and Delete drop to another line. On phones the shareable cell
+stacks above that group; from `md` up the two sit side by side at the
+row's right edge.
 
 - **Shareable on publish (#414).** Each row carries the KB's
   `shareable_on_publish` state (the list route returns the full

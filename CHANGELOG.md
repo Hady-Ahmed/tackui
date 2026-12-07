@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: knowledge-base row actions stay together in one group (#623).**
+  Open, Rename and Delete no longer split across lines on desktop, and the
+  doc/used-by counts moved onto the row's meta line so the right-hand
+  controls fit beside the name. On phones the shareable toggle stacks above
+  the intact action group.
+
 - **Fixed: knowledge-base document rows on phones keep filenames readable
   (#622).** The name gets its own full-width line and the status chip, size,
   date and Delete wrap beneath it, instead of the name being squeezed into

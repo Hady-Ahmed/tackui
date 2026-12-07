@@ -582,7 +582,7 @@ export function KnowledgeManager({
                 key={kb.id}
                 className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950"
               >
-                <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between md:gap-4">
                   <div className="min-w-0">
                     {renamingId === kb.id ? (
                       <form onSubmit={handleRename} className="flex flex-wrap items-center gap-2">
@@ -622,65 +622,82 @@ export function KnowledgeManager({
                       {ownerLabel(kb, currentUserId)}
                       {" · Created "}
                       {new Date(kb.createdAt).toLocaleDateString()}
+                      {/* The counts live on the meta line (#623) — inside the
+                          right-hand action cluster they made that cluster too
+                          wide to sit beside the name, so it wrapped under the
+                          row and split the actions across two lines. */}
+                      {kbCounts !== undefined && (
+                        <>
+                          <span className="mx-1.5">·</span>
+                          <span className="whitespace-nowrap">
+                            <CountCell
+                              counts={kbCounts}
+                              render={(n) => (
+                                <>
+                                  {n.docCount} doc{n.docCount === 1 ? "" : "s"}
+                                </>
+                              )}
+                              onRetry={() => retryCounts(kb)}
+                            />
+                          </span>
+                          <span className="mx-1.5">·</span>
+                          <span className="whitespace-nowrap">
+                            <CountCell
+                              counts={kbCounts}
+                              render={(n) => (
+                                <>
+                                  used by {n.usedByCount} agent
+                                  {n.usedByCount === 1 ? "" : "s"}
+                                </>
+                              )}
+                              onRetry={() => retryCounts(kb)}
+                            />
+                          </span>
+                        </>
+                      )}
                     </p>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-xs text-zinc-500 dark:text-zinc-400">
-                      <CountCell
-                        counts={kbCounts}
-                        render={(n) => (
-                          <>
-                            {n.docCount} doc{n.docCount === 1 ? "" : "s"}
-                          </>
-                        )}
-                        onRetry={() => retryCounts(kb)}
-                      />
-                      <span className="mx-1.5">·</span>
-                      <CountCell
-                        counts={kbCounts}
-                        render={(n) => (
-                          <>
-                            used by {n.usedByCount} agent{n.usedByCount === 1 ? "" : "s"}
-                          </>
-                        )}
-                        onRetry={() => retryCounts(kb)}
-                      />
-                    </span>
+                  <div className="flex flex-col items-start gap-2 md:flex-row md:items-start md:justify-end md:gap-4">
                     <ShareableCell
                       kb={kb}
                       curatable={curatable}
                       busy={shareableBusyId === kb.id}
                       onToggle={() => void toggleShareable(kb)}
                     />
-                    <button
-                      type="button"
-                      onClick={() => setOpenKbId(openKbId === kb.id ? null : kb.id)}
-                      className="rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
-                      aria-expanded={openKbId === kb.id}
-                    >
-                      {openKbId === kb.id ? "Close" : "Open"}
-                    </button>
-                    {curatable && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => startRename(kb)}
-                          className="text-xs font-medium text-blue-600 hover:underline dark:text-blue-400"
-                        >
-                          Rename
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setActionError(null);
-                            setDeletingKb(kb);
-                          }}
-                          className="text-xs font-medium text-red-600 hover:underline dark:text-red-400"
-                        >
-                          Delete
-                        </button>
-                      </>
-                    )}
+                    {/* One nowrap group (#623) — Open/Rename/Delete are
+                        individual flex children no more; no ancestor wrap
+                        can split them across lines. */}
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setOpenKbId(openKbId === kb.id ? null : kb.id)}
+                        className="rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                        aria-expanded={openKbId === kb.id}
+                      >
+                        {openKbId === kb.id ? "Close" : "Open"}
+                      </button>
+                      {curatable && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => startRename(kb)}
+                            className="text-xs font-medium text-blue-600 hover:underline dark:text-blue-400"
+                          >
+                            Rename
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActionError(null);
+                              setDeletingKb(kb);
+                            }}
+                            className="text-xs font-medium text-red-600 hover:underline dark:text-red-400"
+                          >
+                            Delete
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
                 </div>
               </li>
@@ -764,7 +781,10 @@ function ShareableCell({
         />
         Shareable on publish
       </label>
-      <span id={hintId} className="text-[11px] text-zinc-500 dark:text-zinc-400">
+      <span
+        id={hintId}
+        className="max-w-72 text-[11px] text-zinc-500 dark:text-zinc-400"
+      >
         On: installers get a copy of these documents. Off: installers get
         an empty knowledge base to fill with their own.
       </span>
