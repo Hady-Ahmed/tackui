@@ -31,33 +31,51 @@ interface Invitation {
 
 export default function InvitationsPage() {
   const TRANSPORT_ERROR = "Couldn't reach the server — please try again.";
+  const REFRESH_ERROR = "Couldn't refresh the list — the change was saved.";
   const { refresh: refreshOrgs } = useOrgs();
   const { refresh: refreshInvites } = useInvitations();
   const [invitations, setInvitations] = useState<Invitation[]>([]);
   const [listLoaded, setListLoaded] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [initialLoading, setInitialLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [actioning, setActioning] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
 
-  async function load() {
-    setLoading(true);
-    setError(null);
-    let result: Awaited<
-      ReturnType<typeof authClient.organization.listUserInvitations>
-    >;
-    try {
-      result = await authClient.organization.listUserInvitations({});
-    } catch {
-      setError(TRANSPORT_ERROR);
-      return;
-    } finally {
-      setLoading(false);
-    }
-    if (result.error) {
-      setError(result.error.message ?? "Failed to load invitations");
+  async function load(mode: "initial" | "refresh") {
+    if (mode === "initial") {
+      setInitialLoading(true);
     } else {
+      setRefreshing(true);
+      setRefreshError(null);
+    }
+    setError(null);
+    try {
+      let result: Awaited<
+        ReturnType<typeof authClient.organization.listUserInvitations>
+      >;
+      try {
+        result = await authClient.organization.listUserInvitations({});
+      } catch {
+        if (mode === "initial") setError(TRANSPORT_ERROR);
+        else setRefreshError(REFRESH_ERROR);
+        return;
+      }
+      if (result.error) {
+        if (mode === "initial") {
+          setError(result.error.message ?? "Failed to load invitations");
+        } else {
+          // The action succeeded; the pinned copy says which half failed.
+          setRefreshError(REFRESH_ERROR);
+        }
+        return;
+      }
       setInvitations((result.data ?? []) as unknown as Invitation[]);
       setListLoaded(true);
+      setRefreshError(null);
+    } finally {
+      if (mode === "initial") setInitialLoading(false);
+      else setRefreshing(false);
     }
   }
 
@@ -69,56 +87,66 @@ export default function InvitationsPage() {
     loadRef.current = load;
   });
   useEffect(() => {
-    loadRef.current();
+    loadRef.current("initial");
   }, []);
 
   async function accept(id: string) {
+    if (actioning === id) return;
     setActioning(id);
     setError(null);
-    let result: Awaited<
-      ReturnType<typeof authClient.organization.acceptInvitation>
-    >;
+    setRefreshError(null);
     try {
-      result = await authClient.organization.acceptInvitation({
-        invitationId: id,
-      });
-    } catch {
-      setError(TRANSPORT_ERROR);
-      return;
+      let result: Awaited<
+        ReturnType<typeof authClient.organization.acceptInvitation>
+      >;
+      try {
+        result = await authClient.organization.acceptInvitation({
+          invitationId: id,
+        });
+      } catch {
+        setError(TRANSPORT_ERROR);
+        return;
+      }
+      if (result.error) {
+        setError(result.error.message ?? "Failed to accept");
+        return;
+      }
+      refreshOrgs();
+      refreshInvites();
+      // The row stays busy until the follow-up refresh settles.
+      await load("refresh");
     } finally {
       setActioning(null);
     }
-    if (result.error) {
-      setError(result.error.message ?? "Failed to accept");
-      return;
-    }
-    refreshOrgs();
-    refreshInvites();
-    load();
   }
 
   async function reject(id: string) {
+    if (actioning === id) return;
     setActioning(id);
     setError(null);
-    let result: Awaited<
-      ReturnType<typeof authClient.organization.rejectInvitation>
-    >;
+    setRefreshError(null);
     try {
-      result = await authClient.organization.rejectInvitation({
-        invitationId: id,
-      });
-    } catch {
-      setError(TRANSPORT_ERROR);
-      return;
+      let result: Awaited<
+        ReturnType<typeof authClient.organization.rejectInvitation>
+      >;
+      try {
+        result = await authClient.organization.rejectInvitation({
+          invitationId: id,
+        });
+      } catch {
+        setError(TRANSPORT_ERROR);
+        return;
+      }
+      if (result.error) {
+        setError(result.error.message ?? "Failed to reject");
+        return;
+      }
+      refreshInvites();
+      // The row stays busy until the follow-up refresh settles.
+      await load("refresh");
     } finally {
       setActioning(null);
     }
-    if (result.error) {
-      setError(result.error.message ?? "Failed to reject");
-      return;
-    }
-    refreshInvites();
-    load();
   }
 
   return (
@@ -142,52 +170,72 @@ export default function InvitationsPage() {
         </div>
       )}
 
-      {loading ? (
+      {refreshError && (
+        <div
+          role="status"
+          className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-300"
+        >
+          {refreshError}
+        </div>
+      )}
+
+      {initialLoading ? (
         <p className="mt-8 text-sm text-zinc-500">Loading…</p>
-      ) : invitations.length > 0 ? (
-        <ul className="mt-6 space-y-3">
-            {invitations.map((inv) => (
-            <li
-              key={inv.id}
-              className="rounded-lg border border-zinc-200 p-4 dark:border-zinc-800"
+      ) : (
+        <>
+          {refreshing && (
+            <p className="mt-4 text-sm text-zinc-500">Refreshing…</p>
+          )}
+          {invitations.length > 0 ? (
+            <ul
+              className="mt-6 space-y-3"
+              aria-busy={refreshing || undefined}
             >
-              <div className="flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <p className="font-medium">
-                    {inv.organizationName ?? "A workspace"}
-                  </p>
-                  <p className="truncate text-sm text-zinc-500">
-                    Invited as {inv.role}
-                  </p>
-                </div>
-                <div className="flex shrink-0 flex-wrap gap-2">
-                  <button
-                    onClick={() => accept(inv.id)}
-                    disabled={actioning === inv.id}
-                    className="rounded-lg bg-blue-600 px-3 py-1.5 text-sm font-medium text-white disabled:opacity-50"
-                  >
-                    Accept
-                  </button>
-                  <button
-                    onClick={() => reject(inv.id)}
-                    disabled={actioning === inv.id}
-                    className="rounded-lg border border-zinc-300 px-3 py-1.5 text-sm font-medium text-zinc-700 dark:border-zinc-700 dark:text-zinc-300"
-                  >
-                    Reject
-                  </button>
-                </div>
-              </div>
-            </li>
-          ))}
-        </ul>
-      ) : listLoaded ? (
-        <p className="mt-8 text-sm text-zinc-500">
-          No pending invitations.{" "}
-          <Link href="/app" className="text-blue-600 hover:underline dark:text-blue-400">
-            Back to chat
-          </Link>
-        </p>
-      ) : null}
+              {invitations.map((inv) => (
+                <li
+                  key={inv.id}
+                  aria-busy={actioning === inv.id || undefined}
+                  className="rounded-lg border border-zinc-200 p-4 dark:border-zinc-800"
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="font-medium">
+                        {inv.organizationName ?? "A workspace"}
+                      </p>
+                      <p className="truncate text-sm text-zinc-500">
+                        Invited as {inv.role}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 flex-wrap gap-2">
+                      <button
+                        onClick={() => accept(inv.id)}
+                        aria-disabled={actioning === inv.id || undefined}
+                        className={`rounded-lg bg-blue-600 px-3 py-1.5 text-sm font-medium text-white${actioning === inv.id ? " opacity-50" : ""}`}
+                      >
+                        Accept
+                      </button>
+                      <button
+                        onClick={() => reject(inv.id)}
+                        aria-disabled={actioning === inv.id || undefined}
+                        className={`rounded-lg border border-zinc-300 px-3 py-1.5 text-sm font-medium text-zinc-700 dark:border-zinc-700 dark:text-zinc-300${actioning === inv.id ? " opacity-50" : ""}`}
+                      >
+                        Reject
+                      </button>
+                    </div>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          ) : listLoaded ? (
+            <p className="mt-8 text-sm text-zinc-500">
+              No pending invitations.{" "}
+              <Link href="/app" className="text-blue-600 hover:underline dark:text-blue-400">
+                Back to chat
+              </Link>
+            </p>
+          ) : null}
+        </>
+      )}
       </div>
     </div>
   );

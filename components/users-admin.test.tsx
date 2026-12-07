@@ -12,17 +12,14 @@ import { UsersAdmin } from "./users-admin";
 
 /**
  * Wires the users admin's transport handling (#603), the users-admin slice
- * of the #597-pattern follow-ups. Better Auth's client rejects on a
- * transport failure (pinned by the #583 probe and the #597 probes), so the
- * unguarded `listUsers` await left the section on "Loading..." forever
- * after a failed load, and the unguarded setRole/ban/unban awaits set no
- * error and never refreshed the table. `loadUsers` now catches the
- * rejection into the section's existing error banner and clears `loading`
- * in `finally`; each action clears any stale banner at handler start,
- * catches the rejection into the transport copy, and leaves the table
- * state unchanged (no reload on failure). Per the operator decision for
- * sites without a busy flag, the actions get error surfacing and
- * unhandled-rejection elimination only — no busy state is added.
+ * of the #597-pattern follow-ups, plus the post-action refresh behavior
+ * (#610): the table stays mounted while a successful action's reload runs,
+ * `/api/auth/config` is only probed on the first load, and a failed reload
+ * gets its own "the change was saved" copy instead of the transport copy.
+ * Better Auth's client rejects on a transport failure (pinned by the #583
+ * probe and the #597 probes), so the unguarded `listUsers` await left the
+ * section on "Loading..." forever after a failed load, and the unguarded
+ * setRole/ban/unban awaits set no error and never refreshed the table.
  *
  * The auth client is mocked at the module boundary and `/api/auth/config`
  * is stubbed through global fetch. The component renders the desktop table
@@ -51,6 +48,7 @@ vi.mock("@/lib/auth/auth-client", () => ({
 }));
 
 const TRANSPORT_COPY = "Couldn't reach the server — please try again.";
+const REFRESH_COPY = "Couldn't refresh the list — the change was saved.";
 
 const SELF = {
   id: "u-self",
@@ -108,6 +106,13 @@ function table() {
   return screen.getByRole("table");
 }
 
+/** The desktop table's wrapper, which carries the list-level busy state. */
+function tableWrapper(): HTMLElement {
+  const wrapper = table().parentElement;
+  if (!wrapper) throw new Error("table has no wrapper");
+  return wrapper;
+}
+
 /** One user's desktop row, scoped to the table so the mobile card twin
  *  (same name, select and button) can't produce a duplicate match. */
 function rowFor(name: string): HTMLElement {
@@ -127,6 +132,12 @@ function deferred<T>() {
   });
   return { promise, resolve };
 }
+
+/** Shape of a list-users response, for the deferred post-action refresh. */
+type ListResult = {
+  data: { users: unknown[] } | null;
+  error: { message?: string } | null;
+};
 
 describe("UsersAdmin — transport failures (#603)", () => {
   beforeEach(() => {
@@ -402,7 +413,7 @@ describe("UsersAdmin — transport failures (#603)", () => {
     expect(screen.queryByText(TRANSPORT_COPY)).toBeNull();
   });
 
-  it("a failed reload after a successful ban keeps the stale table and no false empty state", async () => {
+  it("a failed refresh after a successful ban keeps the stale table and shows the refresh copy", async () => {
     stubConfig();
     listUsers
       .mockResolvedValueOnce({ data: { users: [SELF, ADA] }, error: null })
@@ -416,12 +427,190 @@ describe("UsersAdmin — transport failures (#603)", () => {
       within(rowFor("Ada Lovelace")).getByRole("button", { name: "Ban" }),
     );
 
-    expect(await screen.findByText(TRANSPORT_COPY)).toBeTruthy();
+    expect(await screen.findByText(REFRESH_COPY)).toBeTruthy();
     // The succeeded action's reload failed: the loaded table must stay,
+    // the copy must say the change was saved rather than blame the action,
     // and the page must not claim an empty list it never saw.
+    expect(screen.queryByText(TRANSPORT_COPY)).toBeNull();
     expect(screen.getByText("Users (2)")).toBeTruthy();
     expect(within(table()).getByText("Ada Lovelace")).toBeTruthy();
     expect(screen.queryByText("No users found.")).toBeNull();
+  });
+
+  it("keeps the table mounted with a busy indicator while a post-action refresh runs", async () => {
+    stubConfig();
+    const refresh = deferred<ListResult>();
+    listUsers
+      .mockResolvedValueOnce({ data: { users: [SELF, ADA] }, error: null })
+      .mockReturnValueOnce(refresh.promise);
+    setRole.mockResolvedValueOnce({ error: null });
+
+    render(<UsersAdmin />);
+
+    const select = await waitFor(() => selectFor("Ada Lovelace"));
+    fireEvent.change(select, { target: { value: "admin" } });
+
+    await waitFor(() => expect(listUsers).toHaveBeenCalledTimes(2));
+    // The old rows and count stay put; only the small inline indicator and
+    // the container's busy state change — never the full-area spinner.
+    expect(screen.getByText("Users (2)")).toBeTruthy();
+    expect(within(table()).getByText("Ada Lovelace")).toBeTruthy();
+    expect(screen.queryByText("Loading...")).toBeNull();
+    expect(screen.getByText("Refreshing…")).toBeTruthy();
+    expect(tableWrapper().getAttribute("aria-busy")).toBe("true");
+
+    refresh.resolve({
+      data: { users: [SELF, { ...ADA, role: "admin" }] },
+      error: null,
+    });
+    await waitFor(() => expect(screen.queryByText("Refreshing…")).toBeNull());
+    expect(tableWrapper().getAttribute("aria-busy")).toBeNull();
+    expect(selectFor("Ada Lovelace").value).toBe("admin");
+  });
+
+  it("probes /api/auth/config only on the first load, never on a refresh", async () => {
+    const fetchMock = stubConfig();
+    listUsers.mockResolvedValue({
+      data: { users: [SELF, ADA] },
+      error: null,
+    });
+    banUser.mockResolvedValueOnce({ error: null });
+
+    render(<UsersAdmin />);
+
+    await screen.findByText("Users (2)");
+    fireEvent.click(
+      within(rowFor("Ada Lovelace")).getByRole("button", { name: "Ban" }),
+    );
+    await waitFor(() => expect(listUsers).toHaveBeenCalledTimes(2));
+
+    const configCalls = fetchMock.mock.calls.filter(
+      ([input]) => String(input) === "/api/auth/config",
+    );
+    expect(configCalls).toHaveLength(1);
+  });
+
+  it("a returned error on a post-action refresh also uses the refresh copy", async () => {
+    stubConfig();
+    listUsers
+      .mockResolvedValueOnce({ data: { users: [SELF, ADA] }, error: null })
+      .mockResolvedValueOnce({
+        data: null,
+        error: { message: "User listing is unavailable" },
+      });
+    banUser.mockResolvedValueOnce({ error: null });
+
+    render(<UsersAdmin />);
+
+    await screen.findByText("Users (2)");
+    fireEvent.click(
+      within(rowFor("Ada Lovelace")).getByRole("button", { name: "Ban" }),
+    );
+
+    expect(await screen.findByText(REFRESH_COPY)).toBeTruthy();
+    // The list's server message describes the refresh, not the action —
+    // the pinned copy is the useful one here.
+    expect(screen.queryByText("User listing is unavailable")).toBeNull();
+    expect(screen.queryByText(TRANSPORT_COPY)).toBeNull();
+    expect(within(table()).getByText("Ada Lovelace")).toBeTruthy();
+  });
+
+  it("keeps focus on the Ban button and only aria-disables its row through the refresh", async () => {
+    stubConfig();
+    const refresh = deferred<ListResult>();
+    listUsers
+      .mockResolvedValueOnce({ data: { users: [SELF, ADA] }, error: null })
+      .mockReturnValueOnce(refresh.promise);
+    banUser.mockResolvedValueOnce({ error: null });
+
+    render(<UsersAdmin />);
+
+    await screen.findByText("Users (2)");
+    const ban = within(rowFor("Ada Lovelace")).getByRole("button", {
+      name: "Ban",
+    }) as HTMLButtonElement;
+    ban.focus();
+    fireEvent.click(ban);
+
+    await waitFor(() => expect(listUsers).toHaveBeenCalledTimes(2));
+    // aria-disabled carries the affordance without a native disable, so
+    // the focused control is never blurred away mid-action.
+    expect(rowFor("Ada Lovelace").getAttribute("aria-busy")).toBe("true");
+    expect(ban.getAttribute("aria-disabled")).toBe("true");
+    expect(ban.disabled).toBe(false);
+    expect(document.activeElement).toBe(ban);
+
+    refresh.resolve({
+      data: { users: [SELF, { ...ADA, banned: true }] },
+      error: null,
+    });
+    await waitFor(() =>
+      expect(
+        within(rowFor("Ada Lovelace")).getByRole("button", { name: "Unban" }),
+      ).toBeTruthy(),
+    );
+    await waitFor(() =>
+      expect(rowFor("Ada Lovelace").getAttribute("aria-busy")).toBeNull(),
+    );
+  });
+
+  it("keeps focus on the role select while the change refreshes", async () => {
+    stubConfig();
+    const refresh = deferred<ListResult>();
+    listUsers
+      .mockResolvedValueOnce({ data: { users: [SELF, ADA] }, error: null })
+      .mockReturnValueOnce(refresh.promise);
+    setRole.mockResolvedValueOnce({ error: null });
+
+    render(<UsersAdmin />);
+
+    const select = await waitFor(() => selectFor("Ada Lovelace"));
+    select.focus();
+    fireEvent.change(select, { target: { value: "admin" } });
+
+    await waitFor(() => expect(listUsers).toHaveBeenCalledTimes(2));
+    expect(rowFor("Ada Lovelace").getAttribute("aria-busy")).toBe("true");
+    expect(select.getAttribute("aria-disabled")).toBe("true");
+    expect(select.disabled).toBe(false);
+    expect(document.activeElement).toBe(select);
+
+    refresh.resolve({
+      data: { users: [SELF, { ...ADA, role: "admin" }] },
+      error: null,
+    });
+    await waitFor(() => expect(selectFor("Ada Lovelace").value).toBe("admin"));
+    expect(select.getAttribute("aria-disabled")).toBeNull();
+  });
+
+  it("a later action clears a stale refresh-failure banner", async () => {
+    stubConfig();
+    listUsers
+      .mockResolvedValueOnce({ data: { users: [SELF, ADA] }, error: null })
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockResolvedValueOnce({ data: { users: [SELF, ADA] }, error: null });
+    const retry = deferred<{ error: null }>();
+    banUser
+      .mockResolvedValueOnce({ error: null })
+      .mockReturnValueOnce(retry.promise);
+
+    render(<UsersAdmin />);
+
+    await screen.findByText("Users (2)");
+    fireEvent.click(
+      within(rowFor("Ada Lovelace")).getByRole("button", { name: "Ban" }),
+    );
+    expect(await screen.findByText(REFRESH_COPY)).toBeTruthy();
+
+    fireEvent.click(
+      within(rowFor("Ada Lovelace")).getByRole("button", { name: "Ban" }),
+    );
+    // The handler clears both error lanes before its request, so the stale
+    // refresh copy is gone while the retry is still in flight.
+    await waitFor(() => expect(screen.queryByText(REFRESH_COPY)).toBeNull());
+
+    retry.resolve({ error: null });
+    await waitFor(() => expect(listUsers).toHaveBeenCalledTimes(3));
+    expect(screen.queryByText(REFRESH_COPY)).toBeNull();
   });
 
   it("a returned list error without a message uses the load fallback", async () => {
