@@ -314,7 +314,10 @@ row's right edge.
   OWN content routes. Owner + org admins mutate; other org members get
   the read-only list with a one-line explanation. Empty KBs are legal
   and manageable — a KB may exist before any attachment and before any
-  document lands. Document rows give the filename its own full-width
+  document lands. The panel labels its two halves (#624): "Add
+  documents" above the upload form, "Existing documents (N)" above the
+  list (count once the list resolves). Read-only viewers see only the
+  second heading — the form is curator-only, as before. Document rows give the filename its own full-width
   line below `sm` and wrap the chip/size/date/Delete meta beneath it
   (#622) — sharing one line squeezed the name to a few characters at
   phone widths; `sm:basis-auto` restores the inline row on desktop. The

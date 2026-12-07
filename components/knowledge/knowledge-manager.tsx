@@ -1224,134 +1224,145 @@ function KbCurationPanel({
       )}
 
       {canCurate && (
-        <div className="mb-5 space-y-4 rounded-lg border border-zinc-200 px-3 py-3 dark:border-zinc-700">
-          <div className="space-y-1.5">
-            <p className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
-              Files
-            </p>
-            <label
-              className={`flex cursor-pointer items-center justify-center rounded-lg border border-dashed border-zinc-300 px-3 py-3 text-xs text-zinc-600 transition-colors hover:border-zinc-400 hover:bg-zinc-50 focus-within:border-blue-500 dark:border-zinc-600 dark:text-zinc-300 dark:hover:border-zinc-500 dark:hover:bg-zinc-800 ${
-                uploading ? "pointer-events-none opacity-50" : ""
-              }`}
-            >
+        <>
+          {/* The add form and the existing-doc list are different jobs;
+              naming them keeps the panel from reading as one long form
+              (#624). The headings are labels, not extra cards. */}
+          <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-zinc-400">
+            Add documents
+          </h3>
+          <div className="mb-5 space-y-4 rounded-lg border border-zinc-200 px-3 py-3 dark:border-zinc-700">
+            <div className="space-y-1.5">
+              <p className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                Files
+              </p>
+              <label
+                className={`flex cursor-pointer items-center justify-center rounded-lg border border-dashed border-zinc-300 px-3 py-3 text-xs text-zinc-600 transition-colors hover:border-zinc-400 hover:bg-zinc-50 focus-within:border-blue-500 dark:border-zinc-600 dark:text-zinc-300 dark:hover:border-zinc-500 dark:hover:bg-zinc-800 ${
+                  uploading ? "pointer-events-none opacity-50" : ""
+                }`}
+              >
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  accept={KNOWLEDGE_FILE_ACCEPT}
+                  disabled={uploading}
+                  onChange={(e) => void handleFiles(e.target.files)}
+                  aria-label="Upload files"
+                  className="sr-only"
+                />
+                <span>Choose files…</span>
+              </label>
+              <p className="text-[11px] text-zinc-400">{KNOWLEDGE_FILE_TYPE_HINT}</p>
+            </div>
+
+            <div className="space-y-1.5">
+              <p className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                Paste text
+              </p>
               <input
-                ref={fileInputRef}
-                type="file"
-                multiple
-                accept={KNOWLEDGE_FILE_ACCEPT}
-                disabled={uploading}
-                onChange={(e) => void handleFiles(e.target.files)}
-                aria-label="Upload files"
-                className="sr-only"
+                value={pasteName}
+                onChange={(e) => setPasteName(e.target.value)}
+                maxLength={200}
+                placeholder="Document name"
+                aria-label="Pasted text document name"
+                className={inputClass()}
               />
-              <span>Choose files…</span>
-            </label>
-            <p className="text-[11px] text-zinc-400">{KNOWLEDGE_FILE_TYPE_HINT}</p>
-          </div>
-
-          <div className="space-y-1.5">
-            <p className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
-              Paste text
-            </p>
-            <input
-              value={pasteName}
-              onChange={(e) => setPasteName(e.target.value)}
-              maxLength={200}
-              placeholder="Document name"
-              aria-label="Pasted text document name"
-              className={inputClass()}
-            />
-            <textarea
-              value={pasteText}
-              onChange={(e) => setPasteText(e.target.value)}
-              rows={3}
-              placeholder="Paste the document's text here…"
-              aria-label="Paste text to add as a document"
-              maxLength={KNOWLEDGE_MAX_UPLOAD_BYTES}
-              className={inputClass()}
-            />
-            <button
-              type="button"
-              onClick={() => void handleText()}
-              disabled={uploading}
-              className="rounded-lg border border-zinc-200 px-3 py-2 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
-            >
-              Add text
-            </button>
-          </div>
-
-          <div className="space-y-1.5">
-            <p className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
-              Web page
-            </p>
-            <div className="flex gap-2">
-              <input
-                value={url}
-                onChange={(e) => setUrl(e.target.value)}
-                placeholder="https://example.com/page"
-                aria-label="Page URL to add as a document"
+              <textarea
+                value={pasteText}
+                onChange={(e) => setPasteText(e.target.value)}
+                rows={3}
+                placeholder="Paste the document's text here…"
+                aria-label="Paste text to add as a document"
+                maxLength={KNOWLEDGE_MAX_UPLOAD_BYTES}
                 className={inputClass()}
               />
               <button
                 type="button"
-                onClick={() => void handleUrl()}
+                onClick={() => void handleText()}
                 disabled={uploading}
-                className="shrink-0 rounded-lg border border-zinc-200 px-3 py-2 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                className="rounded-lg border border-zinc-200 px-3 py-2 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
               >
-                Add URL
+                Add text
               </button>
             </div>
-            <p className="text-[11px] text-zinc-400">{KNOWLEDGE_URL_HINT}</p>
-          </div>
 
-          <details className="text-xs text-zinc-500 dark:text-zinc-400">
-            <summary className="cursor-pointer select-none">
-              Advanced — chunk size and overlap
-            </summary>
-            <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <label className="block">
-                <span className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                  Chunk size
-                </span>
+            <div className="space-y-1.5">
+              <p className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                Web page
+              </p>
+              <div className="flex gap-2">
                 <input
-                  type="number"
-                  min={1}
-                  value={chunkSizeText}
-                  onChange={(e) => setChunkSizeText(e.target.value)}
-                  aria-label="Chunk size"
+                  value={url}
+                  onChange={(e) => setUrl(e.target.value)}
+                  placeholder="https://example.com/page"
+                  aria-label="Page URL to add as a document"
                   className={inputClass()}
                 />
-                <span className="mt-1 block text-[11px] text-zinc-400">
-                  Leave blank for the default
-                </span>
-              </label>
-              <label className="block">
-                <span className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                  Chunk overlap
-                </span>
-                <input
-                  type="number"
-                  min={0}
-                  value={chunkOverlapText}
-                  onChange={(e) => setChunkOverlapText(e.target.value)}
-                  aria-label="Chunk overlap"
-                  className={inputClass()}
-                />
-                <span className="mt-1 block text-[11px] text-zinc-400">
-                  Leave blank for the default
-                </span>
-              </label>
+                <button
+                  type="button"
+                  onClick={() => void handleUrl()}
+                  disabled={uploading}
+                  className="shrink-0 rounded-lg border border-zinc-200 px-3 py-2 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                >
+                  Add URL
+                </button>
+              </div>
+              <p className="text-[11px] text-zinc-400">{KNOWLEDGE_URL_HINT}</p>
             </div>
-            <p className="mt-2">
-              Applies to files and pasted text — the platform&apos;s own
-              defaults apply when left blank. URL uploads use the
-              platform&apos;s page reader, so chunk settings don&apos;t
-              apply to them.
-            </p>
-          </details>
-        </div>
+
+            <details className="text-xs text-zinc-500 dark:text-zinc-400">
+              <summary className="cursor-pointer select-none">
+                Advanced — chunk size and overlap
+              </summary>
+              <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label className="block">
+                  <span className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                    Chunk size
+                  </span>
+                  <input
+                    type="number"
+                    min={1}
+                    value={chunkSizeText}
+                    onChange={(e) => setChunkSizeText(e.target.value)}
+                    aria-label="Chunk size"
+                    className={inputClass()}
+                  />
+                  <span className="mt-1 block text-[11px] text-zinc-400">
+                    Leave blank for the default
+                  </span>
+                </label>
+                <label className="block">
+                  <span className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                    Chunk overlap
+                  </span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={chunkOverlapText}
+                    onChange={(e) => setChunkOverlapText(e.target.value)}
+                    aria-label="Chunk overlap"
+                    className={inputClass()}
+                  />
+                  <span className="mt-1 block text-[11px] text-zinc-400">
+                    Leave blank for the default
+                  </span>
+                </label>
+              </div>
+              <p className="mt-2">
+                Applies to files and pasted text — the platform&apos;s own
+                defaults apply when left blank. URL uploads use the
+                platform&apos;s page reader, so chunk settings don&apos;t
+                apply to them.
+              </p>
+            </details>
+          </div>
+        </>
       )}
 
+      <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-zinc-400">
+        Existing documents{docs ? ` (${docs.length})` : ""}
+      </h3>
       {docsError ? (
         <div className="flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 dark:border-red-900 dark:bg-red-950">
           <span className="text-xs text-red-700 dark:text-red-300">{docsError}</span>

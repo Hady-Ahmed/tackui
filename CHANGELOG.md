@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: the knowledge-base panel now labels its sections (#624).**
+  "Add documents" heads the upload form and "Existing documents (N)" heads
+  the document list, so the two halves stop reading as one long form. The
+  empty state now points at the form above it (it said "below").
+
 - **Fixed: knowledge-base row actions stay together in one group (#623).**
   Open, Rename and Delete no longer split across lines on desktop, and the
   doc/used-by counts moved onto the row's meta line so the right-hand

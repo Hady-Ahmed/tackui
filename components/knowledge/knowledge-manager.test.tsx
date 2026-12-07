@@ -838,11 +838,45 @@ describe("KnowledgeManager — the curation panel", () => {
     renderManager({ currentUserId: "user-1", canManage: false });
 
     fireEvent.click(await screen.findByRole("button", { name: "Open" }));
-    await waitFor(() => expect(screen.getByText("No documents yet — add files, paste text, or a URL below.")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("No documents yet — add files, paste text, or a URL above.")).toBeTruthy());
     expect(screen.getByText("Choose files…")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Add text" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Add URL" })).toBeTruthy();
     expect(screen.getByText("Advanced — chunk size and overlap")).toBeTruthy();
+  });
+
+  it("labels the add form and the existing-doc list, with the live count (#624)", async () => {
+    stubKbFetch({
+      kbs: () => [OWN],
+      docsByKb: { "kb-own": [DOC_DONE, DOC_PROCESSING] },
+    });
+    renderManager({ currentUserId: "user-1", canManage: false });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Open" }));
+    expect(
+      screen.getByRole("heading", { name: "Add documents" }),
+    ).toBeTruthy();
+    await waitFor(() =>
+      expect(
+        screen.getByRole("heading", { name: "Existing documents (2)" }),
+      ).toBeTruthy(),
+    );
+  });
+
+  it("a read-only viewer sees Existing documents but no Add documents section (#624)", async () => {
+    stubKbFetch({
+      kbs: () => [OTHER],
+      docsByKb: { "kb-other": [DOC_DONE] },
+    });
+    renderManager({ currentUserId: "user-1", canManage: false });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Open" }));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("heading", { name: "Existing documents (1)" }),
+      ).toBeTruthy(),
+    );
+    expect(screen.queryByRole("heading", { name: "Add documents" })).toBeNull();
   });
 
   it("document names claim a full row on phones instead of collapsing beside the meta (#622)", async () => {
@@ -893,7 +927,7 @@ describe("KnowledgeManager — the curation panel", () => {
     renderManager({ currentUserId: "user-1", canManage: false });
 
     fireEvent.click(await screen.findByRole("button", { name: "Open" }));
-    await waitFor(() => expect(screen.getByText("No documents yet — add files, paste text, or a URL below.")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("No documents yet — add files, paste text, or a URL above.")).toBeTruthy());
     const detailsBefore = calls.detailGets.filter((d) => d.id === "kb-own").length;
 
     fireEvent.change(screen.getByLabelText("Pasted text document name"), { target: { value: "Intro" } });
@@ -1044,7 +1078,7 @@ describe("KnowledgeManager — the curation panel", () => {
     // The dialog closes on any outcome.
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await waitFor(() => expect(screen.queryByText("handbook.pdf")).toBeNull());
-    await waitFor(() => expect(screen.getByText("No documents yet — add files, paste text, or a URL below.")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("No documents yet — add files, paste text, or a URL above.")).toBeTruthy());
   });
 
   it("Cancel and Escape never fire the doc DELETE", async () => {
