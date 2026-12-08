@@ -1129,7 +1129,48 @@ describe("KnowledgeManager — the shareable-on-publish toggle (#414)", () => {
     vi.unstubAllGlobals();
   });
 
-  it("the owner flips optimistically, PATCHes the new value, and reverts on failure", async () => {
+  it("turning shareable ON asks first; Cancel and Escape leave it off and send no PATCH (#627)", async () => {
+    const { calls } = stubKbFetch({ kbs: () => [OWN] });
+    renderManager({ currentUserId: "user-1", canManage: false });
+
+    const toggle = await screen.findByRole("switch", {
+      name: /shareable on publish — handbook/i,
+    });
+    fireEvent.click(toggle);
+
+    // The ask names the KB and explains the consequence. The switch
+    // stays OFF (controlled by the stored state) and nothing fires yet.
+    const dialog = await screen.findByRole("dialog", {
+      name: 'Make "Handbook" shareable on publish?',
+    });
+    // The visible copy names the KB — the accessible name is not drawn,
+    // and the page shows several rows.
+    expect(
+      within(dialog).getByText(/Make "Handbook" shareable on publish\?/),
+    ).toBeTruthy();
+    expect(
+      within(dialog).getByText(/future installers .* will get a copy/i),
+    ).toBeTruthy();
+    expect((toggle as HTMLInputElement).checked).toBe(false);
+    expect(calls.renameBodies).toHaveLength(0);
+
+    // Cancel dismisses: no request, still off.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(calls.renameBodies).toHaveLength(0);
+    expect((toggle as HTMLInputElement).checked).toBe(false);
+
+    // Escape does the same.
+    fireEvent.click(toggle);
+    await screen.findByRole("dialog", {
+      name: 'Make "Handbook" shareable on publish?',
+    });
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(calls.renameBodies).toHaveLength(0);
+  });
+
+  it("confirming the ask flips optimistically, PATCHes the new value, and reverts on failure", async () => {
     const { calls } = stubKbFetch({
       kbs: () => [OWN],
       shareableResults: {
@@ -1148,8 +1189,15 @@ describe("KnowledgeManager — the shareable-on-publish toggle (#414)", () => {
     expect(screen.getByText(/installers get a copy of these documents/i)).toBeTruthy();
     expect(toggle.getAttribute("aria-describedby")).toBe("shareable-hint-kb-own");
 
-    // The flip is optimistic: the checkbox flips BEFORE the PATCH lands.
     fireEvent.click(toggle);
+    const dialog = await screen.findByRole("dialog", {
+      name: 'Make "Handbook" shareable on publish?',
+    });
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Share on publish" }),
+    );
+
+    // The flip is optimistic: the checkbox flips BEFORE the PATCH lands.
     expect((toggle as HTMLInputElement).checked).toBe(true);
 
     // The PATCH carries only the shareable field.
@@ -1159,9 +1207,11 @@ describe("KnowledgeManager — the shareable-on-publish toggle (#414)", () => {
       body: { shareableOnPublish: true },
     });
 
-    // The failure reverts the flip and surfaces the retryable error.
+    // The failure reverts the flip and surfaces the retryable error; the
+    // dialog has closed either way.
     await waitFor(() => expect((toggle as HTMLInputElement).checked).toBe(false));
     await screen.findByText(/rate limit exceeded/i);
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("a thrown toggle PATCH reverts the optimistic flip and surfaces the catch copy", async () => {
@@ -1172,6 +1222,13 @@ describe("KnowledgeManager — the shareable-on-publish toggle (#414)", () => {
       name: /shareable on publish — handbook/i,
     });
     fireEvent.click(toggle);
+    fireEvent.click(
+      within(
+        await screen.findByRole("dialog", {
+          name: 'Make "Handbook" shareable on publish?',
+        }),
+      ).getByRole("button", { name: "Share on publish" }),
+    );
     expect((toggle as HTMLInputElement).checked).toBe(true);
     // The catch branch keeps the same promise the !ok branch does — the
     // optimistic flip reverts when the request never answers — before
@@ -1193,7 +1250,9 @@ describe("KnowledgeManager — the shareable-on-publish toggle (#414)", () => {
       name: /shareable on publish — wiki/i,
     });
     expect((toggle as HTMLInputElement).checked).toBe(true);
+    // Turning OFF is the privacy-safe direction — no ask (#627).
     fireEvent.click(toggle);
+    expect(screen.queryByRole("dialog")).toBeNull();
     await waitFor(() => expect(calls.renameBodies).toHaveLength(1));
     expect(calls.renameBodies[0]).toEqual({
       id: "kb-other",

@@ -40,6 +40,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { ExpandableText } from "@/components/expandable-text";
 import { ConfirmDialog } from "@/components/confirm-dialog";
+import {
+  SHAREABLE_ON_PUBLISH_CONFIRM,
+  SHAREABLE_ON_PUBLISH_CONFIRMING,
+  shareableOnPublishDialogLabel,
+  shareableOnPublishQuestion,
+} from "@/lib/agents/shareable-on-publish";
 import { ModalShell } from "@/components/modal-shell";
 import { useDialogFocus } from "@/components/use-dialog-focus";
 import {
@@ -143,6 +149,10 @@ export function KnowledgeManager({
   /** The KB whose shareable toggle is mid-PATCH (one at a time — a second
    *  flip of the same row during flight would race the revert). */
   const [shareableBusyId, setShareableBusyId] = useState<string | null>(null);
+  /** The KB whose "turn shareable ON" ask is open (#627). Enabling is
+   *  a disclosure — future installers get a copy — so it asks first;
+   *  disabling stops future copies and stays one click. */
+  const [pendingShareableKb, setPendingShareableKb] = useState<KbRow | null>(null);
   /** The KB whose curation panel is open (null = closed). */
   const [openKbId, setOpenKbId] = useState<string | null>(null);
   /** The KB whose delete-confirm dialog is open. */
@@ -419,6 +429,28 @@ export function KnowledgeManager({
     }
   };
 
+  /** The switch's entry point (#627): ON is the disclosure direction and
+   *  opens the ask; OFF stops future copies and flips immediately. */
+  const requestShareableToggle = (kb: KbRow) => {
+    if (shareableBusyId) return;
+    if (kb.shareableOnPublish) {
+      void toggleShareable(kb);
+      return;
+    }
+    setActionError(null);
+    setPendingShareableKb(kb);
+  };
+
+  /** The ask's confirm (#627) — hands the captured row to the optimistic
+   *  toggle, then closes. A failed PATCH still closes: the revert and the
+   *  error under the list are the toggle's existing contract. */
+  const confirmShareable = async () => {
+    const kb = pendingShareableKb;
+    if (!kb) return;
+    await toggleShareable(kb);
+    setPendingShareableKb(null);
+  };
+
   /** The delete dialog succeeded — the row is gone (the cascade ran).
    *  Drop its state and refresh; an open curation panel for it closes. */
   const handleDeleted = async (kbId: string) => {
@@ -663,7 +695,7 @@ export function KnowledgeManager({
                       kb={kb}
                       curatable={curatable}
                       busy={shareableBusyId === kb.id}
-                      onToggle={() => void toggleShareable(kb)}
+                      onToggle={() => requestShareableToggle(kb)}
                     />
                     {/* One nowrap group (#623) — Open/Rename/Delete are
                         individual flex children no more; no ancestor wrap
@@ -714,6 +746,22 @@ export function KnowledgeManager({
           onAuthzStale={handleAuthzStale}
           onClose={() => setDeletingKb(null)}
           onDeleted={() => void handleDeleted(deletingKb.id)}
+        />
+      )}
+
+      {/* Turning shareable ON is a disclosure (#627) — the ask names the
+          consequence and the confirm is primary-toned, not a destructive
+          red: nothing is deleted, the owner can turn it back off. */}
+      {pendingShareableKb && (
+        <ConfirmDialog
+          label={shareableOnPublishDialogLabel(pendingShareableKb.name)}
+          message={shareableOnPublishQuestion(pendingShareableKb.name)}
+          confirmLabel={SHAREABLE_ON_PUBLISH_CONFIRM}
+          confirmingLabel={SHAREABLE_ON_PUBLISH_CONFIRMING}
+          tone="primary"
+          busy={shareableBusyId !== null}
+          onConfirm={() => void confirmShareable()}
+          onCancel={() => setPendingShareableKb(null)}
         />
       )}
     </div>

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { PublicAgent } from "@/lib/agents/agents.config";
 import type { PublicBuilderListing } from "@/lib/catalog/template-store";
 import { PublishDialog } from "./publish-dialog";
@@ -188,7 +188,7 @@ describe("PublishDialog — the KB section (#414)", () => {
     vi.unstubAllGlobals();
   });
 
-  it("author==owner: the inline toggle renders, flips optimistically, and reverts on failure", async () => {
+  it("author==owner: turning it ON asks inline, then flips optimistically and reverts on failure (#627)", async () => {
     const { fetchMock, calls } = stubFetch({
       publishState: { status: 200, body: { listing: null } },
       attachment: {
@@ -205,8 +205,24 @@ describe("PublishDialog — the KB section (#414)", () => {
     // The one-line explanation of what installers get is there too.
     expect(screen.getByText(/installers get a copy of these documents/i)).toBeTruthy();
 
-    // Optimistic flip: the checkbox flips BEFORE the PATCH resolves...
+    // The ask is inline (the dialog is already the page's modal): the
+    // switch stays OFF and no PATCH fires until Share on publish.
     fireEvent.click(toggle);
+    expect(
+      screen.getByText(/Make "Handbook" shareable on publish\?/),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(/future installers .* will get a copy/i),
+    ).toBeTruthy();
+    expect((toggle as HTMLInputElement).checked).toBe(false);
+    expect(calls.patchBodies).toHaveLength(0);
+
+    // Confirming: the checkbox flips BEFORE the PATCH resolves...
+    fireEvent.click(
+      within(
+        screen.getByRole("group", { name: "Confirm shareable on publish" }),
+      ).getByRole("button", { name: "Share on publish" }),
+    );
     expect((toggle as HTMLInputElement).checked).toBe(true);
 
     // ...the PATCH carries the new value...
@@ -217,6 +233,53 @@ describe("PublishDialog — the KB section (#414)", () => {
     await waitFor(() => expect((toggle as HTMLInputElement).checked).toBe(false));
     await screen.findByText(/rate limit exceeded/i);
     expect(fetchMock).toHaveBeenCalledTimes(3); // publish state + attachment + PATCH
+  });
+
+  it("the inline ask can be cancelled — nothing flips, no PATCH fires (#627)", async () => {
+    const { calls } = stubFetch({
+      publishState: { status: 200, body: { listing: null } },
+      attachment: {
+        status: 200,
+        body: { kb: KB_MINE, canCurate: true, kbOwnerName: "Ada Lovelace" },
+      },
+    });
+    renderDialog();
+
+    const toggle = await screen.findByRole("switch", { name: /shareable on publish/i });
+    fireEvent.click(toggle);
+    fireEvent.click(
+      within(
+        screen.getByRole("group", { name: "Confirm shareable on publish" }),
+      ).getByRole("button", { name: "Cancel" }),
+    );
+
+    expect(screen.queryByText(/future installers .* will get a copy/i)).toBeNull();
+    expect((toggle as HTMLInputElement).checked).toBe(false);
+    expect(calls.patchBodies).toHaveLength(0);
+  });
+
+  it("turning it OFF is one click — the safe direction never asks (#627)", async () => {
+    const { calls } = stubFetch({
+      publishState: { status: 200, body: { listing: null } },
+      attachment: {
+        status: 200,
+        body: {
+          kb: { ...KB_MINE, shareableOnPublish: true },
+          canCurate: true,
+          kbOwnerName: "Ada Lovelace",
+        },
+      },
+      patchResult: { status: 200, body: { ...KB_MINE, shareableOnPublish: false } },
+    });
+    renderDialog();
+
+    const toggle = await screen.findByRole("switch", { name: /shareable on publish/i });
+    expect((toggle as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(toggle);
+
+    expect(screen.queryByText(/future installers .* will get a copy/i)).toBeNull();
+    await waitFor(() => expect(calls.patchBodies).toHaveLength(1));
+    expect(calls.patchBodies[0]).toEqual({ id: "kb-1", body: { shareableOnPublish: false } });
   });
 
   it("author≠owner: a read-only line naming the owner — no toggle, no client-side derivation", async () => {

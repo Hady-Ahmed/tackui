@@ -26,6 +26,7 @@ function renderDialog(overrides: {
   message?: string;
   confirmLabel?: string;
   confirmingLabel?: string;
+  tone?: "danger" | "primary";
   busy?: boolean;
   onConfirm?: () => void;
   onCancel?: () => void;
@@ -39,6 +40,7 @@ function renderDialog(overrides: {
       }
       confirmLabel={overrides.confirmLabel ?? "Take down"}
       confirmingLabel={overrides.confirmingLabel ?? "Taking down…"}
+      tone={overrides.tone}
       busy={overrides.busy ?? false}
       onConfirm={overrides.onConfirm ?? (() => {})}
       onCancel={overrides.onCancel ?? (() => {})}
@@ -79,6 +81,18 @@ describe("ConfirmDialog — the shared confirm shell (#518)", () => {
     // …but a click inside the panel is stopped and never reads as one.
     fireEvent.click(screen.getByRole("dialog"));
     expect(onCancel).toHaveBeenCalledTimes(2);
+  });
+
+  it("tone: danger is the default; primary styles a consequential non-destructive action (#627)", () => {
+    renderDialog();
+    expect(
+      screen.getByRole("button", { name: "Take down" }).className,
+    ).toContain("bg-red-600");
+    cleanup();
+    renderDialog({ tone: "primary", confirmLabel: "Share on publish" });
+    expect(
+      screen.getByRole("button", { name: "Share on publish" }).className,
+    ).toContain("bg-blue-600");
   });
 
   it("the confirm fires exactly once per click", () => {

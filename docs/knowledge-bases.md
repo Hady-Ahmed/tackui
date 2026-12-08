@@ -276,8 +276,17 @@ row's right edge.
   list to heal, same as the rename handler). Everyone else sees the
   read-only state ("Shareable on publish: On/Off") — the fact is
   org-visible, the control isn't. Default off: every KB shares nothing
-  until its owner says so. The publish dialog's inline toggle edits
-  the SAME column through the SAME route — one fact, two surfaces.
+  until its owner says so. Turning it ON asks first (#627): the ask
+  names the consequence (future installers get a copy in their own
+  organization; copies that already exist are not recalled), and both
+  surfaces render the same copy from
+  `lib/agents/shareable-on-publish.ts`. Turning it OFF stops future
+  copies and stays one click — the privacy-safe direction never grows
+  friction. The publish dialog's inline toggle edits the SAME column
+  through the SAME route — one fact, two surfaces; the ask renders
+  inline there (the dialog already owns the page's one modal), while
+  /knowledge uses the shared ConfirmDialog with a primary-toned
+  confirm.
 
 - **Counts are lazy and fail-closed per row.** The list renders
   immediately from `GET /api/kb`; one detail GET per KB fills the

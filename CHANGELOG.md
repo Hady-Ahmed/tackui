@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: turning "Shareable on publish" on now asks for confirmation
+  (#627).** Enabling the switch can expose a private knowledge base's
+  documents to future catalog installers, so it opens an ask that names
+  the consequence; disabling it stops future copies and stays one
+  click. Both `/knowledge` and the publish dialog share the copy.
+
 - **Fixed: long knowledge-base document descriptions no longer cut off
   silently (#625).** The description clamps to two lines and offers
   Show more / Show less when it overflows, in both `/knowledge` and the
