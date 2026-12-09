@@ -1384,7 +1384,10 @@ The admin UI is the Connectors section on `/agents`
   share one credential contract (single-key toolkits have one field;
   multi-credential ones like X have several), so the badge derives
   once per toolkit — from any member — and the toolkit row's Connect
-  button opens the same `KeyForm` as before. Exception: the degenerate
+  button opens the same `KeyForm` as before. The form renders below the
+  builder's action row, so opening it scrolls it into view and focuses
+  its first field (#629); a repeat Connect click re-reveals it without
+  remounting, so a half-typed key is never dropped. Exception: the degenerate
   "Other tools" group (orphan tools with no toolkit slug) can mix
   credential contracts, so its header carries no badge — each tool row
   inside derives and owns its own badge and Connect flow.

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
   cleanup,
@@ -79,6 +79,22 @@ vi.mock("@/lib/auth/use-can-manage-agents", () => ({
 vi.mock("@/lib/billing/use-billing", () => ({
   useBilling: () => ({ billing: null, loading: false }),
 }));
+
+/**
+ * The inline key form scrolls itself into view when it opens (#629);
+ * jsdom has no layout implementation. A fresh mock per test; the KeyForm
+ * tests assert on it (and every other test that opens the form needs the
+ * stub to avoid a TypeError).
+ */
+const originalScrollIntoView = Element.prototype.scrollIntoView;
+const scrollIntoViewMock = vi.fn();
+beforeEach(() => {
+  scrollIntoViewMock.mockClear();
+  Element.prototype.scrollIntoView = scrollIntoViewMock;
+});
+afterEach(() => {
+  Element.prototype.scrollIntoView = originalScrollIntoView;
+});
 
 const MODELS: PlatformModel[] = [
   { provider: "openai", id: "gpt-4o-mini", platformTier: false, requiresKey: true, depKey: "openai_api_key" },
@@ -1676,6 +1692,64 @@ describe("BuilderForm — the Knowledge section", () => {
     const badge = screen.getByText(/Needs your OpenAI key/);
     fireEvent.click(within(badge).getByText("connect one"));
     await screen.findByText(/Connect a OpenAI key/);
+  });
+
+  it("opening the KeyForm scrolls it into view and focuses the first field (#629)", async () => {
+    stubKnowledgeFetch({
+      attached: () => KB_ONE,
+      list: () => [kbRow()],
+    });
+    render(<BuilderForm {...editProps()} />);
+    await screen.findByText(/Needs your OpenAI key/);
+    expect(scrollIntoViewMock).not.toHaveBeenCalled();
+
+    fireEvent.click(
+      within(screen.getByText(/Needs your OpenAI key/)).getByText(
+        "connect one",
+      ),
+    );
+
+    const input = (await screen.findByLabelText(
+      "OpenAI Api key",
+    )) as HTMLInputElement;
+    // The card renders below the builder's actions — it must be brought
+    // into view, not left below the fold, and the caret must be in the
+    // first field so the user can type immediately.
+    expect(document.activeElement).toBe(input);
+    expect(scrollIntoViewMock).toHaveBeenCalledTimes(1);
+    expect(scrollIntoViewMock).toHaveBeenCalledWith({
+      block: "center",
+      behavior: "smooth",
+    });
+  });
+
+  it("re-clicking Connect re-reveals the open form without clearing the typed key (#629)", async () => {
+    stubKnowledgeFetch({
+      attached: () => KB_ONE,
+      list: () => [kbRow()],
+    });
+    render(<BuilderForm {...editProps()} />);
+    await screen.findByText(/Needs your OpenAI key/);
+    const connect = () =>
+      within(screen.getByText(/Needs your OpenAI key/)).getByText(
+        "connect one",
+      );
+
+    fireEvent.click(connect());
+    const input = (await screen.findByLabelText(
+      "OpenAI Api key",
+    )) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "sk-typed" } });
+    (document.activeElement as HTMLElement | null)?.blur();
+    scrollIntoViewMock.mockClear();
+
+    fireEvent.click(connect());
+
+    // The nonce path re-runs scroll/focus without remounting the form —
+    // the half-typed key survives.
+    expect(scrollIntoViewMock).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe("sk-typed");
   });
 
   it("key connected + docs: the green chip, no demand line", async () => {

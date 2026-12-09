@@ -226,6 +226,12 @@ export function BuilderForm({
   const [deleting, setDeleting] = useState(false);
   const [upgradeOpen, setUpgradeOpen] = useState(false);
   const [keyProvider, setKeyProvider] = useState<string | null>(null);
+  /** Bumped on every Connect click (#629) — KeyForm's scroll/focus effect
+   *  keys on it, so re-clicking a shortcut while the form is already open
+   *  re-reveals it too (a provider change alone would miss the same-row
+   *  re-click). Deliberately NOT part of KeyForm's React key: the nonce
+   *  must never remount the form and drop a half-typed key. */
+  const [keyFormOpenNonce, setKeyFormOpenNonce] = useState(0);
   const [keySaving, setKeySaving] = useState(false);
   const [keyError, setKeyError] = useState<string | null>(null);
 
@@ -341,10 +347,15 @@ export function BuilderForm({
   };
 
   // Opens the connect form and clears any stale inline error — the error
-  // belongs to the (provider-keyed) form, not the page.
+  // belongs to the (provider-keyed) form, not the page. The nonce bump
+  // re-runs the form's own scroll/focus effect (#629): the card renders
+  // below the builder's actions, so on a long form it can open entirely
+  // below the fold, and a second click on the same provider must reveal
+  // it again.
   const openKeyForm = (provider: string) => {
     setKeyProvider(provider);
     setKeyError(null);
+    setKeyFormOpenNonce((n) => n + 1);
   };
 
   const currentUserId = session?.user.id ?? config?.user?.id ?? null;
@@ -2380,6 +2391,7 @@ export function BuilderForm({
           // keys, different required sets).
           key={keyProvider}
           meta={providerMeta(credentials.catalog, keyProvider)}
+          openNonce={keyFormOpenNonce}
           saving={keySaving}
           error={keyError}
           onSave={async (fields) => {
@@ -2698,9 +2710,17 @@ function KeyBadge({
  * several — every field is required, a partial contract can't be saved).
  * (The credentials catalog is the source of truth for labels; the
  * plaintext never leaves this form.)
+ *
+ * The card renders below the builder's action row, so on a long form it
+ * opens entirely below the fold (#629). Every open — the mount and each
+ * Connect click (the parent's nonce) — brings it into view and puts the
+ * caret in the first field. Focus uses `preventScroll` so the field is
+ * ready immediately and the card's centering isn't fought by the
+ * browser's own focus scroll.
  */
 function KeyForm({
   meta,
+  openNonce,
   saving,
   error,
   onSave,
@@ -2712,12 +2732,25 @@ function KeyForm({
     label: string;
     fields: { key: string; label: string }[];
   } | null;
+  openNonce: number;
   saving: boolean;
   error: string | null;
   onSave: (fields: Record<string, string>) => void;
   onClose: () => void;
 }) {
   const [values, setValues] = useState<Record<string, string>>({});
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const firstFieldRef = useRef<HTMLInputElement | null>(null);
+  useEffect(() => {
+    firstFieldRef.current?.focus({ preventScroll: true });
+    const reducedMotion =
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    panelRef.current?.scrollIntoView?.({
+      block: "center",
+      behavior: reducedMotion ? "auto" : "smooth",
+    });
+  }, [openNonce]);
   if (!meta) return null;
   const fields = meta.fields.length > 0 ? meta.fields : [{ key: "api_key", label: "API key" }];
   const complete = fields.every((f) => (values[f.key] ?? "").trim().length > 0);
@@ -2728,7 +2761,10 @@ function KeyForm({
   const setField = (key: string, value: string) =>
     setValues((prev) => ({ ...prev, [key]: value }));
   return (
-    <div className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950">
+    <div
+      ref={panelRef}
+      className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950"
+    >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="text-sm font-medium text-zinc-900 dark:text-zinc-50">
@@ -2757,9 +2793,10 @@ function KeyForm({
         </button>
       </div>
       <div className="mt-3 space-y-2">
-        {fields.map((field) => (
+        {fields.map((field, index) => (
           <input
             key={field.key}
+            ref={index === 0 ? firstFieldRef : undefined}
             type="password"
             value={values[field.key] ?? ""}
             onChange={(e) => setField(field.key, e.target.value)}

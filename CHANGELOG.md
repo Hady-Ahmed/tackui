@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: the agent builder's Connect key form scrolls into view when it
+  opens (#629).** The card renders below the builder's actions, so on a
+  long form clicking Connect could look like it did nothing. The form now
+  scrolls in and focuses its first field; re-clicking Connect re-reveals
+  it without losing a typed key.
+
 - **Fixed: expanding a toolkit in the agent builder no longer selects all
   its tools (#628).** The chevron and the toolkit name now only show or
   hide the tool list; the toolkit checkbox and the individual tool rows
