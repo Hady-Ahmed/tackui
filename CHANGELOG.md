@@ -4,6 +4,71 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: the agent builder's Connect key form scrolls into view when it
+  opens (#629).** The card renders below the builder's actions, so on a
+  long form clicking Connect could look like it did nothing. The form now
+  scrolls in and focuses its first field; re-clicking Connect re-reveals
+  it without losing a typed key.
+
+- **Fixed: expanding a toolkit in the agent builder no longer selects all
+  its tools (#628).** The chevron and the toolkit name now only show or
+  hide the tool list; the toolkit checkbox and the individual tool rows
+  are the selection controls, so exploring a toolkit can't change the
+  agent's configuration.
+
+- **Changed: turning "Shareable on publish" on now asks for confirmation
+  (#627).** Enabling the switch can expose a private knowledge base's
+  documents to future catalog installers, so it opens an ask that names
+  the consequence; disabling it stops future copies and stays one
+  click. Both `/knowledge` and the publish dialog share the copy.
+
+- **Fixed: long knowledge-base document descriptions no longer cut off
+  silently (#625).** The description clamps to two lines and offers
+  Show more / Show less when it overflows, in both `/knowledge` and the
+  builder's live Knowledge view. Short descriptions show no control.
+
+- **Changed: the knowledge-base panel now labels its sections (#624).**
+  "Add documents" heads the upload form and "Existing documents (N)" heads
+  the document list, so the two halves stop reading as one long form. The
+  empty state now points at the form above it (it said "below").
+
+- **Fixed: knowledge-base row actions stay together in one group (#623).**
+  Open, Rename and Delete no longer split across lines on desktop, and the
+  doc/used-by counts moved onto the row's meta line so the right-hand
+  controls fit beside the name. On phones the shareable toggle stacks above
+  the intact action group.
+
+- **Fixed: knowledge-base document rows on phones keep filenames readable
+  (#622).** The name gets its own full-width line and the status chip, size,
+  date and Delete wrap beneath it, instead of the name being squeezed into
+  one fragment per line; from `sm` up the row stays on one line. Applies to
+  both the `/knowledge` management page and the agent builder's live
+  Knowledge view.
+
+- **Changed: on phones, Enter on the on-screen keyboard now inserts a
+  newline instead of sending the message (#621).** The send button still
+  sends, and desktop keeps Enter-to-send with Shift+Enter for a newline.
+
+- **Changed: the chat composer sits at its natural single-line height on
+  phones (#620).** The add and send controls now share the textarea's row
+  instead of occupying a second row, so an empty composer is ~56px tall
+  instead of ~114px. It still grows with the message and scrolls internally
+  at its existing max height; desktop is unchanged.
+
+- **Fixed: the chat composer now stays fully on screen on phones, above the
+  browser chrome and the on-screen keyboard (#617, #618).** The chat surface
+  uses the dynamic viewport height, the document no longer scrolls (the
+  message thread does), and the page declares
+  `interactive-widget=resizes-content`, so tapping the composer no longer
+  jumps the page to the top. Desktop and the textarea's existing
+  grow-then-scroll behaviour are unchanged.
+
+- **Fixed: the agent builder's Tools and Connectors pickers now show readable
+  names at phone widths (#619).** A toolkit's key badge and Connect action
+  wrap below its name instead of squeezing it out, connector names get their
+  own line above the URL, and the section hints state how many tools and
+  connectors are available. Desktop layout is unchanged.
+
 - **Fixed: the admin user list and the invitations page no longer blank
   out after a successful role, ban, unban, accept or reject while the list
   reloads (#610).** The old rows stay on screen with a small "Refreshing…"

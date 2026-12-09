@@ -47,6 +47,60 @@ body {
   unicode-bidi: plaintext;
 }
 
+/* Compact mobile composer (#620).
+
+   CopilotKit's ChatInput has a one-row "compact" layout (add, textarea,
+   send) and a two-row "expanded" layout (textarea, then controls). Its
+   evaluateLayout() forces "expanded" at <= 767px regardless of content,
+   so an empty one-line textarea still renders the 114px two-row card.
+   Desktop already gets the compact layout when empty; phones should too.
+
+   Relocate the three grid children onto row 1 and collapse the second
+   row. Trimming the grid's block padding (not the textarea's) takes the
+   pill to ~56px; the textarea keeps CopilotKit's own vertical padding so
+   the height stays put even though the component caches its first
+   measurement before this unlayered shim applies. This is
+   placement-only: the textarea's JS auto-grow (up to its max height,
+   then scroll inside) still owns height. Keyed on
+   data-layout="expanded" so it goes dormant if CopilotKit ever stops
+   forcing expanded on mobile. */
+@media (max-width: 767px) {
+  [data-testid="copilot-chat-input"][data-layout="expanded"] > [data-layout="expanded"] {
+    grid-template-rows: auto;
+    align-items: center;
+    padding-block: 0.25rem;
+  }
+
+  [data-testid="copilot-chat-input"][data-layout="expanded"]
+    > [data-layout="expanded"]
+    > div:nth-child(1) {
+    grid-column: 1 / 2;
+    grid-row: 1;
+  }
+
+  [data-testid="copilot-chat-input"][data-layout="expanded"]
+    > [data-layout="expanded"]
+    > div:nth-child(2) {
+    grid-column: 2 / 3;
+    grid-row: 1;
+    min-height: 2.5rem;
+  }
+
+  [data-testid="copilot-chat-input"][data-layout="expanded"]
+    > [data-layout="expanded"]
+    > div:nth-child(3) {
+    grid-column: 3 / 4;
+    grid-row: 1;
+  }
+
+  [data-testid="copilot-chat-input"][data-layout="expanded"] textarea {
+    /* The compact slot sits beside the + button, so the textarea's left
+       padding moves into the grid gap; keep the right padding and leave
+       its block padding alone (see the height note above). */
+    padding-inline-start: 0;
+  }
+}
+
 /* Markdown tables in chat messages (Streamdown inside CopilotKit).
 
    Streamdown 1.6.x stamps the inner <table> with its wrapper's

@@ -17,7 +17,9 @@
  *   - the viewer IS the KB owner → the inline "Shareable on publish"
  *     toggle (optimistic flip through the same PATCH /api/kb/[id] route
  *     the /knowledge page's toggle uses — one fact, two surfaces), with
- *     the one-line explanation of what installers get;
+ *     the one-line explanation of what installers get. Turning it ON
+ *     asks inline first (#627 — it discloses the corpus to future
+ *     installers); turning it OFF stays one click;
  *   - a different owner → a read-only line NAMING them (server-derived
  *     `kbOwnerName` — ids never leave the server), per the pinned
  *     author==owner-only toggle contract.
@@ -63,6 +65,10 @@ import type { PublicAgent } from "@/lib/agents/agents.config";
 import type { PublicBuilderListing } from "@/lib/catalog/template-store";
 import { authClient } from "@/lib/auth/auth-client";
 import { useOrgs } from "@/lib/billing/use-orgs";
+import {
+  SHAREABLE_ON_PUBLISH_CONFIRM,
+  shareableOnPublishQuestion,
+} from "@/lib/agents/shareable-on-publish";
 import { extractErrorMessage } from "@/components/builder/builder-config";
 import { ModalShell } from "@/components/modal-shell";
 import { useDialogFocus } from "@/components/use-dialog-focus";
@@ -787,6 +793,9 @@ function KbSection({
   onToggle: (kb: AttachedKb) => void;
   onRetry: () => void;
 }) {
+  // The inline ask (#627) — enabling discloses the corpus to future
+  // installers, so the switch waits here; disabling stays one click.
+  const [confirming, setConfirming] = useState(false);
   if (kbState.kind === "loading") return null;
   if (kbState.kind === "error") {
     return (
@@ -826,7 +835,13 @@ function KbSection({
           role="switch"
           checked={kb.shareableOnPublish}
           disabled={submitting}
-          onChange={() => onToggle(kb)}
+          onChange={() => {
+            if (kb.shareableOnPublish) {
+              onToggle(kb);
+              return;
+            }
+            setConfirming(true);
+          }}
           className="mt-0.5 h-4 w-4 shrink-0 rounded border-zinc-300 text-blue-600 dark:border-zinc-600"
           aria-label="Shareable on publish"
         />
@@ -840,6 +855,41 @@ function KbSection({
           </span>
         </span>
       </label>
+      {/* The ask appears inline (the dialog already owns the page's one
+          modal — useDialogFocus forbids co-mounted traps): the switch
+          stays OFF, no PATCH fires until Share on publish. */}
+      {confirming && !kb.shareableOnPublish && (
+        <div
+          role="group"
+          aria-label="Confirm shareable on publish"
+          className="mt-3 rounded-md border border-blue-200 bg-blue-50 px-3 py-2.5 dark:border-blue-900 dark:bg-blue-950"
+        >
+          <p className="text-[11px] text-zinc-700 dark:text-zinc-300">
+            {shareableOnPublishQuestion(kb.name)}
+          </p>
+          <div className="mt-2 flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setConfirming(false)}
+              disabled={submitting}
+              className="rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setConfirming(false);
+                onToggle(kb);
+              }}
+              disabled={submitting}
+              className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
+            >
+              {SHAREABLE_ON_PUBLISH_CONFIRM}
+            </button>
+          </div>
+        </div>
+      )}
       {kbError && (
         <p className="mt-2 text-[11px] text-red-600 dark:text-red-400" role="alert">
           {kbError}

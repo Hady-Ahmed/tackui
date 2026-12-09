@@ -38,7 +38,14 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { ExpandableText } from "@/components/expandable-text";
 import { ConfirmDialog } from "@/components/confirm-dialog";
+import {
+  SHAREABLE_ON_PUBLISH_CONFIRM,
+  SHAREABLE_ON_PUBLISH_CONFIRMING,
+  shareableOnPublishDialogLabel,
+  shareableOnPublishQuestion,
+} from "@/lib/agents/shareable-on-publish";
 import { ModalShell } from "@/components/modal-shell";
 import { useDialogFocus } from "@/components/use-dialog-focus";
 import {
@@ -142,6 +149,10 @@ export function KnowledgeManager({
   /** The KB whose shareable toggle is mid-PATCH (one at a time — a second
    *  flip of the same row during flight would race the revert). */
   const [shareableBusyId, setShareableBusyId] = useState<string | null>(null);
+  /** The KB whose "turn shareable ON" ask is open (#627). Enabling is
+   *  a disclosure — future installers get a copy — so it asks first;
+   *  disabling stops future copies and stays one click. */
+  const [pendingShareableKb, setPendingShareableKb] = useState<KbRow | null>(null);
   /** The KB whose curation panel is open (null = closed). */
   const [openKbId, setOpenKbId] = useState<string | null>(null);
   /** The KB whose delete-confirm dialog is open. */
@@ -418,6 +429,28 @@ export function KnowledgeManager({
     }
   };
 
+  /** The switch's entry point (#627): ON is the disclosure direction and
+   *  opens the ask; OFF stops future copies and flips immediately. */
+  const requestShareableToggle = (kb: KbRow) => {
+    if (shareableBusyId) return;
+    if (kb.shareableOnPublish) {
+      void toggleShareable(kb);
+      return;
+    }
+    setActionError(null);
+    setPendingShareableKb(kb);
+  };
+
+  /** The ask's confirm (#627) — hands the captured row to the optimistic
+   *  toggle, then closes. A failed PATCH still closes: the revert and the
+   *  error under the list are the toggle's existing contract. */
+  const confirmShareable = async () => {
+    const kb = pendingShareableKb;
+    if (!kb) return;
+    await toggleShareable(kb);
+    setPendingShareableKb(null);
+  };
+
   /** The delete dialog succeeded — the row is gone (the cascade ran).
    *  Drop its state and refresh; an open curation panel for it closes. */
   const handleDeleted = async (kbId: string) => {
@@ -582,7 +615,7 @@ export function KnowledgeManager({
                 key={kb.id}
                 className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950"
               >
-                <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between md:gap-4">
                   <div className="min-w-0">
                     {renamingId === kb.id ? (
                       <form onSubmit={handleRename} className="flex flex-wrap items-center gap-2">
@@ -622,65 +655,82 @@ export function KnowledgeManager({
                       {ownerLabel(kb, currentUserId)}
                       {" · Created "}
                       {new Date(kb.createdAt).toLocaleDateString()}
+                      {/* The counts live on the meta line (#623) — inside the
+                          right-hand action cluster they made that cluster too
+                          wide to sit beside the name, so it wrapped under the
+                          row and split the actions across two lines. */}
+                      {kbCounts !== undefined && (
+                        <>
+                          <span className="mx-1.5">·</span>
+                          <span className="whitespace-nowrap">
+                            <CountCell
+                              counts={kbCounts}
+                              render={(n) => (
+                                <>
+                                  {n.docCount} doc{n.docCount === 1 ? "" : "s"}
+                                </>
+                              )}
+                              onRetry={() => retryCounts(kb)}
+                            />
+                          </span>
+                          <span className="mx-1.5">·</span>
+                          <span className="whitespace-nowrap">
+                            <CountCell
+                              counts={kbCounts}
+                              render={(n) => (
+                                <>
+                                  used by {n.usedByCount} agent
+                                  {n.usedByCount === 1 ? "" : "s"}
+                                </>
+                              )}
+                              onRetry={() => retryCounts(kb)}
+                            />
+                          </span>
+                        </>
+                      )}
                     </p>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-xs text-zinc-500 dark:text-zinc-400">
-                      <CountCell
-                        counts={kbCounts}
-                        render={(n) => (
-                          <>
-                            {n.docCount} doc{n.docCount === 1 ? "" : "s"}
-                          </>
-                        )}
-                        onRetry={() => retryCounts(kb)}
-                      />
-                      <span className="mx-1.5">·</span>
-                      <CountCell
-                        counts={kbCounts}
-                        render={(n) => (
-                          <>
-                            used by {n.usedByCount} agent{n.usedByCount === 1 ? "" : "s"}
-                          </>
-                        )}
-                        onRetry={() => retryCounts(kb)}
-                      />
-                    </span>
+                  <div className="flex flex-col items-start gap-2 md:flex-row md:items-start md:justify-end md:gap-4">
                     <ShareableCell
                       kb={kb}
                       curatable={curatable}
                       busy={shareableBusyId === kb.id}
-                      onToggle={() => void toggleShareable(kb)}
+                      onToggle={() => requestShareableToggle(kb)}
                     />
-                    <button
-                      type="button"
-                      onClick={() => setOpenKbId(openKbId === kb.id ? null : kb.id)}
-                      className="rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
-                      aria-expanded={openKbId === kb.id}
-                    >
-                      {openKbId === kb.id ? "Close" : "Open"}
-                    </button>
-                    {curatable && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => startRename(kb)}
-                          className="text-xs font-medium text-blue-600 hover:underline dark:text-blue-400"
-                        >
-                          Rename
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setActionError(null);
-                            setDeletingKb(kb);
-                          }}
-                          className="text-xs font-medium text-red-600 hover:underline dark:text-red-400"
-                        >
-                          Delete
-                        </button>
-                      </>
-                    )}
+                    {/* One nowrap group (#623) — Open/Rename/Delete are
+                        individual flex children no more; no ancestor wrap
+                        can split them across lines. */}
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setOpenKbId(openKbId === kb.id ? null : kb.id)}
+                        className="rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                        aria-expanded={openKbId === kb.id}
+                      >
+                        {openKbId === kb.id ? "Close" : "Open"}
+                      </button>
+                      {curatable && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => startRename(kb)}
+                            className="text-xs font-medium text-blue-600 hover:underline dark:text-blue-400"
+                          >
+                            Rename
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActionError(null);
+                              setDeletingKb(kb);
+                            }}
+                            className="text-xs font-medium text-red-600 hover:underline dark:text-red-400"
+                          >
+                            Delete
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
                 </div>
               </li>
@@ -696,6 +746,22 @@ export function KnowledgeManager({
           onAuthzStale={handleAuthzStale}
           onClose={() => setDeletingKb(null)}
           onDeleted={() => void handleDeleted(deletingKb.id)}
+        />
+      )}
+
+      {/* Turning shareable ON is a disclosure (#627) — the ask names the
+          consequence and the confirm is primary-toned, not a destructive
+          red: nothing is deleted, the owner can turn it back off. */}
+      {pendingShareableKb && (
+        <ConfirmDialog
+          label={shareableOnPublishDialogLabel(pendingShareableKb.name)}
+          message={shareableOnPublishQuestion(pendingShareableKb.name)}
+          confirmLabel={SHAREABLE_ON_PUBLISH_CONFIRM}
+          confirmingLabel={SHAREABLE_ON_PUBLISH_CONFIRMING}
+          tone="primary"
+          busy={shareableBusyId !== null}
+          onConfirm={() => void confirmShareable()}
+          onCancel={() => setPendingShareableKb(null)}
         />
       )}
     </div>
@@ -764,7 +830,10 @@ function ShareableCell({
         />
         Shareable on publish
       </label>
-      <span id={hintId} className="text-[11px] text-zinc-500 dark:text-zinc-400">
+      <span
+        id={hintId}
+        className="max-w-72 text-[11px] text-zinc-500 dark:text-zinc-400"
+      >
         On: installers get a copy of these documents. Off: installers get
         an empty knowledge base to fill with their own.
       </span>
@@ -1204,134 +1273,145 @@ function KbCurationPanel({
       )}
 
       {canCurate && (
-        <div className="mb-5 space-y-4 rounded-lg border border-zinc-200 px-3 py-3 dark:border-zinc-700">
-          <div className="space-y-1.5">
-            <p className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
-              Files
-            </p>
-            <label
-              className={`flex cursor-pointer items-center justify-center rounded-lg border border-dashed border-zinc-300 px-3 py-3 text-xs text-zinc-600 transition-colors hover:border-zinc-400 hover:bg-zinc-50 focus-within:border-blue-500 dark:border-zinc-600 dark:text-zinc-300 dark:hover:border-zinc-500 dark:hover:bg-zinc-800 ${
-                uploading ? "pointer-events-none opacity-50" : ""
-              }`}
-            >
+        <>
+          {/* The add form and the existing-doc list are different jobs;
+              naming them keeps the panel from reading as one long form
+              (#624). The headings are labels, not extra cards. */}
+          <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-zinc-400">
+            Add documents
+          </h3>
+          <div className="mb-5 space-y-4 rounded-lg border border-zinc-200 px-3 py-3 dark:border-zinc-700">
+            <div className="space-y-1.5">
+              <p className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                Files
+              </p>
+              <label
+                className={`flex cursor-pointer items-center justify-center rounded-lg border border-dashed border-zinc-300 px-3 py-3 text-xs text-zinc-600 transition-colors hover:border-zinc-400 hover:bg-zinc-50 focus-within:border-blue-500 dark:border-zinc-600 dark:text-zinc-300 dark:hover:border-zinc-500 dark:hover:bg-zinc-800 ${
+                  uploading ? "pointer-events-none opacity-50" : ""
+                }`}
+              >
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  accept={KNOWLEDGE_FILE_ACCEPT}
+                  disabled={uploading}
+                  onChange={(e) => void handleFiles(e.target.files)}
+                  aria-label="Upload files"
+                  className="sr-only"
+                />
+                <span>Choose files…</span>
+              </label>
+              <p className="text-[11px] text-zinc-400">{KNOWLEDGE_FILE_TYPE_HINT}</p>
+            </div>
+
+            <div className="space-y-1.5">
+              <p className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                Paste text
+              </p>
               <input
-                ref={fileInputRef}
-                type="file"
-                multiple
-                accept={KNOWLEDGE_FILE_ACCEPT}
-                disabled={uploading}
-                onChange={(e) => void handleFiles(e.target.files)}
-                aria-label="Upload files"
-                className="sr-only"
+                value={pasteName}
+                onChange={(e) => setPasteName(e.target.value)}
+                maxLength={200}
+                placeholder="Document name"
+                aria-label="Pasted text document name"
+                className={inputClass()}
               />
-              <span>Choose files…</span>
-            </label>
-            <p className="text-[11px] text-zinc-400">{KNOWLEDGE_FILE_TYPE_HINT}</p>
-          </div>
-
-          <div className="space-y-1.5">
-            <p className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
-              Paste text
-            </p>
-            <input
-              value={pasteName}
-              onChange={(e) => setPasteName(e.target.value)}
-              maxLength={200}
-              placeholder="Document name"
-              aria-label="Pasted text document name"
-              className={inputClass()}
-            />
-            <textarea
-              value={pasteText}
-              onChange={(e) => setPasteText(e.target.value)}
-              rows={3}
-              placeholder="Paste the document's text here…"
-              aria-label="Paste text to add as a document"
-              maxLength={KNOWLEDGE_MAX_UPLOAD_BYTES}
-              className={inputClass()}
-            />
-            <button
-              type="button"
-              onClick={() => void handleText()}
-              disabled={uploading}
-              className="rounded-lg border border-zinc-200 px-3 py-2 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
-            >
-              Add text
-            </button>
-          </div>
-
-          <div className="space-y-1.5">
-            <p className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
-              Web page
-            </p>
-            <div className="flex gap-2">
-              <input
-                value={url}
-                onChange={(e) => setUrl(e.target.value)}
-                placeholder="https://example.com/page"
-                aria-label="Page URL to add as a document"
+              <textarea
+                value={pasteText}
+                onChange={(e) => setPasteText(e.target.value)}
+                rows={3}
+                placeholder="Paste the document's text here…"
+                aria-label="Paste text to add as a document"
+                maxLength={KNOWLEDGE_MAX_UPLOAD_BYTES}
                 className={inputClass()}
               />
               <button
                 type="button"
-                onClick={() => void handleUrl()}
+                onClick={() => void handleText()}
                 disabled={uploading}
-                className="shrink-0 rounded-lg border border-zinc-200 px-3 py-2 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                className="rounded-lg border border-zinc-200 px-3 py-2 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
               >
-                Add URL
+                Add text
               </button>
             </div>
-            <p className="text-[11px] text-zinc-400">{KNOWLEDGE_URL_HINT}</p>
-          </div>
 
-          <details className="text-xs text-zinc-500 dark:text-zinc-400">
-            <summary className="cursor-pointer select-none">
-              Advanced — chunk size and overlap
-            </summary>
-            <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <label className="block">
-                <span className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                  Chunk size
-                </span>
+            <div className="space-y-1.5">
+              <p className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                Web page
+              </p>
+              <div className="flex gap-2">
                 <input
-                  type="number"
-                  min={1}
-                  value={chunkSizeText}
-                  onChange={(e) => setChunkSizeText(e.target.value)}
-                  aria-label="Chunk size"
+                  value={url}
+                  onChange={(e) => setUrl(e.target.value)}
+                  placeholder="https://example.com/page"
+                  aria-label="Page URL to add as a document"
                   className={inputClass()}
                 />
-                <span className="mt-1 block text-[11px] text-zinc-400">
-                  Leave blank for the default
-                </span>
-              </label>
-              <label className="block">
-                <span className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                  Chunk overlap
-                </span>
-                <input
-                  type="number"
-                  min={0}
-                  value={chunkOverlapText}
-                  onChange={(e) => setChunkOverlapText(e.target.value)}
-                  aria-label="Chunk overlap"
-                  className={inputClass()}
-                />
-                <span className="mt-1 block text-[11px] text-zinc-400">
-                  Leave blank for the default
-                </span>
-              </label>
+                <button
+                  type="button"
+                  onClick={() => void handleUrl()}
+                  disabled={uploading}
+                  className="shrink-0 rounded-lg border border-zinc-200 px-3 py-2 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                >
+                  Add URL
+                </button>
+              </div>
+              <p className="text-[11px] text-zinc-400">{KNOWLEDGE_URL_HINT}</p>
             </div>
-            <p className="mt-2">
-              Applies to files and pasted text — the platform&apos;s own
-              defaults apply when left blank. URL uploads use the
-              platform&apos;s page reader, so chunk settings don&apos;t
-              apply to them.
-            </p>
-          </details>
-        </div>
+
+            <details className="text-xs text-zinc-500 dark:text-zinc-400">
+              <summary className="cursor-pointer select-none">
+                Advanced — chunk size and overlap
+              </summary>
+              <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label className="block">
+                  <span className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                    Chunk size
+                  </span>
+                  <input
+                    type="number"
+                    min={1}
+                    value={chunkSizeText}
+                    onChange={(e) => setChunkSizeText(e.target.value)}
+                    aria-label="Chunk size"
+                    className={inputClass()}
+                  />
+                  <span className="mt-1 block text-[11px] text-zinc-400">
+                    Leave blank for the default
+                  </span>
+                </label>
+                <label className="block">
+                  <span className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                    Chunk overlap
+                  </span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={chunkOverlapText}
+                    onChange={(e) => setChunkOverlapText(e.target.value)}
+                    aria-label="Chunk overlap"
+                    className={inputClass()}
+                  />
+                  <span className="mt-1 block text-[11px] text-zinc-400">
+                    Leave blank for the default
+                  </span>
+                </label>
+              </div>
+              <p className="mt-2">
+                Applies to files and pasted text — the platform&apos;s own
+                defaults apply when left blank. URL uploads use the
+                platform&apos;s page reader, so chunk settings don&apos;t
+                apply to them.
+              </p>
+            </details>
+          </div>
+        </>
       )}
 
+      <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-zinc-400">
+        Existing documents{docs ? ` (${docs.length})` : ""}
+      </h3>
       {docsError ? (
         <div className="flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 dark:border-red-900 dark:bg-red-950">
           <span className="text-xs text-red-700 dark:text-red-300">{docsError}</span>
@@ -1404,7 +1484,12 @@ function DocRowView({
   return (
     <div className="rounded-lg border border-zinc-200 px-3 py-2 text-sm dark:border-zinc-700">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="min-w-0 flex-1 break-words font-medium text-zinc-900 dark:text-zinc-50">
+        {/* Phones put the name on its own full-width line (#622): with every
+            meta item `shrink-0`, a shared line collapsed the name to ~68px
+            and `break-words` stacked it one fragment per line. `basis-full`
+            claims the row below `sm`, `sm:basis-auto` restores the inline
+            layout at desktop widths. */}
+        <span className="min-w-0 flex-1 basis-full break-words font-medium text-zinc-900 sm:basis-auto dark:text-zinc-50">
           {doc.name}
         </span>
         {chip && (
@@ -1430,9 +1515,11 @@ function DocRowView({
         )}
       </div>
       {doc.description ? (
-        <p className="mt-1 truncate text-xs text-zinc-500 dark:text-zinc-400">
-          {doc.description}
-        </p>
+        <ExpandableText
+          text={doc.description}
+          lines={2}
+          className="mt-1 text-xs text-zinc-500 dark:text-zinc-400"
+        />
       ) : null}
       {doc.status === "failed" && (
         <div className="mt-1 space-y-1 text-[11px] text-zinc-500 dark:text-zinc-400">

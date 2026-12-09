@@ -137,6 +137,31 @@ no Docker required, no cleanup between runs (see `vitest.config.mjs`).
   from `@copilotkit/react-core/v2` (v2 version with `agentId`/`threadId`
   props), NOT from `@copilotkit/react-ui` (the v1 version without those
   props).
+- **The chat shell is `h-dvh`, never `h-screen`** — on mobile Chromium
+  `100vh` is the large viewport, so an `h-screen` shell grows past the visible
+  area and the document scrolls, hiding the composer's bottom behind the
+  browser chrome. The document must not scroll on `/app` (only the message
+  thread does), and `app/layout.tsx` declares
+  `interactiveWidget: "resizes-content"` so the composer stays above the
+  on-screen keyboard instead of the page jumping to the top (#617/#618). See
+  `docs/architecture.md` → "Mobile viewport and the composer".
+- **The mobile composer compact-layout shim in `app/globals.css` is
+  load-bearing** — CopilotKit's `ChatInput` forces its two-row `expanded`
+  layout at ≤767px, which made an empty one-line composer ~114px tall. The
+  `@media (max-width: 767px)` shim moves the add/textarea/send controls onto
+  one row (~56px) and is pinned by `app/globals.test.ts` (#620). It only
+  moves grid children; the textarea's auto-grow JS still owns height. Remove
+  it only if CopilotKit stops forcing expanded on mobile, and check on a
+  phone.
+- **Enter-to-send is per-input-device, not per-width** — CopilotKit's
+  `ChatInput` hard-codes "unshifted Enter sends" with no setting, so
+  `ChatShell` passes `input={{ textArea: MobileAwareTextArea }}`
+  (`components/mobile-aware-textarea.tsx`). On a coarse primary pointer it
+  leaves Enter to the browser (newline); on a fine pointer it delegates, so
+  desktop still sends and Shift+Enter is a newline everywhere. Don't drop the
+  slot or replace it with a width check — a narrow desktop window must still
+  send on Enter (#621). See `docs/architecture.md` → "Mobile viewport and
+  the composer".
 - **The `app/globals.css` Streamdown table shim is load-bearing** — Streamdown
   1.6.x (pinned transitively by CopilotKit) has an attribute bug that breaks
   chat-table layout, and the shim is the fix. Don't "clean it up" without

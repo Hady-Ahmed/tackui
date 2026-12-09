@@ -257,9 +257,13 @@ it is the ONLY surface for create/rename/delete (the agent edit page is
 a picker + live view + link-out; locked decision). Per row: name, the
 ownership relation ("Owned by you" / "Owned by another member" / "No
 recorded owner — org admins manage it"; the roster's names aren't
-client-resolvable, the raw id rides the tooltip), doc + used-by counts,
-the shareable-on-publish cell (#414), Open, and — curators only —
-Rename and Delete.
+client-resolvable, the raw id rides the tooltip), doc + used-by counts
+on the meta line, the shareable-on-publish cell (#414), and the Open /
+Rename / Delete action group (curators see the latter two). The actions
+are one nowrap group (#623): an ancestor wrap can't strand Open while
+Rename and Delete drop to another line. On phones the shareable cell
+stacks above that group; from `md` up the two sit side by side at the
+row's right edge.
 
 - **Shareable on publish (#414).** Each row carries the KB's
   `shareable_on_publish` state (the list route returns the full
@@ -272,8 +276,17 @@ Rename and Delete.
   list to heal, same as the rename handler). Everyone else sees the
   read-only state ("Shareable on publish: On/Off") — the fact is
   org-visible, the control isn't. Default off: every KB shares nothing
-  until its owner says so. The publish dialog's inline toggle edits
-  the SAME column through the SAME route — one fact, two surfaces.
+  until its owner says so. Turning it ON asks first (#627): the ask
+  names the consequence (future installers get a copy in their own
+  organization; copies that already exist are not recalled), and both
+  surfaces render the same copy from
+  `lib/agents/shareable-on-publish.ts`. Turning it OFF stops future
+  copies and stays one click — the privacy-safe direction never grows
+  friction. The publish dialog's inline toggle edits the SAME column
+  through the SAME route — one fact, two surfaces; the ask renders
+  inline there (the dialog already owns the page's one modal), while
+  /knowledge uses the shared ConfirmDialog with a primary-toned
+  confirm.
 
 - **Counts are lazy and fail-closed per row.** The list renders
   immediately from `GET /api/kb`; one detail GET per KB fills the
@@ -310,7 +323,18 @@ Rename and Delete.
   OWN content routes. Owner + org admins mutate; other org members get
   the read-only list with a one-line explanation. Empty KBs are legal
   and manageable — a KB may exist before any attachment and before any
-  document lands.
+  document lands. The panel labels its two halves (#624): "Add
+  documents" above the upload form, "Existing documents (N)" above the
+  list (count once the list resolves). Read-only viewers see only the
+  second heading — the form is curator-only, as before. Document rows give the filename its own full-width
+  line below `sm` and wrap the chip/size/date/Delete meta beneath it
+  (#622) — sharing one line squeezed the name to a few characters at
+  phone widths; `sm:basis-auto` restores the inline row on desktop. The
+  builder form's live view duplicates this markup and follows the same
+  rule. A row's description clamps to two lines through the shared
+  `ExpandableText` component (#625); when the text overflows, a
+  Show more / Show less toggle reveals it, and a short description
+  renders no control.
 - **Sidebar**: a "Knowledge bases" icon-link to `/knowledge` in the
   chat sidebar's expanded header row (alongside Browse catalog) and in
   the collapsed rail's bottom link group — both spots, same pattern.

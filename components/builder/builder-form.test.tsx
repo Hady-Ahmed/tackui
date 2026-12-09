@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
   cleanup,
@@ -79,6 +79,22 @@ vi.mock("@/lib/auth/use-can-manage-agents", () => ({
 vi.mock("@/lib/billing/use-billing", () => ({
   useBilling: () => ({ billing: null, loading: false }),
 }));
+
+/**
+ * The inline key form scrolls itself into view when it opens (#629);
+ * jsdom has no layout implementation. A fresh mock per test; the KeyForm
+ * tests assert on it (and every other test that opens the form needs the
+ * stub to avoid a TypeError).
+ */
+const originalScrollIntoView = Element.prototype.scrollIntoView;
+const scrollIntoViewMock = vi.fn();
+beforeEach(() => {
+  scrollIntoViewMock.mockClear();
+  Element.prototype.scrollIntoView = scrollIntoViewMock;
+});
+afterEach(() => {
+  Element.prototype.scrollIntoView = originalScrollIntoView;
+});
 
 const MODELS: PlatformModel[] = [
   { provider: "openai", id: "gpt-4o-mini", platformTier: false, requiresKey: true, depKey: "openai_api_key" },
@@ -555,7 +571,7 @@ const TOOLKIT_TOOLS: BuilderToolOption[] = [
   },
 ];
 
-describe("BuilderForm — the Tools palette name spans (#483)", () => {
+describe("BuilderForm — the Tools palette name spans (#483, #619)", () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
@@ -569,6 +585,17 @@ describe("BuilderForm — the Tools palette name spans (#483)", () => {
     const header = screen.getByText("Tavily");
     expect(header.className).toContain("truncate");
     expect(header.className).not.toContain("break-words");
+    // #619: truncate alone let the key badge squeeze the name to zero at
+    // phone widths. The header row now wraps, the name button keeps a
+    // minimum width, and the badge is the last child so it drops to its
+    // own line instead of crowding the name out.
+    const nameButton = header.closest("button") as HTMLButtonElement;
+    expect(nameButton.className).toContain("min-w-[7rem]");
+    const headerRow = nameButton.parentElement as HTMLElement;
+    expect(headerRow.className).toContain("flex-wrap");
+    const badge = screen.getByText(/Needs your Tavily key/).parentElement as HTMLElement;
+    expect(badge.className).toContain("ml-auto");
+    expect(headerRow.lastElementChild).toBe(badge);
     // The individual tool rows render only once the toolkit is expanded.
     fireEvent.click(screen.getByRole("button", { name: "Expand Tavily" }));
     const row = screen.getByText("Web search (Tavily)");
@@ -586,6 +613,104 @@ describe("BuilderForm — the Tools palette name spans (#483)", () => {
         }) as HTMLInputElement
       ).getAttribute("aria-label"),
     ).toBe("Web search (Tavily)");
+  });
+
+  it("first expand leaves an empty selection empty — the chevron is pure disclosure (#628)", () => {
+    render(<BuilderForm {...builderProps({ tools: TOOLKIT_TOOLS })} />);
+    const toolkit = screen.getByRole("checkbox", {
+      name: "Select all Tavily tools",
+    }) as HTMLInputElement;
+    expect(toolkit.checked).toBe(false);
+
+    // The explore path: open the toolkit to see what is inside.
+    fireEvent.click(screen.getByRole("button", { name: "Expand Tavily" }));
+
+    // Nothing was selected by looking.
+    expect(toolkit.checked).toBe(false);
+    for (const label of ["Extract (Tavily)", "Web search (Tavily)"]) {
+      expect(
+        (screen.getByRole("checkbox", { name: label }) as HTMLInputElement)
+          .checked,
+      ).toBe(false);
+    }
+  });
+
+  it("first expand via the toolkit name is also selection-free (#628)", () => {
+    render(<BuilderForm {...builderProps({ tools: TOOLKIT_TOOLS })} />);
+    const toolkit = screen.getByRole("checkbox", {
+      name: "Select all Tavily tools",
+    }) as HTMLInputElement;
+
+    fireEvent.click(
+      (screen.getByText("Tavily").closest("button") as HTMLButtonElement),
+    );
+
+    expect(toolkit.checked).toBe(false);
+    expect(
+      (
+        screen.getByRole("checkbox", {
+          name: "Web search (Tavily)",
+        }) as HTMLInputElement
+      ).checked,
+    ).toBe(false);
+  });
+
+  it("the toolkit checkbox is still the select-all — checking and unchecking cover every tool (#628)", () => {
+    render(<BuilderForm {...builderProps({ tools: TOOLKIT_TOOLS })} />);
+    fireEvent.click(screen.getByRole("button", { name: "Expand Tavily" }));
+    const toolkit = screen.getByRole("checkbox", {
+      name: "Select all Tavily tools",
+    }) as HTMLInputElement;
+    const toolChecks = () =>
+      ["Extract (Tavily)", "Web search (Tavily)"].map(
+        (label) =>
+          screen.getByRole("checkbox", { name: label }) as HTMLInputElement,
+      );
+
+    fireEvent.click(toolkit);
+    expect(toolkit.checked).toBe(true);
+    expect(toolChecks().every((c) => c.checked)).toBe(true);
+
+    fireEvent.click(toolkit);
+    expect(toolkit.checked).toBe(false);
+    expect(toolChecks().every((c) => !c.checked)).toBe(true);
+  });
+
+  it("connector rows give the name and URL their own lines — the name keeps its full text in the DOM", () => {
+    const connectorName = "context7-docs-server";
+    const connectorUrl = "https://mcp.context7.com/mcp";
+    render(
+      <BuilderForm
+        {...builderProps({
+          connectors: [
+            {
+              id: "c1",
+              name: connectorName,
+              url: connectorUrl,
+              hasToken: true,
+              tokenUndecryptable: false,
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
+            },
+          ],
+        })}
+      />,
+    );
+    const name = screen.getByText(connectorName);
+    const url = screen.getByText(connectorUrl);
+    // The name sits in a flex line beside its token chip and wraps rather
+    // than ellipsizing (a truncated slug is exactly the unreadable state
+    // #619 fixes); the URL is a block beneath it.
+    expect(name.className).toContain("break-all");
+    expect(name.textContent).toBe(connectorName);
+    expect(name.parentElement?.className).toContain("flex");
+    expect(url.className).toContain("block");
+    expect(url.className).toContain("truncate");
+    expect(url.textContent).toBe(connectorUrl);
+    // The catalog size is legible even before anything is selected.
+    expect(
+      screen.getByText(/1 available — MCP servers the agent can use at run time/),
+    ).toBeTruthy();
   });
 });
 
@@ -1569,6 +1694,64 @@ describe("BuilderForm — the Knowledge section", () => {
     await screen.findByText(/Connect a OpenAI key/);
   });
 
+  it("opening the KeyForm scrolls it into view and focuses the first field (#629)", async () => {
+    stubKnowledgeFetch({
+      attached: () => KB_ONE,
+      list: () => [kbRow()],
+    });
+    render(<BuilderForm {...editProps()} />);
+    await screen.findByText(/Needs your OpenAI key/);
+    expect(scrollIntoViewMock).not.toHaveBeenCalled();
+
+    fireEvent.click(
+      within(screen.getByText(/Needs your OpenAI key/)).getByText(
+        "connect one",
+      ),
+    );
+
+    const input = (await screen.findByLabelText(
+      "OpenAI Api key",
+    )) as HTMLInputElement;
+    // The card renders below the builder's actions — it must be brought
+    // into view, not left below the fold, and the caret must be in the
+    // first field so the user can type immediately.
+    expect(document.activeElement).toBe(input);
+    expect(scrollIntoViewMock).toHaveBeenCalledTimes(1);
+    expect(scrollIntoViewMock).toHaveBeenCalledWith({
+      block: "center",
+      behavior: "smooth",
+    });
+  });
+
+  it("re-clicking Connect re-reveals the open form without clearing the typed key (#629)", async () => {
+    stubKnowledgeFetch({
+      attached: () => KB_ONE,
+      list: () => [kbRow()],
+    });
+    render(<BuilderForm {...editProps()} />);
+    await screen.findByText(/Needs your OpenAI key/);
+    const connect = () =>
+      within(screen.getByText(/Needs your OpenAI key/)).getByText(
+        "connect one",
+      );
+
+    fireEvent.click(connect());
+    const input = (await screen.findByLabelText(
+      "OpenAI Api key",
+    )) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "sk-typed" } });
+    (document.activeElement as HTMLElement | null)?.blur();
+    scrollIntoViewMock.mockClear();
+
+    fireEvent.click(connect());
+
+    // The nonce path re-runs scroll/focus without remounting the form —
+    // the half-typed key survives.
+    expect(scrollIntoViewMock).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe("sk-typed");
+  });
+
   it("key connected + docs: the green chip, no demand line", async () => {
     stubKnowledgeFetch({
       attached: () => KB_ONE,
@@ -1578,6 +1761,24 @@ describe("BuilderForm — the Knowledge section", () => {
     await screen.findByText("Handbook.pdf");
     expect(screen.getByText(/Runs on your OpenAI key/)).toBeTruthy();
     expect(screen.queryByText(/Needs your OpenAI key/)).toBeNull();
+  });
+
+  it("document names claim a full row on phones instead of collapsing beside the meta (#622)", async () => {
+    stubKnowledgeFetch({
+      attached: () => KB_ONE,
+      list: () => [kbRow({ name: "Onboarding checklist.md" })],
+    });
+    render(
+      <BuilderForm
+        {...editProps({ credentials: credentialsWith(["openai"]) })}
+      />,
+    );
+    const name = await screen.findByText("Onboarding checklist.md");
+    // The live view duplicates /knowledge's doc row (#622): below `sm`
+    // the name owns the line, at `sm`+ it shares it with the meta.
+    expect(name.className).toContain("basis-full");
+    expect(name.className).toContain("sm:basis-auto");
+    expect(name.className).toContain("break-words");
   });
 
   it("an unattached agent shows no key badge — uploads need an attached KB first", async () => {

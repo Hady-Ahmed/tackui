@@ -9,7 +9,10 @@ import { useDialogFocus } from "@/components/use-dialog-focus";
  * the agent delete dialog (#484/#501) so every destructive ask renders
  * the same chrome (since #552 the shared ModalShell): a centered panel
  * over a dimmed backdrop, one paragraph of surface-specific copy, a
- * Cancel button and one destructive action. Escape and a backdrop click
+ * Cancel button and one consequential action (danger-toned by default —
+ * a caller may ask for a primary-toned action instead when the confirm
+ * is consequential but not destructive, e.g. enabling a private corpus's
+ * shareable-on-publish, #627). Escape and a backdrop click
  * both dismiss = cancel; while the confirmed action's round-trip is in
  * flight (`busy`) the buttons and dismissals lock (the publish dialog's
  * busy posture), so a double-click can't fire the action twice. Focus is managed by the
@@ -30,6 +33,7 @@ export function ConfirmDialog({
   message,
   confirmLabel,
   confirmingLabel,
+  tone = "danger",
   busy,
   onConfirm,
   onCancel,
@@ -40,10 +44,14 @@ export function ConfirmDialog({
   label: string;
   /** The ask — rendered verbatim as the panel's one paragraph. */
   message: string;
-  /** The destructive action's label ("Delete", "Take down"). */
+  /** The confirmed action's label ("Delete", "Take down"). */
   confirmLabel: string;
   /** Its in-flight label ("Deleting…", "Taking down…"). */
   confirmingLabel: string;
+  /** The confirm button's weight: `danger` (default — deletes and
+   *  takedowns) or `primary` (consequential but non-destructive, e.g.
+   *  sharing a KB on publish, #627). */
+  tone?: "danger" | "primary";
   busy: boolean;
   onConfirm: () => void;
   onCancel: () => void;
@@ -82,7 +90,11 @@ export function ConfirmDialog({
           type="button"
           onClick={onConfirm}
           disabled={busy}
-          className="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-red-700 disabled:opacity-50"
+          className={`rounded-lg px-4 py-2 text-sm font-medium text-white transition-colors disabled:opacity-50 ${
+            tone === "primary"
+              ? "bg-blue-600 hover:bg-blue-700"
+              : "bg-red-600 hover:bg-red-700"
+          }`}
         >
           {busy ? confirmingLabel : confirmLabel}
         </button>

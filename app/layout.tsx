@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Amiri, Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import "@copilotkit/react-core/v2/styles.css";
@@ -27,6 +27,15 @@ export const metadata: Metadata = {
     : undefined,
   title: "TackUI",
   description: "Unified frontend for custom agents speaking the AG-UI protocol",
+};
+
+// The on-screen keyboard is part of the mobile viewport: resizing the
+// LAYOUT viewport (not just the visual one) keeps the chat composer above
+// the keyboard instead of letting Chromium scroll the document to reveal
+// the focused textarea — the "tap the composer and the page jumps to the
+// top" bug. Default width/scale still come from Next's viewport defaults.
+export const viewport: Viewport = {
+  interactiveWidget: "resizes-content",
 };
 
 const themeInitScript = `

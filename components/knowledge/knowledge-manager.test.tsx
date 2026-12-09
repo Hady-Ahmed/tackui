@@ -263,6 +263,24 @@ describe("KnowledgeManager — the list + lazy counts", () => {
     expect(screen.getByText("0 docs")).toBeTruthy();
   });
 
+  it("row actions are one non-wrapping group — Open/Rename/Delete can't split across lines (#623)", async () => {
+    stubKbFetch({ kbs: () => [OWN] });
+    renderManager();
+
+    const open = await screen.findByRole("button", { name: "Open" });
+    const rename = screen.getByRole("button", { name: "Rename" });
+    const del = screen.getByRole("button", { name: "Delete" });
+    // They share one parent (the action group), not the row's wrapping
+    // cluster: a wrapping ancestor used to strand Open while Rename and
+    // Delete dropped to the next line.
+    const group = open.parentElement as HTMLElement;
+    expect(rename.parentElement).toBe(group);
+    expect(del.parentElement).toBe(group);
+    expect(group.className).toContain("flex");
+    expect(group.className).toContain("items-center");
+    expect(group.className).not.toContain("flex-wrap");
+  });
+
   it("a count that can't be read renders — with a retry, never 0; retry refills", async () => {
     const detailBodies: Record<string, unknown> = {
       "kb-own": { error: "The agent builder is unavailable right now — please try again shortly." },
@@ -820,11 +838,65 @@ describe("KnowledgeManager — the curation panel", () => {
     renderManager({ currentUserId: "user-1", canManage: false });
 
     fireEvent.click(await screen.findByRole("button", { name: "Open" }));
-    await waitFor(() => expect(screen.getByText("No documents yet — add files, paste text, or a URL below.")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("No documents yet — add files, paste text, or a URL above.")).toBeTruthy());
     expect(screen.getByText("Choose files…")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Add text" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Add URL" })).toBeTruthy();
     expect(screen.getByText("Advanced — chunk size and overlap")).toBeTruthy();
+  });
+
+  it("labels the add form and the existing-doc list, with the live count (#624)", async () => {
+    stubKbFetch({
+      kbs: () => [OWN],
+      docsByKb: { "kb-own": [DOC_DONE, DOC_PROCESSING] },
+    });
+    renderManager({ currentUserId: "user-1", canManage: false });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Open" }));
+    expect(
+      screen.getByRole("heading", { name: "Add documents" }),
+    ).toBeTruthy();
+    await waitFor(() =>
+      expect(
+        screen.getByRole("heading", { name: "Existing documents (2)" }),
+      ).toBeTruthy(),
+    );
+  });
+
+  it("a read-only viewer sees Existing documents but no Add documents section (#624)", async () => {
+    stubKbFetch({
+      kbs: () => [OTHER],
+      docsByKb: { "kb-other": [DOC_DONE] },
+    });
+    renderManager({ currentUserId: "user-1", canManage: false });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Open" }));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("heading", { name: "Existing documents (1)" }),
+      ).toBeTruthy(),
+    );
+    expect(screen.queryByRole("heading", { name: "Add documents" })).toBeNull();
+  });
+
+  it("document names claim a full row on phones instead of collapsing beside the meta (#622)", async () => {
+    stubKbFetch({ kbs: () => [OWN], docsByKb: { "kb-own": [DOC_DONE] } });
+    renderManager({ currentUserId: "user-1", canManage: false });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Open" }));
+    const name = await screen.findByText("handbook.pdf");
+    // Below `sm` the name spans the row and the chip/size/date/Delete
+    // wrap beneath it; `sm:basis-auto` restores the inline layout on
+    // desktop. Without the basis pin, four `shrink-0` siblings squeezed
+    // the name to ~68px and `break-words` stacked it per fragment.
+    expect(name.className).toContain("basis-full");
+    expect(name.className).toContain("sm:basis-auto");
+    expect(name.className).toContain("break-words");
+    // The meta items survived the wrap instead of being crowded out
+    // (the KB list row above also carries a Delete — scope to the doc).
+    expect(screen.getByText("Ready")).toBeTruthy();
+    const docRow = name.closest("div")!;
+    expect(within(docRow).getByRole("button", { name: "Delete" })).toBeTruthy();
   });
 
   it("the panel header shows the created date + a labeled Storage-key tooltip, never the raw key (#486)", async () => {
@@ -855,7 +927,7 @@ describe("KnowledgeManager — the curation panel", () => {
     renderManager({ currentUserId: "user-1", canManage: false });
 
     fireEvent.click(await screen.findByRole("button", { name: "Open" }));
-    await waitFor(() => expect(screen.getByText("No documents yet — add files, paste text, or a URL below.")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("No documents yet — add files, paste text, or a URL above.")).toBeTruthy());
     const detailsBefore = calls.detailGets.filter((d) => d.id === "kb-own").length;
 
     fireEvent.change(screen.getByLabelText("Pasted text document name"), { target: { value: "Intro" } });
@@ -1006,7 +1078,7 @@ describe("KnowledgeManager — the curation panel", () => {
     // The dialog closes on any outcome.
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await waitFor(() => expect(screen.queryByText("handbook.pdf")).toBeNull());
-    await waitFor(() => expect(screen.getByText("No documents yet — add files, paste text, or a URL below.")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("No documents yet — add files, paste text, or a URL above.")).toBeTruthy());
   });
 
   it("Cancel and Escape never fire the doc DELETE", async () => {
@@ -1057,7 +1129,48 @@ describe("KnowledgeManager — the shareable-on-publish toggle (#414)", () => {
     vi.unstubAllGlobals();
   });
 
-  it("the owner flips optimistically, PATCHes the new value, and reverts on failure", async () => {
+  it("turning shareable ON asks first; Cancel and Escape leave it off and send no PATCH (#627)", async () => {
+    const { calls } = stubKbFetch({ kbs: () => [OWN] });
+    renderManager({ currentUserId: "user-1", canManage: false });
+
+    const toggle = await screen.findByRole("switch", {
+      name: /shareable on publish — handbook/i,
+    });
+    fireEvent.click(toggle);
+
+    // The ask names the KB and explains the consequence. The switch
+    // stays OFF (controlled by the stored state) and nothing fires yet.
+    const dialog = await screen.findByRole("dialog", {
+      name: 'Make "Handbook" shareable on publish?',
+    });
+    // The visible copy names the KB — the accessible name is not drawn,
+    // and the page shows several rows.
+    expect(
+      within(dialog).getByText(/Make "Handbook" shareable on publish\?/),
+    ).toBeTruthy();
+    expect(
+      within(dialog).getByText(/future installers .* will get a copy/i),
+    ).toBeTruthy();
+    expect((toggle as HTMLInputElement).checked).toBe(false);
+    expect(calls.renameBodies).toHaveLength(0);
+
+    // Cancel dismisses: no request, still off.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(calls.renameBodies).toHaveLength(0);
+    expect((toggle as HTMLInputElement).checked).toBe(false);
+
+    // Escape does the same.
+    fireEvent.click(toggle);
+    await screen.findByRole("dialog", {
+      name: 'Make "Handbook" shareable on publish?',
+    });
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(calls.renameBodies).toHaveLength(0);
+  });
+
+  it("confirming the ask flips optimistically, PATCHes the new value, and reverts on failure", async () => {
     const { calls } = stubKbFetch({
       kbs: () => [OWN],
       shareableResults: {
@@ -1076,8 +1189,15 @@ describe("KnowledgeManager — the shareable-on-publish toggle (#414)", () => {
     expect(screen.getByText(/installers get a copy of these documents/i)).toBeTruthy();
     expect(toggle.getAttribute("aria-describedby")).toBe("shareable-hint-kb-own");
 
-    // The flip is optimistic: the checkbox flips BEFORE the PATCH lands.
     fireEvent.click(toggle);
+    const dialog = await screen.findByRole("dialog", {
+      name: 'Make "Handbook" shareable on publish?',
+    });
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Share on publish" }),
+    );
+
+    // The flip is optimistic: the checkbox flips BEFORE the PATCH lands.
     expect((toggle as HTMLInputElement).checked).toBe(true);
 
     // The PATCH carries only the shareable field.
@@ -1087,9 +1207,11 @@ describe("KnowledgeManager — the shareable-on-publish toggle (#414)", () => {
       body: { shareableOnPublish: true },
     });
 
-    // The failure reverts the flip and surfaces the retryable error.
+    // The failure reverts the flip and surfaces the retryable error; the
+    // dialog has closed either way.
     await waitFor(() => expect((toggle as HTMLInputElement).checked).toBe(false));
     await screen.findByText(/rate limit exceeded/i);
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("a thrown toggle PATCH reverts the optimistic flip and surfaces the catch copy", async () => {
@@ -1100,6 +1222,13 @@ describe("KnowledgeManager — the shareable-on-publish toggle (#414)", () => {
       name: /shareable on publish — handbook/i,
     });
     fireEvent.click(toggle);
+    fireEvent.click(
+      within(
+        await screen.findByRole("dialog", {
+          name: 'Make "Handbook" shareable on publish?',
+        }),
+      ).getByRole("button", { name: "Share on publish" }),
+    );
     expect((toggle as HTMLInputElement).checked).toBe(true);
     // The catch branch keeps the same promise the !ok branch does — the
     // optimistic flip reverts when the request never answers — before
@@ -1121,7 +1250,9 @@ describe("KnowledgeManager — the shareable-on-publish toggle (#414)", () => {
       name: /shareable on publish — wiki/i,
     });
     expect((toggle as HTMLInputElement).checked).toBe(true);
+    // Turning OFF is the privacy-safe direction — no ask (#627).
     fireEvent.click(toggle);
+    expect(screen.queryByRole("dialog")).toBeNull();
     await waitFor(() => expect(calls.renameBodies).toHaveLength(1));
     expect(calls.renameBodies[0]).toEqual({
       id: "kb-other",

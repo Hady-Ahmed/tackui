@@ -780,7 +780,7 @@ export function knowledgeListEmptyCopy(
   error: string | null,
 ): string | null {
   if (error !== null || rows === null || rows.length > 0) return null;
-  return "No documents yet — add files, paste text, or a URL below.";
+  return "No documents yet — add files, paste text, or a URL above.";
 }
 
 /** One status chip's display shape (the tool palette's chip styling). */

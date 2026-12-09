@@ -461,6 +461,43 @@ agent's in-memory messages on unmount — this prevents duplicate messages on
 switch, since CopilotKit's `/connect` replays all historic events and
 `AbstractAgent.apply()` appends content to existing messages.
 
+### Mobile viewport and the composer
+
+The chat shell is `h-dvh`, not `h-screen`. On phones `100vh` is the large
+viewport (it includes the strip behind the browser URL bar/toolbar), so an
+`h-screen` shell grows past the visible area and the document scrolls — the
+composer's bottom ends up under the browser chrome (#617). The shell owns the
+height; the document must not scroll and only the message thread may. Flex
+children that shrink with the keyboard need `min-h-0`.
+
+The root layout declares `viewport.interactiveWidget = "resizes-content"`
+(`app/layout.tsx`). Without it Chromium resizes only the visual viewport when
+the on-screen keyboard opens and scrolls the document to reveal the focused
+textarea — the "tap the composer and the page jumps to the top" bug (#618).
+With it the layout viewport shrinks, `dvh` follows, and the composer stays
+anchored above the keyboard.
+
+The composer is also compact on phones (#620). CopilotKit's `ChatInput` has
+a one-row `compact` layout and a two-row `expanded` layout, but its
+`evaluateLayout()` forces `expanded` at ≤767px — an empty one-line composer
+renders ~114px tall with a dead controls row beneath the placeholder. An
+unlayered `@media (max-width: 767px)` shim in `app/globals.css` relocates the
+add, textarea and send grid children onto one row and trims the row to
+~56px, matching natural single-line composers. The shim is placement-only:
+the textarea's auto-grow still owns height, growing up to its max and then
+scrolling internally. It is keyed on `data-layout="expanded"` so it goes
+dormant if CopilotKit stops forcing that layout on mobile.
+
+Enter is context-dependent (#621). CopilotKit hard-codes "unshifted Enter
+sends" and exposes no setting, so `ChatShell` passes
+`input={{ textArea: MobileAwareTextArea }}` to `CopilotChat`.
+`components/mobile-aware-textarea.tsx` wraps the default textarea: on a
+coarse primary pointer (phones/tablets) it leaves an unshifted,
+non-composing Enter to the browser, which inserts a newline; the send
+button is the mobile submit path. Fine-pointer devices (desktop) keep
+Enter-to-send, Shift+Enter is a newline everywhere, and IME-composing
+Enter is never intercepted.
+
 ### Human-in-the-loop interrupts
 
 `useInterrupt` (CopilotKit v2) with the handlers in

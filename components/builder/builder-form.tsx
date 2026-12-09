@@ -200,13 +200,6 @@ export function BuilderForm({
   const [expandedToolkits, setExpandedToolkits] = useState<
     Record<string, boolean>
   >({});
-  // Toolkits expanded at least once this form session. A newly-
-  // encountered toolkit's tools all start checked on first expand; this
-  // keeps a collapse → re-expand from re-checking tools the user just
-  // unchecked.
-  const [seenToolkits, setSeenToolkits] = useState<Set<string>>(
-    () => new Set(),
-  );
   // The catalog-failure Retry button's in-flight flag — without it the
   // click gives no feedback and a double-click fires duplicate fetches.
   const [retryingCatalog, setRetryingCatalog] = useState(false);
@@ -233,6 +226,12 @@ export function BuilderForm({
   const [deleting, setDeleting] = useState(false);
   const [upgradeOpen, setUpgradeOpen] = useState(false);
   const [keyProvider, setKeyProvider] = useState<string | null>(null);
+  /** Bumped on every Connect click (#629) — KeyForm's scroll/focus effect
+   *  keys on it, so re-clicking a shortcut while the form is already open
+   *  re-reveals it too (a provider change alone would miss the same-row
+   *  re-click). Deliberately NOT part of KeyForm's React key: the nonce
+   *  must never remount the form and drop a half-typed key. */
+  const [keyFormOpenNonce, setKeyFormOpenNonce] = useState(0);
   const [keySaving, setKeySaving] = useState(false);
   const [keyError, setKeyError] = useState<string | null>(null);
 
@@ -348,10 +347,15 @@ export function BuilderForm({
   };
 
   // Opens the connect form and clears any stale inline error — the error
-  // belongs to the (provider-keyed) form, not the page.
+  // belongs to the (provider-keyed) form, not the page. The nonce bump
+  // re-runs the form's own scroll/focus effect (#629): the card renders
+  // below the builder's actions, so on a long form it can open entirely
+  // below the fold, and a second click on the same provider must reveal
+  // it again.
   const openKeyForm = (provider: string) => {
     setKeyProvider(provider);
     setKeyError(null);
+    setKeyFormOpenNonce((n) => n + 1);
   };
 
   const currentUserId = session?.user.id ?? config?.user?.id ?? null;
@@ -907,22 +911,12 @@ export function BuilderForm({
     });
   };
 
-  /** Drill in/out of a toolkit. First expand of a toolkit with nothing
-   *  selected from it checks all its tools (the "curate down from all"
-   *  entry point the easy checkbox mirrors); seenToolkits makes that a
-   *  once-per-toolkit effect, never a loop. */
+  /** Drill in/out of a toolkit — expansion only (#628). Exploring a
+   *  toolkit's contents must never change the selection; the toolkit
+   *  checkbox and the tool rows are the only selection controls. */
   const toggleToolkitExpand = (group: ToolkitGroup) => {
     const slug = group.toolkit;
-    const opening = !expandedToolkits[slug];
-    setExpandedToolkits((prev) => ({ ...prev, [slug]: opening }));
-    if (!opening || seenToolkits.has(slug)) return;
-    setSeenToolkits((prev) => new Set(prev).add(slug));
-    const names = group.tools.map((t) => t.name);
-    setForm((prev) =>
-      names.some((n) => prev.tools.includes(n))
-        ? prev
-        : { ...prev, tools: [...prev.tools, ...names] },
-    );
+    setExpandedToolkits((prev) => ({ ...prev, [slug]: !prev[slug] }));
   };
 
   const toggleConnector = (name: string) => {
@@ -1703,8 +1697,10 @@ export function BuilderForm({
           asGroup
           info="Many tools increase the context sent with every run — slower responses, higher cost."
           hint={
-            form.tools.length > 0
-              ? `${form.tools.length} tools selected — the agent can use them at run time.`
+            tools && tools.length > 0
+              ? form.tools.length > 0
+                ? `${form.tools.length} of ${tools.length} tools selected — the agent can use them at run time.`
+                : `${tools.length} tools available — select the ones the agent can use at run time.`
               : "Select tools — the agent can use them at run time."
           }
           error={errors.tools}
@@ -1798,7 +1794,11 @@ export function BuilderForm({
         <Field
           label="Connectors"
           asGroup
-          hint="MCP servers the agent can use at run time — managed by org admins."
+          hint={
+            connectors && connectors.length > 0 && !connectorsError
+              ? `${connectors.length} available — MCP servers the agent can use at run time, managed by org admins.`
+              : "MCP servers the agent can use at run time — managed by org admins."
+          }
           error={errors.connectors}
         >
           <div className="space-y-2">
@@ -1846,23 +1846,33 @@ export function BuilderForm({
               (connectors ?? []).map((c) => (
                 <label
                   key={c.name}
-                  className="flex cursor-pointer items-center gap-2 rounded-lg border border-zinc-200 px-3 py-2 text-sm transition-colors hover:bg-zinc-50 dark:border-zinc-700 dark:hover:bg-zinc-900"
+                  className="flex cursor-pointer items-start gap-2 rounded-lg border border-zinc-200 px-3 py-2 text-sm transition-colors hover:bg-zinc-50 dark:border-zinc-700 dark:hover:bg-zinc-900"
                 >
                   <input
                     type="checkbox"
                     checked={form.connectors.includes(c.name)}
                     onChange={() => toggleConnector(c.name)}
-                    className="h-4 w-4 rounded border-zinc-300 text-blue-600 dark:border-zinc-600"
+                    className="mt-0.5 h-4 w-4 shrink-0 rounded border-zinc-300 text-blue-600 dark:border-zinc-600"
                   />
-                  <span className="min-w-0 truncate font-medium text-zinc-900 dark:text-zinc-50">
-                    {c.name}
-                  </span>
-                  <span className="min-w-0 truncate text-xs text-zinc-400">{c.url}</span>
-                  {c.hasToken ? (
-                    <span className="ml-auto shrink-0 rounded-full bg-green-100 px-1.5 py-0.5 text-[10px] font-medium text-green-700 dark:bg-green-950 dark:text-green-300">
-                      token ✓
+                  {/* Name and URL get their own lines: on one line at
+                      phone widths the two truncating spans both collapsed
+                      to a few characters ("conte…" / "https://mcp.conte…")
+                      and the row stopped identifying its connector (#619). */}
+                  <span className="min-w-0 flex-1">
+                    <span className="flex min-w-0 items-start gap-2">
+                      <span className="min-w-0 break-all font-medium text-zinc-900 dark:text-zinc-50">
+                        {c.name}
+                      </span>
+                      {c.hasToken ? (
+                        <span className="shrink-0 rounded-full bg-green-100 px-1.5 py-0.5 text-[10px] font-medium text-green-700 dark:bg-green-950 dark:text-green-300">
+                          token ✓
+                        </span>
+                      ) : null}
                     </span>
-                  ) : null}
+                    <span className="mt-0.5 block truncate text-xs text-zinc-400">
+                      {c.url}
+                    </span>
+                  </span>
                 </label>
               ))
             )}
@@ -2381,6 +2391,7 @@ export function BuilderForm({
           // keys, different required sets).
           key={keyProvider}
           meta={providerMeta(credentials.catalog, keyProvider)}
+          openNonce={keyFormOpenNonce}
           saving={keySaving}
           error={keyError}
           onSave={async (fields) => {
@@ -2485,9 +2496,11 @@ function ModelKeyBadge({
  * The checkbox is the easy toggle: check = all tools selected, uncheck =
  * none, partial = indeterminate (edit-mode snapshots carry partial
  * selections; the native checkbox needs a ref to set `indeterminate`).
- * The chevron is the drill-in: expand shows the toolkit's individual
- * tools as simple checked rows (BuilderToolRow — badge-free in real
- * toolkits, no cap state; the tool-level toggle is just a normal toggle).
+ * The chevron (and the toolkit name) is the drill-in: expand shows the
+ * toolkit's individual tools as simple checked rows (BuilderToolRow —
+ * badge-free in real toolkits, no cap state; the tool-level toggle is
+ * just a normal toggle). Expanding never changes the selection (#628) —
+ * exploring a toolkit must not add its tools to the agent.
  */
 function ToolkitRow({
   group,
@@ -2521,7 +2534,7 @@ function ToolkitRow({
   };
   return (
     <div className="rounded-lg border border-zinc-200 dark:border-zinc-700">
-      <div className="flex items-center gap-2 px-3 py-2 text-sm">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 text-sm">
         <input
           ref={inputRef}
           type="checkbox"
@@ -2540,7 +2553,11 @@ function ToolkitRow({
           type="button"
           onClick={onExpand}
           aria-expanded={expanded}
-          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
+          // min-w keeps the name readable when the key badge is long: the
+          // badge (shrink-0) wraps below rather than squeezing the name to
+          // zero at phone widths (#619 — #483's truncate alone let this
+          // happen).
+          className="flex min-w-[7rem] flex-1 cursor-pointer items-center gap-2 text-left"
         >
           <span className="min-w-0 truncate font-medium text-zinc-900 dark:text-zinc-50">
             {group.label}
@@ -2549,9 +2566,6 @@ function ToolkitRow({
             {total} tools
           </span>
         </button>
-        {/* The degenerate group has no header badge — null keyState
-            renders nothing; each row inside owns its own. */}
-        {keyState && <KeyBadge state={keyState} onConnect={onConnect} />}
         <button
           type="button"
           onClick={onExpand}
@@ -2576,6 +2590,11 @@ function ToolkitRow({
             />
           </svg>
         </button>
+        {/* The degenerate group has no header badge — null keyState
+            renders nothing; each row inside owns its own. Kept LAST and
+            allowed to wrap: at phone widths it takes its own line
+            (right-aligned) instead of crowding out the toolkit name. */}
+        {keyState && <KeyBadge state={keyState} onConnect={onConnect} />}
       </div>
       {expanded && (
         <div className="space-y-2 border-t border-zinc-200 px-3 py-2 dark:border-zinc-700">
@@ -2615,7 +2634,7 @@ function BuilderToolRow({
 }) {
   return (
     <label
-      className={`flex cursor-pointer items-start gap-2 rounded-lg border px-3 py-2 text-sm transition-colors hover:bg-zinc-50 dark:hover:bg-zinc-900 ${
+      className={`flex flex-wrap cursor-pointer items-start gap-x-2 gap-y-1 rounded-lg border px-3 py-2 text-sm transition-colors hover:bg-zinc-50 dark:hover:bg-zinc-900 ${
         checked
           ? "border-blue-200 dark:border-blue-900"
           : "border-zinc-200 dark:border-zinc-700"
@@ -2628,7 +2647,7 @@ function BuilderToolRow({
         onChange={onToggle}
         className="mt-0.5 h-4 w-4 shrink-0 rounded border-zinc-300 text-blue-600 dark:border-zinc-600"
       />
-      <div className="min-w-0 flex-1">
+      <div className="min-w-[7rem] flex-1">
         <span className="block truncate font-medium text-zinc-900 dark:text-zinc-50">
           {tool.label}
         </span>
@@ -2691,9 +2710,17 @@ function KeyBadge({
  * several — every field is required, a partial contract can't be saved).
  * (The credentials catalog is the source of truth for labels; the
  * plaintext never leaves this form.)
+ *
+ * The card renders below the builder's action row, so on a long form it
+ * opens entirely below the fold (#629). Every open — the mount and each
+ * Connect click (the parent's nonce) — brings it into view and puts the
+ * caret in the first field. Focus uses `preventScroll` so the field is
+ * ready immediately and the card's centering isn't fought by the
+ * browser's own focus scroll.
  */
 function KeyForm({
   meta,
+  openNonce,
   saving,
   error,
   onSave,
@@ -2705,12 +2732,25 @@ function KeyForm({
     label: string;
     fields: { key: string; label: string }[];
   } | null;
+  openNonce: number;
   saving: boolean;
   error: string | null;
   onSave: (fields: Record<string, string>) => void;
   onClose: () => void;
 }) {
   const [values, setValues] = useState<Record<string, string>>({});
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const firstFieldRef = useRef<HTMLInputElement | null>(null);
+  useEffect(() => {
+    firstFieldRef.current?.focus({ preventScroll: true });
+    const reducedMotion =
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    panelRef.current?.scrollIntoView?.({
+      block: "center",
+      behavior: reducedMotion ? "auto" : "smooth",
+    });
+  }, [openNonce]);
   if (!meta) return null;
   const fields = meta.fields.length > 0 ? meta.fields : [{ key: "api_key", label: "API key" }];
   const complete = fields.every((f) => (values[f.key] ?? "").trim().length > 0);
@@ -2721,7 +2761,10 @@ function KeyForm({
   const setField = (key: string, value: string) =>
     setValues((prev) => ({ ...prev, [key]: value }));
   return (
-    <div className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950">
+    <div
+      ref={panelRef}
+      className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950"
+    >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="text-sm font-medium text-zinc-900 dark:text-zinc-50">
@@ -2750,9 +2793,10 @@ function KeyForm({
         </button>
       </div>
       <div className="mt-3 space-y-2">
-        {fields.map((field) => (
+        {fields.map((field, index) => (
           <input
             key={field.key}
+            ref={index === 0 ? firstFieldRef : undefined}
             type="password"
             value={values[field.key] ?? ""}
             onChange={(e) => setField(field.key, e.target.value)}
@@ -2966,7 +3010,9 @@ function KnowledgeDocRowView({
   return (
     <div className="rounded-lg border border-zinc-200 px-3 py-2 text-sm dark:border-zinc-700">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="min-w-0 flex-1 break-words font-medium text-zinc-900 dark:text-zinc-50">
+        {/* Same mobile full-width name line as /knowledge (#622) — the
+            builder live view duplicates this row. */}
+        <span className="min-w-0 flex-1 basis-full break-words font-medium text-zinc-900 sm:basis-auto dark:text-zinc-50">
           {doc.name}
         </span>
         {chip && (
@@ -2992,12 +3038,14 @@ function KnowledgeDocRowView({
         )}
       </div>
       {doc.description ? (
-        // Single truncated line — a description can be long and the row
-        // stays one card (the full text is metadata, not the identity the
-        // name already carries).
-        <p className="mt-1 truncate text-xs text-zinc-500 dark:text-zinc-400">
-          {doc.description}
-        </p>
+        // Two clamped lines with a Show more/less toggle when the text
+        // overflows (#625) — the old single truncate line cut a long
+        // description off with no way to read the rest.
+        <ExpandableText
+          text={doc.description}
+          lines={2}
+          className="mt-1 text-xs text-zinc-500 dark:text-zinc-400"
+        />
       ) : null}
       {doc.status === "failed" && (
         <div className="mt-1 space-y-1 text-[11px] text-zinc-500 dark:text-zinc-400">
