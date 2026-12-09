@@ -599,6 +599,67 @@ describe("BuilderForm — the Tools palette name spans (#483, #619)", () => {
     ).toBe("Web search (Tavily)");
   });
 
+  it("first expand leaves an empty selection empty — the chevron is pure disclosure (#628)", () => {
+    render(<BuilderForm {...builderProps({ tools: TOOLKIT_TOOLS })} />);
+    const toolkit = screen.getByRole("checkbox", {
+      name: "Select all Tavily tools",
+    }) as HTMLInputElement;
+    expect(toolkit.checked).toBe(false);
+
+    // The explore path: open the toolkit to see what is inside.
+    fireEvent.click(screen.getByRole("button", { name: "Expand Tavily" }));
+
+    // Nothing was selected by looking.
+    expect(toolkit.checked).toBe(false);
+    for (const label of ["Extract (Tavily)", "Web search (Tavily)"]) {
+      expect(
+        (screen.getByRole("checkbox", { name: label }) as HTMLInputElement)
+          .checked,
+      ).toBe(false);
+    }
+  });
+
+  it("first expand via the toolkit name is also selection-free (#628)", () => {
+    render(<BuilderForm {...builderProps({ tools: TOOLKIT_TOOLS })} />);
+    const toolkit = screen.getByRole("checkbox", {
+      name: "Select all Tavily tools",
+    }) as HTMLInputElement;
+
+    fireEvent.click(
+      (screen.getByText("Tavily").closest("button") as HTMLButtonElement),
+    );
+
+    expect(toolkit.checked).toBe(false);
+    expect(
+      (
+        screen.getByRole("checkbox", {
+          name: "Web search (Tavily)",
+        }) as HTMLInputElement
+      ).checked,
+    ).toBe(false);
+  });
+
+  it("the toolkit checkbox is still the select-all — checking and unchecking cover every tool (#628)", () => {
+    render(<BuilderForm {...builderProps({ tools: TOOLKIT_TOOLS })} />);
+    fireEvent.click(screen.getByRole("button", { name: "Expand Tavily" }));
+    const toolkit = screen.getByRole("checkbox", {
+      name: "Select all Tavily tools",
+    }) as HTMLInputElement;
+    const toolChecks = () =>
+      ["Extract (Tavily)", "Web search (Tavily)"].map(
+        (label) =>
+          screen.getByRole("checkbox", { name: label }) as HTMLInputElement,
+      );
+
+    fireEvent.click(toolkit);
+    expect(toolkit.checked).toBe(true);
+    expect(toolChecks().every((c) => c.checked)).toBe(true);
+
+    fireEvent.click(toolkit);
+    expect(toolkit.checked).toBe(false);
+    expect(toolChecks().every((c) => !c.checked)).toBe(true);
+  });
+
   it("connector rows give the name and URL their own lines — the name keeps its full text in the DOM", () => {
     const connectorName = "context7-docs-server";
     const connectorUrl = "https://mcp.context7.com/mcp";

@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: expanding a toolkit in the agent builder no longer selects all
+  its tools (#628).** The chevron and the toolkit name now only show or
+  hide the tool list; the toolkit checkbox and the individual tool rows
+  are the selection controls, so exploring a toolkit can't change the
+  agent's configuration.
+
 - **Changed: turning "Shareable on publish" on now asks for confirmation
   (#627).** Enabling the switch can expose a private knowledge base's
   documents to future catalog installers, so it opens an ask that names

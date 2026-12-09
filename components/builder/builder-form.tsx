@@ -200,13 +200,6 @@ export function BuilderForm({
   const [expandedToolkits, setExpandedToolkits] = useState<
     Record<string, boolean>
   >({});
-  // Toolkits expanded at least once this form session. A newly-
-  // encountered toolkit's tools all start checked on first expand; this
-  // keeps a collapse → re-expand from re-checking tools the user just
-  // unchecked.
-  const [seenToolkits, setSeenToolkits] = useState<Set<string>>(
-    () => new Set(),
-  );
   // The catalog-failure Retry button's in-flight flag — without it the
   // click gives no feedback and a double-click fires duplicate fetches.
   const [retryingCatalog, setRetryingCatalog] = useState(false);
@@ -907,22 +900,12 @@ export function BuilderForm({
     });
   };
 
-  /** Drill in/out of a toolkit. First expand of a toolkit with nothing
-   *  selected from it checks all its tools (the "curate down from all"
-   *  entry point the easy checkbox mirrors); seenToolkits makes that a
-   *  once-per-toolkit effect, never a loop. */
+  /** Drill in/out of a toolkit — expansion only (#628). Exploring a
+   *  toolkit's contents must never change the selection; the toolkit
+   *  checkbox and the tool rows are the only selection controls. */
   const toggleToolkitExpand = (group: ToolkitGroup) => {
     const slug = group.toolkit;
-    const opening = !expandedToolkits[slug];
-    setExpandedToolkits((prev) => ({ ...prev, [slug]: opening }));
-    if (!opening || seenToolkits.has(slug)) return;
-    setSeenToolkits((prev) => new Set(prev).add(slug));
-    const names = group.tools.map((t) => t.name);
-    setForm((prev) =>
-      names.some((n) => prev.tools.includes(n))
-        ? prev
-        : { ...prev, tools: [...prev.tools, ...names] },
-    );
+    setExpandedToolkits((prev) => ({ ...prev, [slug]: !prev[slug] }));
   };
 
   const toggleConnector = (name: string) => {
@@ -2501,9 +2484,11 @@ function ModelKeyBadge({
  * The checkbox is the easy toggle: check = all tools selected, uncheck =
  * none, partial = indeterminate (edit-mode snapshots carry partial
  * selections; the native checkbox needs a ref to set `indeterminate`).
- * The chevron is the drill-in: expand shows the toolkit's individual
- * tools as simple checked rows (BuilderToolRow — badge-free in real
- * toolkits, no cap state; the tool-level toggle is just a normal toggle).
+ * The chevron (and the toolkit name) is the drill-in: expand shows the
+ * toolkit's individual tools as simple checked rows (BuilderToolRow —
+ * badge-free in real toolkits, no cap state; the tool-level toggle is
+ * just a normal toggle). Expanding never changes the selection (#628) —
+ * exploring a toolkit must not add its tools to the agent.
  */
 function ToolkitRow({
   group,
