@@ -302,7 +302,11 @@ a per-provider column when the Phase 3 tier/publishing wakes.
   in-between. The proxy passes them through, and the admin page renders
   them in an amber "Saved with notes" banner that stays until the admin
   dismisses it (or the next save) — a soft note the admin never saw
-  would surface later as a member's agent failing to run.
+  would surface later as a member's agent failing to run. The save
+  outcome (green notice, amber notes, or a red failure) is scrolled into
+  view when it appears: the Save bar is sticky at the bottom, so a save
+  from deep in the catalog must not strand the confirmation above the
+  fold while the green notice's 8s clock runs (#631).
 - **Tool gating is deliverable-gated:** a toolkit whose credential envs
   have no delivery path (a cred-shaped env with no matching constructor
   arg) stays visible but can't be enabled.

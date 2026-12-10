@@ -180,6 +180,27 @@ export function PlatformAdmin() {
   // The saved-catalog notice dismisses on the same clock as test results —
   // a success banner that lingers forever is just noise.
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // The save feedback renders at the top of the page, but the Save bar is
+  // sticky at the bottom of the viewport — a save from deep in the catalog
+  // must not strand its outcome above the fold (#631). The wrapper below
+  // is scrolled into view whenever a feedback banner appears.
+  const feedbackRef = useRef<HTMLDivElement | null>(null);
+
+  // `block: "nearest"` keeps a save that lands while the banners are
+  // already on screen from jerking the page; only an off-screen outcome
+  // moves. Focus never moves — the sticky Save button keeps it.
+  useEffect(() => {
+    if (!error && !notice && !saveWarnings) return;
+    const node = feedbackRef.current;
+    if (!node) return;
+    const reducedMotion =
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    node.scrollIntoView?.({
+      block: "nearest",
+      behavior: reducedMotion ? "auto" : "smooth",
+    });
+  }, [error, notice, saveWarnings]);
 
   const scheduleNoticeDismiss = () => {
     if (noticeTimer.current) clearTimeout(noticeTimer.current);
@@ -484,67 +505,69 @@ export function PlatformAdmin() {
 
   return (
     <div>
-      {error && (
-        <div
-          role="alert"
-          className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300"
-        >
-          <p>{error.message}</p>
-          {error.detail && (
-            <p className="mt-1 break-words text-xs text-red-600 dark:text-red-400">
-              {error.detail}
-            </p>
-          )}
-          {providers === null && (
-            <button
-              type="button"
-              onClick={() => {
-                setLoading(true);
-                void load();
-              }}
-              className="mt-2 rounded-md border border-red-300 px-3 py-1 text-xs font-medium text-red-700 transition-colors hover:bg-red-100 dark:border-red-800 dark:text-red-300 dark:hover:bg-red-900"
-            >
-              Retry
-            </button>
-          )}
-        </div>
-      )}
-      {notice && (
-        <div
-          role="status"
-          className="mb-4 rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-700 dark:border-green-900 dark:bg-green-950 dark:text-green-300"
-        >
-          {notice}
-        </div>
-      )}
-      {saveWarnings && (
-        <div
-          role="alert"
-          className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200"
-        >
-          <div className="flex items-start justify-between gap-3">
-            <p className="font-medium">
-              Saved with {saveWarnings.length === 1 ? "1 note" : `${saveWarnings.length} notes`}
-              :
-            </p>
-            <button
-              type="button"
-              aria-label="Dismiss the save notes"
-              onClick={() => setSaveWarnings(null)}
-              className="shrink-0 text-amber-700 hover:text-amber-900 dark:text-amber-300 dark:hover:text-amber-100"
-            >
-              ✕
-            </button>
+      <div ref={feedbackRef} className="scroll-mt-4">
+        {error && (
+          <div
+            role="alert"
+            className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300"
+          >
+            <p>{error.message}</p>
+            {error.detail && (
+              <p className="mt-1 break-words text-xs text-red-600 dark:text-red-400">
+                {error.detail}
+              </p>
+            )}
+            {providers === null && (
+              <button
+                type="button"
+                onClick={() => {
+                  setLoading(true);
+                  void load();
+                }}
+                className="mt-2 rounded-md border border-red-300 px-3 py-1 text-xs font-medium text-red-700 transition-colors hover:bg-red-100 dark:border-red-800 dark:text-red-300 dark:hover:bg-red-900"
+              >
+                Retry
+              </button>
+            )}
           </div>
-          <ul className="mt-1.5 list-disc space-y-0.5 pl-5">
-            {saveWarnings.map((w, i) => (
-              <li key={i} className="break-words">
-                {w}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+        )}
+        {notice && (
+          <div
+            role="status"
+            className="mb-4 rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-700 dark:border-green-900 dark:bg-green-950 dark:text-green-300"
+          >
+            {notice}
+          </div>
+        )}
+        {saveWarnings && (
+          <div
+            role="alert"
+            className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <p className="font-medium">
+                Saved with {saveWarnings.length === 1 ? "1 note" : `${saveWarnings.length} notes`}
+                :
+              </p>
+              <button
+                type="button"
+                aria-label="Dismiss the save notes"
+                onClick={() => setSaveWarnings(null)}
+                className="shrink-0 text-amber-700 hover:text-amber-900 dark:text-amber-300 dark:hover:text-amber-100"
+              >
+                ✕
+              </button>
+            </div>
+            <ul className="mt-1.5 list-disc space-y-0.5 pl-5">
+              {saveWarnings.map((w, i) => (
+                <li key={i} className="break-words">
+                  {w}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </div>
 
       {/* Model providers — the sections count PROVIDERS/toolkits (the rows
           the admin toggles), not the models/functions inside them. */}

@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: saving the Models & tools catalog now brings its confirmation
+  into view (#631).** The Save bar is sticky at the bottom while the
+  green "Catalog saved" notice (and the amber notes / red error) render
+  at the top, so a save from deep in the catalog looked like it did
+  nothing and the notice's 8s clock could expire before the admin
+  scrolled up. The feedback block now scrolls in when it appears, and
+  stays put when it's already visible.
+
 - **Fixed: the agent builder's Connect key form scrolls into view when it
   opens (#629).** The card renders below the builder's actions, so on a
   long form clicking Connect could look like it did nothing. The form now
