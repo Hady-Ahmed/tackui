@@ -1672,12 +1672,12 @@ export function BuilderForm({
             />
           </div>
           {/* Platform admins manage what this picker offers — the
-              Models & tools page (/admin/platform). Hidden from org
+              Models & tools tab on /admin. Hidden from org
               admins/members: the catalog is global and they can't edit
               it. */}
           {isPlatformAdmin && (
             <Link
-              href="/admin/platform"
+              href="/admin?tab=models"
               className="text-xs text-blue-600 hover:underline dark:text-blue-400"
             >
               Models &amp; tools
@@ -1687,7 +1687,7 @@ export function BuilderForm({
 
         {/* Tool palette — the platform's tool catalog (GET /api/tools,
             proxied from the AgentOS /platform/tools), grouped by toolkit —
-            the display-layer view of what /admin/platform already shapes.
+            the display-layer view of what the Models & tools tab already shapes.
             Adding a tool to the platform's allowlist shows up here with
             zero code. Search filters both levels (a toolkit matches on its
             slug/label, a function on label/description); the selection

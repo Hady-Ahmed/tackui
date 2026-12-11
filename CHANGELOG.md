@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: Models & tools is now a real tab on the admin page (#634).**
+  `/admin` is one surface with two tabs — "Catalog & users" and "Models
+  & tools" (`/admin?tab=models`) — sharing the same header, gate and
+  loading branch. The standalone `/admin/platform` page was folded into
+  that tab. The account menu's Admin section and the builder's admin-only
+  link open it directly. Models & tools used to be reachable only through an
+  inline sentence link in the Admin settings header (or the builder
+  form), so admins who didn't already know the page existed had no
+  visible path.
+
 - **Fixed: the admin Catalog's template list now renders as cards on
   phones, matching the agents list (#633).** Below `lg` the published
   templates switch from the squeezed six-column table to one card per

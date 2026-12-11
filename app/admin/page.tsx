@@ -1,23 +1,45 @@
 "use client";
 
-import { useEffect } from "react";
-import { useRouter } from "next/navigation";
+import { Suspense, useEffect } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
+import { AdminNav, type AdminTab } from "@/components/admin-nav";
 import { CatalogAdmin } from "@/components/catalog-admin";
+import { PlatformAdmin } from "@/components/platform-admin";
 import { UsersAdmin } from "@/components/users-admin";
 import { BackToChat } from "@/components/back-to-chat";
 import { authClient } from "@/lib/auth/auth-client";
 import { useAuthConfig } from "@/lib/auth/use-auth-config";
 
 /**
- * Platform admin — global catalog templates + user management. Split out
- * of /agents so that page stays purely workspace-scoped (org agent
- * backends); this surface is cross-org and gated to platform admins
+ * Platform admin — one page with two tabs (#634):
+ *
+ * - Catalog & users (`/admin`) — global catalog templates + user management
+ * - Models & tools (`/admin?tab=models`) — the agent builder's offering
+ *
+ * Both surfaces are cross-org and gated to platform admins
  * (role === "admin") — org owners/admins are NOT platform admins. Solo
- * mode's synthetic admin passes via the authDisabled branch.
+ * mode's synthetic admin passes via the authDisabled branch. The old
+ * standalone `/admin/platform` page is gone; every admin link points at
+ * `/admin?tab=models`.
  */
-export default function AdminPage() {
+
+/** The tab is URL state so the active surface is shareable/bookmarkable. */
+function tabFromSearch(searchParams: { get(name: string): string | null }): AdminTab {
+  return searchParams.get("tab") === "models" ? "models" : "catalog";
+}
+
+function LoadingScreen() {
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-zinc-50 dark:bg-black">
+      <p className="text-sm text-zinc-400">Loading...</p>
+    </div>
+  );
+}
+
+function AdminPageContent() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const { data: session, isPending } = authClient.useSession();
   const { config } = useAuthConfig();
 
@@ -54,31 +76,23 @@ export default function AdminPage() {
     (!session && !config.authDisabled) ||
     (!config.authDisabled && session?.user?.role !== "admin")
   ) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-zinc-50 dark:bg-black">
-        <p className="text-sm text-zinc-400">Loading...</p>
-      </div>
-    );
+    return <LoadingScreen />;
   }
+
+  const tab = tabFromSearch(searchParams);
 
   return (
     <div className="min-h-screen bg-zinc-50 dark:bg-black">
       <div className="mx-auto max-w-4xl px-4 py-6 md:px-6 md:py-10">
-        <header className="mb-8 flex items-center justify-between gap-3">
+        <header className="mb-6 flex items-center justify-between gap-3">
           <div>
             <h1 className="text-2xl font-semibold text-zinc-900 dark:text-zinc-50">
               Admin settings
             </h1>
             <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
-              Global agent-catalog templates and user management. The agent
-              builder&apos;s offering (models + tools) is configured on the{" "}
-              <Link
-                href="/admin/platform"
-                className="text-blue-600 hover:underline dark:text-blue-400"
-              >
-                Models &amp; tools
-              </Link>{" "}
-              page; workspace agent backends live on the{" "}
+              Global agent-catalog templates and users, plus the agent
+              builder&apos;s models and tools. Workspace agent backends live on
+              the{" "}
               <Link
                 href="/agents"
                 className="text-blue-600 hover:underline dark:text-blue-400"
@@ -91,10 +105,38 @@ export default function AdminPage() {
           <BackToChat />
         </header>
 
-        <CatalogAdmin />
+        <AdminNav active={tab} />
 
-        <UsersAdmin />
+        {tab === "models" ? (
+          // The platform admin form was designed at the narrower 3xl
+          // width; keep that measure inside this page's 4xl container.
+          <div className="max-w-3xl">
+            <p className="mb-6 text-sm text-zinc-500 dark:text-zinc-400">
+              What the agent builder offers. Tick providers and toolkits, list
+              model ids — everything else (credential contracts, function
+              lists) is derived automatically. Changes go live without a
+              restart.
+            </p>
+            <PlatformAdmin />
+          </div>
+        ) : (
+          <>
+            <CatalogAdmin />
+            <UsersAdmin />
+          </>
+        )}
       </div>
     </div>
+  );
+}
+
+export default function AdminPage() {
+  // `useSearchParams` opts this subtree out of prerendering; the page is
+  // session-gated client-side already, so the fallback is the same
+  // loading screen the gate renders.
+  return (
+    <Suspense fallback={<LoadingScreen />}>
+      <AdminPageContent />
+    </Suspense>
   );
 }

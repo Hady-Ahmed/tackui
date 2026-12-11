@@ -653,6 +653,23 @@ describe("AccountMenu — keyboard dismissal and trigger state (#606)", () => {
     expect(document.activeElement).toBe(trigger);
   });
 
+  it("lists both platform-admin surfaces and routes Models & tools directly (#634)", () => {
+    sessionState.session = null;
+    authConfig.authDisabled = true;
+    authConfig.user = { name: "Local Admin", email: "admin@local" };
+
+    render(<AccountMenu collapsed />);
+    fireEvent.click(screen.getByRole("button", { name: "Local Admin" }));
+
+    // Models & tools used to be reachable only through the Admin settings
+    // header's sentence — now it is a peer menu entry of its own.
+    expect(screen.getByRole("button", { name: "Admin settings" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Models & tools" }));
+
+    expect(push).toHaveBeenCalledWith("/admin?tab=models");
+    expect(screen.queryByRole("button", { name: "Models & tools" })).toBeNull();
+  });
+
   it("Escape after a failed action closes the popup and clears the stale inline error", async () => {
     vi.stubGlobal(
       "fetch",

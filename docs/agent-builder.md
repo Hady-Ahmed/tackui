@@ -236,13 +236,13 @@ message is tackui's pre-written copy, selected from the status alone
 (uploads carry the embedding key, so a service response must never be
 echoed — not in the UI, not in logs).
 
-## Models & tools — the admin page (`/admin/platform`)
+## Models & tools — the admin tab
 
 What the agent builder offers is a **deployment decision**, made in one
 place with zero code: the platform admin lists model ids under providers
 (a provider is enabled exactly when it lists at least one — there is no
-separate toggle) and ticks toolkits on `/admin/platform`
-(`components/platform-admin.tsx`,
+separate toggle) and ticks toolkits on the Models & tools tab of
+`/admin` (`/admin?tab=models`, `components/platform-admin.tsx`,
 gated to platform admins only — `role === "admin"`, identical to
 `/admin`; org owners/admins must not set platform-wide policy, and the
 catalog is global so who edits it must be too). Everything else on the
@@ -327,8 +327,8 @@ a per-provider column when the Phase 3 tier/publishing wakes.
 The tools a builder may attach are NOT hardcoded in tackui. They come
 from the AgentOS `GET /platform/tools` catalog — **discovery-driven**:
 the AgentOS scans its installed agno modules at boot and the platform
-admin ticks checkboxes on `/admin/platform` (see
-[Models & tools](#models--tools--the-admin-page-adminplatform) below). tackui proxies the
+admin ticks checkboxes on the Models & tools tab (`/admin?tab=models`; see
+[Models & tools](#models--tools--the-admin-tab) below). tackui proxies the
 enabled subset to the browser via `GET /api/tools`. Adding a tool = an
 agno import on the AgentOS + one checkbox — zero tackui code, not even
 env.
@@ -1428,7 +1428,7 @@ The admin UI is the Connectors section on `/agents`
   stale palette otherwise.
 - **Empty ≠ unreachable:** the platform catalogs are **empty by default**
   — the AgentOS exposes nothing until the platform admin enables
-  providers/toolkits on `/admin/platform`, so a reachable-but-empty
+  providers/toolkits on the Models & tools tab, so a reachable-but-empty
   catalog is a *configuration* state with its own copy ("The agent
   builder has no tools yet — a platform admin can enable them in Models
   & tools."), never the error banner. Create stays disabled
@@ -1454,10 +1454,13 @@ The admin UI is the Connectors section on `/agents`
 - The chat sidebar has one agent entry point: a plus-glyph "Add agent"
   icon (member-visible) linking to `/agents?add=1` — the add panel open,
   builder form by default.
-- **`/admin/platform`** (`app/admin/platform/page.tsx` +
-  `components/platform-admin.tsx`) — the platform catalog admin page
-  ("Models & tools"); platform-admin gated, linked from the builder
-  (admin-only) and from `/admin`'s header. See the section below.
+- **`/admin`** (`app/admin/page.tsx`) — the platform admin page, one
+  surface with two tabs (`components/admin-nav.tsx`): "Catalog & users"
+  (`/admin`) and "Models & tools" (`/admin?tab=models`, which renders
+  `components/platform-admin.tsx` in place). The active tab is URL
+  state and the gate and loading branch are shared. The account menu's
+  Admin section and the builder's admin-only link both open the tab
+  directly. See the section below.
 
 ## Knowledge — the service half (#233) + the run-time attach (#234)
 
