@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: the admin Catalog's template list now renders as cards on
+  phones, matching the agents list (#633).** Below `lg` the published
+  templates switch from the squeezed six-column table to one card per
+  template, with the same name, slug, endpoint, gate, status and row
+  actions; desktop keeps the table. Both renderings share one action
+  cluster, so the publish toggle's in-flight lock and labels can't drift.
+  In the table, long slugs and endpoints no longer wrap the name, gate
+  and actions onto extra lines: those columns stay on one line and the
+  endpoint truncates (full URL on hover).
+
 - **Fixed: the Models & tools toolkit warning now appears only while a
   saved-on toolkit is being disabled (#632).** The amber "Disabling this
   toolkit stops agents that use it" note was keyed on the draft checkbox,
