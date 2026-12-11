@@ -1055,7 +1055,11 @@ function ToolRow({
           {tool.functions.join(", ")}
         </p>
       )}
-      {checked && (
+      {/* Only a PENDING disable warns (#632): the note is the consequence of
+          unticking a saved-on toolkit, so it tracks `tool.enabled &&
+          !checked` — off rows never flash it when ticked, enabled rows stay
+          quiet at rest, and backing out (re-ticking) clears it before Save. */}
+      {tool.enabled && !checked && (
         <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">
           Disabling this toolkit stops agents that use it.
         </p>

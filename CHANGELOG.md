@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: the Models & tools toolkit warning now appears only while a
+  saved-on toolkit is being disabled (#632).** The amber "Disabling this
+  toolkit stops agents that use it" note was keyed on the draft checkbox,
+  so it appeared when you enabled a toolkit and vanished when you
+  disabled one. It now appears when a saved-on toolkit is unticked,
+  stays through the unsaved change, and clears if you back out or save
+  the disable.
+
 - **Fixed: saving the Models & tools catalog now brings its confirmation
   into view (#631).** The Save bar is sticky at the bottom while the
   green "Catalog saved" notice (and the amber notes / red error) render

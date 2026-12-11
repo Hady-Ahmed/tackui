@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { PlatformAdmin } from "./platform-admin";
 
 /**
@@ -40,6 +40,16 @@ const catalog = {
       credentials: [],
       deliverable: true,
     },
+    {
+      slug: "web",
+      available: true,
+      enabled: true,
+      class_name: "WebTools",
+      label: "Web",
+      functions: ["web_search"],
+      credentials: [],
+      deliverable: true,
+    },
   ],
 };
 
@@ -67,21 +77,29 @@ async function renderLoaded() {
   await screen.findByLabelText("Enable TavilyTools");
 }
 
+/** The card that owns a toolkit checkbox — the ToolRow root. */
+function toolRow(checkbox: HTMLElement): HTMLElement {
+  const row = checkbox.closest("div.rounded-xl");
+  if (!row) throw new Error("toolkit row not found");
+  return row as HTMLElement;
+}
+
+// jsdom has no layout, so scrollIntoView is stubbed for every test — the
+// save-feedback suite asserts on it, and the rest would hit a TypeError if
+// any banner ever appeared. Never leave it unstubbed for a save test.
+const originalScrollIntoView = Element.prototype.scrollIntoView;
+const scrollIntoViewMock = vi.fn();
+beforeEach(() => {
+  scrollIntoViewMock.mockClear();
+  Element.prototype.scrollIntoView = scrollIntoViewMock;
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  Element.prototype.scrollIntoView = originalScrollIntoView;
+});
+
 describe("PlatformAdmin — save feedback is brought into view (#631)", () => {
-  const originalScrollIntoView = Element.prototype.scrollIntoView;
-  const scrollIntoViewMock = vi.fn();
-
-  beforeEach(() => {
-    scrollIntoViewMock.mockClear();
-    Element.prototype.scrollIntoView = scrollIntoViewMock;
-  });
-
-  afterEach(() => {
-    cleanup();
-    vi.unstubAllGlobals();
-    Element.prototype.scrollIntoView = originalScrollIntoView;
-  });
-
   it("does not scroll on a clean load — there is no feedback to reveal", async () => {
     stubCatalogFetch({ ok: true });
     await renderLoaded();
@@ -124,5 +142,46 @@ describe("PlatformAdmin — save feedback is brought into view (#631)", () => {
       block: "nearest",
       behavior: "smooth",
     });
+  });
+});
+
+const DISABLE_NOTE = "Disabling this toolkit stops agents that use it.";
+
+describe("PlatformAdmin — the toolkit disable warning follows the saved state (#632)", () => {
+  it("does not warn when a saved-off toolkit is ticked", async () => {
+    stubCatalogFetch({ ok: true });
+    await renderLoaded();
+    const toggle = screen.getByLabelText("Enable TavilyTools");
+    const row = toolRow(toggle);
+    expect(within(row).queryByText(DISABLE_NOTE)).toBeNull();
+
+    fireEvent.click(toggle);
+
+    expect((toggle as HTMLInputElement).checked).toBe(true);
+    // Enabling stops nothing — the warning belongs to the saved-on state.
+    expect(within(row).queryByText(DISABLE_NOTE)).toBeNull();
+  });
+
+  it("warns only while a saved-on toolkit is unticked, before Save", async () => {
+    stubCatalogFetch({ ok: true });
+    await renderLoaded();
+    const toggle = screen.getByLabelText("Enable WebTools");
+    const row = toolRow(toggle);
+    // An enabled row at rest is quiet — the note belongs to the pending
+    // disable, not to the enabled state.
+    expect(within(row).queryByText(DISABLE_NOTE)).toBeNull();
+
+    fireEvent.click(toggle);
+
+    expect((toggle as HTMLInputElement).checked).toBe(false);
+    // The pending disable is exactly when the consequence matters, so the
+    // note appears until the save lands and the row refreshes as off.
+    expect(within(row).getByText(DISABLE_NOTE)).toBeTruthy();
+
+    // Backing out removes the pending change — and the warning with it.
+    fireEvent.click(toggle);
+
+    expect((toggle as HTMLInputElement).checked).toBe(true);
+    expect(within(row).queryByText(DISABLE_NOTE)).toBeNull();
   });
 });
