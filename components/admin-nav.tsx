@@ -1,19 +1,21 @@
 import Link from "next/link";
 
-/** The admin page's two tabs (#634). */
-export type AdminTab = "catalog" | "models";
+/** The admin page's three tabs (#634, split in #635). */
+export type AdminTab = "catalog" | "models" | "tools";
 
 const ADMIN_SECTIONS: { tab: AdminTab; href: string; label: string }[] = [
   { tab: "catalog", href: "/admin", label: "Catalog & users" },
-  { tab: "models", href: "/admin?tab=models", label: "Models & tools" },
+  { tab: "models", href: "/admin?tab=models", label: "Models" },
+  { tab: "tools", href: "/admin?tab=tools", label: "Tools" },
 ];
 
 /**
- * The platform-admin tab bar (#634). This is a real in-page tab, not a
- * link to a second page: `/admin?tab=models` renders the Models & tools
- * body under the same header, gate and loading logic. Tabs are plain
- * links so the active surface is shareable/bookmarkable; the page
- * derives the active tab from the query string.
+ * The platform-admin tab bar (#634/#635). These are real in-page tabs,
+ * not links to other pages: both the Models and Tools tabs render the
+ * same `PlatformAdmin` body under the admin page's header, gate and
+ * loading logic. Tabs are plain links so the active surface is
+ * shareable/bookmarkable; the page derives the active tab from the query
+ * string.
  */
 export function AdminNav({ active }: { active: AdminTab }) {
   return (

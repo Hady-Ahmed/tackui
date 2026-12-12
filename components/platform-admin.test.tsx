@@ -71,8 +71,8 @@ function stubCatalogFetch(put: { ok: boolean; status?: number; body?: unknown })
   return fetchMock;
 }
 
-async function renderLoaded() {
-  render(<PlatformAdmin />);
+async function renderLoaded(section: "models" | "tools" = "tools") {
+  render(<PlatformAdmin section={section} />);
   // The first toolkit checkbox only exists once the GET has landed.
   await screen.findByLabelText("Enable TavilyTools");
 }
@@ -183,5 +183,63 @@ describe("PlatformAdmin — the toolkit disable warning follows the saved state 
 
     expect((toggle as HTMLInputElement).checked).toBe(true);
     expect(within(row).queryByText(DISABLE_NOTE)).toBeNull();
+  });
+});
+
+describe("PlatformAdmin — one catalog section per admin tab (#635)", () => {
+  it("shows only the model providers on the Models tab", async () => {
+    stubCatalogFetch({ ok: true });
+    render(<PlatformAdmin section="models" />);
+
+    const models = await screen.findByRole("heading", { name: /Model providers/ });
+    expect(models.closest("section")?.hidden).toBe(false);
+    // The other section stays mounted (so drafts survive) but is hidden.
+    expect(
+      screen
+        .getByRole("heading", { name: /Toolkits/, hidden: true })
+        .closest("section")?.hidden,
+    ).toBe(true);
+  });
+
+  it("shows only the toolkits on the Tools tab", async () => {
+    stubCatalogFetch({ ok: true });
+    await renderLoaded("tools");
+
+    expect(
+      screen.getByRole("heading", { name: /Toolkits/ }).closest("section")?.hidden,
+    ).toBe(false);
+    expect(
+      screen
+        .getByRole("heading", { name: /Model providers/, hidden: true })
+        .closest("section")?.hidden,
+    ).toBe(true);
+  });
+
+  it("keeps a toolkit draft alive while switching between the two tabs", async () => {
+    stubCatalogFetch({ ok: true });
+    const { rerender } = render(<PlatformAdmin section="tools" />);
+
+    const toggle = await screen.findByLabelText("Enable TavilyTools");
+    fireEvent.click(toggle);
+    expect((toggle as HTMLInputElement).checked).toBe(true);
+    expect(screen.getByRole("button", { name: "Save 1 change" })).toBeTruthy();
+
+    // Models shows its own section, but the shared save bar still counts
+    // the toolkit change — the same component instance owns both drafts.
+    rerender(<PlatformAdmin section="models" />);
+    expect(
+      screen.getByLabelText("Enable TavilyTools").closest("section")?.hidden,
+    ).toBe(true);
+    expect(screen.getByRole("button", { name: "Save 1 change" })).toBeTruthy();
+
+    // Back on Tools, the unsaved tick is still there.
+    rerender(<PlatformAdmin section="tools" />);
+    expect(
+      screen.getByLabelText("Enable TavilyTools").closest("section")?.hidden,
+    ).toBe(false);
+    expect(
+      (screen.getByLabelText("Enable TavilyTools") as HTMLInputElement).checked,
+    ).toBe(true);
+    expect(screen.getByRole("button", { name: "Save 1 change" })).toBeTruthy();
   });
 });

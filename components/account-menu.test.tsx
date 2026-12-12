@@ -653,7 +653,7 @@ describe("AccountMenu — keyboard dismissal and trigger state (#606)", () => {
     expect(document.activeElement).toBe(trigger);
   });
 
-  it("lists both platform-admin surfaces and routes Models & tools directly (#634)", () => {
+  it("lists the platform-admin tabs and routes each directly (#634/#635)", () => {
     sessionState.session = null;
     authConfig.authDisabled = true;
     authConfig.user = { name: "Local Admin", email: "admin@local" };
@@ -661,13 +661,36 @@ describe("AccountMenu — keyboard dismissal and trigger state (#606)", () => {
     render(<AccountMenu collapsed />);
     fireEvent.click(screen.getByRole("button", { name: "Local Admin" }));
 
-    // Models & tools used to be reachable only through the Admin settings
-    // header's sentence — now it is a peer menu entry of its own.
+    // The catalogs used to be reachable only through the Admin settings
+    // header's sentence — now each tab is a peer menu entry of its own.
     expect(screen.getByRole("button", { name: "Admin settings" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Models & tools" }));
+    fireEvent.click(screen.getByRole("button", { name: "Models" }));
 
     expect(push).toHaveBeenCalledWith("/admin?tab=models");
-    expect(screen.queryByRole("button", { name: "Models & tools" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Models" })).toBeNull();
+
+    // The menu closed on the first pick; reopen it for the other tab.
+    fireEvent.click(screen.getByRole("button", { name: "Local Admin" }));
+    fireEvent.click(screen.getByRole("button", { name: "Tools" }));
+    expect(push).toHaveBeenCalledWith("/admin?tab=tools");
+  });
+
+  it("lists Models and Tools for a real platform admin too (#635)", () => {
+    sessionState.session = {
+      user: { name: "Ada Lovelace", email: "ada@example.com", role: "admin" },
+    };
+    authConfig.authDisabled = false;
+
+    render(<AccountMenu collapsed />);
+    fireEvent.click(screen.getByRole("button", { name: "Ada Lovelace" }));
+
+    expect(screen.getByRole("button", { name: "Admin settings" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Models" }));
+    expect(push).toHaveBeenCalledWith("/admin?tab=models");
+
+    fireEvent.click(screen.getByRole("button", { name: "Ada Lovelace" }));
+    fireEvent.click(screen.getByRole("button", { name: "Tools" }));
+    expect(push).toHaveBeenCalledWith("/admin?tab=tools");
   });
 
   it("Escape after a failed action closes the popup and clears the stale inline error", async () => {

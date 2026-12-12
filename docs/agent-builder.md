@@ -236,20 +236,28 @@ message is tackui's pre-written copy, selected from the status alone
 (uploads carry the embedding key, so a service response must never be
 echoed — not in the UI, not in logs).
 
-## Models & tools — the admin tab
+## The Models and Tools admin tabs
 
 What the agent builder offers is a **deployment decision**, made in one
 place with zero code: the platform admin lists model ids under providers
 (a provider is enabled exactly when it lists at least one — there is no
-separate toggle) and ticks toolkits on the Models & tools tab of
-`/admin` (`/admin?tab=models`, `components/platform-admin.tsx`,
+separate toggle) on the **Models** tab of `/admin`
+(`/admin?tab=models`) and ticks toolkits on the **Tools** tab
+(`/admin?tab=tools`; both render `components/platform-admin.tsx`,
 gated to platform admins only — `role === "admin"`, identical to
 `/admin`; org owners/admins must not set platform-wide policy, and the
 catalog is global so who edits it must be too). Everything else on the
 page is derived from the AgentOS's discovery
 scan and rendered read-only (class names, credential contracts, function
 lists), so nothing editable
-can desynchronize the stack. Platform env-key state is **not** displayed
+can desynchronize the stack.
+
+Both tabs are **one mounted component**: switching between Models and
+Tools keeps every draft (and the unsaved-changes guard) alive, while the
+page only changes which section is visible (the inactive one stays
+mounted and `hidden`). The single Save bar writes both catalogs together
+in one full-state replace — the same behavior as when they shared one
+page. Platform env-key state is **not** displayed
 row-wise — builder runs are 100% BYOK, so "is `OPENAI_API_KEY` set?"
 answers nothing an enabler cares about; it surfaces only at the Test
 button (below), the one place the platform key does work. It returns as
@@ -327,8 +335,8 @@ a per-provider column when the Phase 3 tier/publishing wakes.
 The tools a builder may attach are NOT hardcoded in tackui. They come
 from the AgentOS `GET /platform/tools` catalog — **discovery-driven**:
 the AgentOS scans its installed agno modules at boot and the platform
-admin ticks checkboxes on the Models & tools tab (`/admin?tab=models`; see
-[Models & tools](#models--tools--the-admin-tab) below). tackui proxies the
+admin ticks checkboxes on the Tools tab (`/admin?tab=tools`; see
+[The Models and Tools admin tabs](#the-models-and-tools-admin-tabs) below). tackui proxies the
 enabled subset to the browser via `GET /api/tools`. Adding a tool = an
 agno import on the AgentOS + one checkbox — zero tackui code, not even
 env.
@@ -1428,10 +1436,10 @@ The admin UI is the Connectors section on `/agents`
   stale palette otherwise.
 - **Empty ≠ unreachable:** the platform catalogs are **empty by default**
   — the AgentOS exposes nothing until the platform admin enables
-  providers/toolkits on the Models & tools tab, so a reachable-but-empty
-  catalog is a *configuration* state with its own copy ("The agent
-  builder has no tools yet — a platform admin can enable them in Models
-  & tools."), never the error banner. Create stays disabled
+  providers/toolkits on the Models / Tools admin tabs, so a
+  reachable-but-empty catalog is a *configuration* state with its own
+  copy ("The agent builder has no tools yet — a platform admin can
+  enable them on the Tools tab."), never the error banner. Create stays disabled
   while the model catalog is empty (the model field is required); edit
   is unaffected — the model is only sent when it changes. Copy always
   says "the agent builder", never "your" — SaaS end users don't own the
@@ -1455,12 +1463,13 @@ The admin UI is the Connectors section on `/agents`
   icon (member-visible) linking to `/agents?add=1` — the add panel open,
   builder form by default.
 - **`/admin`** (`app/admin/page.tsx`) — the platform admin page, one
-  surface with two tabs (`components/admin-nav.tsx`): "Catalog & users"
-  (`/admin`) and "Models & tools" (`/admin?tab=models`, which renders
-  `components/platform-admin.tsx` in place). The active tab is URL
-  state and the gate and loading branch are shared. The account menu's
-  Admin section and the builder's admin-only link both open the tab
-  directly. See the section below.
+  surface with three tabs (`components/admin-nav.tsx`): "Catalog & users"
+  (`/admin`), "Models" (`/admin?tab=models`) and "Tools"
+  (`/admin?tab=tools`); the latter two render
+  `components/platform-admin.tsx` in place with one shared Save. The
+  active tab is URL state and the gate/loading branch is shared. The
+  account menu's Admin section and the builder's admin-only link open
+  the relevant tab directly. See the section below.
 
 ## Knowledge — the service half (#233) + the run-time attach (#234)
 

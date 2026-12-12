@@ -12,21 +12,25 @@ import { authClient } from "@/lib/auth/auth-client";
 import { useAuthConfig } from "@/lib/auth/use-auth-config";
 
 /**
- * Platform admin — one page with two tabs (#634):
+ * Platform admin — one page with three tabs (#634, split in #635):
  *
  * - Catalog & users (`/admin`) — global catalog templates + user management
- * - Models & tools (`/admin?tab=models`) — the agent builder's offering
+ * - Models (`/admin?tab=models`) — the agent builder's model providers
+ * - Tools (`/admin?tab=tools`) — the toolkits the builder may attach
  *
- * Both surfaces are cross-org and gated to platform admins
+ * Every surface is cross-org and gated to platform admins
  * (role === "admin") — org owners/admins are NOT platform admins. Solo
  * mode's synthetic admin passes via the authDisabled branch. The old
  * standalone `/admin/platform` page is gone; every admin link points at
- * `/admin?tab=models`.
+ * a tab on this page.
  */
 
 /** The tab is URL state so the active surface is shareable/bookmarkable. */
-function tabFromSearch(searchParams: { get(name: string): string | null }): AdminTab {
-  return searchParams.get("tab") === "models" ? "models" : "catalog";
+function tabFromSearch(searchParams: {
+  get(name: string): string | null;
+}): AdminTab {
+  const tab = searchParams.get("tab");
+  return tab === "models" || tab === "tools" ? tab : "catalog";
 }
 
 function LoadingScreen() {
@@ -107,23 +111,26 @@ function AdminPageContent() {
 
         <AdminNav active={tab} />
 
-        {tab === "models" ? (
-          // The platform admin form was designed at the narrower 3xl
-          // width; keep that measure inside this page's 4xl container.
-          <div className="max-w-3xl">
-            <p className="mb-6 text-sm text-zinc-500 dark:text-zinc-400">
-              What the agent builder offers. Tick providers and toolkits, list
-              model ids — everything else (credential contracts, function
-              lists) is derived automatically. Changes go live without a
-              restart.
-            </p>
-            <PlatformAdmin />
-          </div>
-        ) : (
+        {tab === "catalog" ? (
           <>
             <CatalogAdmin />
             <UsersAdmin />
           </>
+        ) : (
+          // Models and Tools mount the SAME PlatformAdmin instance at this
+          // position, so switching between those two tabs keeps every draft
+          // (and the unsaved-changes guard) alive — the tab only chooses
+          // which section is visible. One Save still writes both catalogs
+          // together, exactly as the single-page version did.
+          <div className="max-w-3xl">
+            <p className="mb-6 text-sm text-zinc-500 dark:text-zinc-400">
+              {tab === "models"
+                ? "What the agent builder offers. List model ids under each provider — a provider is enabled exactly when it lists at least one, and everything else (credential contracts) is derived automatically."
+                : "What the agent builder offers. Tick the toolkits the builder may attach — function lists and credential chips are derived from the platform's discovery scan."}{" "}
+              Models and Tools save together, without a restart.
+            </p>
+            <PlatformAdmin section={tab} />
+          </div>
         )}
       </div>
     </div>

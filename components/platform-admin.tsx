@@ -1,8 +1,12 @@
 "use client";
 
 /**
- * The Models & tools page's body — the deployment's agent catalog: which
- * model providers/models and which toolkits tackui's builder offers.
+ * The admin page's Models / Tools tab body — the deployment's agent
+ * catalog: which model providers/models and which toolkits tackui's
+ * builder offers. The page mounts ONE instance for both tabs and passes
+ * `section`; the inactive section stays mounted but hidden, so every
+ * draft (and the single Save that writes both catalogs) survives
+ * switching between them.
  *
  * The admin's only actions are typing model ids (a provider's enablement
  * follows its id list) and toggling toolkits — everything else (class
@@ -154,7 +158,7 @@ function Pill({
   );
 }
 
-export function PlatformAdmin() {
+export function PlatformAdmin({ section }: { section: "models" | "tools" }) {
   const [providers, setProviders] = useState<CatalogProvider[] | null>(null);
   const [tools, setTools] = useState<CatalogTool[] | null>(null);
   const [draft, setDraft] = useState<Record<string, ProviderDraft>>({});
@@ -569,9 +573,12 @@ export function PlatformAdmin() {
         )}
       </div>
 
-      {/* Model providers — the sections count PROVIDERS/toolkits (the rows
-          the admin toggles), not the models/functions inside them. */}
-      <section>
+      {/* #635: both catalog sections stay mounted (the inactive one is
+          `hidden`) so every draft survives switching between the Models
+          and Tools tabs; the page only changes which section is shown. */}
+      <section hidden={section !== "models"}>
+        {/* Model providers — the sections count PROVIDERS/toolkits (the
+            rows the admin toggles), not the models/functions inside them. */}
         <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
           <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
             Model providers{" "}
@@ -837,9 +844,10 @@ export function PlatformAdmin() {
         </div>
       </section>
 
-      {/* Toolkits — alphabetical bands derived at render time; a maintained
-          category list would mean a code change per re-organization. */}
-      <section className="mt-8">
+      <section hidden={section !== "tools"}>
+        {/* Toolkits — alphabetical bands derived at render time; a
+            maintained category list would mean a code change per
+            re-organization. */}
         <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
           <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
             Toolkits{" "}
