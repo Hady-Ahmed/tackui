@@ -609,6 +609,104 @@ async def test_artifact_refuses_to_run_without_mission_deps(monkeypatch):
     assert "only available on mission runs" in str(excinfo.value)
 
 
+# -- risky-tool arming -------------------------------------------------------
+
+
+def _risk_function(name: str) -> Function:
+    """A minimal Function the arming helper can inspect.
+
+    Args:
+        name: The tool name.
+
+    Returns:
+        A fresh Function with no entrypoint behavior.
+    """
+    return Function(name=name, entrypoint=lambda: None)
+
+
+def test_arm_marks_only_the_workers_risk_tools():
+    """The worker's list wins; safe tools stay unguarded."""
+    risky = _risk_function("update_listing")
+    safe = _risk_function("create_draft_listing")
+    agent = SimpleNamespace(tools=[risky, safe])
+    deps = _mission_deps(
+        **{
+            mission_tools.MISSION_CONTEXT_KEY: _mission_context(
+                risk_tools=["update_listing", "publish_listing"]
+            )
+        }
+    )
+
+    assert mission_tools.arm_mission_risk_tools(agent, deps) == 1
+    assert risky.requires_confirmation is True
+    assert safe.requires_confirmation in (None, False)
+
+
+def test_arm_walks_into_toolkit_children():
+    """A keyed toolkit holds its Functions; the helper must reach them."""
+    from agno.tools import Toolkit
+
+    risky = _risk_function("publish_listing")
+    safe = _risk_function("get_shop")
+    toolkit = Toolkit(name="etsy", tools=[risky, safe])
+    agent = SimpleNamespace(tools=[toolkit])
+    deps = _mission_deps(
+        **{
+            mission_tools.MISSION_CONTEXT_KEY: _mission_context(
+                risk_tools=["publish_listing"]
+            )
+        }
+    )
+
+    assert mission_tools.arm_mission_risk_tools(agent, deps) == 1
+    assert toolkit.get_functions()["publish_listing"].requires_confirmation is True
+    assert toolkit.get_functions()["get_shop"].requires_confirmation in (None, False)
+
+
+def test_arm_is_a_noop_for_auto_mode_and_normal_runs():
+    """Only ask_before_risky mission runs are armed."""
+    risky = _risk_function("update_listing")
+    agent = SimpleNamespace(tools=[risky])
+
+    auto = _mission_deps(
+        **{
+            mission_tools.MISSION_CONTEXT_KEY: _mission_context(
+                approval_mode="auto", risk_tools=["update_listing"]
+            )
+        }
+    )
+    assert mission_tools.arm_mission_risk_tools(agent, auto) == 0
+    assert risky.requires_confirmation in (None, False)
+    assert mission_tools.arm_mission_risk_tools(agent, {"openai_api_key": "sk"}) == 0
+
+
+def test_arm_falls_back_to_the_code_owned_risk_list(monkeypatch):
+    """An older worker's context without risk_tools still arms the writes."""
+    monkeypatch.setenv(mission_tools.MISSION_CALLBACK_BASE_URL_ENV, BASE_URL)
+    risky = _risk_function("update_listing")
+    agent = SimpleNamespace(tools=[risky])
+    context = _mission_context()
+    context.pop("risk_tools")
+    deps = _mission_deps(**{mission_tools.MISSION_CONTEXT_KEY: context})
+
+    assert mission_tools.arm_mission_risk_tools(agent, deps) == 1
+    assert risky.requires_confirmation is True
+
+
+@pytest.mark.parametrize("risk_tools", [["ok", 7], ["ok", "  "], "update_listing", ["x" * 101]])
+def test_malformed_risk_tools_fail_closed(monkeypatch, risk_tools):
+    """A malformed code-owned list refuses the run instead of skipping arming."""
+    monkeypatch.setenv(mission_tools.MISSION_CALLBACK_BASE_URL_ENV, BASE_URL)
+    deps = _mission_deps(
+        **{mission_tools.MISSION_CONTEXT_KEY: _mission_context(risk_tools=risk_tools)}
+    )
+
+    with pytest.raises(mission_tools.MissionConfigError) as excinfo:
+        mission_tools.build_mission_tools(deps)
+
+    assert "risk_tools" in str(excinfo.value)
+
+
 # -- the dispatcher: refusal and injection -----------------------------------
 
 

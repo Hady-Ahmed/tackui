@@ -26,7 +26,10 @@ mounts ``POST /agui/{agent_id}``, which
 8. injects the mission-only ``mission_report`` and ``save_artifact`` tools when
    the run's deps carry the reserved mission items — and REFUSES such a run
    before it starts when the report capability is unusable (see
-   mission_tools.py).
+   mission_tools.py),
+9. arms the mission's risky write tools with ``requires_confirmation`` when
+   its approval mode is ``ask_before_risky`` (the worker detects the resulting
+   unanswered call as an approval pause).
 
 Deliberate divergence from the stock AG-UI router: dependencies are NOT
 appended to the user message (``add_dependencies_to_context`` stays False).
@@ -856,6 +859,11 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
         # approval resume (which reuses this agent object) can report.
         if fresh_fns or mission_fns:
             agent.tools = (agent.tools or []) + fresh_fns + mission_fns
+        # Arm AFTER every per-run Function is attached: the risk list names
+        # write tools that may live in a keyed toolkit built above. Agno reads
+        # requires_confirmation at execution time, not construction time, so
+        # the fresh per-run agent is the right (and isolated) place to set it.
+        mission_tools.arm_mission_risk_tools(agent, deps)
 
         # The thread id is client-supplied and becomes the session id — refuse
         # a run into another user's session before streaming starts.

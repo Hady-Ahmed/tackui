@@ -211,6 +211,59 @@ describe("NewMissionDialog", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("prefills the Etsy drafts template for a connection-backed agent", () => {
+    const etsyAgent: PublicAgent = {
+      ...builderAgent,
+      requirements: {
+        model: {
+          provider: "openai",
+          id: "gpt-4o",
+          platformTier: false,
+          requiresKey: true,
+          depKey: "openai_api_key",
+          name: "OpenAIResponses",
+        },
+        tools: [
+          {
+            name: "etsy",
+            requiresKey: null,
+            provider: null,
+            connection: "etsy",
+            platformFallback: false,
+          },
+        ],
+        connectors: [],
+      },
+    };
+    renderDialog({ agents: [etsyAgent, manualAgent] });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Use Etsy drafts template" }),
+    );
+
+    const goal = screen.getByLabelText(/Goal/) as HTMLTextAreaElement;
+    expect(goal.value).toContain("Create 5 draft listings");
+    expect(goal.value).toContain("Do not publish.");
+    expect(
+      (screen.getByLabelText(/Success criteria/) as HTMLTextAreaElement).value,
+    ).toContain("Five draft listings exist");
+    expect(
+      (screen.getByLabelText(/Constraints/) as HTMLTextAreaElement).value,
+    ).toContain("Do not publish any listing");
+    expect(
+      (screen.getByRole("radio", {
+        name: /Ask before risky actions/,
+      }) as HTMLInputElement).checked,
+    ).toBe(true);
+  });
+
+  it("hides the Etsy template when the agent has no Etsy connection", () => {
+    renderDialog();
+    expect(
+      screen.queryByRole("button", { name: "Use Etsy drafts template" }),
+    ).toBeNull();
+  });
+
   it("explains that missions need a builder agent when there is none", () => {
     renderDialog({ agents: [manualAgent] });
     expect(screen.getByText(/Missions run agents built with the agent builder/)).toBeTruthy();

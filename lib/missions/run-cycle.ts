@@ -110,10 +110,23 @@ export const MISSION_CONTEXT_KEY = "mission_context";
 export const MISSION_CALLBACK_TOKEN_KEY = "mission_callback_token";
 
 /**
- * Code-owned risk tools (plan §7.5). PR 2 ships the pause-detection machinery
- * while the list is empty — the first write integration (PR 9) populates it.
+ * Code-owned risk tools (plan §7.5). The dispatcher arms these with
+ * `requires_confirmation` when the mission's approval mode is
+ * `ask_before_risky`; an unanswered call is the pause signal. Keep this list
+ * in sync with `DEFAULT_RISK_TOOLS` in `agent-builder/mission_tools.py` (the
+ * worker sends this list on every mission run, so the Python fallback only
+ * matters for a context written by an older worker).
+ *
+ * Phase 1's draft flow sets every field in `create_draft_listing`; if the
+ * agent edits a draft with `update_listing` it pauses unnecessarily, which is
+ * acceptable (safe, not noisy, because drafts are the normal path).
  */
-export const MISSION_RISK_TOOLS: readonly string[] = [];
+export const MISSION_RISK_TOOLS: readonly string[] = [
+  "publish_listing",
+  "delete_listing",
+  "update_inventory",
+  "update_listing",
+];
 
 /** Chat-facing summaries stay short; the full report lives on the cycle row. */
 const CHAT_SUMMARY_CHARS = 600;
@@ -433,6 +446,24 @@ function parseToolArgs(raw: string): unknown {
   } catch {
     return raw.slice(0, 2000);
   }
+}
+
+/**
+ * Protocol-level approvals arrive through a blocked report. The model may
+ * describe the risky action in `request`, but only the worker's pause path is
+ * allowed to set `toolCallId` (the resume key) — carrying a model-supplied id
+ * into the card would make an unresumable paused run look resumable.
+ */
+function readApprovalRequest(value: unknown): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return {};
+  }
+  const record = value as Record<string, unknown>;
+  const fields: Record<string, unknown> = {};
+  for (const key of ["action", "risk", "args"] as const) {
+    if (record[key] !== undefined) fields[key] = record[key];
+  }
+  return fields;
 }
 
 function readCustomApproval(value: unknown): ApprovalPause | null {
@@ -1190,7 +1221,9 @@ async function processReport(
         payload:
           blocker.kind === "tool"
             ? await enrichToolPayload(mission, reportPayload)
-            : reportPayload,
+            : blocker.kind === "approval"
+              ? { ...reportPayload, ...readApprovalRequest(blocker.request) }
+              : reportPayload,
       });
       await addMissionMessage({
         missionId: mission.id,

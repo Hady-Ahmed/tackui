@@ -136,7 +136,8 @@ function QuestionField({
  * write-only route and never echoes them; `tool` shows the resolver's
  * actor/resolution and a Check again action; `connection` shows the setup
  * stage and either the app form or the OAuth authorize action; `approval`
- * has no action yet (the tool integrations that create it arrive later).
+ * shows the risky action/arguments and records accept/deny through the
+ * approvals route.
  */
 export function MissionBlockerCard({
   missionId,
@@ -156,12 +157,13 @@ export function MissionBlockerCard({
 }) {
   const view = normalizeMissionBlocker(blocker);
   const [busy, setBusy] = useState<
-    "resolve" | "secret" | "connection" | null
+    "resolve" | "secret" | "connection" | "approval" | null
   >(null);
   const [error, setError] = useState<string | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [secrets, setSecrets] = useState<Record<string, string>>({});
+  const [approvalNote, setApprovalNote] = useState("");
   const [connectionKeys, setConnectionKeys] = useState({
     keystring: "",
     sharedSecret: "",
@@ -370,8 +372,62 @@ export function MissionBlockerCard({
     }
   }
 
+  async function submitApproval(accepted: boolean) {
+    if (busy) return;
+    setBusy("approval");
+    setError(null);
+    setWarning(null);
+    try {
+      const note = approvalNote.trim();
+      const res = await fetch(
+        `/api/missions/${missionId}/approvals/${blocker.id}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            accepted,
+            ...(note ? { note } : {}),
+          }),
+          signal: requestSignal(),
+        },
+      );
+      const payload: unknown = await res.json().catch(() => null);
+      if (!res.ok) {
+        const code =
+          payload && typeof payload === "object" && "code" in payload
+            ? String((payload as { code: unknown }).code)
+            : null;
+        throw new BlockerRequestError(
+          serverError(payload, "Couldn't record the approval — try again."),
+          res.status,
+          code,
+        );
+      }
+      const body = payload as {
+        mission: PublicMission;
+        blocker?: PublicMissionBlocker | null;
+      };
+      setApprovalNote("");
+      onResolved(body.mission, body.blocker ?? null);
+    } catch (err) {
+      reportError(err);
+    } finally {
+      setBusy(null);
+    }
+  }
+
   const gap = view.toolGap;
   const gapLink = gap ? ACTION_LINKS[gap.resolution] : undefined;
+
+  const approvalAction =
+    typeof blocker.payload.action === "string" && blocker.payload.action.trim()
+      ? blocker.payload.action.trim()
+      : blocker.title;
+  const approvalRisk =
+    typeof blocker.payload.risk === "string" && blocker.payload.risk.trim()
+      ? blocker.payload.risk.trim()
+      : null;
+  const approvalArgs = blocker.payload.args;
 
   return (
     <section
@@ -632,9 +688,67 @@ export function MissionBlockerCard({
       )}
 
       {blocker.kind === "approval" && (
-        <p className="mt-3 text-xs text-amber-900/70 dark:text-amber-100/70">
-          This approval will be actionable when the tool integration that
-          requested it lands.
+        <div className="mt-3 space-y-2 text-xs">
+          <p>
+            The agent wants to run <strong>{approvalAction}</strong>.
+          </p>
+          {approvalRisk && (
+            <p className="text-amber-900/80 dark:text-amber-100/80">
+              {approvalRisk}
+            </p>
+          )}
+          {approvalArgs !== undefined && approvalArgs !== null && (
+            <details className="rounded border border-amber-300/70 px-2 py-1.5 dark:border-amber-800/70">
+              <summary className="cursor-pointer font-medium">Arguments</summary>
+              <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px]">
+                {JSON.stringify(approvalArgs, null, 2).slice(0, 4000)}
+              </pre>
+            </details>
+          )}
+          <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+            Note for the agent (optional)
+            <input
+              aria-label="Note for the agent"
+              type="text"
+              value={approvalNote}
+              onChange={(event) => setApprovalNote(event.target.value)}
+              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2 py-1.5 text-sm text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+            />
+          </label>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void submitApproval(true)}
+              disabled={busy !== null}
+              className="rounded-lg bg-amber-900 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50 dark:bg-amber-200 dark:text-amber-950"
+            >
+              {busy === "approval" ? "Recording…" : "Approve and continue"}
+            </button>
+            <button
+              type="button"
+              onClick={() => void submitApproval(false)}
+              disabled={busy !== null}
+              className="rounded-lg border border-amber-400 px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+            >
+              Deny
+            </button>
+          </div>
+          <p className="text-[11px] text-amber-900/70 dark:text-amber-100/70">
+            A denied action is not retried; the agent must propose an
+            alternative. Approving resumes the paused tool call if the
+            integration paused mid-run.
+          </p>
+        </div>
+      )}
+
+      {error && (
+        <p role="alert" className="mt-2 text-xs font-medium text-red-700 dark:text-red-400">
+          {error}
+        </p>
+      )}
+      {warning && (
+        <p className="mt-2 text-xs font-medium text-amber-800 dark:text-amber-200">
+          {warning}
         </p>
       )}
     </section>

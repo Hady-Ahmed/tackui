@@ -42,6 +42,7 @@ from urllib.parse import quote, urlsplit
 import httpx
 
 from agno.run.base import RunContext
+from agno.tools import Toolkit
 from agno.tools.function import Function
 
 # The two reserved dependency keys tackui's worker supplies on a mission run.
@@ -76,6 +77,21 @@ SAVE_ARTIFACT_ONLY_ON_MISSION_RUNS = (
 
 MISSION_REPORT_TOOL_NAME = "mission_report"
 SAVE_ARTIFACT_TOOL_NAME = "save_artifact"
+
+# Mirrors MISSION_RISK_TOOLS in lib/missions/run-cycle.ts. The worker always
+# sends its code-owned list in mission_context.risk_tools; this fallback only
+# covers a context produced by an older worker, and it fails SAFE (arms the
+# known write tools) rather than silently running them unguarded.
+DEFAULT_RISK_TOOLS = (
+    "publish_listing",
+    "delete_listing",
+    "update_inventory",
+    "update_listing",
+)
+MAX_RISK_TOOLS = 50
+MAX_RISK_TOOL_NAME_CHARS = 100
+APPROVAL_MODE_ASK = "ask_before_risky"
+APPROVAL_MODES = ("auto", APPROVAL_MODE_ASK)
 
 # A report callback is a small internal JSON write. 15s total / 5s connect is
 # generous for a same-deployment service while still bounded: a hung callback
@@ -361,7 +377,93 @@ def _parse_mission_context(raw: Any) -> Dict[str, Any]:
         value = raw.get(field)
         if not isinstance(value, str) or not value.strip():
             raise MissionConfigError(f"{MISSION_CONTEXT_ERROR} (missing or blank '{field}')")
+    # Approval fields are optional on the wire (an older worker may omit
+    # them) but a present value must be well-formed. The risk list is
+    # code-owned, so a malformed list is a server bug — refuse the run
+    # rather than silently skipping the confirmation arming below.
+    mode = raw.get("approval_mode")
+    if mode is not None and mode not in APPROVAL_MODES:
+        raise MissionConfigError(f"{MISSION_CONTEXT_ERROR} (invalid 'approval_mode')")
+    risk_tools = raw.get("risk_tools")
+    if risk_tools is not None:
+        if not isinstance(risk_tools, list) or len(risk_tools) > MAX_RISK_TOOLS:
+            raise MissionConfigError(f"{MISSION_CONTEXT_ERROR} (invalid 'risk_tools')")
+        for name in risk_tools:
+            if (
+                not isinstance(name, str)
+                or not name.strip()
+                or len(name) > MAX_RISK_TOOL_NAME_CHARS
+            ):
+                raise MissionConfigError(
+                    f"{MISSION_CONTEXT_ERROR} (invalid 'risk_tools' entry)"
+                )
     return raw
+
+
+def mission_risk_tools(context: Mapping[str, Any]) -> List[str]:
+    """The risk-tool names to arm for this mission run.
+
+    The worker's list wins; a context without one (older worker, or a test)
+    falls back to the code-owned default. Duplicates are collapsed and the
+    order is preserved for deterministic tests.
+    """
+    raw = context.get("risk_tools")
+    if raw is None:
+        return list(DEFAULT_RISK_TOOLS)
+    seen: Dict[str, None] = {}
+    for name in raw:
+        cleaned = name.strip()
+        if cleaned:
+            seen.setdefault(cleaned, None)
+    return list(seen)
+
+
+def arm_mission_risk_tools(agent: Any, deps: Optional[Mapping[str, Any]]) -> int:
+    """Arm the mission's risky tools with Agno's confirmation gate.
+
+    Agno reads ``Function.requires_confirmation`` at tool-execution time, so
+    setting it on the per-run Function objects (after keyed toolkits and the
+    mission tools are attached) is honored. Construction is per run, so this
+    cannot leak into interactive chat.
+
+    Arming is applied to plain Functions and to Functions inside Toolkit
+    objects. Returns the number of functions armed.
+
+    Args:
+        agent: The freshly built Agent for this run.
+        deps: The run's dependency dict (empty/None for normal chat).
+
+    Returns:
+        The number of risky functions marked for confirmation.
+
+    Raises:
+        MissionConfigError: The deps signal a mission run from a newer worker
+            whose approval fields are malformed.
+    """
+    if not isinstance(deps, Mapping):
+        return 0
+    context = deps.get(MISSION_CONTEXT_KEY)
+    if context is None:
+        return 0
+    parsed = _parse_mission_context(context)
+    if parsed.get("approval_mode", APPROVAL_MODE_ASK) != APPROVAL_MODE_ASK:
+        return 0
+
+    wanted = set(mission_risk_tools(parsed))
+    if not wanted:
+        return 0
+
+    armed = 0
+    for tool in getattr(agent, "tools", None) or []:
+        if isinstance(tool, Toolkit):
+            candidates = list(tool.get_functions().values())
+        else:
+            candidates = [tool]
+        for function in candidates:
+            if isinstance(function, Function) and function.name in wanted:
+                function.requires_confirmation = True
+                armed += 1
+    return armed
 
 
 def _mission_callback_token(deps: Mapping[str, Any]) -> str:

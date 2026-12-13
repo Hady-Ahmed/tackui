@@ -11,10 +11,9 @@ dossier, store, claim/lease recovery), the worker that executes cycles, the
 session HTTP API that launches and controls missions, the blocker cards and
 deterministic tool resolver, artifact storage, provider connections, and the
 UI that surfaces them (header, chat, Plan/Artifacts/Timeline tabs, budget
-top-up, and liveness banners). Tool approvals and email delivery land in
-later changes; where this doc says "the worker does X", the primitive exists
-in `lib/missions/` and `scripts/mission-worker.ts` is its caller. Connections
-have their own doc: [connections.md](./connections.md).
+top-up, and liveness banners). Email delivery lands in a later change; where
+this doc says "the worker does X", the primitive exists in `lib/missions/`
+and `scripts/mission-worker.ts` is its caller. Connections have their own doc: [connections.md](./connections.md).
 
 ## Statuses and transitions
 
@@ -276,9 +275,14 @@ re-reads every field defensively instead of trusting either.
   stage-specific remedy instead of queueing a cycle the gate would
   immediately block again. The OAuth callback auto-resolves open connection
   blockers for the user/provider. See [connections.md](./connections.md).
-- **Approval.** Not part of the resolve route: approvals get their own action
-  when the tool integration that creates them lands. The card placeholder
-  makes that explicit.
+- **Approval.** The card names the risky action and its arguments and records
+  accept/deny with an optional note through
+  `POST /api/missions/:id/approvals/:bid`. The route is an executor, not a
+  worker command: it records the decision on the blocker and moves the
+  mission `blocked → queued` with `wake_reason='approval_resolved'`, so the
+  next claim resumes from the durable decision. With no budget headroom it
+  returns 409 `MISSION_BUDGET_EXHAUSTED` and leaves the card open for a
+  top-up. See "Tool approvals" below.
 
 Resolution is synchronous and lease-free: a blocked mission holds no lease,
 so the blocker write and `blocked → queued` commit together with
@@ -314,6 +318,44 @@ card lists them and asks the author to attach one. Actor names stay
 role-based: the agent snapshot carries no owner identity, so the card names
 the role that can act rather than guessing a person.
 
+## Tool approvals
+
+A mission in `ask_before_risky` mode pauses before a risky write. The worker
+sends its code-owned `MISSION_RISK_TOOLS` list (`publish_listing`,
+`delete_listing`, `update_inventory`, `update_listing`) in `mission_context`;
+the dispatcher arms only those Functions with Agno's
+`requires_confirmation` after every per-run Function is attached. Construction
+is per run, so interactive chat is never armed. Phase-1 Etsy draft creation
+(`create_draft_listing`) and image upload (`upload_listing_image`) are
+deliberately safe and stay unguarded.
+
+- **Tool-level (Agno pause).** A run that finishes with a risk tool call and
+  no `TOOL_CALL_RESULT` for it is a confirmation pause. The worker marks the
+  cycle `waiting_approval`, keeps the mission `blocked`, and opens one
+  `approval` blocker carrying `{action, args?, toolCallId,
+  pauseType:"confirmation"}`. A dispatcher-emitted
+  `mission.approval_required` custom event wins when present. The cycle does
+  not consume another budget unit while it waits.
+- **Resume.** The approval route records `{accepted, note?}` on the blocker
+  and queues the mission. The next claim reads the resolved decision and
+  re-runs the full run gate (credentials, connection readiness, owner/agent
+  revalidation); a blocked gate surfaces a fresh blocker instead of resuming
+  a run that cannot proceed. The resume is a new AG-UI run on the same
+  thread with one trailing `role:"tool"` message — `{"accepted":true}` or
+  `{"accepted":false,"note":"…"}` — which the dispatcher routes to
+  `resume_paused_run`. Accept continues the paused call; denial returns a
+  tool result the model can react to, so it can propose a safe alternative
+  rather than retrying the write. The resume charges budget once and flips
+  the existing cycle `waiting_approval → running`; it never creates a second
+  cycle or charges twice. A missing decision is never guessed: the cycle
+  settles as a failure and requeues.
+- **Protocol-level.** A `blocked` report with `kind:"approval"` has no
+  tool call to resume. Its `request` may describe the action, but a
+  model-supplied `toolCallId` is deliberately not trusted or carried into the
+  blocker payload. Accept/deny queues a user message (`Approved: …` /
+  `Denied: …`) for the next cycle, so the model sees the decision in its
+  dossier.
+
 ## UI shell (`/app`)
 
 The app keeps its single `ChatShell` surface; missions are a section of the
@@ -337,7 +379,12 @@ existing sidebar and a view in the main pane, not a new route tree.
   (25/50/100/200/custom), cycle timeout (15–120 min), minimum wake, optional
   quiet hours with a browser-timezone default, and per-mission email opt-in.
   `POST /api/missions` starts the mission and selects it. With no builder
-  agent the dialog explains why and links to the builder.
+  agent the dialog explains why and links to the builder. When the selected
+  agent has an Etsy-connected tool, a "Use Etsy drafts template" action
+  prefills the goal, criteria, and constraints for the first Etsy mission
+  (five drafted, illustrated listings; drafts only, never publish). The
+  template is editable and is not applied automatically — switching agents
+  never silently rewrites a goal the user already typed.
 - **Mission view.** The sticky header shows the title, status pill, agent,
   current activity, latest report (summary + next step, plus a link to the
   artifacts the report linked), budget, next wake, and last update, with
@@ -348,9 +395,11 @@ existing sidebar and a view in the main pane, not a new route tree.
   tabs are Chat, Plan, Artifacts, and Timeline:
   - **Chat** renders the curated `mission_messages` thread, with the open
     blocker card above it. The card is typed by blocker kind: an input form,
-    write-only credential fields, a connection scaffold, or the tool card
+    write-only credential fields, a connection card, the tool card
     showing the resolver's reason, actor, candidates, and a "Check again"
-    action. Approval blockers render a placeholder until their action lands.
+    action, or the approval card (action, arguments, note, Accept/Deny).
+    Accept/Deny is disabled while a request is in flight; a budget error
+    leaves the card open for a top-up.
   - **Plan** shows the goal, success criteria, constraints, the agent's plan
     steps with their statuses, and the dossier's decisions and notes.
   - **Artifacts** lists the mission's saved files from
@@ -453,8 +502,10 @@ carries it out.
   cycle becomes `waiting_approval` (it does not consume another budget unit),
   the mission becomes `blocked`, and an `approval` blocker carries
   `{action, args?, toolCallId, pauseType: "confirmation"}`. The dispatcher's
-  `mission.approval_required` custom event wins when present. The detector
-  ships with an empty risk list; the first write integration populates it.
+  `mission.approval_required` custom event wins when present. The risk list is
+  code-owned in `lib/missions/run-cycle.ts` and mirrored in the dispatcher's
+  `DEFAULT_RISK_TOOLS` fallback; the worker always sends its list in the
+  mission context. See "Tool approvals" above for the resume contract.
 - **Settlement.** A report is read from the cycle row, never from model text,
   and processed once — the `report_processed` journal row is the
   idempotency marker. Continues/wakes update the dossier and schedule the
@@ -492,13 +543,14 @@ overrides at request time.
 
 ## Not implemented yet
 
-Tool approvals (the action behind an `approval` blocker) and email delivery
-follow in subsequent changes. The session API, blocker cards and resolver,
-artifacts/storage, provider connections, and the UI shell above (including
-the Plan/Artifacts/Timeline tabs and budget top-up), the internal report and
-artifact callbacks, and the worker process already exist
+Email delivery follows in the next change. The session API, blocker cards,
+tool approvals and resume, the resolver, artifacts/storage, provider
+connections, the Etsy toolkit and mission template, and the UI shell above
+(including the Plan/Artifacts/Timeline tabs and budget top-up), the internal
+report and artifact callbacks, and the worker process already exist
 (`app/api/missions/`, `components/missions/`,
-`app/api/connections/`, `lib/missions/resolver.ts`, `lib/storage/`,
+`app/api/connections/`, `agent-builder/toolkits/etsy.py`,
+`lib/missions/resolver.ts`, `lib/storage/`,
 `app/api/internal/missions/[id]/report/route.ts`,
 `app/api/internal/missions/[id]/artifacts/route.ts`, and
 `scripts/mission-worker.ts`).

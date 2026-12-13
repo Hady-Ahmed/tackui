@@ -14,6 +14,19 @@ const BUILDER_ONLY_HINT =
 
 const TRANSPORT_ERROR = "Couldn't reach the server — please try again.";
 
+/**
+ * The first supported Etsy journey (plan §13.5). Draft creation and image
+ * upload are safe; publishing is deliberately excluded. The fields prefill
+ * but stay editable — the template is a starting point, not a contract.
+ */
+const ETSY_TEMPLATE = {
+  goal: "Create 5 draft listings for a digital AI-art print shop. For each: generate one image, write a title, a description, 13 tags, a price, and choose a taxonomy. Save the images as artifacts. Do not publish. Report the 5 draft listing IDs and the artifact IDs.",
+  successCriteria:
+    "Five draft listings exist in Etsy, each with one uploaded image, a title, description, 13 tags, a price, and a taxonomy. Every image is saved as a mission artifact. Report the draft listing IDs and artifact IDs.",
+  constraints:
+    "Do not publish any listing, change an existing live listing, or touch inventory. Drafts only. If an Etsy call fails with 401, report continue so the next cycle refreshes the token.",
+} as const;
+
 function serverError(body: unknown, fallback: string): string {
   if (body && typeof body === "object" && "error" in body) {
     const message = String((body as { error: unknown }).error);
@@ -64,6 +77,11 @@ function NewMissionDialogBody({
 }) {
   const builderAgents = agents.filter((agent) => agent.origin === "builder");
   const [agentId, setAgentId] = useState(builderAgents[0]?.id ?? "");
+  const selectedAgent = builderAgents.find((agent) => agent.id === agentId);
+  const hasEtsyTemplate =
+    selectedAgent?.requirements?.tools.some(
+      (tool) => tool.connection === "etsy",
+    ) ?? false;
   const [goal, setGoal] = useState("");
   const [successCriteria, setSuccessCriteria] = useState("");
   const [constraints, setConstraints] = useState("");
@@ -108,6 +126,20 @@ function NewMissionDialogBody({
 
   const maxCycles =
     cycleChoice === "custom" ? Number(customCycles) : Number(cycleChoice);
+
+  function applyEtsyTemplate() {
+    setGoal(ETSY_TEMPLATE.goal);
+    setSuccessCriteria(ETSY_TEMPLATE.successCriteria);
+    setConstraints(ETSY_TEMPLATE.constraints);
+    setApprovalMode("ask_before_risky");
+    // Focus lands at the end so the member can tweak immediately.
+    requestAnimationFrame(() => {
+      const field = goalRef.current;
+      if (!field) return;
+      field.focus();
+      field.setSelectionRange(field.value.length, field.value.length);
+    });
+  }
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -249,12 +281,23 @@ function NewMissionDialogBody({
           </div>
 
           <div>
-            <label
-              htmlFor="mission-goal"
-              className="block text-xs font-medium text-zinc-600 dark:text-zinc-300"
-            >
-              Goal <span className="text-red-500">*</span>
-            </label>
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="mission-goal"
+                className="block text-xs font-medium text-zinc-600 dark:text-zinc-300"
+              >
+                Goal <span className="text-red-500">*</span>
+              </label>
+              {hasEtsyTemplate && (
+                <button
+                  type="button"
+                  onClick={applyEtsyTemplate}
+                  className="rounded-md border border-zinc-300 px-2 py-1 text-[11px] font-medium text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                >
+                  Use Etsy drafts template
+                </button>
+              )}
+            </div>
             <textarea
               id="mission-goal"
               ref={goalRef}

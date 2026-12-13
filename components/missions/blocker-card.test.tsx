@@ -363,6 +363,78 @@ describe("MissionBlockerCard", () => {
     expect(screen.getByRole("button", { name: "Check again" })).toBeTruthy();
   });
 
+  it("records an approval decision with the optional note", async () => {
+    const fetchMock = stubFetch(
+      jsonResponse({ mission: mission({ status: "queued" }), blocker: null }),
+    );
+    const { onResolved } = renderCard(
+      blocker({
+        kind: "approval",
+        title: "Approve update_listing",
+        detail: "The agent wants to edit a listing.",
+        payload: {
+          action: "update_listing",
+          risk: "Editing a live listing changes what buyers see.",
+          args: { listing_id: 123, price: 19.5 },
+          toolCallId: "call-1",
+        },
+      }),
+    );
+
+    expect(screen.getAllByText(/update_listing/).length).toBeGreaterThan(0);
+    expect(screen.getByText(/what buyers see/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Note for the agent"), {
+      target: { value: "Keep the original price." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Deny" }));
+
+    await waitFor(() => expect(onResolved).toHaveBeenCalledTimes(1));
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/missions/m1/approvals/b1",
+      expect.objectContaining({ method: "POST" }),
+    );
+    const body = JSON.parse(
+      String(fetchMock.mock.calls[0]?.[1]?.body),
+    ) as Record<string, unknown>;
+    expect(body).toEqual({
+      accepted: false,
+      note: "Keep the original price.",
+    });
+    expect(onResolved).toHaveBeenCalledWith(
+      expect.objectContaining({ status: "queued" }),
+      null,
+    );
+  });
+
+  it("keeps the approval card open when the budget is exhausted", async () => {
+    stubFetch(
+      jsonResponse(
+        {
+          error: "The mission's cycle budget is exhausted. Top it up, then approve.",
+          code: "MISSION_BUDGET_EXHAUSTED",
+        },
+        409,
+      ),
+    );
+    const { onResolved } = renderCard(
+      blocker({
+        kind: "approval",
+        title: "Approve publish_listing",
+        detail: "Publish the draft.",
+        payload: { action: "publish_listing", toolCallId: "call-2" },
+      }),
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Approve and continue" }),
+    );
+
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toMatch(/budget is exhausted/),
+    );
+    expect(onResolved).not.toHaveBeenCalled();
+  });
+
   it("trusts the server's app status over a stale blocker payload", async () => {
     // The card's payload froze `hasAppCredentials: false`; the user then
     // connected from /app/connections. Offering the app form here would

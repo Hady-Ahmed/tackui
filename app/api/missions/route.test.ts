@@ -52,6 +52,7 @@ import { POST as retryPOST } from "./[id]/retry/route";
 import { POST as budgetPOST } from "./[id]/budget/route";
 import { POST as resolvePOST } from "./[id]/blockers/[bid]/resolve/route";
 import { POST as secretPOST } from "./[id]/blockers/[bid]/secret/route";
+import { POST as approvalPOST } from "./[id]/approvals/[bid]/route";
 import { getCurrentUser } from "@/lib/auth/context";
 import { getAgent } from "@/lib/agents/agent-store";
 import { fetchPlatformCatalog } from "@/lib/agents/builder";
@@ -64,6 +65,7 @@ import {
   finishMissionCycle,
   getMission,
   getOpenMissionBlocker,
+  listMissionMessages,
   openMissionBlocker,
   setCycleReportIfAbsent,
   type CreateMissionInput,
@@ -1536,6 +1538,165 @@ describe("mission blocker routes", () => {
     );
     const res = await resolvePOST(
       resolveRequest("m1", "b1", { resolution: {} }),
+      blockerParams("m1", "b1"),
+    );
+    expect(res.status).toBe(429);
+  });
+});
+
+describe("mission approval route", () => {
+  function approvalRequest(
+    missionId: string,
+    blockerId: string,
+    body: unknown,
+  ): Request {
+    return post(`/api/missions/${missionId}/approvals/${blockerId}`, body);
+  }
+
+  itPg("accepts a tool-level approval and queues the paused cycle", async () => {
+    const { mission, blockerId } = await seedBlockedMission({
+      kind: "approval",
+      title: "Approve update_listing",
+      detail: "The agent wants to edit a live listing.",
+      payload: {
+        action: "update_listing",
+        args: { listing_id: "123" },
+        toolCallId: "call-1",
+        pauseType: "confirmation",
+      },
+    });
+
+    const res = await approvalPOST(
+      approvalRequest(mission.id, blockerId, { accepted: true }),
+      blockerParams(mission.id, blockerId),
+    );
+
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      mission: { status: string; wakeReason: string };
+      blocker: unknown;
+      resolved: boolean;
+    };
+    expect(body.resolved).toBe(true);
+    expect(body.blocker).toBeNull();
+    expect(body.mission.status).toBe("queued");
+    expect(body.mission.wakeReason).toBe("approval_resolved");
+    expect(await getOpenMissionBlocker(mission.id)).toBeNull();
+    // Tool-level approvals resume the paused run with a ToolMessage; the
+    // decision must not also queue a user message.
+    const messages = await listMissionMessages(mission.id, { limit: 100 });
+    expect(
+      messages.some((message) => message.content.includes("Approved:")),
+    ).toBe(false);
+  });
+
+  itPg("queues a protocol-level denial as a user message with the note", async () => {
+    const { mission, blockerId } = await seedBlockedMission({
+      kind: "approval",
+      title: "Approve publish_listing",
+      detail: "Publishing makes the listing public.",
+      payload: { action: "publish_listing" },
+    });
+
+    const res = await approvalPOST(
+      approvalRequest(mission.id, blockerId, {
+        accepted: false,
+        note: "Not until the pricing review is done.",
+      }),
+      blockerParams(mission.id, blockerId),
+    );
+
+    expect(res.status).toBe(200);
+    expect((await getMission(mission.id))?.status).toBe("queued");
+    const messages = await listMissionMessages(mission.id, { limit: 100 });
+    const decision = messages.find((message) =>
+      message.content.includes("Denied: publish_listing"),
+    );
+    expect(decision?.content).toContain("Denied: publish_listing");
+    expect(decision?.content).toContain("Not until the pricing review is done.");
+  });
+
+  itPg("keeps the approval card open when the budget is exhausted", async () => {
+    const { mission, blockerId } = await seedBlockedMission({
+      kind: "approval",
+      title: "Approve publish_listing",
+      payload: { action: "publish_listing", toolCallId: "call-2" },
+    });
+    await query("UPDATE missions SET cycles_used = max_cycles WHERE id = $1", [
+      mission.id,
+    ]);
+
+    const res = await approvalPOST(
+      approvalRequest(mission.id, blockerId, { accepted: true }),
+      blockerParams(mission.id, blockerId),
+    );
+
+    expect(res.status).toBe(409);
+    await expect(res.json()).resolves.toMatchObject({
+      code: "MISSION_BUDGET_EXHAUSTED",
+    });
+    expect((await getMission(mission.id))?.status).toBe("blocked");
+    expect(await getOpenMissionBlocker(mission.id)).not.toBeNull();
+  });
+
+  itPg("refuses a blocker that is not an approval", async () => {
+    const { mission, blockerId } = await seedBlockedMission({
+      kind: "input",
+      payload: { request: { questions: [] } },
+    });
+
+    const res = await approvalPOST(
+      approvalRequest(mission.id, blockerId, { accepted: true }),
+      blockerParams(mission.id, blockerId),
+    );
+
+    expect(res.status).toBe(409);
+    await expect(res.json()).resolves.toMatchObject({
+      code: "MISSION_BLOCKER_KIND",
+    });
+    expect((await getMission(mission.id))?.status).toBe("blocked");
+  });
+
+  itPg("validates the decision body before recording anything", async () => {
+    const { mission, blockerId } = await seedBlockedMission({
+      kind: "approval",
+      payload: { action: "publish_listing", toolCallId: "call-3" },
+    });
+
+    const res = await approvalPOST(
+      approvalRequest(mission.id, blockerId, { note: "yes?" }),
+      blockerParams(mission.id, blockerId),
+    );
+
+    expect(res.status).toBe(400);
+    expect(await getOpenMissionBlocker(mission.id)).not.toBeNull();
+  });
+
+  itPg("does not approve another user's mission", async () => {
+    const { mission, blockerId } = await seedBlockedMission({
+      kind: "approval",
+      payload: { action: "publish_listing", toolCallId: "call-4" },
+    });
+    vi.mocked(getCurrentUser).mockResolvedValue(OTHER);
+
+    const res = await approvalPOST(
+      approvalRequest(mission.id, blockerId, { accepted: true }),
+      blockerParams(mission.id, blockerId),
+    );
+
+    expect(res.status).toBe(404);
+    await expect(res.json()).resolves.toMatchObject({
+      code: "MISSION_NOT_FOUND",
+    });
+    expect(await getOpenMissionBlocker(mission.id)).not.toBeNull();
+  });
+
+  it("returns 429 when the approval route is rate limited", async () => {
+    vi.mocked(checkUserLimit).mockReturnValueOnce(
+      NextResponse.json({ error: "Rate limit exceeded" }, { status: 429 }),
+    );
+    const res = await approvalPOST(
+      approvalRequest("m1", "b1", { accepted: true }),
       blockerParams("m1", "b1"),
     );
     expect(res.status).toBe(429);

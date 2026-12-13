@@ -761,6 +761,128 @@ export async function resolveBlocker(
   );
 }
 
+export interface ApprovalDecisionInput {
+  accepted: boolean;
+  note?: string;
+}
+
+/**
+ * Resolve an `approval` blocker (plan §7.5): record the decision, cancel the
+ * card, and queue the mission. The route is the executor, not the worker:
+ *
+ * - **tool-level** (payload carries `toolCallId`): the worker's next claim
+ *   sees `waiting_approval` on the latest cycle and resumes the paused run
+ *   with a trailing `ToolMessage` — no new cycle, no new prompt.
+ * - **protocol-level** (no `toolCallId`): the decision is written as a user
+ *   message so the next cycle's prompt receives it.
+ *
+ * The budget is checked before anything is written. A `waiting_approval`
+ * cycle resumed without headroom would be stranded, so an exhausted budget
+ * leaves the card open for a top-up (`409 MISSION_BUDGET_EXHAUSTED`).
+ */
+export async function resolveApproval(
+  actor: MissionActor,
+  id: string,
+  blockerId: string,
+  decision: ApprovalDecisionInput,
+): Promise<Mission> {
+  const mission = await loadMission(actor, id);
+  if (mission.status !== "blocked") invalidState(mission, "approve a tool on");
+  const blocker = await loadOpenBlocker(id, blockerId);
+  if (blocker.kind !== "approval") {
+    throw new MissionActionError(
+      409,
+      "MISSION_BLOCKER_KIND",
+      "That blocker is not an approval.",
+    );
+  }
+  if (!hasBudgetHeadroom(mission)) {
+    throw new MissionActionError(
+      409,
+      "MISSION_BUDGET_EXHAUSTED",
+      "The mission's cycle budget is exhausted. Top it up, then approve.",
+    );
+  }
+
+  const toolCallId =
+    typeof blocker.payload.toolCallId === "string" &&
+    blocker.payload.toolCallId.trim().length > 0
+      ? blocker.payload.toolCallId.trim()
+      : null;
+  const action =
+    typeof blocker.payload.action === "string" &&
+    blocker.payload.action.trim().length > 0
+      ? blocker.payload.action.trim()
+      : blocker.title;
+  const note = decision.note?.trim() || undefined;
+  const resolution: Record<string, unknown> = {
+    accepted: decision.accepted,
+    ...(note ? { note } : {}),
+  };
+  const message =
+    toolCallId !== null
+      ? null
+      : decision.accepted
+        ? `Approved: ${action}${note ? `\nNote: ${note}` : ""}`
+        : `Denied: ${action}; do not proceed; propose an alternative.${
+            note ? `\nNote: ${note}` : ""
+          }`;
+
+  return withTransaction(async (client) => {
+    const resolved = await resolveMissionBlockerTx(
+      client,
+      id,
+      blocker.id,
+      resolution,
+      actor.userId,
+    );
+    if (!resolved) blockerNotFound();
+    const updated = await transitionMissionTx(client, {
+      id,
+      expected: "blocked",
+      to: "queued",
+      patch: {
+        wakeReason: "approval_resolved",
+        nextWakeAt: new Date(),
+        needsAttention: false,
+        currentActivity:
+          toolCallId !== null
+            ? "Queued to resume the approved tool call"
+            : decision.accepted
+              ? "Queued after your approval"
+              : "Queued after your denial",
+        currentActivityAt: new Date(),
+        lastActivityAt: new Date(),
+      },
+      events: [
+        {
+          type: "approval_resolved",
+          cycleId: blocker.cycleId,
+          payload: {
+            blockerId: blocker.id,
+            accepted: decision.accepted,
+            action,
+            toolLevel: toolCallId !== null,
+          },
+        },
+      ],
+      ...(message
+        ? { message: { role: "user" as const, kind: "message" as const, content: message } }
+        : {}),
+    });
+    if (!updated) {
+      // Another tab already moved the mission; the decision write above
+      // rolled back with this transaction.
+      throw new MissionActionError(
+        409,
+        "MISSION_INVALID_STATE",
+        "The mission already left the blocked state.",
+      );
+    }
+    return updated;
+  });
+}
+
 export interface SaveBlockerSecretInput {
   provider: string;
   values: Record<string, string>;

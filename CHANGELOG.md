@@ -73,7 +73,7 @@ All notable changes to this project will be documented in this file. The format 
   toolkit as one, the connector re-check reads the agent's current
   requirements, a still-missing tool returns 409 with the current reason,
   and an unreadable catalog returns 503 rather than claiming the mission is
-  fixed. Tool approvals and provider connections remain scaffolds.
+  fixed. Tool approvals and provider connections arrived in later changes.
 
 - **Added: mission artifacts and private object storage.** Mission agents can
   now save generated images/files with the dispatcher-injected
@@ -116,6 +116,20 @@ All notable changes to this project will be documented in this file. The format 
   auto-resolved by the OAuth callback. The generic resolve route is gated
   on live readiness (app → grant → scopes) and 409s with the stage-specific
   remedy rather than queueing a cycle the gate would block again.
+
+- **Added: tool approvals and the first Etsy mission.** Missions in
+  `ask_before_risky` mode now pause before risky writes. The dispatcher arms
+  `publish_listing`, `delete_listing`, `update_inventory`, and
+  `update_listing` with Agno confirmation; the worker records an unanswered
+  call as a `waiting_approval` cycle and an approval card. Accept or deny
+  resumes the same run with a trailing tool result (denial lets the model
+  propose a safe alternative), re-runs the run gate, and charges budget
+  once — never a second cycle. A protocol-level approval request, which has
+  no call to resume, queues the decision as a user message for the next
+  cycle. The new-mission dialog offers an Etsy drafts template when the
+  selected builder agent has an Etsy connection: five drafted, illustrated
+  listings, drafts only. A mocked end-to-end toolkit test covers five
+  drafts, five image uploads, and one done report.
 
 - **Fixed: the agent builder's Connect key form scrolls into view when it
   opens (#629).** The card renders below the builder's actions, so on a

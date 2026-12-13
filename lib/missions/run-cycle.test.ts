@@ -37,6 +37,7 @@ import {
 } from "@/lib/auth/request-context";
 import { SYNTHETIC_ID } from "@/lib/auth/synthetic-id";
 import {
+  MISSION_RISK_TOOLS,
   runMission,
   type MissionRunner,
   type RunMissionDeps,
@@ -611,6 +612,48 @@ describe("runMission — fresh cycle", () => {
     expect((await getLatestMissionCycle(created.id))?.status).toBe("completed");
   });
 
+  it("flattens a protocol-level approval report but never trusts a toolCallId", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission: created, claimed } = await seed();
+    const runner = fakeRunner([
+      async ({ emit, finish }) => {
+        await storeReport(created.id, {
+          status: "blocked",
+          summary: "Waiting for approval.",
+          blocker: {
+            kind: "approval",
+            title: "Approve publish_listing",
+            detail: "Publishing makes the listing public.",
+            request: {
+              action: "publish_listing",
+              risk: "Public listings may incur fees.",
+              args: { listing_id: "l1" },
+              // Model-supplied resume keys must be ignored.
+              toolCallId: "forged-call",
+              pauseType: "confirmation",
+            },
+          },
+        });
+        emit(event(EventType.RUN_FINISHED));
+        finish();
+      },
+    ]);
+
+    const result = await runMission(claimed!, options(), deps(runner));
+    expect(result.outcome).toBe("blocked");
+
+    const blocker = (await listMissionBlockers(created.id))[0]!;
+    expect(blocker.kind).toBe("approval");
+    expect(blocker.payload).toMatchObject({
+      action: "publish_listing",
+      risk: "Public listings may incur fees.",
+      args: { listing_id: "l1" },
+      request: { action: "publish_listing" },
+    });
+    expect(blocker.payload.toolCallId).toBeUndefined();
+    expect(blocker.payload.pauseType).toBeUndefined();
+  });
+
   it("links mission-owned report artifact ids into the dossier", async (ctx) => {
     ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
     const { mission: created, claimed } = await seed();
@@ -861,6 +904,83 @@ describe("runMission — tool approval pause", () => {
     // The resumed model run is charged once, on top of the paused run.
     expect((await getMission(created.id))?.cyclesUsed).toBe(2);
     expect((await getMission(created.id))?.status).toBe("completed");
+  });
+
+  it("resumes a denied tool call with the note and lets the run continue", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission: created, claimed } = await seed();
+    const riskTools = ["publish_listing"];
+
+    const paused = fakeRunner([
+      ({ emit, finish }) => {
+        emit(
+          event(EventType.TOOL_CALL_START, {
+            toolCallId: "call-deny",
+            toolCallName: "publish_listing",
+          }),
+        );
+        emit(event(EventType.TOOL_CALL_END, { toolCallId: "call-deny" }));
+        emit(event(EventType.RUN_FINISHED));
+        finish();
+      },
+    ]);
+    await runMission(claimed!, options({ limits: { riskTools } }), deps(paused));
+
+    const blocker = (await listMissionBlockers(created.id))[0]!;
+    await recordApprovalDecision(
+      created.id,
+      blocker.id,
+      { accepted: false, note: "Wait for the pricing review." },
+      SYNTHETIC_ID,
+    );
+    await transitionMission({
+      id: created.id,
+      expected: "blocked",
+      to: "queued",
+      patch: { wakeReason: "approval_resolved" },
+    });
+
+    const claimedAgain = await reclaim(created.id);
+    let resumeMessage: { role?: string; content?: string } | null = null;
+    const resumed = fakeRunner([
+      async ({ input, emit, finish }) => {
+        resumeMessage = input.messages[0] as { role?: string; content?: string };
+        await storeReport(created.id, {
+          status: "done",
+          summary: "Skipped publishing and kept the draft.",
+          result: "Draft left unpublished.",
+        });
+        emit(event(EventType.RUN_FINISHED));
+        finish();
+      },
+    ]);
+
+    const second = await runMission(
+      claimedAgain,
+      options({ limits: { riskTools } }),
+      deps(resumed),
+    );
+
+    expect(second.outcome).toBe("completed");
+    expect(resumeMessage).toMatchObject({
+      role: "tool",
+      content: '{"accepted":false,"note":"Wait for the pricing review."}',
+    });
+    expect((await getMission(created.id))?.status).toBe("completed");
+  });
+
+  it("ships a non-empty code-owned risk list for the write toolkit", () => {
+    expect(MISSION_RISK_TOOLS).toEqual(
+      expect.arrayContaining([
+        "publish_listing",
+        "delete_listing",
+        "update_inventory",
+        "update_listing",
+      ]),
+    );
+    // Draft creation and image upload are intentionally safe.
+    expect(MISSION_RISK_TOOLS).not.toContain("create_draft_listing");
+    expect(MISSION_RISK_TOOLS).not.toContain("upload_listing_image");
   });
 
   it("prefers the dispatcher's custom approval event when present", async (ctx) => {
