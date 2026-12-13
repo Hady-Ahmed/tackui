@@ -562,6 +562,50 @@ includes transcripts, tool arguments, credentials, or artifact contents.
 Without `RESEND_API_KEY` delivery is a no-op; a send or marker failure is
 logged and never changes the cycle outcome.
 
+## Running and dogfooding
+
+The web app and worker are separate processes with the same database:
+
+```bash
+# Local: app on :3000 (its boot runs migrations)
+npm run dev
+# In another terminal, same env (MISSION_CALLBACK_SECRET >= 32 bytes,
+# MISSION_CALLBACK_BASE_URL, DB_ENCRYPTION_KEY, STORAGE_* for artifacts):
+npm run worker
+
+# Bundled stack: app + worker + Postgres + MinIO/Silo + AgentOS
+docker compose up -d
+```
+
+`npm run build:worker` produces `dist/mission-worker.cjs`; the production image
+runs it as the `worker` service. A mission is only launchable on a builder
+agent (AgentOS must be running). Smoke checks: `GET /api/health?deep=true`
+returns `{ok:true,db:true}`, `GET /api/missions` returns `[]` (not 503), and
+the worker logs `schema ready; claiming due missions`.
+
+One-week dogfood checklist:
+
+- Launch a text-only mission; verify cycles, summaries, Plan/Timeline, wake,
+  pause/resume/steer/stop/reopen, and that its thread is not in Conversations.
+- Resolve an input blocker and a missing BYOK credential; verify the answer
+  reaches the next cycle and the mission resumes without a manual retry.
+- Connect an Etsy shop and run the Etsy drafts template: five drafts, one
+  image each, artifact previews, and a done report. Confirm no publish call.
+- Trigger a risky write, approve once and deny once; verify the same cycle
+  resumes, denial lets the model choose another path, and budget is charged
+  once per resume.
+- Exhaust the budget and top it up; kill the worker mid-cycle and verify
+  lease recovery/interrupted-cycle handling.
+- Opt into email; verify a blocked/completed/system-paused message arrives
+  and a user pause sends none. Check the header toggle persists.
+- Open the mission on a phone: sticky header, one-line composer, blocker
+  card, artifact previews, and no document scroll.
+
+Credential and real-provider gaps: Etsy has no sandbox, so connect a real
+Seller App and use Developer Mode for manual checks; every automated Etsy
+test mocks HTTP and `ETSY_*` URL overrides exist only for tests. Mission
+email needs a verified Resend sender; artifacts need a reachable bucket.
+
 ## Limitations and deferred work
 
 The plan's final gaps, both deliberate:
