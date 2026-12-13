@@ -93,6 +93,18 @@ function callbackSecret(): string {
   return secret;
 }
 
+/** Whether this deployment can run missions at all (a usable callback
+ *  secret). Routes answer 503 so the UI can hide the surface instead of
+ *  showing a list that can never receive a report. */
+export function isMissionCallbackConfigured(): boolean {
+  try {
+    callbackSecret();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Sign a mission callback token. */
 export function createMissionCallbackToken(
   input: CreateMissionCallbackTokenInput,

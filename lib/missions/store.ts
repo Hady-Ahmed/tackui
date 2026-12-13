@@ -344,6 +344,7 @@ function rowToMessage(row: MessageRow): MissionMessage {
   const kind = missionMessageKindSchema.safeParse(row.kind);
   return {
     id: row.id,
+    seq: Number(row.seq),
     missionId: row.mission_id,
     cycleId: row.cycle_id,
     role: missionMessageRoleSchema.parse(row.role),
@@ -438,10 +439,21 @@ export function deriveMissionTitle(goal: string): string {
  * look like a queued steer), and the creation event, in one transaction.
  */
 export async function createMission(input: CreateMissionInput): Promise<Mission> {
+  return withTransaction((client) => createMissionTx(client, input));
+}
+
+/**
+ * Creation inside a caller-owned transaction. The creation route wraps this
+ * in `withUserMissionLock` so its count-then-insert cannot race another
+ * create (or a worker claim) for the same user.
+ */
+export async function createMissionTx(
+  client: PgQueryable,
+  input: CreateMissionInput,
+): Promise<Mission> {
   const id = randomUUID();
   const now = new Date();
-  const mission = await withTransaction(async (client) => {
-    const inserted = await client.query<MissionRow>(
+  const inserted = await client.query<MissionRow>(
       `INSERT INTO missions (
          id, org_id, user_id, user_name, user_email, user_role, agent_id,
          thread_id, title, goal, success_criteria, constraints, status,
@@ -501,8 +513,6 @@ export async function createMission(input: CreateMissionInput): Promise<Mission>
     });
 
     return rowToMission(missionRow);
-  });
-  return mission;
 }
 
 export interface MissionScope {
@@ -589,6 +599,21 @@ export async function listMissionThreadIds(orgId: string): Promise<string[]> {
 /** Active mission count for the per-user creation cap. */
 export async function countActiveMissions(userId: string): Promise<number> {
   const result = await query<{ count: number | string }>(
+    `SELECT count(*)::int AS count FROM missions
+     WHERE user_id = $1
+       AND status IN ('queued','running','waiting','blocked','paused')`,
+    [userId],
+  );
+  return Number(result.rows[0]?.count ?? 0);
+}
+
+/** Count active missions inside a caller-owned transaction (the cap check
+ *  that must be atomic with a create/reopen/retry). */
+export async function countActiveMissionsTx(
+  client: PgQueryable,
+  userId: string,
+): Promise<number> {
+  const result = await client.query<{ count: number | string }>(
     `SELECT count(*)::int AS count FROM missions
      WHERE user_id = $1
        AND status IN ('queued','running','waiting','blocked','paused')`,
@@ -937,6 +962,147 @@ export async function setMissionTitle(
         [threadId, trimmed],
       );
     }
+  });
+}
+
+export interface MissionSettingsPatch {
+  title?: string;
+  emailNotifications?: boolean;
+}
+
+/** Edit the two user-owned settings — title (mirrored to the thread) and
+ *  email opt-in. Everything else is worker/protocol owned. */
+export async function updateMissionSettings(
+  id: string,
+  patch: MissionSettingsPatch,
+): Promise<Mission | null> {
+  return withTransaction(async (client) => {
+    const setClauses: string[] = ["updated_at = now()"];
+    const values: unknown[] = [id];
+    let param = 2;
+    if (patch.title !== undefined) {
+      setClauses.push(`title = $${param++}`);
+      values.push(patch.title.trim().slice(0, 120));
+    }
+    if (patch.emailNotifications !== undefined) {
+      setClauses.push(`email_notifications = $${param++}`);
+      values.push(patch.emailNotifications);
+    }
+    const updated = await client.query<MissionRow>(
+      `UPDATE missions SET ${setClauses.join(", ")}
+       WHERE id = $1 RETURNING ${MISSION_COLUMNS}`,
+      values,
+    );
+    const row = updated.rows[0];
+    if (!row) return null;
+    if (patch.title !== undefined) {
+      await client.query(
+        `UPDATE thread_metadata SET title = $2, updated_at = now()
+         WHERE thread_id = $1`,
+        [row.thread_id, patch.title.trim().slice(0, 120)],
+      );
+    }
+    return rowToMission(row);
+  });
+}
+
+/** Clear the needs-attention badge for the launcher. */
+export async function markMissionSeen(id: string): Promise<Mission | null> {
+  const result = await query<MissionRow>(
+    `UPDATE missions SET needs_attention = false, updated_at = now()
+     WHERE id = $1 RETURNING ${MISSION_COLUMNS}`,
+    [id],
+  );
+  return result.rows[0] ? rowToMission(result.rows[0]) : null;
+}
+
+/**
+ * Absolute budget top-up. The cap write and the optional resume of a
+ * `budget`-paused mission commit together, so a crash cannot leave a
+ * mission with a fresh cap but a stale budget pause (plan §6.4).
+ */
+export async function topUpMissionBudget(
+  id: string,
+  maxCycles: number,
+): Promise<Mission | null> {
+  return withTransaction(async (client) => {
+    const updated = await client.query<MissionRow>(
+      `UPDATE missions SET max_cycles = $2, updated_at = now()
+       WHERE id = $1 RETURNING ${MISSION_COLUMNS}`,
+      [id, maxCycles],
+    );
+    const row = updated.rows[0];
+    if (!row) return null;
+    const mission = rowToMission(row);
+    if (mission.status !== "paused" || mission.pausedReason !== "budget") {
+      return mission;
+    }
+    const resumed = await transitionMissionTx(client, {
+      id,
+      expected: "paused",
+      to: "queued",
+      patch: { wakeReason: "wake", needsAttention: false },
+    });
+    return resumed ?? mission;
+  });
+}
+
+export type DeleteMissionResult =
+  | { status: "deleted"; missionId: string; threadId: string }
+  | { status: "not_found" }
+  | { status: "live" };
+
+/**
+ * Delete a mission and its thread atomically (plan §9). The thread tables are
+ * deleted with SQL rather than `runner.deleteThread()` — the runner's owner
+ * check reads a process-local cache and misses directly-inserted mission
+ * threads. The `deleted_threads` tombstone stops the id from being run again.
+ *
+ * Artifacts (migration 0023) do not exist yet; when they do, capture their
+ * storage keys in this transaction and remove the objects after commit.
+ */
+export async function deleteMissionForUser(
+  id: string,
+  userId: string,
+  orgId: string,
+): Promise<DeleteMissionResult> {
+  return withTransaction(async (client) => {
+    const locked = await client.query<{
+      thread_id: string;
+      lease_owner: string | null;
+      lease_live: boolean;
+    }>(
+      `SELECT thread_id, lease_owner,
+              (lease_owner IS NOT NULL AND lease_expires_at > now()) AS lease_live
+       FROM missions
+       WHERE id = $1 AND user_id = $2 AND org_id = $3
+       FOR UPDATE`,
+      [id, userId, orgId],
+    );
+    const row = locked.rows[0];
+    if (!row) return { status: "not_found" as const };
+    if (row.lease_live) return { status: "live" as const };
+
+    // The mission row cascades cycles/events/messages/blockers/commands.
+    await client.query(`DELETE FROM agent_runs WHERE thread_id = $1`, [
+      row.thread_id,
+    ]);
+    await client.query(`DELETE FROM run_state WHERE thread_id = $1`, [
+      row.thread_id,
+    ]);
+    await client.query(`DELETE FROM thread_messages WHERE thread_id = $1`, [
+      row.thread_id,
+    ]);
+    await client.query(`DELETE FROM thread_metadata WHERE thread_id = $1`, [
+      row.thread_id,
+    ]);
+    await client.query(
+      `INSERT INTO deleted_threads (thread_id) VALUES ($1)
+       ON CONFLICT (thread_id) DO NOTHING`,
+      [row.thread_id],
+    );
+    await client.query(`DELETE FROM missions WHERE id = $1`, [id]);
+    return { status: "deleted" as const, missionId: id, threadId: row.thread_id };
   });
 }
 
@@ -1414,6 +1580,25 @@ export async function listMissionMessages(
     [missionId, limit, options.beforeId ?? null],
   );
   return result.rows.map(rowToMessage).reverse();
+}
+
+/** Messages newer than a sequence cursor, oldest first — the incremental
+ *  poll path for the combined detail endpoint (`messagesAfter`). */
+export async function listMissionMessagesAfter(
+  missionId: string,
+  afterSeq: number,
+  limit = 100,
+): Promise<MissionMessage[]> {
+  const result = await query<MessageRow>(
+    `SELECT id, seq, mission_id, cycle_id, role, kind, content, metadata,
+            consumed_at, created_at
+     FROM mission_messages
+     WHERE mission_id = $1 AND seq > $2
+     ORDER BY seq ASC
+     LIMIT $3`,
+    [missionId, afterSeq, limit],
+  );
+  return result.rows.map(rowToMessage);
 }
 
 /**

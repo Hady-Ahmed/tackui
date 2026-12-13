@@ -241,6 +241,8 @@ export interface MissionEvent {
 
 export interface MissionMessage {
   id: string;
+  /** Monotonic per-mission sequence — the message pagination cursor. */
+  seq: number;
   missionId: string;
   cycleId: string | null;
   role: MissionMessageRole;

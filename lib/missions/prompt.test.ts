@@ -53,6 +53,7 @@ function mission(overrides: Partial<Mission> = {}): Mission {
 function message(content: string): MissionMessage {
   return {
     id: `message-${content}`,
+    seq: 1,
     missionId: "mission-1",
     cycleId: "cycle-1",
     role: "user",

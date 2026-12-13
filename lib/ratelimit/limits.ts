@@ -115,6 +115,25 @@ export const LIMITS = {
     max: maxFromEnv("MISSION_CALLBACK_RATE_MAX", 120),
     windowMs: 60_000,
   },
+  /** Per-user: mission reads. Polling uses the combined detail endpoint:
+   *  one poll every 2s = 30/min per open mission. 180 leaves headroom for
+   *  two tabs plus deep pagination; do not reintroduce three independent
+   *  polls (that arithmetic exceeded the old 120). */
+  missionRead: {
+    max: maxFromEnv("MISSION_READ_RATE_MAX", 180),
+    windowMs: 60_000,
+  },
+  /** Per-user: mission control writes (pause/steer/stop/budget/...). */
+  missionMutate: {
+    max: maxFromEnv("MISSION_MUTATE_RATE_MAX", 30),
+    windowMs: 60_000,
+  },
+  /** Per-user: mission creation. Launching is expensive (thread + worker
+   *  slot); 10/min is generous for a human and hostile to a loop. */
+  missionCreate: {
+    max: maxFromEnv("MISSION_CREATE_RATE_MAX", 10),
+    windowMs: 60_000,
+  },
 } as const;
 
 export type LimitName = keyof typeof LIMITS;

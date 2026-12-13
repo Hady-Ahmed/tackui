@@ -3,6 +3,7 @@ import { z } from "zod";
 import { runner } from "@/lib/agents/runner-instance";
 import { getCurrentUser } from "@/lib/auth/context";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
+import { isMissionThread, missionThreadResponse } from "@/lib/missions/thread-guard";
 import { validationFailedResponse } from "@/lib/api/validation";
 
 const renameSchema = z.object({
@@ -22,6 +23,9 @@ export async function PATCH(
   if (limited) return limited;
 
   const { id } = await params;
+  if (await isMissionThread(id, user.orgId)) {
+    return missionThreadResponse();
+  }
   let body: unknown;
   try {
     body = await request.json();
@@ -57,6 +61,9 @@ export async function DELETE(
   if (limited) return limited;
 
   const { id } = await params;
+  if (await isMissionThread(id, user.orgId)) {
+    return missionThreadResponse();
+  }
   const ok = await runner.deleteThread(id, user.id, user.orgId);
   if (!ok) {
     return NextResponse.json(

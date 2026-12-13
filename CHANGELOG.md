@@ -20,6 +20,17 @@ All notable changes to this project will be documented in this file. The format 
   bytes) and `MISSION_CALLBACK_BASE_URL`; the web app still boots without
   them. No user-facing behavior changes yet.
 
+- **Added: the missions session API (internal; the missions UI follows).**
+  Signed-in users can launch a mission on a builder agent, list and read
+  their missions, steer/pause/resume/stop/reopen/retry, top up the cycle
+  budget, and delete a mission with its thread. Idle-state actions apply
+  synchronously; running missions use durable worker commands. Mission
+  threads are refused by the chat runtime and the normal thread
+  rename/delete routes. Per-user mission rate limits and
+  `MISSION_ACTIVE_LIMIT` (default 5) bound creation; the API answers 503
+  until `MISSION_CALLBACK_SECRET` is configured. No user-facing behavior
+  changes yet.
+
 - **Fixed: the agent builder's Connect key form scrolls into view when it
   opens (#629).** The card renders below the builder's actions, so on a
   long form clicking Connect could look like it did nothing. The form now

@@ -87,6 +87,23 @@ describe("LIMITS env overrides", () => {
     expect(LIMITS.missionCallback.windowMs).toBe(60_000);
   });
 
+  it("keeps the mission route presets when no override is set", async () => {
+    const { LIMITS } = await import("./limits");
+    expect(LIMITS.missionRead.max).toBe(180);
+    expect(LIMITS.missionMutate.max).toBe(30);
+    expect(LIMITS.missionCreate.max).toBe(10);
+  });
+
+  it("raises mission limits from positive integer env overrides", async () => {
+    vi.stubEnv("MISSION_READ_RATE_MAX", "360");
+    vi.stubEnv("MISSION_MUTATE_RATE_MAX", "60");
+    vi.stubEnv("MISSION_CREATE_RATE_MAX", "20");
+    const { LIMITS } = await import("./limits");
+    expect(LIMITS.missionRead.max).toBe(360);
+    expect(LIMITS.missionMutate.max).toBe(60);
+    expect(LIMITS.missionCreate.max).toBe(20);
+  });
+
   it("raises missionCallback when MISSION_CALLBACK_RATE_MAX is a positive integer, ignores junk", async () => {
     vi.stubEnv("MISSION_CALLBACK_RATE_MAX", "300");
     const { LIMITS } = await import("./limits");

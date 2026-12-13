@@ -1,0 +1,171 @@
+/**
+ * Public mission wire shapes.
+ *
+ * The store's `Mission` carries worker-only columns (lease owner/expiry,
+ * notification bookkeeping, the launcher's identity snapshot). Routes expose
+ * only what the owner's UI needs; the dossier is detail-only because it can
+ * be large and is not needed by the list.
+ */
+
+import { missionReportSchema, missionPlanSchema } from "./schemas";
+import type {
+  Mission,
+  MissionCycle,
+  MissionEvent,
+  MissionMessage,
+  MissionPlanStep,
+  MissionDossier,
+  MissionStatus,
+  PausedReason,
+  QuietHours,
+  WakeReason,
+} from "./types";
+
+export interface PublicMission {
+  id: string;
+  agentId: string;
+  threadId: string;
+  title: string;
+  goal: string;
+  successCriteria: string | null;
+  constraints: string | null;
+  status: MissionStatus;
+  pausedReason: PausedReason | null;
+  approvalMode: Mission["approvalMode"];
+  maxCycles: number;
+  cyclesUsed: number;
+  consecutiveFailures: number;
+  stallCount: number;
+  nextWakeAt: string;
+  wakeReason: WakeReason;
+  quietHours: QuietHours | null;
+  minWakeMinutes: number;
+  cycleTimeoutMinutes: number;
+  emailNotifications: boolean;
+  needsAttention: boolean;
+  currentActivity: string | null;
+  currentActivityAt: string | null;
+  lastActivityAt: string | null;
+  lastReportAt: string | null;
+  plan: MissionPlanStep[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PublicMissionDetail extends PublicMission {
+  dossier: MissionDossier;
+}
+
+function iso(value: Date | null): string | null {
+  return value ? value.toISOString() : null;
+}
+
+export function toPublicMission(mission: Mission): PublicMission {
+  return {
+    id: mission.id,
+    agentId: mission.agentId,
+    threadId: mission.threadId,
+    title: mission.title,
+    goal: mission.goal,
+    successCriteria: mission.successCriteria,
+    constraints: mission.constraints,
+    status: mission.status,
+    pausedReason: mission.pausedReason,
+    approvalMode: mission.approvalMode,
+    maxCycles: mission.maxCycles,
+    cyclesUsed: mission.cyclesUsed,
+    consecutiveFailures: mission.consecutiveFailures,
+    stallCount: mission.stallCount,
+    nextWakeAt: mission.nextWakeAt.toISOString(),
+    wakeReason: mission.wakeReason,
+    quietHours: mission.quietHours,
+    minWakeMinutes: mission.minWakeMinutes,
+    cycleTimeoutMinutes: mission.cycleTimeoutMinutes,
+    emailNotifications: mission.emailNotifications,
+    needsAttention: mission.needsAttention,
+    currentActivity: mission.currentActivity,
+    currentActivityAt: iso(mission.currentActivityAt),
+    lastActivityAt: iso(mission.lastActivityAt),
+    lastReportAt: iso(mission.lastReportAt),
+    plan: missionPlanSchema.parse(mission.plan),
+    createdAt: mission.createdAt.toISOString(),
+    updatedAt: mission.updatedAt.toISOString(),
+  };
+}
+
+export function toPublicMissionDetail(mission: Mission): PublicMissionDetail {
+  return { ...toPublicMission(mission), dossier: mission.dossier };
+}
+
+export interface PublicMissionCycle {
+  id: string;
+  seq: number;
+  status: MissionCycle["status"];
+  wakeReason: WakeReason;
+  startedAt: string;
+  endedAt: string | null;
+  report: unknown | null;
+}
+
+/** The cycle report is written only after `missionReportSchema` validation;
+ *  re-parse on read so a corrupted row degrades to `null` rather than
+ *  leaking an unvalidated shape into the UI contract. */
+export function toPublicCycle(cycle: MissionCycle | null): PublicMissionCycle | null {
+  if (!cycle) return null;
+  const parsed = cycle.report
+    ? missionReportSchema.safeParse(cycle.report)
+    : null;
+  return {
+    id: cycle.id,
+    seq: cycle.seq,
+    status: cycle.status,
+    wakeReason: cycle.wakeReason,
+    startedAt: cycle.startedAt.toISOString(),
+    endedAt: iso(cycle.endedAt),
+    report: parsed?.success ? parsed.data : null,
+  };
+}
+
+export interface PublicMissionMessage {
+  id: string;
+  seq: number;
+  cycleId: string | null;
+  role: MissionMessage["role"];
+  kind: MissionMessage["kind"];
+  content: string;
+  metadata: Record<string, unknown>;
+  consumedAt: string | null;
+  createdAt: string;
+}
+
+export function toPublicMessage(message: MissionMessage): PublicMissionMessage {
+  return {
+    id: message.id,
+    seq: message.seq,
+    cycleId: message.cycleId,
+    role: message.role,
+    kind: message.kind,
+    content: message.content,
+    metadata: message.metadata,
+    consumedAt: iso(message.consumedAt),
+    createdAt: message.createdAt.toISOString(),
+  };
+}
+
+export interface PublicMissionEvent {
+  id: number;
+  cycleId: string | null;
+  type: string;
+  payload: Record<string, unknown>;
+  createdAt: string;
+}
+
+export function toPublicEvent(event: MissionEvent): PublicMissionEvent {
+  return {
+    id: event.id,
+    cycleId: event.cycleId,
+    type: event.type,
+    payload: event.payload,
+    createdAt: event.createdAt.toISOString(),
+  };
+}

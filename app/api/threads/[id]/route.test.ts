@@ -14,9 +14,21 @@ vi.mock("@/lib/ratelimit/middleware", () => ({
   checkUserLimit: vi.fn().mockReturnValue(null),
 }));
 
+// Mission-thread guard: default is a normal thread; one test flips it.
+vi.mock("@/lib/missions/thread-guard", () => ({
+  isMissionThread: vi.fn().mockResolvedValue(false),
+  missionThreadResponse: vi.fn(() =>
+    NextResponse.json(
+      { error: "Mission threads are driven by the mission worker.", code: "MISSION_THREAD" },
+      { status: 409 },
+    ),
+  ),
+}));
+
 import { PATCH, DELETE } from "./route";
 import { runner } from "@/lib/agents/runner-instance";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
+import { isMissionThread } from "@/lib/missions/thread-guard";
 
 const mockedRename = vi.mocked(runner.renameThread);
 const mockedDelete = vi.mocked(runner.deleteThread);
@@ -99,6 +111,15 @@ describe("PATCH /api/threads/[id]", () => {
     expect(mockedRename).not.toHaveBeenCalled();
   });
 
+  it("returns 409 for a mission thread instead of renaming it", async () => {
+    vi.mocked(isMissionThread).mockResolvedValueOnce(true);
+    const [req, ctx] = makePatchRequest("mission-thread", { title: "New" });
+    const res = await PATCH(req, ctx);
+    expect(res.status).toBe(409);
+    await expect(res.json()).resolves.toMatchObject({ code: "MISSION_THREAD" });
+    expect(mockedRename).not.toHaveBeenCalled();
+  });
+
   it("returns 429 when rate limited", async () => {
     vi.mocked(checkUserLimit).mockReturnValueOnce(
       NextResponse.json({ error: "Rate limit exceeded" }, { status: 429 }),
@@ -125,6 +146,15 @@ describe("DELETE /api/threads/[id]", () => {
     expect(res.status).toBe(404);
     const data = await res.json();
     expect(data.error).toContain("not found");
+  });
+
+  it("returns 409 for a mission thread instead of deleting it", async () => {
+    vi.mocked(isMissionThread).mockResolvedValueOnce(true);
+    const [req, ctx] = makeDeleteRequest("mission-thread");
+    const res = await DELETE(req, ctx);
+    expect(res.status).toBe(409);
+    await expect(res.json()).resolves.toMatchObject({ code: "MISSION_THREAD" });
+    expect(mockedDelete).not.toHaveBeenCalled();
   });
 
   it("returns 429 when rate limited", async () => {

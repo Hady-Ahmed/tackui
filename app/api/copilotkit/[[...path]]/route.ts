@@ -25,6 +25,7 @@ import {
   emptyBuilderRunResolution,
 } from "@/lib/agents/run-gate";
 import { runWithRunnerContext } from "@/lib/auth/request-context";
+import { missionRunThreadResponse } from "@/lib/missions/thread-guard";
 
 /**
  * Extract the agent id from a run- or suggest-shaped request path, e.g.
@@ -181,6 +182,14 @@ async function handler(request: Request): Promise<Response> {
       }
       userId = user.id;
 
+      // A mission thread is run only by the mission worker (which calls
+      // runner.run() directly). Letting a browser run it would bypass the
+      // budget/approval protocol and could race the worker's lease.
+      if (isRunRequest) {
+        const missionThread = await missionRunThreadResponse(request);
+        if (missionThread) return missionThread;
+      }
+
       // Per-user rate limit + concurrent cap. Under SaaS mode the limits
       // come from the org's plan (free=10/min + 1 concurrent, pro=20/min
       // + 3, team=20/min + 5); under self-host the static presets in
@@ -294,6 +303,10 @@ async function handler(request: Request): Promise<Response> {
     // applies.
     const syntheticUser = await getSyntheticAdmin();
     userId = syntheticUser.id;
+    if (isRunRequest) {
+      const missionThread = await missionRunThreadResponse(request);
+      if (missionThread) return missionThread;
+    }
     let builderRun = emptyBuilderRunResolution();
     if (isRunRequest) {
       const runAgentId = runAgentIdFromPath(pathname);

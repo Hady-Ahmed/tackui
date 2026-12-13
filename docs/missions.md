@@ -7,10 +7,11 @@ stops it. The web app never holds the mission open: a worker claims the
 mission, runs one cycle, records the result, and schedules the next wake.
 
 This doc covers the data foundation (schema, state machine, wake arithmetic,
-dossier, store, claim/lease recovery) and the worker that executes cycles.
-The HTTP API and UI land in later changes; where this doc says "the worker
-does X", the primitive exists in `lib/missions/` and
-`scripts/mission-worker.ts` is its caller.
+dossier, store, claim/lease recovery), the worker that executes cycles, and
+the session HTTP API that launches and controls missions. The missions UI,
+blocker/approval routes, and artifact storage land in later changes; where
+this doc says "the worker does X", the primitive exists in `lib/missions/`
+and `scripts/mission-worker.ts` is its caller.
 
 ## Statuses and transitions
 
@@ -116,12 +117,69 @@ prompt is capped at ~4k tokens.
   the next cycle reads the authoritative report with `getLatestReportedCycle`
   and reconciles it. Repeated interruptions eventually pause the mission.
 
+## HTTP API
+
+All session routes require a signed-in user (or the solo synthetic admin)
+and resolve the mission by `(user_id, org_id)`; org admins get no override, so
+another user's mission is a 404. Every route answers 503
+`MISSIONS_NOT_CONFIGURED` when `MISSION_CALLBACK_SECRET` is missing or too
+short — a deployment in that state cannot receive a report, so the UI hides
+the surface instead of showing a list that can never progress.
+
+| Method | Path | Purpose | Limit |
+| --- | --- | --- | --- |
+| GET | `/api/missions` | launcher's missions, newest first | `missionRead` |
+| POST | `/api/missions` | create on a builder agent (active cap, default 5) | `missionCreate` |
+| GET | `/api/missions/:id` | detail + latest cycle/report; `include=timeline,messages&after=&messagesAfter=&messagesLimit=` | `missionRead` |
+| PATCH | `/api/missions/:id` | title (mirrored to the thread) / `emailNotifications` | `missionMutate` |
+| DELETE | `/api/missions/:id` | delete mission + thread rows + tombstone; 409 `MISSION_LIVE` while leased | `missionMutate` |
+| POST | `/api/missions/:id/seen` | clear `needs_attention` | `missionMutate` |
+| GET | `/api/missions/:id/messages` | curated chat history (`before`, `limit`) | `missionRead` |
+| GET | `/api/missions/:id/timeline` | journal events (`after`) | `missionRead` |
+| POST | `/api/missions/:id/steer` | `{message, interrupt?}` | `missionMutate` |
+| POST | `/api/missions/:id/pause` | pause now, or queue the command while running | `missionMutate` |
+| POST | `/api/missions/:id/resume` | resume a paused mission (budget pauses need headroom) | `missionMutate` |
+| POST | `/api/missions/:id/stop` | cancel; a running mission gets a stop command | `missionMutate` |
+| POST | `/api/missions/:id/reopen` | `{message?}`; completed → queued | `missionMutate` |
+| POST | `/api/missions/:id/retry` | failed → queued | `missionMutate` |
+| POST | `/api/missions/:id/budget` | absolute `{maxCycles}`; +500/request, lifetime 2000 | `missionMutate` |
+
+`after` is the timeline event-id cursor; `messagesAfter` is the message
+`seq` cursor and the response's `messagesCursor` is the next value to send.
+Both are monotonic per mission, so one combined poll can fetch only what the
+UI has not seen without re-reading the newest page.
+
+Two planes keep control deadlock-free (plan §6.3). A mission with no worker
+lease is transitioned synchronously by the route — pause/stop cancel an open
+blocker, steer/reopen queue the message in the same transaction, and
+reopen/retry re-check the active cap under the same per-user advisory lock a
+worker claim uses. A `running` mission is controlled through
+`mission_commands`: pause/stop/interrupt/steer are applied by the worker on
+its command poll or at the cycle boundary, and a lost worker never consumes a
+command it cannot apply.
+
+Creation validates that the agent is a builder agent in the caller's org with
+a resolvable AgentOS endpoint. `MISSION_ACTIVE_LIMIT` (default 5) caps the
+owner's `queued`/`running`/`waiting`/`blocked`/`paused` missions; terminal
+missions do not count. The active-cap read happens at request time, like the
+rate-limit env overrides (`MISSION_READ_RATE_MAX`/`MISSION_MUTATE_RATE_MAX`/
+`MISSION_CREATE_RATE_MAX`).
+
+**Mission threads are not chat threads.** The CopilotKit runtime rejects a
+`/run` or `/suggest` on a mission thread with 409 `MISSION_THREAD`, and
+`PATCH`/`DELETE /api/threads/:id` refuse one too — `deleteThread` would
+tombstone the id and permanently brick a mission that still has budget. The
+worker calls `runner.run()` directly, so these HTTP guards do not affect it.
+Mission deletion uses SQL for the thread tables (the runner's owner check is
+a process-local cache), inserts the `deleted_threads` tombstone, and removes
+the mission row in one transaction.
+
 ## Worker (`scripts/mission-worker.ts`)
 
 `npm run worker` starts the only process that executes mission cycles. The
-Next app never calls the agent runner for a mission; the routes will record
-intent (status changes, commands, resolved blockers) and the worker carries
-it out.
+Next app never calls the agent runner for a mission; the session routes
+record intent (status changes, commands, resolved blockers) and the worker
+carries it out.
 
 - **Boot.** The script loads env the way Next does (`.env.local` in dev, the
   real environment in production) before importing app modules, then
@@ -192,11 +250,13 @@ it out.
 
 All values are integers; junk fails boot. The web app does not read these
 variables, and it boots before the worker's callback environment exists.
+The web app does read `MISSION_ACTIVE_LIMIT` (default 5) and the mission rate
+overrides at request time.
 
 ## Not implemented yet
 
-The HTTP routes (launch, resume, stop/pause/steer, blocker resolution),
-artifact storage, and the missions UI follow in subsequent changes. The
-internal report callback and the worker process already exist
-(`app/api/internal/missions/[id]/report/route.ts` and
+Blocker/approval/secret routes, artifact storage, Etsy connections, email
+notifications, and the missions UI follow in subsequent changes. The session
+API above, the internal report callback, and the worker process already exist
+(`app/api/missions/`, `app/api/internal/missions/[id]/report/route.ts`, and
 `scripts/mission-worker.ts`).
