@@ -130,6 +130,14 @@ requires a valid 64-hex-char key when auth is on — and the container's
 `DATABASE_URL`). The container is disposable; nothing here can touch a real
 deployment.
 
+**Build in self-host mode.** Static pages are prerendered, so flags read at
+build time are baked into the tested artifact and the inline runtime env
+cannot undo them. A `.env.local` with `SAAS_MODE=true` bakes the cookie
+notice (and other SaaS-only chrome) into the static shell, which blocked the
+orgs invitation journey in a real run. `npm run test:e2e` therefore builds
+with `SAAS_MODE=false`, matching the harness; `test:e2e:local` reuses the
+build already on disk, so build it the same way when debugging locally.
+
 ### Image mode (`E2E_APP_IMAGE`)
 
 Setting `E2E_APP_IMAGE=<tag>` swaps the app-under-test from the local

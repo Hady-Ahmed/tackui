@@ -5,10 +5,20 @@ import type { PublicAgent } from "@/lib/agents/agents.config";
 import type {
   MissionDetailResponse,
   PublicMission,
+  PublicMissionEvent,
   PublicMissionMessage,
 } from "@/lib/missions/public";
 import { TERMINAL_MISSION_STATUSES } from "@/lib/missions/types";
+import { MISSION_LIFETIME_BUDGET_CAP } from "@/lib/missions/limits";
 import { ConfirmDialog } from "@/components/confirm-dialog";
+import { BudgetTopUpDialog } from "./budget-top-up-dialog";
+import { mergeEvents, mergeMessages } from "./mission-merge";
+import { MissionArtifactsTab } from "./mission-artifacts-tab";
+import { MissionPlanTab } from "./mission-plan-tab";
+import {
+  MissionTimelineTab,
+  type TimelineLoadState,
+} from "./mission-timeline-tab";
 import {
   formatNextWake,
   formatRelativeTime,
@@ -18,6 +28,8 @@ import {
   missionStatusDotClass,
   missionStatusLabel,
   missionStatusPillClass,
+  pausedBannerText,
+  shouldOfferBudgetTopUp,
 } from "./mission-display";
 import {
   hasCoarsePointer,
@@ -29,7 +41,19 @@ const POLL_MS = 2000;
  *  network handoff, hung socket). Aborting rejects the fetch, the `finally`
  *  clears the guard, and the next tick retries. */
 const POLL_TIMEOUT_MS = 10_000;
+/** 3× the worker's 30 s lease heartbeat. */
+const HEARTBEAT_STALE_MS = 90_000;
+const TIMELINE_PAGE_SIZE = 200;
 const TRANSPORT_ERROR = "Couldn't reach the server — please try again.";
+
+type MissionTab = "chat" | "plan" | "artifacts" | "timeline";
+
+const TABS: Array<{ id: MissionTab; label: string }> = [
+  { id: "chat", label: "Chat" },
+  { id: "plan", label: "Plan" },
+  { id: "artifacts", label: "Artifacts" },
+  { id: "timeline", label: "Timeline" },
+];
 
 function pollTimeoutSignal(): AbortSignal | undefined {
   return typeof AbortSignal !== "undefined" &&
@@ -44,15 +68,6 @@ function serverError(body: unknown, fallback: string): string {
     if (message) return message;
   }
   return fallback;
-}
-
-function mergeMessages(
-  previous: PublicMissionMessage[],
-  incoming: PublicMissionMessage[],
-): PublicMissionMessage[] {
-  const byId = new Map(previous.map((message) => [message.id, message]));
-  for (const message of incoming) byId.set(message.id, message);
-  return [...byId.values()].sort((a, b) => a.seq - b.seq);
 }
 
 function detailError(status: number): string {
@@ -98,6 +113,12 @@ export function MissionView({
 }) {
   const [detail, setDetail] = useState<MissionDetailResponse | null>(null);
   const [messages, setMessages] = useState<PublicMissionMessage[]>([]);
+  const [timeline, setTimeline] = useState<PublicMissionEvent[]>([]);
+  const [timelineState, setTimelineState] =
+    useState<TimelineLoadState>("idle");
+  const [timelineSeeded, setTimelineSeeded] = useState(false);
+  const [timelineHasOlder, setTimelineHasOlder] = useState(false);
+  const [tab, setTab] = useState<MissionTab>("chat");
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -106,12 +127,19 @@ export function MissionView({
   const [draft, setDraft] = useState("");
   const [interrupt, setInterrupt] = useState(false);
   const [confirmStop, setConfirmStop] = useState(false);
+  const [budgetOpen, setBudgetOpen] = useState(false);
+  // Clock sampled when a poll/action lands (never during render — the
+  // heartbeat comparison must stay pure). Only used for worker liveness.
+  const [pollClock, setPollClock] = useState(0);
 
   const messageCursor = useRef(0);
+  const eventCursor = useRef(0);
   const pollInFlight = useRef(false);
+  const timelineInFlight = useRef(false);
   const bottomRef = useRef<HTMLDivElement>(null);
 
   const applyPoll = useCallback((payload: MissionDetailResponse) => {
+    setPollClock(Date.now());
     setDetail((previous) => {
       if (!previous) return payload;
       // A response that started before a control action can land after the
@@ -144,6 +172,15 @@ export function MissionView({
         );
       }
     }
+    if (payload.timeline) {
+      if (payload.timeline.length > 0) {
+        setTimeline((previous) => mergeEvents(previous, payload.timeline ?? []));
+        for (const event of payload.timeline) {
+          if (event.id > eventCursor.current) eventCursor.current = event.id;
+        }
+      }
+      setTimelineState("ready");
+    }
   }, []);
 
   const refreshDetail = useCallback(async () => {
@@ -157,6 +194,48 @@ export function MissionView({
       // A refresh failure is transient — the poll retries.
     }
   }, [applyPoll, missionId, onMissionChanged]);
+
+  // Seed the Timeline tab with the newest page (descending) so opening it
+  // never replays the oldest 200 events. Live updates then continue forward
+  // from the newest id through the combined poll.
+  const loadTimeline = useCallback(async () => {
+    if (timelineInFlight.current) return;
+    timelineInFlight.current = true;
+    setTimelineState("loading");
+    try {
+      const res = await fetch(
+        `/api/missions/${missionId}/timeline?order=desc`,
+        { signal: pollTimeoutSignal() },
+      );
+      if (!res.ok) {
+        setTimelineState("error");
+        return;
+      }
+      const body = (await res.json()) as { events?: PublicMissionEvent[] };
+      const events = body.events ?? [];
+      setTimelineHasOlder(events.length >= TIMELINE_PAGE_SIZE);
+      if (events.length > 0) {
+        setTimeline((previous) => mergeEvents(previous, events));
+        for (const event of events) {
+          if (event.id > eventCursor.current) eventCursor.current = event.id;
+        }
+      }
+      setTimelineSeeded(true);
+      setTimelineState("ready");
+    } catch {
+      setTimelineState("error");
+    } finally {
+      timelineInFlight.current = false;
+    }
+  }, [missionId]);
+
+  const selectTab = useCallback(
+    (next: MissionTab) => {
+      setTab(next);
+      if (next === "timeline" && !timelineSeeded) void loadTimeline();
+    },
+    [loadTimeline, timelineSeeded],
+  );
 
   // Initial load. The combined response carries the newest page of messages,
   // so the first render needs no second request.
@@ -225,8 +304,10 @@ export function MissionView({
       if (document.hidden || pollInFlight.current) return;
       pollInFlight.current = true;
       try {
+        const include = timelineSeeded ? "timeline,messages" : "messages";
+        const after = timelineSeeded ? `&after=${eventCursor.current}` : "";
         const res = await fetch(
-          `/api/missions/${missionId}?include=messages&messagesAfter=${messageCursor.current}`,
+          `/api/missions/${missionId}?include=${include}${after}&messagesAfter=${messageCursor.current}`,
           { signal: pollTimeoutSignal() },
         );
         if (cancelled) return;
@@ -264,7 +345,7 @@ export function MissionView({
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [applyPoll, missionId, polling]);
+  }, [applyPoll, missionId, polling, timelineSeeded]);
 
   useEffect(() => {
     if (typeof bottomRef.current?.scrollIntoView === "function") {
@@ -394,7 +475,16 @@ export function MissionView({
     mission.status === "running" ||
     mission.status === "waiting" ||
     mission.status === "blocked";
-  const canResume = mission.status === "paused";
+  // The server refuses Resume without headroom; a budget pause is resumed by
+  // the top-up itself, so offering Resume there would only produce a 409.
+  // Gate on headroom, not on the pause reason: a budget pause that already
+  // has headroom (e.g. a top-up whose resume transition lost a race) is
+  // resumable, and a budget-exhausted pause never is.
+  const hasBudgetHeadroom = mission.cyclesUsed < mission.maxCycles;
+  const canResume = mission.status === "paused" && hasBudgetHeadroom;
+  const lifetimeBudgetExhausted =
+    mission.maxCycles >= MISSION_LIFETIME_BUDGET_CAP && !hasBudgetHeadroom;
+  const offerTopUp = shouldOfferBudgetTopUp(mission);
   const canStop = active;
   const canReopen = mission.status === "completed";
   const canRetry = mission.status === "failed";
@@ -403,6 +493,14 @@ export function MissionView({
   const sendDisabled =
     composerDisabled ||
     (mission.status === "completed" ? false : draft.trim().length === 0);
+  const heartbeatAt = mission.leaseHeartbeatAt
+    ? Date.parse(mission.leaseHeartbeatAt)
+    : Number.NaN;
+  const workerStalled =
+    mission.status === "running" &&
+    pollClock > 0 &&
+    Number.isFinite(heartbeatAt) &&
+    pollClock - heartbeatAt > HEARTBEAT_STALE_MS;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -484,11 +582,20 @@ export function MissionView({
         </div>
 
         <dl className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-zinc-500 dark:text-zinc-400">
-          <div className="flex gap-1">
+          <div className="flex items-center gap-1">
             <dt>Budget</dt>
             <dd className="font-medium text-zinc-700 dark:text-zinc-200">
               {mission.cyclesUsed} / {mission.maxCycles}
             </dd>
+            {offerTopUp && (
+              <button
+                type="button"
+                onClick={() => setBudgetOpen(true)}
+                className="rounded border border-zinc-300 px-1.5 py-0.5 text-[10px] font-medium text-zinc-600 transition-colors hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
+              >
+                Top up
+              </button>
+            )}
           </div>
           <div className="flex gap-1">
             <dt>Next wake</dt>
@@ -524,8 +631,39 @@ export function MissionView({
 
         {mission.status === "blocked" && (
           <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
-            This mission is waiting on you. The agent&apos;s question is in the
-            chat below.
+            <p>
+              This mission is waiting on you. The agent&apos;s question is in
+              the Chat tab.
+            </p>
+            {tab !== "chat" && (
+              <button
+                type="button"
+                onClick={() => selectTab("chat")}
+                className="mt-1 rounded border border-amber-300 px-2 py-0.5 text-[11px] font-medium text-amber-800 transition-colors hover:bg-amber-100 dark:border-amber-800 dark:text-amber-200 dark:hover:bg-amber-900"
+              >
+                Open chat
+              </button>
+            )}
+          </div>
+        )}
+        {mission.status === "paused" && (
+          <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
+            {pausedBannerText(
+              mission.pausedReason,
+              lifetimeBudgetExhausted,
+              hasBudgetHeadroom,
+            )}
+          </div>
+        )}
+        {mission.status === "failed" && (
+          <div className="mt-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
+            The last cycle failed. Review the chat, then retry when ready.
+          </div>
+        )}
+        {workerStalled && (
+          <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
+            Worker unavailable — retrying. The cycle is still claimed; no action
+            is needed.
           </div>
         )}
         {actionError && (
@@ -538,104 +676,147 @@ export function MissionView({
         )}
       </header>
 
-      <div className="flex min-h-0 flex-1 flex-col bg-zinc-50 dark:bg-black">
-        <div className="flex-1 space-y-2 overflow-y-auto px-4 py-3">
-          {messages.length === 0 ? (
-            <p className="py-8 text-center text-sm text-zinc-400">
-              No messages yet. The agent will write here when its first cycle
-              runs.
-            </p>
-          ) : (
-            messages.map((message) => (
-              <MissionMessageBubble key={message.id} message={message} />
-            ))
-          )}
-          <div ref={bottomRef} />
-        </div>
-
-        <div className="shrink-0 border-t border-zinc-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-950">
-          {mission.status === "failed" || mission.status === "cancelled" ? (
-            <p className="text-xs text-zinc-500 dark:text-zinc-400">
-              {mission.status === "failed"
-                ? "This mission stopped after an error. Retry it to keep working."
-                : "This mission was stopped. Start a new one to keep working."}
-            </p>
-          ) : (
-            <form
-              onSubmit={(event) => {
-                event.preventDefault();
-                void send();
-              }}
+      <nav
+        aria-label="Mission views"
+        className="flex shrink-0 gap-1 overflow-x-auto border-b border-zinc-200 bg-white px-2 dark:border-zinc-800 dark:bg-zinc-950"
+      >
+        {TABS.map((item) => {
+          const selected = tab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => selectTab(item.id)}
+              aria-pressed={selected}
+              className={`shrink-0 border-b-2 px-3 py-2 text-sm font-medium transition-colors ${
+                selected
+                  ? "border-blue-600 text-blue-700 dark:border-blue-400 dark:text-blue-300"
+                  : "border-transparent text-zinc-500 hover:text-zinc-700 dark:text-zinc-400 dark:hover:text-zinc-200"
+              }`}
             >
-              <div className="flex items-end gap-2">
-                <textarea
-                  value={draft}
-                  onChange={(event) => setDraft(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key !== "Enter" || event.shiftKey) return;
-                    if (
-                      event.nativeEvent.isComposing ||
-                      event.keyCode === 229
-                    ) {
-                      return;
+              {item.label}
+            </button>
+          );
+        })}
+      </nav>
+
+      {tab === "chat" ? (
+        <>
+          <div className="min-h-0 flex-1 space-y-2 overflow-y-auto bg-zinc-50 px-4 py-3 dark:bg-black">
+            {messages.length === 0 ? (
+              <p className="py-8 text-center text-sm text-zinc-400">
+                No messages yet. The agent will write here when its first cycle
+                runs.
+              </p>
+            ) : (
+              messages.map((message) => (
+                <MissionMessageBubble key={message.id} message={message} />
+              ))
+            )}
+            <div ref={bottomRef} />
+          </div>
+
+          <div className="shrink-0 border-t border-zinc-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-950">
+            {mission.status === "failed" || mission.status === "cancelled" ? (
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                {mission.status === "failed"
+                  ? "Retry from the header to continue."
+                  : "This mission was stopped. Start a new one to keep working."}
+              </p>
+            ) : (
+              <form
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void send();
+                }}
+              >
+                <div className="flex items-end gap-2">
+                  <textarea
+                    value={draft}
+                    onChange={(event) => setDraft(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key !== "Enter" || event.shiftKey) return;
+                      if (
+                        event.nativeEvent.isComposing ||
+                        event.keyCode === 229
+                      ) {
+                        return;
+                      }
+                      // Same pointer contract as the chat composer: on a
+                      // coarse pointer Enter writes a newline, on a fine
+                      // pointer it sends.
+                      if (!isMobileNewlineEnter(event, hasCoarsePointer())) {
+                        event.preventDefault();
+                        void send();
+                      }
+                    }}
+                    rows={1}
+                    maxLength={20_000}
+                    placeholder={
+                      mission.status === "completed"
+                        ? "Reply to reopen this mission…"
+                        : mission.status === "blocked"
+                          ? "Add context for the agent…"
+                          : "Steer the mission — sent with its next cycle…"
                     }
-                    // Same pointer contract as the chat composer: on a
-                    // coarse pointer Enter writes a newline, on a fine
-                    // pointer it sends.
-                    if (!isMobileNewlineEnter(event, hasCoarsePointer())) {
-                      event.preventDefault();
-                      void send();
-                    }
-                  }}
-                  rows={1}
-                  maxLength={20_000}
-                  placeholder={
-                    mission.status === "completed"
-                      ? "Reply to reopen this mission…"
-                      : mission.status === "blocked"
-                        ? "Add context for the agent…"
-                        : "Steer the mission — sent with its next cycle…"
-                  }
-                  aria-label="Message the mission"
-                  className="max-h-40 min-h-[38px] flex-1 resize-y rounded-lg border border-zinc-300 px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-                />
-                <button
-                  type="submit"
-                  disabled={sendDisabled}
-                  className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
-                >
-                  {sending
-                    ? "Sending…"
-                    : mission.status === "completed"
-                      ? draft.trim()
-                        ? "Send & reopen"
-                        : "Reopen"
-                      : "Send"}
-                </button>
-              </div>
-              <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-400">
-                <span>
-                  {mission.status === "running"
-                    ? "Queued for the next cycle. Interrupt to apply it now."
-                    : mission.status === "completed"
-                      ? "Sending a reply reopens the mission and queues it for a new cycle."
-                      : "Messages are picked up at the next cycle."}
-                </span>
-                {mission.status === "running" && (
-                  <label className="flex items-center gap-1.5 text-zinc-500 dark:text-zinc-400">
-                    <input
-                      type="checkbox"
-                      checked={interrupt}
-                      onChange={(event) => setInterrupt(event.target.checked)}
-                    />
-                    Interrupt now
-                  </label>
-                )}
-              </div>
-            </form>
-          )}
+                    aria-label="Message the mission"
+                    className="max-h-40 min-h-[38px] flex-1 resize-y rounded-lg border border-zinc-300 px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                  />
+                  <button
+                    type="submit"
+                    disabled={sendDisabled}
+                    className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
+                  >
+                    {sending
+                      ? "Sending…"
+                      : mission.status === "completed"
+                        ? draft.trim()
+                          ? "Send & reopen"
+                          : "Reopen"
+                        : "Send"}
+                  </button>
+                </div>
+                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-400">
+                  <span>
+                    {mission.status === "running"
+                      ? "Queued for the next cycle. Interrupt to apply it now."
+                      : mission.status === "completed"
+                        ? "Sending a reply reopens the mission and queues it for a new cycle."
+                        : "Messages are picked up at the next cycle."}
+                  </span>
+                  {mission.status === "running" && (
+                    <label className="flex items-center gap-1.5 text-zinc-500 dark:text-zinc-400">
+                      <input
+                        type="checkbox"
+                        checked={interrupt}
+                        onChange={(event) => setInterrupt(event.target.checked)}
+                      />
+                      Interrupt now
+                    </label>
+                  )}
+                </div>
+              </form>
+            )}
+          </div>
+        </>
+      ) : tab === "plan" ? (
+        <div className="flex min-h-0 flex-1 flex-col bg-zinc-50 dark:bg-black">
+          <MissionPlanTab mission={mission} />
         </div>
-      </div>
+      ) : tab === "artifacts" ? (
+        <div className="flex min-h-0 flex-1 flex-col bg-zinc-50 dark:bg-black">
+          <MissionArtifactsTab mission={mission} />
+        </div>
+      ) : (
+        <div className="flex min-h-0 flex-1 flex-col bg-zinc-50 dark:bg-black">
+          <MissionTimelineTab
+            events={timeline}
+            state={timelineState}
+            hasOlder={timelineHasOlder}
+            onRetry={() => void loadTimeline()}
+          />
+        </div>
+      )}
 
       {confirmStop && (
         <ConfirmDialog
@@ -651,6 +832,21 @@ export function MissionView({
           onCancel={() => setConfirmStop(false)}
         />
       )}
+
+      <BudgetTopUpDialog
+        open={budgetOpen}
+        mission={mission}
+        onClose={() => setBudgetOpen(false)}
+        onUpdated={(updated) => {
+          onMissionChanged(updated);
+          setDetail((previous) =>
+            previous
+              ? { ...previous, mission: { ...previous.mission, ...updated } }
+              : previous,
+          );
+          void refreshDetail();
+        }}
+      />
     </div>
   );
 }

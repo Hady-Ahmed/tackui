@@ -1,9 +1,11 @@
 import type { PublicAgent } from "@/lib/agents/agents.config";
 import type { PublicMission } from "@/lib/missions/public";
-import type {
-  MissionMessageKind,
-  MissionStatus,
-  PausedReason,
+import { MISSION_LIFETIME_BUDGET_CAP } from "@/lib/missions/limits";
+import {
+  TERMINAL_MISSION_STATUSES,
+  type MissionMessageKind,
+  type MissionStatus,
+  type PausedReason,
 } from "@/lib/missions/types";
 
 /**
@@ -83,6 +85,60 @@ const PAUSED_REASON_LABELS: Record<PausedReason, string> = {
 
 export function pausedReasonLabel(reason: PausedReason | null): string {
   return reason ? PAUSED_REASON_LABELS[reason] : "Paused";
+}
+
+/**
+ * Whether the header should offer a top-up. The budget line is always
+ * visible; the button appears only when the mission can still run and its
+ * remaining cycles are nearly gone — or already gone, which is exactly the
+ * budget-paused case. Terminal missions cannot buy more cycles.
+ */
+export function shouldOfferBudgetTopUp(
+  mission: Pick<
+    PublicMission,
+    "status" | "maxCycles" | "cyclesUsed" | "pausedReason"
+  >,
+): boolean {
+  if (TERMINAL_MISSION_STATUSES.includes(mission.status)) return false;
+  if (mission.maxCycles >= MISSION_LIFETIME_BUDGET_CAP) return false;
+  const remaining = Math.max(0, mission.maxCycles - mission.cyclesUsed);
+  return remaining <= Math.max(2, Math.ceil(mission.maxCycles * 0.1));
+}
+
+/** One-line explanation + next step for the paused banner. */
+export function pausedBannerText(
+  reason: PausedReason | null,
+  lifetimeBudgetExhausted = false,
+  hasBudgetHeadroom = false,
+): string {
+  // At the lifetime cap with no headroom no pause is resumable (the server
+  // refuses without headroom), so the cap — not the pause reason — is the
+  // actionable fact. A cap with headroom left is just a normal pause.
+  if (lifetimeBudgetExhausted) {
+    return `The cycle budget is exhausted and this mission has used its ${MISSION_LIFETIME_BUDGET_CAP.toLocaleString()}-cycle lifetime cap. Start a new mission to keep working.`;
+  }
+  switch (reason) {
+    case "budget":
+      return hasBudgetHeadroom
+        ? "The cycle budget has headroom again. Resume when you’re ready."
+        : "The cycle budget is exhausted. Top up the budget to continue.";
+    case "user":
+      return "Paused by you. Resume when you’re ready.";
+    case "failures":
+      return "The last cycles failed repeatedly. Review the chat, then resume.";
+    case "stalled":
+      return "The agent stopped making progress. Review the plan, then resume.";
+    case "quota":
+      return "The run quota was reached. Resume when your quota resets or your plan changes.";
+    case "agent_config":
+      return "The agent needs configuration before it can continue.";
+    case "owner_unavailable":
+      return "The mission’s owner is no longer available.";
+    case "error":
+      return "An unexpected error stopped the mission. Resume to retry.";
+    default:
+      return "The mission is paused.";
+  }
 }
 
 /** Sort rank: needs-attention first, then the plan's status order. */

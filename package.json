@@ -23,7 +23,7 @@
     "lint": "eslint",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:e2e": "npm run build && playwright test",
+    "test:e2e": "SAAS_MODE=false npm run build && playwright test",
     "test:e2e:local": "playwright test",
     "test:e2e:headed": "playwright test --headed",
     "migrate": "npx tsx scripts/migrate.ts",

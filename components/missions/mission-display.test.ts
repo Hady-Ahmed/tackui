@@ -8,7 +8,9 @@ import {
   missionStatusLabel,
   missionSubtitle,
   nextWakeLabel,
+  pausedBannerText,
   pausedReasonLabel,
+  shouldOfferBudgetTopUp,
   sortMissions,
 } from "./mission-display";
 
@@ -116,6 +118,59 @@ describe("mission display helpers", () => {
     expect(pausedReasonLabel("budget")).toBe("Paused — cycle budget reached");
     expect(pausedReasonLabel("user")).toBe("Paused by you");
     expect(pausedReasonLabel(null)).toBe("Paused");
+    expect(pausedBannerText("budget")).toContain("Top up the budget");
+    expect(pausedBannerText("user")).toContain("Resume when");
+    expect(pausedBannerText("failures")).toContain("Review the chat");
+    expect(pausedBannerText("error")).toContain("Resume to retry");
+  });
+
+  it("offers a top-up only when the budget is close or exhausted", () => {
+    expect(
+      shouldOfferBudgetTopUp(mission({ maxCycles: 100, cyclesUsed: 85 })),
+    ).toBe(false);
+    expect(
+      shouldOfferBudgetTopUp(mission({ maxCycles: 100, cyclesUsed: 92 })),
+    ).toBe(true);
+    expect(
+      shouldOfferBudgetTopUp(
+        mission({ status: "paused", pausedReason: "budget", cyclesUsed: 100 }),
+      ),
+    ).toBe(true);
+    expect(
+      shouldOfferBudgetTopUp(mission({ status: "completed", cyclesUsed: 100 })),
+    ).toBe(false);
+    expect(
+      shouldOfferBudgetTopUp(
+        mission({
+          status: "paused",
+          pausedReason: "budget",
+          maxCycles: 2_000,
+          cyclesUsed: 2_000,
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      shouldOfferBudgetTopUp(mission({ maxCycles: 20, cyclesUsed: 18 })),
+    ).toBe(true);
+    // A budget pause with cycles left (e.g. a top-up that lost the resume
+    // race) is not "close": the header offers Resume, not a top-up.
+    expect(
+      shouldOfferBudgetTopUp(
+        mission({
+          status: "paused",
+          pausedReason: "budget",
+          maxCycles: 100,
+          cyclesUsed: 40,
+        }),
+      ),
+    ).toBe(false);
+    expect(pausedBannerText("budget", true)).toContain("lifetime cap");
+    expect(pausedBannerText("user", true)).toContain("lifetime cap");
+    // The lifetime flag means exhausted: a capped mission with headroom is a
+    // normal pause and keeps the reason-specific copy.
+    expect(pausedBannerText("user", false, true)).toContain("Paused by you");
+    expect(pausedBannerText("budget", false, true)).toContain("headroom");
+    expect(pausedBannerText("budget", false, false)).toContain("Top up");
   });
 
   it("formats relative times and wakes", () => {

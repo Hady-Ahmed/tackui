@@ -3,7 +3,14 @@ import { getMissionForUser, listMissionEvents } from "@/lib/missions/store";
 import { withMissionRoute } from "@/lib/missions/http";
 import { toPublicEvent } from "@/lib/missions/public";
 
-/** GET /api/missions/:id/timeline?after= — journal events, ascending. */
+/**
+ * GET /api/missions/:id/timeline?after=&order=
+ *
+ * `after` pages forward (ascending). `order=desc` returns the newest page
+ * first, which the Timeline tab uses to seed without replaying the oldest
+ * 200 events on every mount; live updates then continue forward from the
+ * newest id.
+ */
 export function GET(
   request: Request,
   { params }: { params: Promise<{ id: string }> },
@@ -25,7 +32,18 @@ export function GET(
         { status: 400 },
       );
     }
-    const events = await listMissionEvents(id, { afterId: after, limit: 200 });
+    const order = url.searchParams.get("order");
+    if (order !== null && order !== "asc" && order !== "desc") {
+      return NextResponse.json(
+        { error: "order supports only asc,desc" },
+        { status: 400 },
+      );
+    }
+    const events = await listMissionEvents(id, {
+      afterId: after,
+      limit: 200,
+      ascending: order !== "desc",
+    });
     return NextResponse.json(
       { events: events.map(toPublicEvent) },
       { headers: { "Cache-Control": "no-store" } },

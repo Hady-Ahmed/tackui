@@ -43,6 +43,19 @@ All notable changes to this project will be documented in this file. The format 
   header and chat fresh without re-reading history. The Plan, Artifacts,
   and Timeline tabs and the blocker cards follow in later changes.
 
+- **Added: mission supervision tabs and budget top-up.** A mission now has
+  Plan, Artifacts, and Timeline views. Plan shows the goal, success
+  criteria, constraints, step statuses, and the dossier's decisions/notes;
+  Artifacts lists saved names/ids until storage lands; Timeline seeds the
+  newest events, groups them by cycle, and expands redacted, truncated
+  tool payloads. The header offers a top-up when the cycle budget is close
+  or exhausted, and a budget pause resumes atomically with the new cap.
+  Paused/failed banners explain the state, and a running mission with a
+  stale worker heartbeat shows "worker unavailable — retrying". The
+  combined poll now refreshes timeline events with a forward-only event
+  cursor alongside messages; blocker cards and artifact previews follow in
+  later changes.
+
 - **Fixed: the agent builder's Connect key form scrolls into view when it
   opens (#629).** The card renders below the builder's actions, so on a
   long form clicking Connect could look like it did nothing. The form now

@@ -27,6 +27,10 @@ import {
   type MissionSettingsPatch,
 } from "./store";
 import { TERMINAL_MISSION_STATUSES, type Mission, type MissionStatus } from "./types";
+import {
+  MISSION_LIFETIME_BUDGET_CAP,
+  MISSION_MAX_BUDGET_STEP,
+} from "./limits";
 
 export type MissionActionErrorCode =
   | "MISSION_NOT_FOUND"
@@ -58,8 +62,6 @@ export interface MissionActor {
 }
 
 const DEFAULT_ACTIVE_MISSION_LIMIT = 5;
-const MAX_BUDGET_STEP = 500;
-const LIFETIME_BUDGET_CAP = 2000;
 
 /**
  * Active missions allowed per user. "Active" is the plan's set
@@ -443,18 +445,18 @@ export async function topUpBudget(
   // An absolute cap is replayable: a retried request that already succeeded
   // is a no-op, not an error.
   if (maxCycles === mission.maxCycles) return mission;
-  if (maxCycles - mission.maxCycles > MAX_BUDGET_STEP) {
+  if (maxCycles - mission.maxCycles > MISSION_MAX_BUDGET_STEP) {
     throw new MissionActionError(
       400,
       "MISSION_BUDGET_STEP",
-      `A top-up can add at most ${MAX_BUDGET_STEP} cycles.`,
+      `A top-up can add at most ${MISSION_MAX_BUDGET_STEP} cycles.`,
     );
   }
-  if (maxCycles > LIFETIME_BUDGET_CAP) {
+  if (maxCycles > MISSION_LIFETIME_BUDGET_CAP) {
     throw new MissionActionError(
       400,
       "MISSION_BUDGET_STEP",
-      `The lifetime budget cap is ${LIFETIME_BUDGET_CAP} cycles.`,
+      `The lifetime budget cap is ${MISSION_LIFETIME_BUDGET_CAP} cycles.`,
     );
   }
   const updated = await topUpMissionBudget(id, maxCycles);

@@ -9,6 +9,7 @@
  */
 
 import { z } from "zod";
+import { MISSION_LIFETIME_BUDGET_CAP } from "./limits";
 import {
   APPROVAL_MODES,
   BLOCKER_KINDS,
@@ -265,7 +266,7 @@ export const missionSteerSchema = z.object({
 
 export const missionBudgetSchema = z.object({
   /** Absolute new cap — replayable, never a delta. */
-  maxCycles: z.number().int().min(1).max(2000),
+  maxCycles: z.number().int().min(1).max(MISSION_LIFETIME_BUDGET_CAP),
 });
 
 export const missionApprovalSchema = z.object({

@@ -326,6 +326,10 @@ describe("GET /api/missions/:id", () => {
     });
     await appendMissionEvent(mission.id, "test_event", { hello: "world" });
     await makeRunning(mission);
+    await query(
+      `UPDATE missions SET lease_heartbeat_at = now() WHERE id = $1`,
+      [mission.id],
+    );
     const { cycle } = await createMissionCycle({
       missionId: mission.id,
       workerId: "worker-a",
@@ -344,12 +348,19 @@ describe("GET /api/missions/:id", () => {
     );
     expect(res.status).toBe(200);
     const body = (await res.json()) as {
-      mission: { id: string; status: string };
+      mission: {
+        id: string;
+        status: string;
+        leaseHeartbeatAt: string | null;
+      };
       latestReport: { report: { summary: string } } | null;
       timeline: Array<{ type: string }>;
       messages: Array<{ content: string }>;
     };
     expect(body.mission.id).toBe(mission.id);
+    expect(typeof body.mission.leaseHeartbeatAt).toBe("string");
+    // The lease owner is worker identity; the detail exposes liveness only.
+    expect(body.mission).not.toHaveProperty("leaseOwner");
     expect(body.latestReport?.report.summary).toBe("Two drafts created.");
     expect(body.timeline.map((event) => event.type)).toContain("test_event");
     expect(body.messages.map((message) => message.content)).toContain(
@@ -801,5 +812,37 @@ describe("mission read sub-routes", () => {
     expect(res.status).toBe(200);
     const body = (await res.json()) as { events: Array<{ id: number; type: string }> };
     expect(body.events.map((event) => event.id)).toEqual([second.id]);
+  });
+
+  itPg("seeds the newest timeline page with order=desc", async () => {
+    const mission = await seedMission();
+    const first = await appendMissionEvent(mission.id, "first_event", {});
+    const second = await appendMissionEvent(mission.id, "second_event", {});
+    const third = await appendMissionEvent(mission.id, "third_event", {});
+
+    const res = await timelineGET(
+      new Request(
+        `http://localhost/api/missions/${mission.id}/timeline?order=desc`,
+      ),
+      params(mission.id),
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      events: Array<{ id: number; type: string }>;
+    };
+    expect(body.events.slice(0, 3).map((event) => event.id)).toEqual([
+      third.id,
+      second.id,
+      first.id,
+    ]);
+    expect(body.events.at(-1)?.type).toBe("mission_created");
+
+    const invalid = await timelineGET(
+      new Request(
+        `http://localhost/api/missions/${mission.id}/timeline?order=sideways`,
+      ),
+      params(mission.id),
+    );
+    expect(invalid.status).toBe(400);
   });
 });

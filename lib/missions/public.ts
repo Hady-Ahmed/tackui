@@ -4,10 +4,16 @@
  * The store's `Mission` carries worker-only columns (lease owner/expiry,
  * notification bookkeeping, the launcher's identity snapshot). Routes expose
  * only what the owner's UI needs; the dossier is detail-only because it can
- * be large and is not needed by the list.
+ * be large and is not needed by the list. The detail also carries the lease
+ * heartbeat so the view can tell a live cycle from a dead worker.
  */
 
-import { missionReportSchema, missionPlanSchema } from "./schemas";
+import {
+  missionDossierSchema,
+  missionPlanSchema,
+  missionReportSchema,
+} from "./schemas";
+import { emptyDossier } from "./dossier";
 import type {
   Mission,
   MissionCycle,
@@ -54,6 +60,8 @@ export interface PublicMission {
 
 export interface PublicMissionDetail extends PublicMission {
   dossier: MissionDossier;
+  /** Last worker heartbeat while a cycle is claimed; null when unleased. */
+  leaseHeartbeatAt: string | null;
 }
 
 function iso(value: Date | null): string | null {
@@ -94,7 +102,16 @@ export function toPublicMission(mission: Mission): PublicMission {
 }
 
 export function toPublicMissionDetail(mission: Mission): PublicMissionDetail {
-  return { ...toPublicMission(mission), dossier: mission.dossier };
+  // The store already sanitizes this column (`parseDossier`), but the detail
+  // is the first consumer that indexes `decisions`/`artifacts`; re-validate
+  // so a hand-built or legacy row degrades to an empty dossier instead of
+  // taking the whole view down.
+  const dossier = missionDossierSchema.safeParse(mission.dossier);
+  return {
+    ...toPublicMission(mission),
+    dossier: dossier.success ? dossier.data : emptyDossier(),
+    leaseHeartbeatAt: iso(mission.leaseHeartbeatAt),
+  };
 }
 
 export interface PublicMissionCycle {

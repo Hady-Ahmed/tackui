@@ -8,11 +8,11 @@ mission, runs one cycle, records the result, and schedules the next wake.
 
 This doc covers the data foundation (schema, state machine, wake arithmetic,
 dossier, store, claim/lease recovery), the worker that executes cycles, the
-session HTTP API that launches and controls missions, and the UI shell that
-surfaces them. Blocker/approval routes, artifact storage, and the remaining
-mission tabs land in later changes; where this doc says "the worker does X",
-the primitive exists in `lib/missions/` and `scripts/mission-worker.ts` is
-its caller.
+session HTTP API that launches and controls missions, and the UI that
+surfaces them (header, chat, Plan/Artifacts/Timeline tabs, budget top-up,
+and liveness banners). Blocker/approval routes and artifact storage land in
+later changes; where this doc says "the worker does X", the primitive exists
+in `lib/missions/` and `scripts/mission-worker.ts` is its caller.
 
 ## Statuses and transitions
 
@@ -136,7 +136,7 @@ the surface instead of showing a list that can never progress.
 | DELETE | `/api/missions/:id` | delete mission + thread rows + tombstone; 409 `MISSION_LIVE` while leased | `missionMutate` |
 | POST | `/api/missions/:id/seen` | clear `needs_attention` | `missionMutate` |
 | GET | `/api/missions/:id/messages` | curated chat history (`before`, `limit`) | `missionRead` |
-| GET | `/api/missions/:id/timeline` | journal events (`after`) | `missionRead` |
+| GET | `/api/missions/:id/timeline` | journal events (`after`, `order=asc\|desc`) | `missionRead` |
 | POST | `/api/missions/:id/steer` | `{message, interrupt?}` | `missionMutate` |
 | POST | `/api/missions/:id/pause` | pause now, or queue the command while running | `missionMutate` |
 | POST | `/api/missions/:id/resume` | resume a paused mission (budget pauses need headroom) | `missionMutate` |
@@ -148,7 +148,10 @@ the surface instead of showing a list that can never progress.
 `after` is the timeline event-id cursor; `messagesAfter` is the message
 `seq` cursor and the response's `messagesCursor` is the next value to send.
 Both are monotonic per mission, so one combined poll can fetch only what the
-UI has not seen without re-reading the newest page.
+UI has not seen without re-reading the newest page. `order=desc` on the
+standalone timeline route returns the newest page first; the Timeline tab
+uses it to seed without replaying the oldest events, then continues forward
+from the newest id through the combined poll.
 
 Two planes keep control deadlock-free (plan §6.3). A mission with no worker
 lease is transitioned synchronously by the route — pause/stop cancel an open
@@ -201,10 +204,37 @@ existing sidebar and a view in the main pane, not a new route tree.
   agent the dialog explains why and links to the builder.
 - **Mission view.** The sticky header shows the title, status pill, agent,
   current activity, latest report (summary + next step), budget, next wake,
-  and last update, with Pause/Resume/Reopen/Retry/Stop controls. The Chat
-  tab renders the curated `mission_messages` thread; blocker/approval cards
-  are added with the resolver (PR 6). A "Needs you" banner appears while
-  the mission is blocked.
+  and last update, with Pause/Resume/Reopen/Retry/Stop controls. A top-up
+  button appears when the remaining budget is close (within 10%, at least 2
+  cycles) or exhausted — except at the 2,000-cycle lifetime cap, where no
+  top-up is possible and the banner points to a new mission instead. The
+  tabs are Chat, Plan, Artifacts, and Timeline:
+  - **Chat** renders the curated `mission_messages` thread; blocker/approval
+    cards are added with the resolver (PR 6).
+  - **Plan** shows the goal, success criteria, constraints, the agent's plan
+    steps with their statuses, and the dossier's decisions and notes.
+  - **Artifacts** lists saved artifact names and ids until artifact storage
+    lands (PR 7) — it deliberately does not invent a preview URL.
+  - **Timeline** seeds the newest 200 journal events, groups them by cycle
+    newest-first, and expands tool calls/results behind a disclosure. Payload
+    keys that look like credentials — including inside the JSON strings tool
+    args/results arrive as — are redacted recursively, and long values are
+    truncated before rendering.
+  Banners explain a paused mission by reason, a failed last cycle, and a
+  running mission whose lease heartbeat is older than ~3× the worker's 30 s
+  heartbeat ("worker unavailable — retrying"). Resume is offered whenever the
+  mission has budget headroom (`cyclesUsed < maxCycles`); a budget pause
+  without headroom offers the top-up instead (the server refuses Resume
+  without headroom), and at the lifetime cap neither is offered — the banner
+  explains the cap and suggests a new mission. A queued mission past its wake
+  time reads "waiting for a slot" rather than implying a dead worker. A
+  "Needs you" banner appears while the mission is blocked.
+- **Budget top-up.** The dialog takes a number of cycles to add, shows the
+  resulting `used / cap`, and submits the absolute cap (replay-safe) to
+  `POST /budget`. It enforces the +500-per-request and 2,000-lifetime limits
+  client-side as well as server-side, surfaces the route's 400 validation
+  messages and 429 retry copy, and the server resumes a budget-paused mission
+  in the same transaction.
 - **Composer.** Sending steers the mission (`POST /steer`); while a cycle
   is running an **Interrupt now** checkbox sends `{interrupt: true}`. On a
   completed mission the send action is Reopen (with the message queued for
@@ -219,9 +249,14 @@ existing sidebar and a view in the main pane, not a new route tree.
   the one on screen (by `updatedAt`) is ignored. Messages merge by id and
   the cursor only moves forward; terminal missions stop polling, and a
   404/401/503 stops the timer and shows the reason instead of polling a
-  mission that no longer exists. Timeline events join this poll with the
-  Timeline tab (PR 5). The sidebar list polls every 15 s and on focus while
-  the tab is visible.
+  mission that no longer exists. Once the Timeline tab has seeded, the same
+  request adds `include=timeline&after=<event id>` so events and messages
+  arrive in one round trip; both cursors are forward-only and merged by id.
+  Worker liveness comes from the detail's `leaseHeartbeatAt`: while a
+  mission is `running`, a heartbeat older than 90 s shows the
+  worker-unavailable banner (3× the default 30 s interval; raising
+  `MISSION_HEARTBEAT_MS` widens the real gap). The sidebar list polls
+  every 15 s and on focus while the tab is visible.
 - **Stop.** Stopping is confirmed through the shared `ConfirmDialog`; the
   mission goes to `cancelled` and cannot be resumed (reopen is only for
   completed missions, retry only for failed ones).
@@ -309,10 +344,10 @@ overrides at request time.
 
 ## Not implemented yet
 
-Plan/Artifacts/Timeline tabs, blocker/approval/secret routes and cards,
-budget top-up UI, worker-liveness banners, artifact storage, Etsy
-connections, and email delivery follow in subsequent changes. The session
-API and the UI shell above, the internal report callback, and the worker
+Blocker/approval/secret routes and cards, artifact storage and previews,
+Etsy connections, and email delivery follow in subsequent changes. The
+session API and the UI shell above (including the Plan/Artifacts/Timeline
+tabs and budget top-up), the internal report callback, and the worker
 process already exist (`app/api/missions/`, `components/missions/`,
 `app/api/internal/missions/[id]/report/route.ts`, and
 `scripts/mission-worker.ts`).

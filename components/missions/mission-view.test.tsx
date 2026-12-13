@@ -12,8 +12,10 @@ import type { PublicAgent } from "@/lib/agents/agents.config";
 import type {
   MissionDetailResponse,
   PublicMission,
+  PublicMissionEvent,
   PublicMissionMessage,
 } from "@/lib/missions/public";
+import type { MissionDossier } from "@/lib/missions/types";
 import { MissionView } from "./mission-view";
 
 const agent: PublicAgent = {
@@ -84,6 +86,17 @@ function message(overrides: Partial<PublicMissionMessage> = {}): PublicMissionMe
   };
 }
 
+function event(overrides: Partial<PublicMissionEvent> = {}): PublicMissionEvent {
+  return {
+    id: 1,
+    cycleId: null,
+    type: "mission_created",
+    payload: {},
+    createdAt: new Date().toISOString(),
+    ...overrides,
+  };
+}
+
 function jsonResponse(body: unknown, status = 200) {
   return {
     ok: status >= 200 && status < 300,
@@ -101,12 +114,16 @@ interface ActionResult {
 function stubMissionFetch(options: {
   initial: PublicMission;
   messages?: PublicMissionMessage[];
+  events?: PublicMissionEvent[];
+  dossier?: MissionDossier;
   report?: unknown;
+  heartbeatAt?: string | null;
   onAction?: (action: string, body: unknown) => ActionResult;
 }) {
   const state = {
     mission: options.initial,
     messages: [...(options.messages ?? [])],
+    events: [...(options.events ?? [])],
   };
   const fetchMock = vi.fn(
     async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -116,7 +133,11 @@ function stubMissionFetch(options: {
       if (method === "GET" && path === `/api/missions/${state.mission.id}`) {
         const params = new URL(url, "http://localhost").searchParams;
         const payload: MissionDetailResponse = {
-          mission: { ...state.mission, dossier: DOSSIER },
+          mission: {
+            ...state.mission,
+            dossier: options.dossier ?? DOSSIER,
+            leaseHeartbeatAt: options.heartbeatAt ?? null,
+          },
           latestCycle: null,
           latestReport: options.report
             ? {
@@ -134,7 +155,19 @@ function stubMissionFetch(options: {
           payload.messages = state.messages;
           payload.messagesCursor = state.messages.at(-1)?.seq ?? 0;
         }
+        if (params.get("include")?.includes("timeline")) {
+          const after = Number(params.get("after") ?? 0);
+          payload.timeline = state.events.filter((event) => event.id > after);
+        }
         return jsonResponse(payload);
+      }
+      if (
+        method === "GET" &&
+        path === `/api/missions/${state.mission.id}/timeline`
+      ) {
+        return jsonResponse({
+          events: [...state.events].sort((a, b) => b.id - a.id),
+        });
       }
       if (method === "POST" && path.endsWith("/seen")) {
         state.mission = { ...state.mission, needsAttention: false };
@@ -259,12 +292,17 @@ describe("MissionView — header and chat", () => {
       const url = String(input);
       if (url.startsWith("/api/missions/m1?")) {
         detailCalls += 1;
+        const first = detailCalls === 1;
         return jsonResponse({
-          mission: detailCalls === 1 ? newer : stale,
+          mission: first ? newer : stale,
           latestCycle: null,
           latestReport: null,
-          messages: [],
-          messagesCursor: 0,
+          messages: first
+            ? [message({ id: "msg-3", seq: 3, content: "Newest." })]
+            : [],
+          // A stale response that reports a lower cursor must not rewind the
+          // request cursor: later polls still ask for messages after 3.
+          messagesCursor: first ? 3 : 1,
         });
       }
       return jsonResponse({ mission: newer });
@@ -276,12 +314,16 @@ describe("MissionView — header and chat", () => {
     await screen.findByText("Mission: five drafts");
     expect(screen.getByText("Running")).toBeTruthy();
 
-    await new Promise((resolve) => setTimeout(resolve, 2200));
-    // The stale "completed" payload must not rewind the header or stop the
-    // poll timer that is still driving a running mission.
+    await waitFor(() => expect(detailCalls).toBeGreaterThanOrEqual(3), {
+      timeout: 6_000,
+    });
+    // The stale "completed" payload must not rewind the header or the
+    // cursor; the poll timer keeps driving the running mission.
     expect(screen.getByText("Running")).toBeTruthy();
     expect(screen.queryByText("Completed")).toBeNull();
-    expect(detailCalls).toBeGreaterThanOrEqual(2);
+    const urls = fetchMock.mock.calls.map(([url]) => String(url));
+    expect(urls.every((url) => !url.includes("messagesAfter=1"))).toBe(true);
+    expect(urls.at(-1)).toContain("messagesAfter=3");
   }, 10_000);
 
   it("does not poll once the mission is terminal", async () => {
@@ -468,8 +510,9 @@ describe("MissionView — header and chat", () => {
     );
     await screen.findByText("Mission: five drafts");
     expect(
-      screen.getByText(/This mission stopped after an error/),
+      screen.getByText(/Retry from the header to continue/),
     ).toBeTruthy();
+    expect(screen.getByText(/The last cycle failed/)).toBeTruthy();
     expect(screen.queryByLabelText("Message the mission")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
@@ -530,5 +573,212 @@ describe("MissionView — header and chat", () => {
     );
     expect(await screen.findByText("Mission not found")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Reload" })).toBeTruthy();
+  });
+});
+
+describe("MissionView — supervision tabs", () => {
+  it("renders the plan, constraints, and dossier decisions", async () => {
+    stubMissionFetch({
+      initial: mission({
+        successCriteria: "Five published drafts.",
+        constraints: "Never publish without approval.",
+        plan: [
+          { step: "Draft listings", status: "done" },
+          { step: "Upload images", status: "doing" },
+        ],
+      }),
+      dossier: {
+        ...DOSSIER,
+        decisions: [
+          { at: new Date().toISOString(), text: "Use the blue template." },
+        ],
+        notes: "The shop is seasonal.",
+      },
+    });
+    render(
+      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+    );
+    await screen.findByText("Mission: five drafts");
+
+    fireEvent.click(screen.getByRole("button", { name: "Plan" }));
+    expect(screen.getByText("Five published drafts.")).toBeTruthy();
+    expect(screen.getByText("Never publish without approval.")).toBeTruthy();
+    expect(screen.getByText("Draft listings")).toBeTruthy();
+    expect(screen.getByText("Upload images")).toBeTruthy();
+    expect(screen.getByText("Use the blue template.")).toBeTruthy();
+    expect(screen.getByText("The shop is seasonal.")).toBeTruthy();
+    expect(screen.queryByLabelText("Message the mission")).toBeNull();
+  });
+
+  it("points a blocked mission back to the Chat tab", async () => {
+    stubMissionFetch({
+      initial: mission({ status: "blocked", needsAttention: true }),
+    });
+    render(
+      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+    );
+    await screen.findByText("Mission: five drafts");
+    expect(screen.getByText(/waiting on you/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Plan" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open chat" }));
+    expect(screen.getByLabelText("Message the mission")).toBeTruthy();
+  });
+
+  it("lists artifact metadata without inventing a preview URL", async () => {
+    stubMissionFetch({
+      initial: mission(),
+      dossier: {
+        ...DOSSIER,
+        artifacts: [{ id: "artifact-1", name: "draft.png" }],
+      },
+    });
+    render(
+      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+    );
+    await screen.findByText("Mission: five drafts");
+
+    fireEvent.click(screen.getByRole("button", { name: "Artifacts" }));
+    expect(screen.getByText("draft.png")).toBeTruthy();
+    expect(screen.getByText("artifact-1")).toBeTruthy();
+    expect(screen.getByText(/arrive with artifact storage/)).toBeTruthy();
+  });
+
+  it("seeds the timeline newest-first and polls forward from the newest id", async () => {
+    const created = event({ id: 1, type: "mission_created" });
+    const tool = event({
+      id: 2,
+      cycleId: "c1",
+      type: "tool_call",
+      payload: {
+        name: "mission_report",
+        args: '{"summary":"two drafts"}',
+        apiKey: "sk-live",
+      },
+    });
+    const { fetchMock, state } = stubMissionFetch({
+      initial: mission({ status: "running" }),
+      events: [created, tool],
+    });
+    render(
+      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+    );
+    await screen.findByText("Mission: five drafts");
+
+    fireEvent.click(screen.getByRole("button", { name: "Timeline" }));
+    expect(await screen.findByText("Tool call — mission_report")).toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/missions/m1/timeline?order=desc",
+      expect.objectContaining({ signal: expect.anything() }),
+    );
+    const labels = screen
+      .getAllByText(/Tool call — mission_report|Mission created/)
+      .map((node) => node.textContent);
+    expect(labels).toEqual(["Tool call — mission_report", "Mission created"]);
+    // The payload is redacted before it reaches the DOM, even while the
+    // native disclosure is closed.
+    expect(screen.getByText(/"apiKey": "\[redacted\]"/)).toBeTruthy();
+
+    state.events.push(
+      event({ id: 3, type: "report_received", payload: { status: "continue" } }),
+    );
+    await waitFor(
+      () =>
+        expect(fetchMock).toHaveBeenCalledWith(
+          "/api/missions/m1?include=timeline,messages&after=2&messagesAfter=0",
+          expect.objectContaining({ signal: expect.anything() }),
+        ),
+      { timeout: 4_000 },
+    );
+    expect(await screen.findByText("Report received")).toBeTruthy();
+  }, 10_000);
+
+  it("recovers from a failed timeline seed with Retry", async () => {
+    const { fetchMock } = stubMissionFetch({
+      initial: mission({ status: "running" }),
+      events: [event({ id: 1, type: "mission_created" })],
+    });
+    let timelineCalls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).includes("/timeline?")) {
+          timelineCalls += 1;
+          if (timelineCalls === 1) return jsonResponse({ error: "boom" }, 500);
+        }
+        return fetchMock(input, init);
+      }),
+    );
+    render(
+      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+    );
+    await screen.findByText("Mission: five drafts");
+
+    fireEvent.click(screen.getByRole("button", { name: "Timeline" }));
+    expect(await screen.findByText("Couldn't load the timeline.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("Mission created")).toBeTruthy();
+    expect(timelineCalls).toBe(2);
+  });
+
+  it("tops up the budget through the dialog", async () => {
+    const { fetchMock } = stubMissionFetch({
+      initial: mission({
+        status: "paused",
+        pausedReason: "budget",
+        cyclesUsed: 100,
+        maxCycles: 100,
+      }),
+    });
+    render(
+      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+    );
+    await screen.findByText("Mission: five drafts");
+    expect(screen.getByText(/cycle budget is exhausted/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Top up" }));
+    const dialog = screen.getByRole("dialog", {
+      name: /Top up budget for Mission: five drafts/,
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "+50" }));
+    expect(within(dialog).getByText("New budget: 100 / 150")).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Top up" }));
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/missions/m1/budget",
+        expect.objectContaining({ method: "POST" }),
+      ),
+    );
+    const call = fetchMock.mock.calls.find(
+      (candidate) => candidate[0] === "/api/missions/m1/budget",
+    )!;
+    expect(JSON.parse(String((call[1] as RequestInit).body))).toEqual({
+      maxCycles: 150,
+    });
+  });
+
+  it("warns when a running mission's worker heartbeat is stale", async () => {
+    stubMissionFetch({
+      initial: mission({ status: "running" }),
+      heartbeatAt: new Date(Date.now() - 120_000).toISOString(),
+    });
+    render(
+      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+    );
+    await screen.findByText("Mission: five drafts");
+    expect(screen.getByText(/Worker unavailable — retrying/)).toBeTruthy();
+  });
+
+  it("does not warn for a fresh worker heartbeat", async () => {
+    stubMissionFetch({
+      initial: mission({ status: "running" }),
+      heartbeatAt: new Date().toISOString(),
+    });
+    render(
+      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+    );
+    await screen.findByText("Mission: five drafts");
+    expect(screen.queryByText(/Worker unavailable/)).toBeNull();
   });
 });
