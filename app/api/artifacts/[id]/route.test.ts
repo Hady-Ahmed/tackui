@@ -7,6 +7,7 @@ import { beforeAll, afterAll, beforeEach, describe, expect, it, vi } from "vites
 import { useRealPostgres } from "@/lib/db/test-postgres";
 import { runMigrations } from "@/lib/db/migrate";
 import { query } from "@/lib/db/pg";
+import { NextResponse } from "next/server";
 import { createMission } from "@/lib/missions/store";
 import { createMissionCallbackToken } from "@/lib/missions/token";
 import { getCurrentUser } from "@/lib/auth/context";
@@ -173,6 +174,37 @@ describe("GET /api/artifacts/:id", () => {
     expect(res.status).toBe(401);
   });
 
+  it("rejects an invalid bearer token before looking the artifact up", async () => {
+    const res = await GET(getRequest("unknown-id", "not-a-token"), params("unknown-id"));
+    expect(res.status).toBe(401);
+    await expect(res.json()).resolves.toMatchObject({
+      code: "MISSION_TOKEN_INVALID",
+    });
+    expect(getObject).not.toHaveBeenCalled();
+  });
+
+  itPg("honors the per-user download limit for sessions and mission tokens", async () => {
+    const mission = await seedMission();
+    const id = await seedArtifact({ missionId: mission.id });
+    vi.mocked(checkUserLimit).mockReturnValueOnce(
+      NextResponse.json({ error: "Too many requests" }, { status: 429 }),
+    );
+    expect((await GET(getRequest(id), params(id))).status).toBe(429);
+
+    const token = createMissionCallbackToken({
+      missionId: mission.id,
+      cycleId: "cycle-1",
+      orgId: USER.orgId,
+      userId: USER.id,
+      ttlSeconds: 600,
+    });
+    vi.mocked(checkUserLimit).mockReturnValueOnce(
+      NextResponse.json({ error: "Too many requests" }, { status: 429 }),
+    );
+    expect((await GET(getRequest(id, token), params(id))).status).toBe(429);
+    expect(getObject).not.toHaveBeenCalled();
+  });
+
   itPg("hides another user's artifact behind a 404", async () => {
     const mission = await seedMission();
     const id = await seedArtifact({ missionId: mission.id });
@@ -225,6 +257,20 @@ describe("GET /api/artifacts/:id", () => {
     expect(res.headers.get("Content-Disposition")).toContain("attachment");
     expect(res.headers.get("Content-Disposition")).toContain(
       "filename*=UTF-8''r%C3%A9sum%C3%A9%20final.pdf",
+    );
+  });
+
+  itPg("percent-encodes the RFC 5987 attr-char exclusions", async () => {
+    const mission = await seedMission();
+    const id = await seedArtifact({
+      missionId: mission.id,
+      mime: "application/pdf",
+      name: "it's (final)*.pdf",
+      size: PDF.byteLength,
+    });
+    const res = await GET(getRequest(id), params(id));
+    expect(res.headers.get("Content-Disposition")).toContain(
+      "filename*=UTF-8''it%27s%20%28final%29%2A.pdf",
     );
   });
 

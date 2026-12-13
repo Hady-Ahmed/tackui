@@ -273,6 +273,61 @@ describe("POST /api/internal/missions/:id/artifacts", () => {
     expect(putObject).not.toHaveBeenCalled();
   });
 
+  itPg("404s a deleted mission and a missing cycle", async () => {
+    const mission = await seedMission();
+    const token = tokenFor(mission, `cycle-${mission.id}`);
+    await query(`DELETE FROM missions WHERE id = $1`, [mission.id]);
+
+    const gone = await POST(
+      postRequest(mission.id, VALID, token),
+      params(mission.id),
+    );
+    expect(gone.status).toBe(404);
+    await expect(gone.json()).resolves.toMatchObject({
+      code: "MISSION_NOT_FOUND",
+    });
+
+    const alive = await seedMission();
+    const missingCycle = await POST(
+      postRequest(alive.id, VALID, tokenFor(alive, "cycle-does-not-exist")),
+      params(alive.id),
+    );
+    expect(missingCycle.status).toBe(404);
+    await expect(missingCycle.json()).resolves.toMatchObject({
+      code: "MISSION_CYCLE_NOT_FOUND",
+    });
+  });
+
+  itPg("rejects a streamed body past the cap even without content-length", async () => {
+    const mission = await seedMission();
+    const token = tokenFor(mission, `cycle-${mission.id}`);
+    const megabyte = new TextEncoder().encode("x".repeat(1024 * 1024));
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (let index = 0; index < 36; index += 1) {
+          controller.enqueue(megabyte);
+        }
+        controller.close();
+      },
+    });
+    const request = new Request(
+      `http://localhost/api/internal/missions/${mission.id}/artifacts`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: stream,
+        duplex: "half",
+      } as RequestInit & { duplex: "half" },
+    );
+
+    const res = await POST(request, params(mission.id));
+    expect(res.status).toBe(413);
+    expect(putObject).not.toHaveBeenCalled();
+  });
+
   itPg("rejects invalid JSON and invalid artifact arguments", async () => {
     const mission = await seedMission();
     const token = tokenFor(mission, `cycle-${mission.id}`);

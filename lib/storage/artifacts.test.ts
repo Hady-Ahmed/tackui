@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { beforeAll, afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { useRealPostgres } from "@/lib/db/test-postgres";
 import { runMigrations } from "@/lib/db/migrate";
-import { query, withTransaction } from "@/lib/db/pg";
+import { query } from "@/lib/db/pg";
 import { createMission } from "@/lib/missions/store";
 import { assertSafeUrl, fetchGuardedRedirects, UnsafeUrlError } from "@/lib/net/safe-fetch";
 import {
@@ -15,7 +15,6 @@ import {
   MAX_ARTIFACT_BYTES,
   MAX_MISSION_ARTIFACTS,
   getArtifact,
-  listMissionArtifactStorageKeysTx,
   listMissionArtifacts,
   resolveReportArtifactRefs,
   saveArtifactSchema,
@@ -273,6 +272,84 @@ describe("saveMissionArtifact", () => {
     expect(putObject).not.toHaveBeenCalled();
   });
 
+  itPg("rejects a streamed body past the cap without a content-length", async () => {
+    const megabyte = new Uint8Array(1024 * 1024);
+    vi.mocked(fetchGuardedRedirects).mockResolvedValue(
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            for (let index = 0; index < 26; index += 1) {
+              controller.enqueue(megabyte);
+            }
+            controller.close();
+          },
+        }),
+        { status: 200 },
+      ),
+    );
+    const mission = await seedMission();
+
+    await expect(
+      saveMissionArtifact(mission, CYCLE, {
+        name: "huge.png",
+        mime: "image/png",
+        url: "https://example.com/huge.png",
+      }),
+    ).rejects.toMatchObject({
+      code: "ARTIFACT_TOO_LARGE",
+      status: 413,
+    });
+    expect(putObject).not.toHaveBeenCalled();
+  });
+
+  itPg("counts the stream when content-length lies", async () => {
+    const megabyte = new Uint8Array(1024 * 1024);
+    vi.mocked(fetchGuardedRedirects).mockResolvedValue(
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            for (let index = 0; index < 26; index += 1) {
+              controller.enqueue(megabyte);
+            }
+            controller.close();
+          },
+        }),
+        { status: 200, headers: { "Content-Length": "10" } },
+      ),
+    );
+    const mission = await seedMission();
+
+    await expect(
+      saveMissionArtifact(mission, CYCLE, {
+        name: "huge.png",
+        mime: "image/png",
+        url: "https://example.com/huge.png",
+      }),
+    ).rejects.toMatchObject({ code: "ARTIFACT_TOO_LARGE" });
+    expect(putObject).not.toHaveBeenCalled();
+  });
+
+  itPg("rejects a redirect hop that downgrades to plain http", async () => {
+    const response = new Response(PNG, { status: 200 });
+    Object.defineProperty(response, "url", {
+      value: "http://example.com/downgraded.png",
+    });
+    vi.mocked(fetchGuardedRedirects).mockResolvedValue(response);
+    const mission = await seedMission();
+
+    await expect(
+      saveMissionArtifact(mission, CYCLE, {
+        name: "draft.png",
+        mime: "image/png",
+        url: "https://example.com/redirects.png",
+      }),
+    ).rejects.toMatchObject({
+      code: "ARTIFACT_INVALID",
+      status: 400,
+    });
+    expect(putObject).not.toHaveBeenCalled();
+  });
+
   itPg("rejects private URLs without uploading", async () => {
     vi.mocked(assertSafeUrl).mockRejectedValue(
       new UnsafeUrlError("private address"),
@@ -307,6 +384,69 @@ describe("saveMissionArtifact", () => {
       status: 503,
     });
     expect(putObject).toHaveBeenCalledTimes(1);
+  });
+
+  itPg("enforces the per-mission byte cap under the row lock", async () => {
+    const mission = await seedMission();
+    // 20 x 25 MB = the 500 MB budget, below the 50-file cap.
+    for (let index = 0; index < 20; index += 1) {
+      await query(
+        `INSERT INTO artifacts (id, org_id, user_id, mission_id, cycle_id,
+           name, mime, size, storage_key)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+        [
+          `big-${index}`,
+          mission.orgId,
+          mission.userId,
+          mission.id,
+          CYCLE,
+          `big-${index}.png`,
+          "image/png",
+          25 * 1024 * 1024,
+          `missions/${mission.id}/big-${index}`,
+        ],
+      );
+    }
+
+    await expect(
+      saveMissionArtifact(mission, CYCLE, {
+        name: "one-more.png",
+        mime: "image/png",
+        base64: PNG.toString("base64"),
+      }),
+    ).rejects.toMatchObject({
+      code: "ARTIFACT_LIMIT",
+      status: 409,
+    });
+    expect(putObject).toHaveBeenCalledTimes(1);
+    expect(deleteObject).toHaveBeenCalledTimes(1);
+    const count = await query<{ count: string }>(
+      `SELECT count(*)::int AS count FROM artifacts WHERE mission_id = $1`,
+      [mission.id],
+    );
+    expect(Number(count.rows[0]!.count)).toBe(20);
+  });
+
+  itPg("deletes the uploaded object when the mission disappears mid-upload", async () => {
+    const mission = await seedMission();
+    vi.mocked(putObject).mockImplementation(async () => {
+      await query(`DELETE FROM missions WHERE id = $1`, [mission.id]);
+    });
+
+    await expect(
+      saveMissionArtifact(mission, CYCLE, {
+        name: "late.png",
+        mime: "image/png",
+        base64: PNG.toString("base64"),
+      }),
+    ).rejects.toMatchObject({
+      code: "ARTIFACT_INVALID",
+      status: 404,
+    });
+    expect(deleteObject).toHaveBeenCalledTimes(1);
+    expect(deleteObject).toHaveBeenCalledWith(
+      vi.mocked(putObject).mock.calls[0]![0],
+    );
   });
 
   itPg("enforces the 50-artifact cap and deletes the orphaned object", async () => {
@@ -348,20 +488,6 @@ describe("saveMissionArtifact", () => {
       [mission.id],
     );
     expect(Number(count.rows[0]!.count)).toBe(MAX_MISSION_ARTIFACTS);
-  });
-
-  itPg("captures storage keys for post-commit deletion", async () => {
-    const mission = await seedMission();
-    const saved = await saveMissionArtifact(mission, CYCLE, {
-      name: "draft.png",
-      mime: "image/png",
-      base64: PNG.toString("base64"),
-    });
-
-    const keys = await withTransaction((client) =>
-      listMissionArtifactStorageKeysTx(client, mission.id),
-    );
-    expect(keys).toEqual([(await getArtifact(saved.artifactId))!.storageKey]);
   });
 
   itPg("resolves only mission-owned report artifact ids", async () => {

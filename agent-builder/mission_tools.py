@@ -91,8 +91,10 @@ MISSION_ARTIFACT_TIMEOUT_SECONDS = 120.0
 MISSION_ARTIFACT_CONNECT_TIMEOUT_SECONDS = 10.0
 
 # Keep the model from pasting a base64 body it could not reasonably carry.
-# The route enforces the same decoded cap; refusing here saves a 35 MB POST.
-MAX_ARTIFACT_BASE64_CHARS = 35 * 1024 * 1024
+# Derive it from the route's 25 MiB DECODED cap (base64 is 4/3 the bytes,
+# rounded up to a 4-char boundary) so this pre-check never passes a payload
+# the server must reject.
+MAX_ARTIFACT_BASE64_CHARS = ((25 * 1024 * 1024 + 2) // 3) * 4
 
 # Cap the response body echoed into a model-visible tool error. The route's
 # validation messages are short; a proxy/HTML error page is not, and the model

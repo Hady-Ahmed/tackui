@@ -37,7 +37,7 @@ export function formatArtifactSize(bytes: number): string {
 function loadError(status: number): string {
   if (status === 401) return "Your session expired — reload the page.";
   if (status === 404) return "Mission not found.";
-  if (status === 503) return "Mission storage isn't configured on this deployment.";
+  if (status === 503) return "Mission features aren't configured on this deployment.";
   return "Couldn't load artifacts.";
 }
 
@@ -102,6 +102,20 @@ export function MissionArtifactsTab({
       clearInterval(timer);
     };
   }, [mission.id, mission.status, reloadToken]);
+
+  // A terminal mission can still receive a late upload (the server accepts
+  // them for settled cycles). The poll stops at settlement, so refresh when
+  // the user returns to the tab instead of leaving that artifact hidden.
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+    const onFocus = () => {
+      if (document.visibilityState === "visible") {
+        setReloadToken((token) => token + 1);
+      }
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, []);
 
   if (artifacts === null && !error) {
     return (

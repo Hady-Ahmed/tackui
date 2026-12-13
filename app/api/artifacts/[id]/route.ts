@@ -51,13 +51,20 @@ function contentDisposition(name: string, inline: boolean): string {
       .replace(/[^\x20-\x7e]/g, "_")
       .replace(/["\\]/g, "_")
       .slice(0, 150) || "artifact";
-  return `${inline ? "inline" : "attachment"}; filename="${fallback}"; filename*=UTF-8''${encodeURIComponent(name)}`;
+  // RFC 5987 attr-char excludes `'`, `(`, `)`, and `*`; encodeURIComponent
+  // leaves them alone, so encode them again for the extended parameter.
+  const extended = encodeURIComponent(name).replace(
+    /['()*]/g,
+    (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+  return `${inline ? "inline" : "attachment"}; filename="${fallback}"; filename*=UTF-8''${extended}`;
 }
 
-async function authorizeToken(
+/** Verify the bearer token before any artifact lookup — an unauthenticated
+ *  caller must never learn whether an id exists (401, not 404). */
+function authorizeToken(
   token: string,
-  artifact: Artifact,
-): Promise<{ claims: MissionCallbackClaims } | { response: NextResponse }> {
+): { claims: MissionCallbackClaims } | { response: NextResponse } {
   if (!missionCallbackConfigured()) {
     return {
       response: jsonResponse(
@@ -69,9 +76,8 @@ async function authorizeToken(
       ),
     };
   }
-  let claims: MissionCallbackClaims;
   try {
-    claims = verifyMissionCallbackToken(token);
+    return { claims: verifyMissionCallbackToken(token) };
   } catch (err) {
     if (err instanceof MissionTokenNotConfiguredError) {
       return { response: jsonResponse({ error: err.message, code: err.code }, 503) };
@@ -81,6 +87,12 @@ async function authorizeToken(
     }
     throw err;
   }
+}
+
+async function authorizeTokenForArtifact(
+  claims: MissionCallbackClaims,
+  artifact: Artifact,
+): Promise<{ ok: true } | { response: NextResponse }> {
   if (
     !artifact.missionId ||
     claims.missionId !== artifact.missionId ||
@@ -108,7 +120,7 @@ async function authorizeToken(
       ),
     };
   }
-  return { claims };
+  return { ok: true };
 }
 
 export async function GET(
@@ -116,6 +128,30 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> },
 ): Promise<Response> {
   const { id } = await params;
+
+  // Authenticate BEFORE the row lookup: an unauthenticated caller gets 401
+  // on every id (existing or not), never a 404 that confirms it.
+  const bearer = readBearerToken(request);
+  let tokenClaims: MissionCallbackClaims | null = null;
+  let sessionUserId: string | null = null;
+  let sessionOrgId: string | null = null;
+  if (bearer) {
+    const authorized = authorizeToken(bearer);
+    if ("response" in authorized) return authorized.response;
+    tokenClaims = authorized.claims;
+    const limited = checkUserLimit(tokenClaims.userId, "missionRead");
+    if (limited) return limited;
+  } else {
+    const user = await getCurrentUser();
+    if (!user) {
+      return jsonResponse({ error: "Unauthorized" }, 401);
+    }
+    sessionUserId = user.id;
+    sessionOrgId = user.orgId;
+    const limited = checkUserLimit(user.id, "missionRead");
+    if (limited) return limited;
+  }
+
   const artifact = await getArtifact(id);
   if (!artifact) {
     return jsonResponse(
@@ -124,27 +160,19 @@ export async function GET(
     );
   }
 
-  const bearer = readBearerToken(request);
-  if (bearer) {
-    const authorized = await authorizeToken(bearer, artifact);
+  if (tokenClaims) {
+    const authorized = await authorizeTokenForArtifact(tokenClaims, artifact);
     if ("response" in authorized) return authorized.response;
-    const limited = checkUserLimit(authorized.claims.userId, "missionRead");
-    if (limited) return limited;
-  } else {
-    const user = await getCurrentUser();
-    if (!user) {
-      return jsonResponse({ error: "Unauthorized" }, 401);
-    }
-    if (artifact.userId !== user.id || artifact.orgId !== user.orgId) {
-      // The artifact exists but is not this caller's business; 404 avoids
-      // confirming an id they cannot access.
-      return jsonResponse(
-        { error: "Artifact not found.", code: "ARTIFACT_NOT_FOUND" },
-        404,
-      );
-    }
-    const limited = checkUserLimit(user.id, "missionRead");
-    if (limited) return limited;
+  } else if (
+    artifact.userId !== sessionUserId ||
+    artifact.orgId !== sessionOrgId
+  ) {
+    // The artifact exists but is not this caller's business; 404 avoids
+    // confirming an id they cannot access.
+    return jsonResponse(
+      { error: "Artifact not found.", code: "ARTIFACT_NOT_FOUND" },
+      404,
+    );
   }
 
   if (!isStorageConfigured()) {

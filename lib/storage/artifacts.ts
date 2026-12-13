@@ -16,7 +16,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { fetchGuardedRedirects, assertSafeUrl, UnsafeUrlError } from "@/lib/net/safe-fetch";
-import { query, withTransaction, type PgQueryable } from "@/lib/db/pg";
+import { query, withTransaction } from "@/lib/db/pg";
 import { logWarn } from "@/lib/log/error";
 import { appendMissionEventTx } from "@/lib/missions/store";
 import { serializedBytes } from "@/lib/missions/schemas";
@@ -365,6 +365,17 @@ async function fetchUrlBytes(url: string): Promise<Uint8Array> {
       `The artifact URL returned HTTP ${response.status}.`,
     );
   }
+  // The initial URL is https-only, but a redirect hop may point at plain
+  // http. Reject it before reading bytes: `fetchGuardedRedirects` guards
+  // SSRF on every hop, not the transport. An empty `url` only occurs on
+  // synthesized responses in tests; a real fetch always populates it.
+  if (response.url && new URL(response.url).protocol !== "https:") {
+    throw new ArtifactError(
+      400,
+      "ARTIFACT_INVALID",
+      "The artifact URL redirected to a non-https address.",
+    );
+  }
   return readResponseBytes(response);
 }
 
@@ -508,18 +519,6 @@ export async function getArtifact(id: string): Promise<Artifact | null> {
   );
   const row = result.rows[0];
   return row ? rowToArtifact(row) : null;
-}
-
-/** Capture a mission's object keys inside the delete transaction. */
-export async function listMissionArtifactStorageKeysTx(
-  client: PgQueryable,
-  missionId: string,
-): Promise<string[]> {
-  const result = await client.query<{ storage_key: string }>(
-    `SELECT storage_key FROM artifacts WHERE mission_id = $1`,
-    [missionId],
-  );
-  return result.rows.map((row) => row.storage_key);
 }
 
 /**
