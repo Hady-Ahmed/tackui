@@ -1,0 +1,1695 @@
+/**
+ * Mission store — the Postgres boundary for the missions subsystem.
+ *
+ * Design rules (plan §5.1):
+ * - Every write is COLUMN-SCOPED. The worker and the API write different
+ *   columns of `missions`; a whole-row UPDATE would lose the other side.
+ * - Status changes carry `WHERE status IN (expected)` and return null on zero
+ *   rows; callers map null to the race-handling rules (a lost claim becomes a
+ *   command, not a 409).
+ * - Commands are idempotent: apply + `status='applied'` in one transaction;
+ *   a crashed apply replays the command, not the effect.
+ * - At most one OPEN blocker per mission, enforced by a partial unique index;
+ *   the store's open/update path serializes on the mission-adjacent open row.
+ * - Queued messages are consumed exactly once at prompt-build time. The claim
+ *   is an atomic `UPDATE ... WHERE consumed_at IS NULL ... RETURNING`, which
+ *   gives the same exactly-once guarantee as a SELECT ... FOR UPDATE SKIP
+ *   LOCKED pair and stays testable on pg-mem. Recovery clears the stamp for
+ *   the interrupted cycle so a steer is redelivered (at-least-once beats
+ *   losing it).
+ */
+
+import { randomUUID } from "node:crypto";
+import { query, withTransaction, type PgQueryable } from "@/lib/db/pg";
+import type {
+  ApprovalMode,
+  BlockerKind,
+  Mission,
+  MissionBlocker,
+  MissionCommand,
+  MissionCommandType,
+  MissionCycle,
+  MissionCycleStatus,
+  MissionDossier,
+  MissionEvent,
+  MissionMessage,
+  MissionMessageKind,
+  MissionMessageRole,
+  MissionPlanStep,
+  MissionStatus,
+  PausedReason,
+  QuietHours,
+  WakeReason,
+} from "./types";
+import {
+  MAX_EVENT_PAYLOAD_BYTES,
+  MAX_MESSAGE_CHARS,
+  approvalModeSchema,
+  blockerKindSchema,
+  blockerResolutionSchema,
+  blockerStatusSchema,
+  missionCommandPayloadSchema,
+  missionCommandStatusSchema,
+  missionCommandTypeSchema,
+  missionCycleStatusSchema,
+  missionDossierSchema,
+  missionMessageKindSchema,
+  missionMessageRoleSchema,
+  missionPlanSchema,
+  missionReportSchema,
+  missionStatusSchema,
+  pausedReasonSchema,
+  quietHoursSchema,
+  serializedBytes,
+  wakeReasonSchema,
+} from "./schemas";
+import { parseDossier } from "./dossier";
+import { assertMissionTransition } from "./state-machine";
+
+/* ---------------------------------------------------------------------- */
+/* Errors                                                                 */
+/* ---------------------------------------------------------------------- */
+
+export class MissionBudgetExhaustedError extends Error {
+  readonly code = "MISSION_BUDGET_EXHAUSTED";
+  constructor(message = "The mission's cycle budget is exhausted.") {
+    super(message);
+    this.name = "MissionBudgetExhaustedError";
+  }
+}
+
+export class MissionLeaseLostError extends Error {
+  readonly code = "MISSION_LEASE_LOST";
+  constructor(missionId: string) {
+    super(`Mission ${missionId}: the worker no longer owns the lease.`);
+    this.name = "MissionLeaseLostError";
+  }
+}
+
+/** Missions enter `running` only through the claim path (or a cycle start
+ *  under a live lease). A generic transition must never fabricate a running
+ *  mission with no lease — recovery would count it as a crash. */
+export class MissionClaimRequiredError extends Error {
+  readonly code = "MISSION_CLAIM_REQUIRED";
+  constructor() {
+    super("Missions enter running only through the worker claim path.");
+    this.name = "MissionClaimRequiredError";
+  }
+}
+
+export class MissionPauseReasonRequiredError extends Error {
+  readonly code = "MISSION_PAUSE_REASON_REQUIRED";
+  constructor() {
+    super("A transition to paused must name its paused_reason.");
+    this.name = "MissionPauseReasonRequiredError";
+  }
+}
+
+/** A mission has at most one cycle in flight. A retry must settle the
+ *  existing cycle (or resume a waiting_approval one), never start a second. */
+export class MissionCycleInFlightError extends Error {
+  readonly code = "MISSION_CYCLE_IN_FLIGHT";
+  constructor(missionId: string, cycleId: string) {
+    super(`Mission ${missionId} already has cycle ${cycleId} in flight.`);
+    this.name = "MissionCycleInFlightError";
+  }
+}
+
+/* ---------------------------------------------------------------------- */
+/* Row mapping                                                            */
+/* ---------------------------------------------------------------------- */
+
+export interface MissionRow {
+  id: string;
+  org_id: string;
+  user_id: string;
+  user_name: string;
+  user_email: string | null;
+  user_role: string;
+  agent_id: string;
+  thread_id: string;
+  title: string;
+  goal: string;
+  success_criteria: string | null;
+  constraints: string | null;
+  status: string;
+  paused_reason: string | null;
+  approval_mode: string;
+  max_cycles: number;
+  cycles_used: number;
+  consecutive_failures: number;
+  stall_count: number;
+  next_wake_at: Date | string;
+  wake_reason: string;
+  quiet_hours: unknown;
+  min_wake_minutes: number;
+  cycle_timeout_minutes: number;
+  email_notifications: boolean;
+  needs_attention: boolean;
+  current_activity: string | null;
+  current_activity_at: Date | string | null;
+  last_activity_at: Date | string | null;
+  last_cycle_start: Date | string | null;
+  last_report_at: Date | string | null;
+  last_notified_status: string | null;
+  last_notified_at: Date | string | null;
+  dossier: unknown;
+  plan: unknown;
+  lease_owner: string | null;
+  lease_expires_at: Date | string | null;
+  lease_heartbeat_at: Date | string | null;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+interface CycleRow {
+  id: string;
+  mission_id: string;
+  seq: number;
+  run_id: string | null;
+  status: string;
+  wake_reason: string;
+  platform_key_run: boolean;
+  report: unknown;
+  error: string | null;
+  uncertain: boolean;
+  started_at: Date | string;
+  ended_at: Date | string | null;
+}
+
+interface EventRow {
+  id: number | string;
+  mission_id: string;
+  cycle_id: string | null;
+  type: string;
+  payload: unknown;
+  created_at: Date | string;
+}
+
+interface MessageRow {
+  id: string;
+  seq: number | string;
+  mission_id: string;
+  cycle_id: string | null;
+  role: string;
+  kind: string;
+  content: string;
+  metadata: unknown;
+  consumed_at: Date | string | null;
+  created_at: Date | string;
+}
+
+interface BlockerRow {
+  id: string;
+  mission_id: string;
+  cycle_id: string | null;
+  kind: string;
+  status: string;
+  title: string;
+  detail: string;
+  payload: unknown;
+  resolution: unknown;
+  resolved_by: string | null;
+  resolved_at: Date | string | null;
+  created_at: Date | string;
+}
+
+interface CommandRow {
+  id: number | string;
+  mission_id: string;
+  type: string;
+  payload: unknown;
+  status: string;
+  error: string | null;
+  created_at: Date | string;
+  applied_at: Date | string | null;
+}
+
+function asDate(value: Date | string): Date {
+  return value instanceof Date ? value : new Date(value);
+}
+
+function asNullableDate(value: Date | string | null): Date | null {
+  return value === null ? null : asDate(value);
+}
+
+/** JSONB columns arrive parsed from pg; pg-mem has been known to hand back
+ *  a string for a few expressions — normalize both. */
+function asJsonObject(value: unknown): Record<string, unknown> {
+  if (value === null || value === undefined) return {};
+  if (typeof value === "string") {
+    try {
+      const parsed: unknown = JSON.parse(value);
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : {};
+    } catch {
+      return {};
+    }
+  }
+  return typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function asJsonValue(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return value;
+  }
+}
+
+export function rowToMission(row: MissionRow): Mission {
+  const quiet = quietHoursSchema.safeParse(asJsonValue(row.quiet_hours));
+  const plan = missionPlanSchema.safeParse(asJsonValue(row.plan));
+  const pausedReason = row.paused_reason
+    ? pausedReasonSchema.safeParse(row.paused_reason)
+    : null;
+  const approvalMode = approvalModeSchema.safeParse(row.approval_mode);
+  return {
+    id: row.id,
+    orgId: row.org_id,
+    userId: row.user_id,
+    userName: row.user_name,
+    userEmail: row.user_email,
+    userRole: row.user_role,
+    agentId: row.agent_id,
+    threadId: row.thread_id,
+    title: row.title,
+    goal: row.goal,
+    successCriteria: row.success_criteria,
+    constraints: row.constraints,
+    status: missionStatusSchema.parse(row.status),
+    pausedReason: pausedReason?.success ? pausedReason.data : null,
+    approvalMode: approvalMode.success ? approvalMode.data : "ask_before_risky",
+    maxCycles: Number(row.max_cycles),
+    cyclesUsed: Number(row.cycles_used),
+    consecutiveFailures: Number(row.consecutive_failures),
+    stallCount: Number(row.stall_count),
+    nextWakeAt: asDate(row.next_wake_at),
+    wakeReason: wakeReasonSchema.parse(row.wake_reason),
+    quietHours: quiet.success ? quiet.data : null,
+    minWakeMinutes: Number(row.min_wake_minutes),
+    cycleTimeoutMinutes: Number(row.cycle_timeout_minutes),
+    emailNotifications: Boolean(row.email_notifications),
+    needsAttention: Boolean(row.needs_attention),
+    currentActivity: row.current_activity,
+    currentActivityAt: asNullableDate(row.current_activity_at),
+    lastActivityAt: asNullableDate(row.last_activity_at),
+    lastCycleStart: asNullableDate(row.last_cycle_start),
+    lastReportAt: asNullableDate(row.last_report_at),
+    lastNotifiedStatus: row.last_notified_status,
+    lastNotifiedAt: asNullableDate(row.last_notified_at),
+    dossier: parseDossier(asJsonValue(row.dossier)),
+    plan: plan.success ? plan.data : [],
+    leaseOwner: row.lease_owner,
+    leaseExpiresAt: asNullableDate(row.lease_expires_at),
+    leaseHeartbeatAt: asNullableDate(row.lease_heartbeat_at),
+    createdAt: asDate(row.created_at),
+    updatedAt: asDate(row.updated_at),
+  };
+}
+
+function rowToCycle(row: CycleRow): MissionCycle {
+  return {
+    id: row.id,
+    missionId: row.mission_id,
+    seq: Number(row.seq),
+    runId: row.run_id,
+    status: missionCycleStatusSchema.parse(row.status),
+    wakeReason: wakeReasonSchema.parse(row.wake_reason),
+    platformKeyRun: Boolean(row.platform_key_run),
+    report: asJsonValue(row.report),
+    error: row.error,
+    uncertain: Boolean(row.uncertain),
+    startedAt: asDate(row.started_at),
+    endedAt: asNullableDate(row.ended_at),
+  };
+}
+
+function rowToEvent(row: EventRow): MissionEvent {
+  return {
+    id: Number(row.id),
+    missionId: row.mission_id,
+    cycleId: row.cycle_id,
+    type: row.type,
+    payload: asJsonObject(row.payload),
+    createdAt: asDate(row.created_at),
+  };
+}
+
+function rowToMessage(row: MessageRow): MissionMessage {
+  const kind = missionMessageKindSchema.safeParse(row.kind);
+  return {
+    id: row.id,
+    missionId: row.mission_id,
+    cycleId: row.cycle_id,
+    role: missionMessageRoleSchema.parse(row.role),
+    kind: kind.success ? kind.data : "message",
+    content: row.content,
+    metadata: asJsonObject(row.metadata),
+    consumedAt: asNullableDate(row.consumed_at),
+    createdAt: asDate(row.created_at),
+  };
+}
+
+function rowToBlocker(row: BlockerRow): MissionBlocker {
+  return {
+    id: row.id,
+    missionId: row.mission_id,
+    cycleId: row.cycle_id,
+    kind: blockerKindSchema.parse(row.kind),
+    status: blockerStatusSchema.parse(row.status),
+    title: row.title,
+    detail: row.detail,
+    payload: asJsonObject(row.payload),
+    resolution:
+      row.resolution === null || row.resolution === undefined
+        ? null
+        : asJsonObject(row.resolution),
+    resolvedBy: row.resolved_by,
+    resolvedAt: asNullableDate(row.resolved_at),
+    createdAt: asDate(row.created_at),
+  };
+}
+
+function rowToCommand(row: CommandRow): MissionCommand {
+  return {
+    id: Number(row.id),
+    missionId: row.mission_id,
+    type: missionCommandTypeSchema.parse(row.type),
+    payload: asJsonObject(row.payload),
+    status: missionCommandStatusSchema.parse(row.status),
+    error: row.error,
+    createdAt: asDate(row.created_at),
+    appliedAt: asNullableDate(row.applied_at),
+  };
+}
+
+const MISSION_COLUMNS = `
+  id, org_id, user_id, user_name, user_email, user_role, agent_id, thread_id,
+  title, goal, success_criteria, constraints, status, paused_reason,
+  approval_mode, max_cycles, cycles_used, consecutive_failures, stall_count,
+  next_wake_at, wake_reason, quiet_hours, min_wake_minutes,
+  cycle_timeout_minutes, email_notifications, needs_attention,
+  current_activity, current_activity_at, last_activity_at, last_cycle_start,
+  last_report_at, last_notified_status, last_notified_at, dossier, plan,
+  lease_owner, lease_expires_at, lease_heartbeat_at, created_at, updated_at
+`;
+
+/* ---------------------------------------------------------------------- */
+/* Create / read / list                                                   */
+/* ---------------------------------------------------------------------- */
+
+export interface CreateMissionInput {
+  orgId: string;
+  userId: string;
+  userName: string;
+  userEmail: string | null;
+  userRole: string;
+  agentId: string;
+  threadId: string;
+  title: string;
+  goal: string;
+  successCriteria?: string | null;
+  constraints?: string | null;
+  approvalMode: ApprovalMode;
+  maxCycles: number;
+  cycleTimeoutMinutes: number;
+  quietHours?: QuietHours | null;
+  minWakeMinutes: number;
+  emailNotifications: boolean;
+}
+
+/** Title the route derives from the goal ("Mission: <goal prefix>"). */
+export function deriveMissionTitle(goal: string): string {
+  const collapsed = goal.replace(/\s+/g, " ").trim();
+  const prefix = [...collapsed].slice(0, 80).join("");
+  const suffix = [...collapsed].length > 80 ? "…" : "";
+  return `Mission: ${prefix}${suffix}`;
+}
+
+/**
+ * Create the mission, its thread_metadata row (so the runner's
+ * threadVisible check works for the worker), the initial `user_goal` chat
+ * row (already consumed — the goal lives in the dossier and must not also
+ * look like a queued steer), and the creation event, in one transaction.
+ */
+export async function createMission(input: CreateMissionInput): Promise<Mission> {
+  const id = randomUUID();
+  const now = new Date();
+  const mission = await withTransaction(async (client) => {
+    const inserted = await client.query<MissionRow>(
+      `INSERT INTO missions (
+         id, org_id, user_id, user_name, user_email, user_role, agent_id,
+         thread_id, title, goal, success_criteria, constraints, status,
+         paused_reason, approval_mode, max_cycles, cycles_used,
+         consecutive_failures, stall_count, next_wake_at, wake_reason,
+         quiet_hours, min_wake_minutes, cycle_timeout_minutes,
+         email_notifications, needs_attention, dossier, plan, created_at,
+         updated_at
+       ) VALUES (
+         $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'queued',NULL,$13,$14,0,
+         0,0,$15,'create',$16,$17,$18,$19,FALSE,'{}'::jsonb,'[]'::jsonb,now(),
+         now()
+       )
+       RETURNING ${MISSION_COLUMNS}`,
+      [
+        id,
+        input.orgId,
+        input.userId,
+        input.userName,
+        input.userEmail,
+        input.userRole,
+        input.agentId,
+        input.threadId,
+        input.title,
+        input.goal,
+        input.successCriteria || null,
+        input.constraints || null,
+        input.approvalMode,
+        input.maxCycles,
+        now,
+        input.quietHours ? JSON.stringify(input.quietHours) : null,
+        input.minWakeMinutes,
+        input.cycleTimeoutMinutes,
+        input.emailNotifications,
+      ],
+    );
+    const missionRow = inserted.rows[0];
+
+    await client.query(
+      `INSERT INTO thread_metadata (thread_id, agent_id, title, updated_at, user_id, org_id)
+       VALUES ($1, $2, $3, now(), $4, $5)`,
+      [input.threadId, input.agentId, input.title, input.userId, input.orgId],
+    );
+
+    await client.query(
+      `INSERT INTO mission_messages (
+         id, mission_id, cycle_id, role, kind, content, metadata, consumed_at
+       ) VALUES ($1,$2,NULL,'user','user_goal',$3,'{}'::jsonb,now())`,
+      [randomUUID(), id, input.goal.slice(0, MAX_MESSAGE_CHARS)],
+    );
+
+    await appendMissionEventTx(client, id, null, "mission_created", {
+      status: "queued",
+      agentId: input.agentId,
+      approvalMode: input.approvalMode,
+      maxCycles: input.maxCycles,
+    });
+
+    return rowToMission(missionRow);
+  });
+  return mission;
+}
+
+export interface MissionScope {
+  userId?: string;
+  orgId?: string;
+}
+
+function scopeClauses(
+  scope: MissionScope,
+  startIndex: number,
+): { sql: string; values: unknown[] } {
+  const clauses: string[] = [];
+  const values: unknown[] = [];
+  let index = startIndex;
+  if (scope.userId !== undefined) {
+    clauses.push(`user_id = $${index++}`);
+    values.push(scope.userId);
+  }
+  if (scope.orgId !== undefined) {
+    clauses.push(`org_id = $${index++}`);
+    values.push(scope.orgId);
+  }
+  return { sql: clauses.length ? ` AND ${clauses.join(" AND ")}` : "", values };
+}
+
+export async function getMission(
+  id: string,
+  scope: MissionScope = {},
+): Promise<Mission | null> {
+  const scoped = scopeClauses(scope, 2);
+  const result = await query<MissionRow>(
+    `SELECT ${MISSION_COLUMNS} FROM missions WHERE id = $1${scoped.sql}`,
+    [id, ...scoped.values],
+  );
+  return result.rows[0] ? rowToMission(result.rows[0]) : null;
+}
+
+/** Launcher-only lookup used by every mission route. */
+export async function getMissionForUser(
+  id: string,
+  userId: string,
+  orgId: string,
+): Promise<Mission | null> {
+  return getMission(id, { userId, orgId });
+}
+
+export async function getMissionByThreadId(
+  threadId: string,
+  orgId?: string,
+): Promise<Mission | null> {
+  const result = await query<MissionRow>(
+    `SELECT ${MISSION_COLUMNS} FROM missions
+     WHERE thread_id = $1${orgId ? " AND org_id = $2" : ""}`,
+    orgId ? [threadId, orgId] : [threadId],
+  );
+  return result.rows[0] ? rowToMission(result.rows[0]) : null;
+}
+
+export async function listMissionsForUser(
+  userId: string,
+  orgId: string,
+  limit = 200,
+): Promise<Mission[]> {
+  const result = await query<MissionRow>(
+    `SELECT ${MISSION_COLUMNS} FROM missions
+     WHERE user_id = $1 AND org_id = $2
+     ORDER BY created_at DESC, id DESC
+     LIMIT $3`,
+    [userId, orgId, limit],
+  );
+  return result.rows.map(rowToMission);
+}
+
+/** Thread ids owned by missions in this org — the sidebar filters them out of
+ *  the normal thread list (client-side, per plan §10.1). */
+export async function listMissionThreadIds(orgId: string): Promise<string[]> {
+  const result = await query<{ thread_id: string }>(
+    `SELECT thread_id FROM missions WHERE org_id = $1`,
+    [orgId],
+  );
+  return result.rows.map((row) => row.thread_id);
+}
+
+/** Active mission count for the per-user creation cap. */
+export async function countActiveMissions(userId: string): Promise<number> {
+  const result = await query<{ count: number | string }>(
+    `SELECT count(*)::int AS count FROM missions
+     WHERE user_id = $1
+       AND status IN ('queued','running','waiting','blocked','paused')`,
+    [userId],
+  );
+  return Number(result.rows[0]?.count ?? 0);
+}
+
+/**
+ * Run `fn` under the same per-user transaction-scoped advisory lock the
+ * worker's claim uses. The creation route calls this around
+ * count-then-insert so two concurrent creates cannot both pass the cap; the
+ * lock serializes the count with claims for the same user.
+ */
+export async function withUserMissionLock<T>(
+  userId: string,
+  fn: (client: PgQueryable) => Promise<T>,
+): Promise<T> {
+  return withTransaction(async (client) => {
+    await client.query(
+      `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+      [userId],
+    );
+    return fn(client);
+  });
+}
+
+/* ---------------------------------------------------------------------- */
+/* Status transitions                                                     */
+/* ---------------------------------------------------------------------- */
+
+export interface MissionTransitionPatch {
+  pausedReason?: PausedReason | null;
+  nextWakeAt?: Date;
+  wakeReason?: WakeReason;
+  needsAttention?: boolean;
+  currentActivity?: string | null;
+  currentActivityAt?: Date | null;
+  lastActivityAt?: Date | null;
+  lastReportAt?: Date | null;
+  consecutiveFailures?: number;
+  stallCount?: number;
+  dossier?: MissionDossier;
+  plan?: MissionPlanStep[];
+}
+
+export interface TransitionMissionInput {
+  id: string;
+  /** Expected current status(es). Zero rows is a lost race, not a 500. */
+  expected: MissionStatus | readonly MissionStatus[];
+  to: MissionStatus;
+  patch?: MissionTransitionPatch;
+  /** Cancel an open blocker in the same transaction (pause/stop/reopen). */
+  cancelOpenBlocker?: boolean;
+  /** Defaults to true when `to` is terminal (a queued steer must not
+   *  surface for a cancelled mission). */
+  supersedePendingCommands?: boolean;
+}
+
+const NEEDS_ATTENTION_STATUSES: readonly MissionStatus[] = [
+  "blocked",
+  "failed",
+  "completed",
+  "paused",
+];
+
+export async function transitionMission(
+  input: TransitionMissionInput,
+): Promise<Mission | null> {
+  return withTransaction((client) => transitionMissionTx(client, input));
+}
+
+export async function transitionMissionTx(
+  client: PgQueryable,
+  input: TransitionMissionInput,
+): Promise<Mission | null> {
+  // The claim path is the only writer allowed to make a mission running: it
+  // also takes the lease and participates in the per-user cap. A generic
+  // transition that wrote `running` without a lease would be lurched into
+  // recovery as a crash (and would be invisible to the cap count).
+  if (input.to === "running") {
+    throw new MissionClaimRequiredError();
+  }
+  const expected = Array.isArray(input.expected)
+    ? [...input.expected]
+    : [input.expected];
+  const placeholders = expected.map((_, i) => `$${i + 2}`).join(", ");
+  const locked = await client.query<{ id: string; status: string }>(
+    `SELECT id, status FROM missions
+     WHERE id = $1 AND status IN (${placeholders})
+     FOR UPDATE`,
+    [input.id, ...expected],
+  );
+  const current = locked.rows[0];
+  if (!current) return null;
+
+  const from = missionStatusSchema.parse(current.status);
+  assertMissionTransition(from, input.to);
+
+  const patch = input.patch ?? {};
+  if (input.to === "paused" && !patch.pausedReason) {
+    // Defaulting to "error" would mislabel budget/failure/stall pauses and
+    // make the resume path reset the wrong counter.
+    throw new MissionPauseReasonRequiredError();
+  }
+  const setClauses = ["status = $2", "updated_at = now()"];
+  const values: unknown[] = [input.id, input.to];
+  let param = 3;
+
+  // A transition out of paused clears the stale reason; pausing carries the
+  // required reason validated above.
+  setClauses.push(`paused_reason = $${param++}`);
+  values.push(
+    input.to === "paused"
+      ? patch.pausedReason
+      : patch.pausedReason === undefined
+        ? null
+        : patch.pausedReason,
+  );
+
+  if (patch.nextWakeAt !== undefined) {
+    setClauses.push(`next_wake_at = $${param++}`);
+    values.push(patch.nextWakeAt);
+  } else if (input.to === "queued") {
+    // A queued mission with a stale future wake is invisible to the claim
+    // query. Entering queued always means "due now" unless told otherwise.
+    setClauses.push(`next_wake_at = $${param++}`);
+    values.push(new Date());
+  }
+  if (patch.wakeReason !== undefined) {
+    setClauses.push(`wake_reason = $${param++}`);
+    values.push(patch.wakeReason);
+  }
+  setClauses.push(`needs_attention = $${param++}`);
+  values.push(
+    patch.needsAttention ?? NEEDS_ATTENTION_STATUSES.includes(input.to),
+  );
+  if (patch.currentActivity !== undefined) {
+    setClauses.push(`current_activity = $${param++}`);
+    values.push(patch.currentActivity);
+  }
+  if (patch.currentActivityAt !== undefined) {
+    setClauses.push(`current_activity_at = $${param++}`);
+    values.push(patch.currentActivityAt);
+  }
+  if (patch.lastActivityAt !== undefined) {
+    setClauses.push(`last_activity_at = $${param++}`);
+    values.push(patch.lastActivityAt);
+  }
+  if (patch.lastReportAt !== undefined) {
+    setClauses.push(`last_report_at = $${param++}`);
+    values.push(patch.lastReportAt);
+  }
+  if (patch.consecutiveFailures !== undefined) {
+    setClauses.push(`consecutive_failures = $${param++}`);
+    values.push(patch.consecutiveFailures);
+  }
+  if (patch.stallCount !== undefined) {
+    setClauses.push(`stall_count = $${param++}`);
+    values.push(patch.stallCount);
+  }
+  if (patch.dossier !== undefined) {
+    setClauses.push(`dossier = $${param++}::jsonb`);
+    values.push(JSON.stringify(missionDossierSchema.parse(patch.dossier)));
+  }
+  if (patch.plan !== undefined) {
+    setClauses.push(`plan = $${param++}::jsonb`);
+    values.push(JSON.stringify(missionPlanSchema.parse(patch.plan)));
+  }
+
+  // Leaving running always releases the lease: a paused/completed mission
+  // must not keep an owner forever (recovery only scans running rows).
+  setClauses.push(
+    "lease_owner = NULL",
+    "lease_expires_at = NULL",
+    "lease_heartbeat_at = NULL",
+  );
+
+  const result = await client.query<MissionRow>(
+    `UPDATE missions SET ${setClauses.join(", ")}
+     WHERE id = $1
+     RETURNING ${MISSION_COLUMNS}`,
+    values,
+  );
+  const updated = result.rows[0];
+  if (!updated) return null;
+
+  if (input.cancelOpenBlocker) {
+    await client.query(
+      `UPDATE mission_blockers SET status = 'cancelled', resolved_at = now()
+       WHERE mission_id = $1 AND status = 'open'`,
+      [input.id],
+    );
+  }
+
+  const supersede =
+    input.supersedePendingCommands ??
+    ["completed", "failed", "cancelled"].includes(input.to);
+  if (supersede) {
+    await client.query(
+      `UPDATE mission_commands SET status = 'superseded', error = 'mission has left the running plane'
+       WHERE mission_id = $1 AND status = 'pending'`,
+      [input.id],
+    );
+  }
+
+  return rowToMission(updated);
+}
+
+/** Column-scoped non-status write for worker bookkeeping. */
+export async function updateMissionActivity(
+  id: string,
+  fields: {
+    currentActivity?: string | null;
+    currentActivityAt?: Date | null;
+    lastActivityAt?: Date | null;
+  },
+): Promise<void> {
+  const setClauses: string[] = [];
+  const values: unknown[] = [id];
+  let param = 2;
+  if (fields.currentActivity !== undefined) {
+    setClauses.push(`current_activity = $${param++}`);
+    values.push(fields.currentActivity);
+  }
+  if (fields.currentActivityAt !== undefined) {
+    setClauses.push(`current_activity_at = $${param++}`);
+    values.push(fields.currentActivityAt);
+  }
+  if (fields.lastActivityAt !== undefined) {
+    setClauses.push(`last_activity_at = $${param++}`);
+    values.push(fields.lastActivityAt);
+  }
+  if (setClauses.length === 0) return;
+  await query(
+    `UPDATE missions SET ${setClauses.join(", ")}, updated_at = now() WHERE id = $1`,
+    values,
+  );
+}
+
+/** Set the absolute cycle cap (top-up). Caller enforces the +500/lifetime
+ *  caps and rate limit. */
+export async function setMissionMaxCycles(
+  id: string,
+  maxCycles: number,
+): Promise<Mission | null> {
+  const result = await query<MissionRow>(
+    `UPDATE missions SET max_cycles = $2, updated_at = now()
+     WHERE id = $1 RETURNING ${MISSION_COLUMNS}`,
+    [id, maxCycles],
+  );
+  return result.rows[0] ? rowToMission(result.rows[0]) : null;
+}
+
+/** Locally refresh the launcher snapshot from the member row (worker §8.3). */
+export async function refreshMissionOwnerSnapshot(
+  id: string,
+  snapshot: { name: string; email: string | null; role: string },
+): Promise<void> {
+  await query(
+    `UPDATE missions SET user_name = $2, user_email = $3, user_role = $4, updated_at = now()
+     WHERE id = $1`,
+    [id, snapshot.name, snapshot.email, snapshot.role],
+  );
+}
+
+/* ---------------------------------------------------------------------- */
+/* Cycles                                                                 */
+/* ---------------------------------------------------------------------- */
+
+export interface CreateCycleInput {
+  missionId: string;
+  /** The worker that holds the mission lease. A cycle cannot start without it. */
+  workerId: string;
+  runId: string;
+  platformKeyRun?: boolean;
+  /** Maximum queued messages to consume for this prompt. */
+  maxMessages?: number;
+}
+
+export interface CreatedCycle {
+  cycle: MissionCycle;
+  /** Messages consumed for this cycle's prompt, oldest first. */
+  messages: MissionMessage[];
+  mission: Mission;
+}
+
+/**
+ * Start a cycle: seq = max+1, budget increment, wake reason copied from the
+ * mission (then reset to "wake"), and queued messages claimed exactly once —
+ * all in one transaction. The caller must still own the lease: a zombie
+ * worker whose lease expired must not add a second in-flight cycle or spend
+ * budget. A cycle cannot start past `max_cycles`; the conditional increment
+ * is the authoritative guard (the worker's pre-check can race a budget
+ * top-up/down only in the safe direction).
+ */
+export async function createMissionCycle(
+  input: CreateCycleInput,
+): Promise<CreatedCycle> {
+  return withTransaction(async (client) => {
+    const locked = await client.query<MissionRow & { lease_live: boolean }>(
+      `SELECT ${MISSION_COLUMNS}, lease_expires_at > now() AS lease_live
+       FROM missions WHERE id = $1 FOR UPDATE`,
+      [input.missionId],
+    );
+    const missionRow = locked.rows[0];
+    if (!missionRow) {
+      throw new Error(`Mission ${input.missionId} not found`);
+    }
+    const mission = rowToMission(missionRow);
+    if (mission.status !== "running" || mission.leaseOwner !== input.workerId) {
+      throw new MissionLeaseLostError(input.missionId);
+    }
+    // Lease liveness is compared in the database clock so app/DB skew can
+    // neither resurrect an expired lease nor reject a live one.
+    if (!missionRow.lease_live) {
+      throw new MissionLeaseLostError(input.missionId);
+    }
+    if (mission.cyclesUsed >= mission.maxCycles) {
+      throw new MissionBudgetExhaustedError();
+    }
+    const inFlight = await client.query<{ id: string }>(
+      `SELECT id FROM mission_cycles
+       WHERE mission_id = $1 AND status IN ('running','waiting_approval')
+       LIMIT 1`,
+      [input.missionId],
+    );
+    if (inFlight.rows[0]) {
+      throw new MissionCycleInFlightError(input.missionId, inFlight.rows[0].id);
+    }
+
+    const seqResult = await client.query<{ seq: number | string }>(
+      `SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM mission_cycles WHERE mission_id = $1`,
+      [input.missionId],
+    );
+    const seq = Number(seqResult.rows[0]?.seq ?? 1);
+    const cycleId = randomUUID();
+    const cycleRow = await client.query<CycleRow>(
+      `INSERT INTO mission_cycles (
+         id, mission_id, seq, run_id, status, wake_reason, platform_key_run
+       ) VALUES ($1,$2,$3,$4,'running',$5,$6)
+       RETURNING id, mission_id, seq, run_id, status, wake_reason,
+                 platform_key_run, report, error, uncertain, started_at, ended_at`,
+      [
+        cycleId,
+        input.missionId,
+        seq,
+        input.runId,
+        mission.wakeReason,
+        input.platformKeyRun ?? false,
+      ],
+    );
+
+    const updated = await client.query<MissionRow>(
+      `UPDATE missions SET
+         status = 'running',
+         cycles_used = cycles_used + 1,
+         last_cycle_start = now(),
+         wake_reason = 'wake',
+         current_activity = $2,
+         current_activity_at = now(),
+         last_activity_at = now(),
+         updated_at = now()
+       WHERE id = $1
+       RETURNING ${MISSION_COLUMNS}`,
+      [input.missionId, "Starting a cycle"],
+    );
+
+    const messages = await claimPendingMessagesTx(
+      client,
+      input.missionId,
+      cycleId,
+      input.maxMessages ?? 100,
+    );
+
+    await appendMissionEventTx(client, input.missionId, cycleId, "cycle_started", {
+      cycleId,
+      seq,
+      wakeReason: mission.wakeReason,
+      platformKeyRun: input.platformKeyRun ?? false,
+    });
+
+    return {
+      cycle: rowToCycle(cycleRow.rows[0]),
+      messages,
+      mission: rowToMission(updated.rows[0]),
+    };
+  });
+}
+
+export async function getMissionCycle(
+  cycleId: string,
+): Promise<MissionCycle | null> {
+  const result = await query<CycleRow>(
+    `SELECT id, mission_id, seq, run_id, status, wake_reason, platform_key_run,
+            report, error, uncertain, started_at, ended_at
+     FROM mission_cycles WHERE id = $1`,
+    [cycleId],
+  );
+  return result.rows[0] ? rowToCycle(result.rows[0]) : null;
+}
+
+export async function getLatestMissionCycle(
+  missionId: string,
+): Promise<MissionCycle | null> {
+  const result = await query<CycleRow>(
+    `SELECT id, mission_id, seq, run_id, status, wake_reason, platform_key_run,
+            report, error, uncertain, started_at, ended_at
+     FROM mission_cycles WHERE mission_id = $1
+     ORDER BY seq DESC LIMIT 1`,
+    [missionId],
+  );
+  return result.rows[0] ? rowToCycle(result.rows[0]) : null;
+}
+
+/** The most recent cycle that HAS a report, regardless of its terminal
+ *  status — a late callback must not be lost (§8.5). */
+export async function getLatestReportedCycle(
+  missionId: string,
+): Promise<MissionCycle | null> {
+  const result = await query<CycleRow>(
+    `SELECT id, mission_id, seq, run_id, status, wake_reason, platform_key_run,
+            report, error, uncertain, started_at, ended_at
+     FROM mission_cycles
+     WHERE mission_id = $1 AND report IS NOT NULL
+     ORDER BY seq DESC LIMIT 1`,
+    [missionId],
+  );
+  return result.rows[0] ? rowToCycle(result.rows[0]) : null;
+}
+
+export async function listMissionCycles(
+  missionId: string,
+  limit = 50,
+): Promise<MissionCycle[]> {
+  const result = await query<CycleRow>(
+    `SELECT id, mission_id, seq, run_id, status, wake_reason, platform_key_run,
+            report, error, uncertain, started_at, ended_at
+     FROM mission_cycles WHERE mission_id = $1
+     ORDER BY seq DESC LIMIT $2`,
+    [missionId, limit],
+  );
+  return result.rows.map(rowToCycle);
+}
+
+/**
+ * Store a report only if the cycle has none yet. This is the callback's
+ * durable, idempotent write: a late report is accepted, but it can never
+ * overwrite the report the worker already processed (or reopen a mission).
+ */
+export async function setCycleReportIfAbsent(
+  cycleId: string,
+  report: unknown,
+): Promise<boolean> {
+  const validated = missionReportSchema.parse(report);
+  const result = await query(
+    `UPDATE mission_cycles SET report = $2::jsonb
+     WHERE id = $1 AND report IS NULL`,
+    [cycleId, JSON.stringify(validated)],
+  );
+  return (result.rowCount ?? 0) > 0;
+}
+
+/**
+ * Settle a cycle. Guarded on `status = 'running'`: a late finish from a
+ * worker that already lost its lease must not overwrite the `interrupted` /
+ * `uncertain` row recovery wrote (that signal drives the next prompt's
+ * "verify external state" instruction). `waiting_approval` is not an end:
+ * the cycle stays resumable and its `ended_at` remains null.
+ */
+export async function finishMissionCycle(
+  cycleId: string,
+  status: MissionCycleStatus,
+  fields: { error?: string | null; uncertain?: boolean; report?: unknown } = {},
+): Promise<boolean> {
+  const sets = ["status = $2"];
+  const values: unknown[] = [cycleId, status];
+  let param = 3;
+  if (status !== "waiting_approval") {
+    sets.push("ended_at = now()");
+  }
+  if (fields.error !== undefined) {
+    sets.push(`error = $${param++}`);
+    values.push(fields.error);
+  }
+  if (fields.uncertain !== undefined) {
+    sets.push(`uncertain = $${param++}`);
+    values.push(fields.uncertain);
+  }
+  if (fields.report !== undefined) {
+    // A second writer never replaces the authoritative report.
+    const validated = missionReportSchema.parse(fields.report);
+    sets.push(`report = COALESCE(report, $${param++}::jsonb)`);
+    values.push(JSON.stringify(validated));
+  }
+  const result = await query(
+    `UPDATE mission_cycles SET ${sets.join(", ")}
+     WHERE id = $1 AND status = 'running'`,
+    values,
+  );
+  return (result.rowCount ?? 0) > 0;
+}
+
+export async function updateCycleRunId(
+  cycleId: string,
+  runId: string,
+): Promise<void> {
+  await query(`UPDATE mission_cycles SET run_id = $2 WHERE id = $1`, [
+    cycleId,
+    runId,
+  ]);
+}
+
+/** Flip a waiting_approval cycle back to running for an approval resume. */
+export async function resumeWaitingApprovalCycle(
+  cycleId: string,
+  runId: string,
+  wakeReason: WakeReason = "approval_resolved",
+): Promise<void> {
+  await withTransaction((client) =>
+    resumeWaitingApprovalCycleTx(client, cycleId, runId, wakeReason),
+  );
+}
+
+export async function resumeWaitingApprovalCycleTx(
+  client: PgQueryable,
+  cycleId: string,
+  runId: string,
+  wakeReason: WakeReason = "approval_resolved",
+): Promise<void> {
+  const validated = wakeReasonSchema.parse(wakeReason);
+  await client.query(
+    `UPDATE mission_cycles SET
+       status = 'running', run_id = $2, wake_reason = $3,
+       ended_at = NULL, error = NULL
+     WHERE id = $1 AND status = 'waiting_approval'`,
+    [cycleId, runId, validated],
+  );
+}
+
+/* ---------------------------------------------------------------------- */
+/* Leases                                                                 */
+/* ---------------------------------------------------------------------- */
+
+export async function releaseMissionLease(
+  missionId: string,
+  owner: string,
+): Promise<boolean> {
+  const result = await query(
+    `UPDATE missions SET
+       lease_owner = NULL, lease_expires_at = NULL, lease_heartbeat_at = NULL,
+       updated_at = now()
+     WHERE id = $1 AND lease_owner = $2`,
+    [missionId, owner],
+  );
+  return (result.rowCount ?? 0) > 0;
+}
+
+export async function heartbeatMissionLease(
+  missionId: string,
+  owner: string,
+  ttlMs: number,
+): Promise<Date | null> {
+  const result = await query<{ lease_expires_at: Date | string }>(
+    `UPDATE missions SET
+       lease_expires_at = now() + ($3 || ' milliseconds')::interval,
+       lease_heartbeat_at = now(),
+       updated_at = now()
+     WHERE id = $1 AND lease_owner = $2
+     RETURNING lease_expires_at`,
+    [missionId, owner, String(ttlMs)],
+  );
+  const row = result.rows[0];
+  return row ? asDate(row.lease_expires_at) : null;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Messages                                                               */
+/* ---------------------------------------------------------------------- */
+
+export interface AddMissionMessageInput {
+  missionId: string;
+  cycleId?: string | null;
+  role: MissionMessageRole;
+  kind?: MissionMessageKind;
+  content: string;
+  metadata?: Record<string, unknown>;
+  /** false → pending, consumed by the next cycle prompt. Defaults to false
+   *  for a `user` steer and true for every other row: an assistant summary
+   *  must never be replayed as queued user input. */
+  consumed?: boolean;
+}
+
+export async function addMissionMessage(
+  input: AddMissionMessageInput,
+): Promise<MissionMessage> {
+  const content = input.content.slice(0, MAX_MESSAGE_CHARS);
+  const consumed = input.consumed ?? input.role !== "user";
+  const result = await query<MessageRow>(
+    `INSERT INTO mission_messages (
+       id, mission_id, cycle_id, role, kind, content, metadata, consumed_at
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8)
+     RETURNING id, seq, mission_id, cycle_id, role, kind, content, metadata,
+               consumed_at, created_at`,
+    [
+      randomUUID(),
+      input.missionId,
+      input.cycleId ?? null,
+      input.role,
+      missionMessageKindSchema.parse(input.kind ?? "message"),
+      content,
+      JSON.stringify(input.metadata ?? {}),
+      consumed ? new Date() : null,
+    ],
+  );
+  return rowToMessage(result.rows[0]);
+}
+
+export async function listMissionMessages(
+  missionId: string,
+  options: { limit?: number; beforeId?: string } = {},
+): Promise<MissionMessage[]> {
+  const limit = options.limit ?? 50;
+  const result = await query<MessageRow>(
+    `SELECT id, seq, mission_id, cycle_id, role, kind, content, metadata,
+            consumed_at, created_at
+     FROM mission_messages
+     WHERE mission_id = $1
+       AND ($3::text IS NULL OR seq < (
+         SELECT seq FROM mission_messages WHERE id = $3 AND mission_id = $1
+       ))
+     ORDER BY seq DESC
+     LIMIT $2`,
+    [missionId, limit, options.beforeId ?? null],
+  );
+  return result.rows.map(rowToMessage).reverse();
+}
+
+/**
+ * Consume pending USER messages for a cycle exactly once. The UPDATE
+ * re-checks `consumed_at IS NULL`, so two callers cannot both claim the same
+ * row; assistant/system rows are never pending input. A crash after the
+ * prompt is built cannot re-inject the message into a later cycle (recovery
+ * explicitly clears the stamp for its own cycle when it marks a cycle
+ * interrupted).
+ */
+async function claimPendingMessagesTx(
+  client: PgQueryable,
+  missionId: string,
+  cycleId: string,
+  limit: number,
+): Promise<MissionMessage[]> {
+  const result = await client.query<MessageRow>(
+    `UPDATE mission_messages SET consumed_at = now(), cycle_id = $2
+     WHERE id IN (
+       SELECT id FROM mission_messages
+       WHERE mission_id = $1
+         AND consumed_at IS NULL
+         AND role = 'user'
+         AND kind IN ('steer','message')
+       ORDER BY seq ASC
+       LIMIT $3
+     )
+     AND consumed_at IS NULL
+     RETURNING id, seq, mission_id, cycle_id, role, kind, content, metadata,
+               consumed_at, created_at`,
+    [missionId, cycleId, limit],
+  );
+  return result.rows
+    .sort((a, b) => Number(a.seq) - Number(b.seq))
+    .map(rowToMessage);
+}
+
+/** Claim pending messages outside a cycle-start transaction (tests/recovery
+ *  helpers). Worker prompt building uses createMissionCycle's claim. */
+export async function claimPendingMessages(
+  missionId: string,
+  cycleId: string,
+  limit = 100,
+): Promise<MissionMessage[]> {
+  return withTransaction((client) =>
+    claimPendingMessagesTx(client, missionId, cycleId, limit),
+  );
+}
+
+/** Recovery: make this cycle's consumed USER messages pending again so the
+ *  next prompt redelivers them (at-least-once beats losing a steer). */
+export async function redeliverCycleMessages(cycleId: string): Promise<number> {
+  const result = await query(
+    `UPDATE mission_messages SET consumed_at = NULL, cycle_id = NULL
+     WHERE cycle_id = $1
+       AND role = 'user'
+       AND kind IN ('steer','message')`,
+    [cycleId],
+  );
+  return result.rowCount ?? 0;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Events                                                                 */
+/* ---------------------------------------------------------------------- */
+
+const UTF8_ENCODER = new TextEncoder();
+
+function utf8ByteLength(text: string): number {
+  return UTF8_ENCODER.encode(text).length;
+}
+
+function truncateUtf8(text: string, maxBytes: number): string {
+  if (utf8ByteLength(text) <= maxBytes) return text;
+  let bytes = 0;
+  let out = "";
+  for (const char of text) {
+    const size = utf8ByteLength(char);
+    if (bytes + size > maxBytes) break;
+    out += char;
+    bytes += size;
+  }
+  return out;
+}
+
+function shrinkUtf8(text: string, ratio: number): string {
+  const chars = [...text];
+  const keep = Math.max(0, Math.floor(chars.length * ratio));
+  return chars.slice(0, keep).join("");
+}
+
+function boundEventPayload(payload: Record<string, unknown>): Record<string, unknown> {
+  const size = serializedBytes(payload);
+  if (Number.isFinite(size) && size <= MAX_EVENT_PAYLOAD_BYTES) return payload;
+  let text: string;
+  try {
+    const encoded = JSON.stringify(payload);
+    text = typeof encoded === "string" ? encoded : "null";
+  } catch {
+    // BigInt/circular payload — unrepresentable is treated as oversized.
+    return { truncated: true, reason: "unserializable" };
+  }
+  // The preview is itself JSON-encoded inside the envelope, so quotes and
+  // control characters can double or triple its size. Shrink until the whole
+  // envelope fits the byte cap, not just the raw text slice.
+  let preview = truncateUtf8(text, MAX_EVENT_PAYLOAD_BYTES - 256);
+  const bounded = (): Record<string, unknown> => ({
+    truncated: true,
+    bytes: Number.isFinite(size) ? size : null,
+    preview,
+  });
+  while (preview && serializedBytes(bounded()) > MAX_EVENT_PAYLOAD_BYTES) {
+    preview = shrinkUtf8(preview, 0.8);
+  }
+  return bounded();
+}
+
+async function appendMissionEventTx(
+  client: PgQueryable,
+  missionId: string,
+  cycleId: string | null,
+  type: string,
+  payload: Record<string, unknown>,
+): Promise<MissionEvent> {
+  const result = await client.query<EventRow>(
+    `INSERT INTO mission_events (mission_id, cycle_id, type, payload)
+     VALUES ($1,$2,$3,$4::jsonb)
+     RETURNING id, mission_id, cycle_id, type, payload, created_at`,
+    [missionId, cycleId, type, JSON.stringify(boundEventPayload(payload))],
+  );
+  // Keep the newest 2,000 rows per mission. Cheap with the (mission_id, id)
+  // index; a long-running mission must not be able to fill the table.
+  await client.query(
+    `DELETE FROM mission_events
+     WHERE mission_id = $1
+       AND id NOT IN (
+         SELECT id FROM mission_events
+         WHERE mission_id = $1
+         ORDER BY id DESC
+         LIMIT 2000
+       )`,
+    [missionId],
+  );
+  return rowToEvent(result.rows[0]);
+}
+
+export async function appendMissionEvent(
+  missionId: string,
+  type: string,
+  payload: Record<string, unknown> = {},
+  cycleId: string | null = null,
+): Promise<MissionEvent> {
+  return withTransaction((client) =>
+    appendMissionEventTx(client, missionId, cycleId, type, payload),
+  );
+}
+
+export async function listMissionEvents(
+  missionId: string,
+  options: { afterId?: number; limit?: number; ascending?: boolean } = {},
+): Promise<MissionEvent[]> {
+  const limit = options.limit ?? 200;
+  const ascending = options.ascending ?? true;
+  const after = options.afterId ?? 0;
+  const result = await query<EventRow>(
+    `SELECT id, mission_id, cycle_id, type, payload, created_at
+     FROM mission_events
+     WHERE mission_id = $1 AND id > $2
+     ORDER BY id ${ascending ? "ASC" : "DESC"}
+     LIMIT $3`,
+    [missionId, after, limit],
+  );
+  return result.rows.map(rowToEvent);
+}
+
+/* ---------------------------------------------------------------------- */
+/* Blockers                                                               */
+/* ---------------------------------------------------------------------- */
+
+export interface OpenBlockerInput {
+  missionId: string;
+  cycleId?: string | null;
+  kind: BlockerKind;
+  title: string;
+  detail: string;
+  payload?: Record<string, unknown>;
+}
+
+/**
+ * Open (or replace) the mission's single open blocker. The partial unique
+ * index guarantees one open row; this transaction first locks the mission
+ * row, because with no existing open blocker there is no blocker row to lock
+ * and two concurrent first-opens would race the index. Updating rather than
+ * inserting is deliberate: a second blocked report can only be a new request
+ * for the same mission, and the user should see the current one.
+ */
+export async function openMissionBlocker(
+  input: OpenBlockerInput,
+): Promise<MissionBlocker> {
+  return withTransaction((client) =>
+    openMissionBlockerTx(client, input),
+  );
+}
+
+export async function openMissionBlockerTx(
+  client: PgQueryable,
+  input: OpenBlockerInput,
+): Promise<MissionBlocker> {
+  const payload = boundEventPayload(input.payload ?? {});
+  // Serialize every open/replace for this mission (including the first one,
+  // where there is no open blocker row to lock).
+  await client.query(`SELECT 1 FROM missions WHERE id = $1 FOR UPDATE`, [
+    input.missionId,
+  ]);
+  const existing = await client.query<{ id: string }>(
+    `SELECT id FROM mission_blockers
+     WHERE mission_id = $1 AND status = 'open'
+     FOR UPDATE`,
+    [input.missionId],
+  );
+  if (existing.rows[0]) {
+    const updated = await client.query<BlockerRow>(
+      `UPDATE mission_blockers SET
+         cycle_id = $2, kind = $3, title = $4, detail = $5, payload = $6::jsonb
+       WHERE id = $1
+       RETURNING id, mission_id, cycle_id, kind, status, title, detail,
+                 payload, resolution, resolved_by, resolved_at, created_at`,
+      [
+        existing.rows[0].id,
+        input.cycleId ?? null,
+        input.kind,
+        input.title,
+        input.detail,
+        JSON.stringify(payload),
+      ],
+    );
+    return rowToBlocker(updated.rows[0]);
+  }
+  const inserted = await client.query<BlockerRow>(
+    `INSERT INTO mission_blockers (
+       id, mission_id, cycle_id, kind, status, title, detail, payload
+     ) VALUES ($1,$2,$3,$4,'open',$5,$6,$7::jsonb)
+     RETURNING id, mission_id, cycle_id, kind, status, title, detail,
+               payload, resolution, resolved_by, resolved_at, created_at`,
+    [
+      randomUUID(),
+      input.missionId,
+      input.cycleId ?? null,
+      input.kind,
+      input.title,
+      input.detail,
+      JSON.stringify(payload),
+    ],
+  );
+  return rowToBlocker(inserted.rows[0]);
+}
+
+export async function getOpenMissionBlocker(
+  missionId: string,
+): Promise<MissionBlocker | null> {
+  const result = await query<BlockerRow>(
+    `SELECT id, mission_id, cycle_id, kind, status, title, detail, payload,
+            resolution, resolved_by, resolved_at, created_at
+     FROM mission_blockers WHERE mission_id = $1 AND status = 'open'`,
+    [missionId],
+  );
+  return result.rows[0] ? rowToBlocker(result.rows[0]) : null;
+}
+
+export async function listMissionBlockers(
+  missionId: string,
+  limit = 50,
+): Promise<MissionBlocker[]> {
+  const result = await query<BlockerRow>(
+    `SELECT id, mission_id, cycle_id, kind, status, title, detail, payload,
+            resolution, resolved_by, resolved_at, created_at
+     FROM mission_blockers WHERE mission_id = $1
+     ORDER BY created_at DESC LIMIT $2`,
+    [missionId, limit],
+  );
+  return result.rows.map(rowToBlocker);
+}
+
+/** Resolve the open blocker. Returns null when it is not open (already
+ *  resolved/superseded) — the route maps that to 409. */
+export async function resolveMissionBlocker(
+  missionId: string,
+  blockerId: string,
+  resolution: Record<string, unknown>,
+  resolvedBy: string | null,
+): Promise<MissionBlocker | null> {
+  return withTransaction((client) =>
+    resolveMissionBlockerTx(client, missionId, blockerId, resolution, resolvedBy),
+  );
+}
+
+/** Transaction-scoped resolve, so a route can resolve the blocker and move
+ *  the mission in one commit (and in the same lock order as open). */
+export async function resolveMissionBlockerTx(
+  client: PgQueryable,
+  missionId: string,
+  blockerId: string,
+  resolution: Record<string, unknown>,
+  resolvedBy: string | null,
+): Promise<MissionBlocker | null> {
+  const validated = blockerResolutionSchema.parse(resolution);
+  const result = await client.query<BlockerRow>(
+    `UPDATE mission_blockers SET
+       status = 'resolved', resolution = $3::jsonb, resolved_by = $4,
+       resolved_at = now()
+     WHERE id = $1 AND mission_id = $2 AND status = 'open'
+     RETURNING id, mission_id, cycle_id, kind, status, title, detail, payload,
+               resolution, resolved_by, resolved_at, created_at`,
+    [blockerId, missionId, JSON.stringify(validated), resolvedBy],
+  );
+  return result.rows[0] ? rowToBlocker(result.rows[0]) : null;
+}
+
+export async function cancelOpenMissionBlocker(
+  missionId: string,
+): Promise<string | null> {
+  return withTransaction((client) =>
+    cancelOpenMissionBlockerTx(client, missionId),
+  );
+}
+
+export async function cancelOpenMissionBlockerTx(
+  client: PgQueryable,
+  missionId: string,
+): Promise<string | null> {
+  const result = await client.query<{ id: string }>(
+    `UPDATE mission_blockers SET status = 'cancelled', resolved_at = now()
+     WHERE mission_id = $1 AND status = 'open'
+     RETURNING id`,
+    [missionId],
+  );
+  return result.rows[0]?.id ?? null;
+}
+
+/** Resolve the approval blocker with the accepted/denied decision. The
+ *  approval route moves the mission to `queued` in the same transaction. */
+export async function recordApprovalDecision(
+  missionId: string,
+  blockerId: string,
+  decision: Record<string, unknown>,
+  resolvedBy: string | null,
+): Promise<MissionBlocker | null> {
+  return withTransaction((client) =>
+    recordApprovalDecisionTx(client, missionId, blockerId, decision, resolvedBy),
+  );
+}
+
+export async function recordApprovalDecisionTx(
+  client: PgQueryable,
+  missionId: string,
+  blockerId: string,
+  decision: Record<string, unknown>,
+  resolvedBy: string | null,
+): Promise<MissionBlocker | null> {
+  return resolveMissionBlockerTx(
+    client,
+    missionId,
+    blockerId,
+    decision,
+    resolvedBy,
+  );
+}
+
+/* ---------------------------------------------------------------------- */
+/* Commands                                                               */
+/* ---------------------------------------------------------------------- */
+
+export async function enqueueMissionCommand(
+  missionId: string,
+  type: MissionCommandType,
+  payload: Record<string, unknown> = {},
+): Promise<MissionCommand> {
+  const validatedType = missionCommandTypeSchema.parse(type);
+  const validatedPayload = missionCommandPayloadSchema.parse(payload);
+  const result = await query<CommandRow>(
+    `INSERT INTO mission_commands (mission_id, type, payload)
+     VALUES ($1,$2,$3::jsonb)
+     RETURNING id, mission_id, type, payload, status, error, created_at, applied_at`,
+    [missionId, validatedType, JSON.stringify(validatedPayload)],
+  );
+  return rowToCommand(result.rows[0]);
+}
+
+/** Idle-state audit row: the transition already happened synchronously, so
+ *  the command is recorded as applied in the same transaction. */
+export async function recordAppliedMissionCommand(
+  client: PgQueryable,
+  missionId: string,
+  type: MissionCommandType,
+  payload: Record<string, unknown> = {},
+): Promise<void> {
+  const validatedType = missionCommandTypeSchema.parse(type);
+  const validatedPayload = missionCommandPayloadSchema.parse(payload);
+  await client.query(
+    `INSERT INTO mission_commands (mission_id, type, payload, status, applied_at)
+     VALUES ($1,$2,$3::jsonb,'applied',now())`,
+    [missionId, validatedType, JSON.stringify(validatedPayload)],
+  );
+}
+
+export async function listPendingMissionCommands(
+  missionId: string,
+): Promise<MissionCommand[]> {
+  const result = await query<CommandRow>(
+    `SELECT id, mission_id, type, payload, status, error, created_at, applied_at
+     FROM mission_commands
+     WHERE mission_id = $1 AND status = 'pending'
+     ORDER BY id ASC`,
+    [missionId],
+  );
+  return result.rows.map(rowToCommand);
+}
+
+/** Apply + stamp in one statement. Returns false when another worker already
+ *  applied it (idempotent replay). */
+export async function markMissionCommandApplied(
+  commandId: number,
+): Promise<boolean> {
+  const result = await query(
+    `UPDATE mission_commands SET status = 'applied', applied_at = now(), error = NULL
+     WHERE id = $1 AND status = 'pending'`,
+    [commandId],
+  );
+  return (result.rowCount ?? 0) > 0;
+}
+
+export async function markMissionCommandSuperseded(
+  commandId: number,
+  error: string,
+): Promise<void> {
+  await query(
+    `UPDATE mission_commands SET status = 'superseded', error = $2
+     WHERE id = $1 AND status = 'pending'`,
+    [commandId, error.slice(0, 2000)],
+  );
+}
+
+export async function supersedePendingMissionCommands(
+  missionId: string,
+  error = "mission has left the running plane",
+): Promise<number> {
+  const result = await query(
+    `UPDATE mission_commands SET status = 'superseded', error = $2
+     WHERE mission_id = $1 AND status = 'pending'`,
+    [missionId, error],
+  );
+  return result.rowCount ?? 0;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Rule helpers                                                           */
+/* ---------------------------------------------------------------------- */
+
+/** Active missions count toward the creation cap; terminal ones do not. */
+export function missionCountsTowardActiveCap(status: MissionStatus): boolean {
+  return ["queued", "running", "waiting", "blocked", "paused"].includes(status);
+}
+
+/** Exposed for the approval route: a mission is resumable when there is
+ *  budget headroom. */
+export function hasBudgetHeadroom(mission: Pick<Mission, "cyclesUsed" | "maxCycles">): boolean {
+  return mission.cyclesUsed < mission.maxCycles;
+}

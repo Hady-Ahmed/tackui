@@ -27,9 +27,9 @@ afterEach(async () => {
 });
 
 describe("runMigrations", () => {
-  it("applies 0001–0021 migrations, creates all expected tables", async () => {
+  it("applies 0001–0022 migrations, creates all expected tables", async () => {
     const result = await runMigrations();
-    expect(result.applied).toEqual(["0001", "0002", "0003", "0004", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019", "0020", "0021"]);
+    expect(result.applied).toEqual(["0001", "0002", "0003", "0004", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019", "0020", "0021", "0022"]);
     expect(result.skipped).toEqual([]);
 
     const tables = await query<{ table_name: string }>(`
@@ -52,12 +52,18 @@ describe("runMigrations", () => {
     expect(names).toContain("connectors");
     expect(names).toContain("knowledge_bases");
     expect(names).toContain("catalog_reports");
+    expect(names).toContain("missions");
+    expect(names).toContain("mission_cycles");
+    expect(names).toContain("mission_events");
+    expect(names).toContain("mission_messages");
+    expect(names).toContain("mission_blockers");
+    expect(names).toContain("mission_commands");
   });
 
   it("records each applied migration in schema_migrations", async () => {
     await runMigrations();
     const applied = await listAppliedMigrations();
-    expect(applied).toHaveLength(20);
+    expect(applied).toHaveLength(21);
     expect(applied[0].id).toBe("0001");
     expect(applied[0].filename).toBe("0001_init.sql");
     expect(applied[1].id).toBe("0002");
@@ -96,6 +102,8 @@ describe("runMigrations", () => {
     expect(applied[18].filename).toBe("0020_catalog_reports.sql");
     expect(applied[19].id).toBe("0021");
     expect(applied[19].filename).toBe("0021_component_version_stamps.sql");
+    expect(applied[20].id).toBe("0022");
+    expect(applied[20].filename).toBe("0022_missions.sql");
     // applied_at is returned as a Date by pg-mem and as an ISO string by real
     // pg (depending on driver parsing). Accept both.
     const appliedAt = applied[0].applied_at;
@@ -105,12 +113,12 @@ describe("runMigrations", () => {
   it("is idempotent — second run reports skipped, no new inserts", async () => {
     const first = await runMigrations();
     const second = await runMigrations();
-    expect(first.applied).toEqual(["0001", "0002", "0003", "0004", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019", "0020", "0021"]);
+    expect(first.applied).toEqual(["0001", "0002", "0003", "0004", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019", "0020", "0021", "0022"]);
     expect(second.applied).toEqual([]);
-    expect(second.skipped).toEqual(["0001", "0002", "0003", "0004", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019", "0020", "0021"]);
+    expect(second.skipped).toEqual(["0001", "0002", "0003", "0004", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019", "0020", "0021", "0022"]);
 
     const applied = await listAppliedMigrations();
-    expect(applied).toHaveLength(20);
+    expect(applied).toHaveLength(21);
   });
 
   it("creates the agents table with the documented columns", async () => {
@@ -190,6 +198,45 @@ describe("runMigrations", () => {
       const names = indexes.rows.map((r) => r.indexname);
       expect(names).toContain("idx_thread_metadata_user_id");
       expect(names).toContain("idx_thread_metadata_org_id");
+    } finally {
+      restore();
+    }
+  });
+
+  it("creates the mission claim and one-open-blocker indexes (0022)", async (ctx) => {
+    const restore = await useRealPostgres();
+    if (!restore) {
+      ctx.skip();
+      return;
+    }
+    try {
+      await runMigrations();
+      const indexes = await query<{
+        indexname: string;
+        indexdef: string;
+        isunique: boolean;
+      }>(`
+        SELECT i.relname AS indexname,
+               pg_get_indexdef(i.oid) AS indexdef,
+               x.indisunique AS isunique
+        FROM pg_index x
+        JOIN pg_class c ON c.oid = x.indrelid
+        JOIN pg_class i ON i.oid = x.indexrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public'
+          AND c.relname IN ('missions', 'mission_blockers')
+      `);
+      const byName = new Map(indexes.rows.map((r) => [r.indexname, r]));
+      expect(byName.get("idx_missions_due")?.indexdef).toContain("status");
+      expect(byName.get("idx_missions_due")?.indexdef).toContain("queued");
+      expect(byName.get("idx_missions_due")?.indexdef).toContain("waiting");
+      expect(byName.get("idx_missions_lease")?.indexdef).toContain(
+        "lease_owner IS NOT NULL",
+      );
+      expect(byName.get("mission_one_open_blocker")?.isunique).toBe(true);
+      expect(byName.get("mission_one_open_blocker")?.indexdef).toContain(
+        "status = 'open'::text",
+      );
     } finally {
       restore();
     }

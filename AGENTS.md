@@ -216,6 +216,12 @@ no Docker required, no cleanup between runs (see `vitest.config.mjs`).
   never the generic 500). An operation that can legitimately exceed 30s
   under contention needs a larger per-call `waitTimeoutMs` (or
   `Infinity`).
+- **Mission `running` is claim-only** — a generic `transitionMission` refuses
+  `to: "running"` (`MISSION_CLAIM_REQUIRED`); only `claimDueMission` takes the
+  lease, and `createMissionCycle` verifies the caller still holds a live lease
+  before it spends budget. Never write `running` (or insert a cycle) by hand:
+  recovery treats a lease-less running row as a crash, and the per-user
+  concurrency cap cannot see it.
 - **Knowledge-attached builder agents demand the embedding provider's key
   at run time** — the run gate 402s without it and delivers the saved key
   as the `<provider>_api_key` context item the dispatcher resolves the
@@ -245,6 +251,8 @@ no Docker required, no cleanup between runs (see `vitest.config.mjs`).
 - `lib/ratelimit/` — two-layer rate limiting (store, limits, middleware,
   stream-wrap)
 - `lib/net/` — SSRF guard (`assertSafeUrl`)
+- `lib/missions/` — mission store, state machine, wake/quiet-hours
+  arithmetic, dossier memory, claim/lease scheduler
 - `lib/db/` — shared pg.Pool + versioned SQL migrations (`migrations/*.sql`)
 - `lib/tools/` — pure tool-render helpers
 - `app/api/` — REST routes (agents, catalog, auth, billing, threads, org,
@@ -270,6 +278,9 @@ full how-it-works detail this file deliberately omits:
 - **`docs/agent-builder.md`** — the agent builder subsystem: AgentOS platform
   integration, builder create/update flows, run gate + per-run dependency
   delivery, BYOK credentials, connectors, platform-key quota
+- **`docs/missions.md`** — the missions subsystem: schema, statuses/state
+  machine, wake + quiet-hours arithmetic, dossier memory, claim/lease
+  recovery
 - **`docs/knowledge-bases.md`** — the knowledge-base subsystem: the entity +
   storage_key identity, the authz matrix, the explicit attach/detach lifecycle
   and the delete cascade, migration/backfill, the route map, the `/knowledge`

@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Added: the missions data foundation (internal; the worker, API, and UI
+  follow in later changes).** Missions are long-lived background threads.
+  This change adds their schema, state machine, wake/quiet-hours arithmetic,
+  dossier memory, Postgres store, and crash-safe claim/lease recovery. No
+  user-facing behavior changes yet.
+
 - **Fixed: the agent builder's Connect key form scrolls into view when it
   opens (#629).** The card renders below the builder's actions, so on a
   long form clicking Connect could look like it did nothing. The form now
