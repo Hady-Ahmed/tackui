@@ -15,9 +15,11 @@ import {
   deleteMissionForUser,
   enqueueMissionCommand,
   getMissionForUser,
+  getOpenMissionBlocker,
   hasBudgetHeadroom,
   markMissionCommandSuperseded,
   markMissionSeen,
+  resolveMissionBlockerTx,
   topUpMissionBudget,
   transitionMission,
   transitionMissionTx,
@@ -26,11 +28,32 @@ import {
   type DeleteMissionResult,
   type MissionSettingsPatch,
 } from "./store";
-import { TERMINAL_MISSION_STATUSES, type Mission, type MissionStatus } from "./types";
+import {
+  TERMINAL_MISSION_STATUSES,
+  type Mission,
+  type MissionBlocker,
+  type MissionStatus,
+} from "./types";
 import {
   MISSION_LIFETIME_BUDGET_CAP,
   MISSION_MAX_BUDGET_STEP,
 } from "./limits";
+import {
+  getCredentialDecrypted,
+  listCredentials,
+  setCredential,
+} from "@/lib/credentials/credential-store";
+import { getAgent } from "@/lib/agents/agent-store";
+import { withKeyedLock, KeyedLockUnavailableError } from "@/lib/db/keyed-lock";
+import { withTransaction, type PgQueryable } from "@/lib/db/pg";
+import { logWarn } from "@/lib/log/error";
+import {
+  isCredentialFieldKey,
+  isCredentialProvider,
+  normalizeMissionBlocker,
+  readToolBlockerRequest,
+} from "./blockers";
+import { evaluateToolBlocker } from "./resolver";
 
 export type MissionActionErrorCode =
   | "MISSION_NOT_FOUND"
@@ -38,7 +61,13 @@ export type MissionActionErrorCode =
   | "MISSION_BUDGET_EXHAUSTED"
   | "MISSION_BUDGET_STEP"
   | "MISSION_LIMIT"
-  | "MISSION_LIVE";
+  | "MISSION_LIVE"
+  | "MISSION_BLOCKER_NOT_FOUND"
+  | "MISSION_BLOCKER_KIND"
+  | "MISSION_BLOCKER_UNRESOLVED"
+  | "MISSION_BLOCKER_RESOLUTION_INVALID"
+  | "MISSION_RESOLVER_UNAVAILABLE"
+  | "MISSION_RETRY_LATER";
 
 export class MissionActionError extends Error {
   readonly code: MissionActionErrorCode;
@@ -473,6 +502,452 @@ export async function updateMission(
   const updated = await updateMissionSettings(id, patch);
   if (!updated) notFound();
   return updated;
+}
+
+function blockerNotFound(): never {
+  throw new MissionActionError(
+    404,
+    "MISSION_BLOCKER_NOT_FOUND",
+    "That blocker is no longer open.",
+  );
+}
+
+/**
+ * The user-visible answer that must reach the agent's next prompt. A blocker
+ * resolution is not only a state change: for `needs_input` the answers are
+ * the whole point, and the dossier's queued-message section is how the next
+ * cycle receives them. Inserting it in the resolve transaction means a crash
+ * cannot leave the mission queued without the answer.
+ */
+function blockerResolutionMessage(
+  kind: MissionBlocker["kind"],
+  normalized: ReturnType<typeof normalizeMissionBlocker>,
+  resolution: Record<string, unknown>,
+): string | null {
+  if (kind === "input") {
+    const raw = resolution.values;
+    const values =
+      raw && typeof raw === "object" && !Array.isArray(raw)
+        ? (raw as Record<string, unknown>)
+        : {};
+    const lines = normalized.questions.flatMap((question) => {
+      const value = values[question.key];
+      return typeof value === "string" && value.trim()
+        ? [`- ${question.label}: ${value.trim()}`]
+        : [];
+    });
+    return lines.length > 0
+      ? `Answers to your questions:\n${lines.join("\n")}`
+      : null;
+  }
+  if (kind === "secret" && normalized.provider) {
+    return `I saved the ${normalized.provider} credential.`;
+  }
+  return null;
+}
+
+async function loadOpenBlocker(
+  missionId: string,
+  blockerId: string,
+): Promise<MissionBlocker> {
+  const blocker = await getOpenMissionBlocker(missionId);
+  if (!blocker || blocker.id !== blockerId) blockerNotFound();
+  return blocker;
+}
+
+function resolveTransition(
+  missionId: string,
+  blocker: MissionBlocker,
+  resolution: Record<string, unknown>,
+  resolvedBy: string,
+  message: string | null,
+) {
+  return async (client: PgQueryable): Promise<Mission> => {
+    const resolved = await resolveMissionBlockerTx(
+      client,
+      missionId,
+      blocker.id,
+      resolution,
+      resolvedBy,
+    );
+    if (!resolved) blockerNotFound();
+    const updated = await transitionMissionTx(client, {
+      id: missionId,
+      expected: "blocked",
+      to: "queued",
+      patch: {
+        wakeReason: "blocker_resolved",
+        nextWakeAt: new Date(),
+        needsAttention: false,
+        currentActivity: "Queued after you resolved a blocker",
+        currentActivityAt: new Date(),
+        lastActivityAt: new Date(),
+      },
+      events: [
+        {
+          type: "blocker_resolved",
+          cycleId: blocker.cycleId,
+          payload: { blockerId: blocker.id, kind: blocker.kind },
+        },
+      ],
+      ...(message
+        ? { message: { role: "user" as const, kind: "message" as const, content: message } }
+        : {}),
+    });
+    if (!updated) {
+      // Another tab already moved the mission; the resolve above rolled back
+      // with this transaction.
+      throw new MissionActionError(
+        409,
+        "MISSION_INVALID_STATE",
+        "The mission already left the blocked state.",
+      );
+    }
+    return updated;
+  };
+}
+
+/**
+ * Resolve the mission's open blocker from an idle state. No worker is
+ * involved: a blocked mission holds no lease, so the blocker write and the
+ * blocked → queued transition commit together and the next claim wakes it
+ * with `wake_reason='blocker_resolved'`.
+ *
+ * `needs_secret` blockers cannot be resolved through this route — the
+ * write-only secret route saves the value and then resolves. `needs_tool`
+ * re-runs the deterministic resolver; `needs_input` requires every declared
+ * question to be answered.
+ */
+export async function resolveBlocker(
+  actor: MissionActor,
+  id: string,
+  blockerId: string,
+  resolution: Record<string, unknown>,
+): Promise<Mission> {
+  const mission = await loadMission(actor, id);
+  if (mission.status !== "blocked") invalidState(mission, "resolve a blocker on");
+  const blocker = await loadOpenBlocker(id, blockerId);
+  const normalized = normalizeMissionBlocker({
+    kind: blocker.kind,
+    payload: blocker.payload,
+  });
+
+  switch (blocker.kind) {
+    case "input": {
+      if (normalized.questions.length > 0) {
+        const raw = resolution.values;
+        const values =
+          raw && typeof raw === "object" && !Array.isArray(raw)
+            ? (raw as Record<string, unknown>)
+            : null;
+        const missing = normalized.questions.filter((question) => {
+          const value = values?.[question.key];
+          return typeof value !== "string" || !value.trim();
+        });
+        if (!values || missing.length > 0) {
+          throw new MissionActionError(
+            400,
+            "MISSION_BLOCKER_RESOLUTION_INVALID",
+            `Answer every question before sending${
+              missing.length > 0
+                ? `: ${missing.map((question) => question.label).join(", ")}`
+                : ""
+            }.`,
+          );
+        }
+      }
+      break;
+    }
+    case "secret": {
+      const provider = normalized.provider;
+      if (!provider) {
+        throw new MissionActionError(
+          400,
+          "MISSION_BLOCKER_RESOLUTION_INVALID",
+          "This blocker doesn't name a credential provider.",
+        );
+      }
+      const stored = await getCredentialDecrypted(actor.userId, provider);
+      const missing = normalized.fields.filter(
+        (field) => !stored?.[field.key]?.trim(),
+      );
+      if (normalized.fields.length === 0 || missing.length > 0) {
+        throw new MissionActionError(
+          409,
+          "MISSION_BLOCKER_UNRESOLVED",
+          `Save the credential in the card first${
+            missing.length > 0
+              ? `: ${missing.map((field) => field.label).join(", ")}`
+              : ""
+          }.`,
+        );
+      }
+      break;
+    }
+    case "tool": {
+      const gap = await evaluateToolBlocker(
+        mission,
+        readToolBlockerRequest(blocker.payload),
+      );
+      if (!gap.attached) {
+        if (!gap.catalogAvailable) {
+          throw new MissionActionError(
+            503,
+            "MISSION_RESOLVER_UNAVAILABLE",
+            gap.reason,
+          );
+        }
+        throw new MissionActionError(
+          409,
+          "MISSION_BLOCKER_UNRESOLVED",
+          gap.reason,
+        );
+      }
+      break;
+    }
+    case "connection":
+      // Scaffold: provider-specific checks land with the connection
+      // integration. Merely confirming here would queue a cycle that the run
+      // gate immediately blocks again, so refuse instead of faking progress.
+      throw new MissionActionError(
+        409,
+        "MISSION_BLOCKER_KIND",
+        "Connecting accounts arrives with the provider integration — this card can't resolve yet.",
+      );
+    case "approval":
+      throw new MissionActionError(
+        409,
+        "MISSION_BLOCKER_KIND",
+        "Approvals are handled by the approval action, not the blocker card.",
+      );
+  }
+
+  return withTransaction(
+    resolveTransition(
+      id,
+      blocker,
+      resolution,
+      actor.userId,
+      blockerResolutionMessage(blocker.kind, normalized, resolution),
+    ),
+  );
+}
+
+export interface SaveBlockerSecretInput {
+  provider: string;
+  values: Record<string, string>;
+}
+
+export interface SaveBlockerSecretResult {
+  mission: Mission;
+  blocker: MissionBlocker | null;
+  resolved: boolean;
+  warning: string | null;
+}
+
+/**
+ * Save a `needs_secret` blocker's credential fields (write-only) and then
+ * resolve the blocker in a SECOND transaction. The credential write is never
+ * rolled back by a failed resolve: the plan's rule is "key first, then the
+ * card can Check again".
+ *
+ * The provider and field keys are pinned to the blocker: a card can only
+ * write the credential it was opened for, never an arbitrary provider.
+ */
+export async function saveBlockerSecret(
+  actor: MissionActor,
+  id: string,
+  blockerId: string,
+  input: SaveBlockerSecretInput,
+): Promise<SaveBlockerSecretResult> {
+  const mission = await loadMission(actor, id);
+  if (mission.status !== "blocked") invalidState(mission, "save a credential for");
+  const blocker = await loadOpenBlocker(id, blockerId);
+  if (blocker.kind !== "secret") {
+    throw new MissionActionError(
+      409,
+      "MISSION_BLOCKER_KIND",
+      "This blocker doesn't take credentials.",
+    );
+  }
+  const normalized = normalizeMissionBlocker({
+    kind: blocker.kind,
+    payload: blocker.payload,
+  });
+  const provider = normalized.provider;
+  if (!provider) {
+    throw new MissionActionError(
+      400,
+      "MISSION_BLOCKER_RESOLUTION_INVALID",
+      "This blocker doesn't name a credential provider.",
+    );
+  }
+  if (!isCredentialProvider(provider)) {
+    throw new MissionActionError(
+      400,
+      "MISSION_BLOCKER_RESOLUTION_INVALID",
+      "This blocker names an invalid credential provider.",
+    );
+  }
+  if (input.provider !== provider) {
+    throw new MissionActionError(
+      400,
+      "MISSION_BLOCKER_RESOLUTION_INVALID",
+      "The provider doesn't match this blocker.",
+    );
+  }
+  const declared = normalized.fields;
+  if (declared.length === 0) {
+    throw new MissionActionError(
+      400,
+      "MISSION_BLOCKER_RESOLUTION_INVALID",
+      "This blocker doesn't declare any credential fields.",
+    );
+  }
+  const invalidKey = declared.find((field) => !isCredentialFieldKey(field.key));
+  if (invalidKey) {
+    throw new MissionActionError(
+      400,
+      "MISSION_BLOCKER_RESOLUTION_INVALID",
+      "This blocker declares an invalid credential field name.",
+    );
+  }
+  const allowed = new Set(declared.map((field) => field.key));
+  const submitted: Record<string, string> = {};
+  for (const [key, value] of Object.entries(input.values)) {
+    if (!allowed.has(key)) {
+      throw new MissionActionError(
+        400,
+        "MISSION_BLOCKER_RESOLUTION_INVALID",
+        `Unknown field "${key}" for this blocker.`,
+      );
+    }
+    const trimmed = value.trim();
+    if (trimmed) submitted[key] = trimmed;
+  }
+  if (Object.keys(submitted).length === 0) {
+    throw new MissionActionError(
+      400,
+      "MISSION_BLOCKER_RESOLUTION_INVALID",
+      "Enter at least one credential field.",
+    );
+  }
+
+  const existing = (await listCredentials(actor.userId)).find(
+    (credential) => credential.provider === provider,
+  );
+  const agent = await getAgent(mission.agentId, mission.orgId);
+  // The kind only groups the credentials UI. Prefer the saved row, then the
+  // agent snapshot's model provider (the gate's `MODEL_KEY_*` blocker), and
+  // fall back to the code heuristic — never guess when the snapshot knows.
+  const kind =
+    existing?.kind ??
+    (agent?.requirements?.model.provider === provider
+      ? "llm"
+      : normalized.code?.includes("MODEL_KEY") ||
+          normalized.code?.includes("KNOWLEDGE_KEY")
+        ? "llm"
+        : "tool");
+
+  let mergeResult: { ok: true } | { ok: false; missing: string[] };
+  try {
+    mergeResult = await withKeyedLock(
+      `credentials:${actor.userId}:${provider}`,
+      () =>
+        withTransaction(async (tx) => {
+          await tx.query(
+            `SELECT fields FROM credentials WHERE user_id = $1 AND provider = $2 FOR UPDATE`,
+            [actor.userId, provider],
+          );
+          const stored = await getCredentialDecrypted(actor.userId, provider, tx);
+          const fields = { ...(stored ?? {}), ...submitted };
+          const missing = declared
+            .filter((field) => !fields[field.key]?.trim())
+            .map((field) => field.label);
+          if (missing.length > 0) return { ok: false as const, missing };
+          await setCredential(
+            { userId: actor.userId, provider, kind, fields },
+            tx,
+          );
+          return { ok: true as const };
+        }),
+    );
+  } catch (err) {
+    if (err instanceof KeyedLockUnavailableError) {
+      throw new MissionActionError(
+        503,
+        "MISSION_RETRY_LATER",
+        "Couldn't save the credential — please try again.",
+      );
+    }
+    throw err;
+  }
+  if (!mergeResult.ok) {
+    throw new MissionActionError(
+      400,
+      "MISSION_BLOCKER_RESOLUTION_INVALID",
+      `Add every credential field: ${mergeResult.missing.join(", ")}`,
+    );
+  }
+
+  const resolution = {
+    saved: true,
+    provider,
+    fields: declared.map((field) => field.key),
+  };
+  try {
+    const updated = await withTransaction(
+      resolveTransition(
+        id,
+        blocker,
+        resolution,
+        actor.userId,
+        blockerResolutionMessage("secret", normalized, resolution),
+      ),
+    );
+    return {
+      mission: updated,
+      blocker: null,
+      resolved: true,
+      warning: null,
+    };
+  } catch (err) {
+    // The credential is committed. Report the state instead of rolling the
+    // save back (or pretending this request failed). The expected cause is a
+    // lost blocked-state race; log it so a genuine fault stays visible.
+    logWarn("[missions] credential saved but blocker resolve failed", err, {
+      missionId: id,
+      blockerId,
+    });
+    const current = await getMissionForUser(id, actor.userId, actor.orgId);
+    if (!current) notFound();
+    const open = await getOpenMissionBlocker(id);
+    if (current.status !== "blocked") {
+      return {
+        mission: current,
+        blocker: null,
+        resolved: true,
+        warning: "Your credential is saved. The mission already moved on.",
+      };
+    }
+    if (!open) {
+      return {
+        mission: current,
+        blocker: null,
+        resolved: true,
+        warning: "Your credential is saved.",
+      };
+    }
+    return {
+      mission: current,
+      blocker: open,
+      resolved: false,
+      warning:
+        open.id === blockerId
+          ? "Your credential is saved, but the mission is still blocked. Use Check again in the card."
+          : "Your credential is saved. The mission is waiting on a different blocker now.",
+    };
+  }
 }
 
 export async function markSeen(

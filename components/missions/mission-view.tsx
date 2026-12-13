@@ -5,6 +5,7 @@ import type { PublicAgent } from "@/lib/agents/agents.config";
 import type {
   MissionDetailResponse,
   PublicMission,
+  PublicMissionBlocker,
   PublicMissionEvent,
   PublicMissionMessage,
 } from "@/lib/missions/public";
@@ -12,6 +13,7 @@ import { TERMINAL_MISSION_STATUSES } from "@/lib/missions/types";
 import { MISSION_LIFETIME_BUDGET_CAP } from "@/lib/missions/limits";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { BudgetTopUpDialog } from "./budget-top-up-dialog";
+import { MissionBlockerCard } from "./blocker-card";
 import { mergeEvents, mergeMessages } from "./mission-merge";
 import { MissionArtifactsTab } from "./mission-artifacts-tab";
 import { MissionPlanTab } from "./mission-plan-tab";
@@ -235,6 +237,23 @@ export function MissionView({
       if (next === "timeline" && !timelineSeeded) void loadTimeline();
     },
     [loadTimeline, timelineSeeded],
+  );
+
+  const handleBlockerResolved = useCallback(
+    (resolved: PublicMission, blocker: PublicMissionBlocker | null) => {
+      setDetail((previous) =>
+        previous
+          ? {
+              ...previous,
+              mission: { ...previous.mission, ...resolved },
+              blocker,
+            }
+          : previous,
+      );
+      setPollClock(Date.now());
+      onMissionChanged(resolved);
+    },
+    [onMissionChanged],
   );
 
   // Initial load. The combined response carries the newest page of messages,
@@ -702,6 +721,17 @@ export function MissionView({
 
       {tab === "chat" ? (
         <>
+          {detail?.blocker && (
+            <div className="shrink-0 border-b border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-black">
+              <MissionBlockerCard
+                key={detail.blocker.id}
+                missionId={missionId}
+                blocker={detail.blocker}
+                onResolved={handleBlockerResolved}
+                onRefresh={() => void refreshDetail()}
+              />
+            </div>
+          )}
           <div className="min-h-0 flex-1 space-y-2 overflow-y-auto bg-zinc-50 px-4 py-3 dark:bg-black">
             {messages.length === 0 ? (
               <p className="py-8 text-center text-sm text-zinc-400">

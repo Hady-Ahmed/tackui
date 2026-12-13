@@ -1883,7 +1883,8 @@ export async function listMissionBlockers(
 }
 
 /** Resolve the open blocker. Returns null when it is not open (already
- *  resolved/superseded) — the route maps that to 409. */
+ *  resolved/superseded) — the blocker route maps that to a 404, and the
+ *  mission-state race to a 409. */
 export async function resolveMissionBlocker(
   missionId: string,
   blockerId: string,

@@ -87,6 +87,8 @@ import {
 } from "./dossier";
 import { renderCyclePrompt } from "./prompt";
 import { planGateOutcome } from "./gate";
+import { evaluateToolBlocker } from "./resolver";
+import { readToolBlockerRequest } from "./blockers";
 import { createMissionCallbackToken } from "./token";
 import { startLeaseHeartbeat, type LeaseHeartbeatHandle } from "./lease";
 import {
@@ -788,6 +790,29 @@ async function pauseRunningMission(
   return updated;
 }
 
+/**
+ * Enrich a tool blocker's stored payload with the deterministic resolver's
+ * outcome (who can fix it, which resolution). A catalog/DB failure must not
+ * cost the blocker itself: the card still renders from the stored request.
+ */
+async function enrichToolPayload(
+  mission: Mission,
+  payload: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  try {
+    const toolGap = await evaluateToolBlocker(
+      mission,
+      readToolBlockerRequest(payload),
+    );
+    return { ...payload, toolGap };
+  } catch (err) {
+    logWarn("[missions] tool blocker resolution failed", err, {
+      missionId: mission.id,
+    });
+    return payload;
+  }
+}
+
 async function blockRunningMission(
   mission: Mission,
   cycleId: string | null,
@@ -822,7 +847,10 @@ async function blockRunningMission(
     kind: draft.kind,
     title: draft.title,
     detail: draft.detail,
-    payload: draft.payload,
+    payload:
+      draft.kind === "tool"
+        ? await enrichToolPayload(mission, draft.payload)
+        : draft.payload,
   });
   await addMissionMessage({
     missionId: mission.id,
@@ -1136,13 +1164,20 @@ async function processReport(
         activity = "Queued after an empty blocked report";
         break;
       }
+      const reportPayload: Record<string, unknown> = {
+        request: blocker.request,
+        reportStatus: report.status,
+      };
       await openMissionBlocker({
         missionId: mission.id,
         cycleId: cycle.id,
         kind: blocker.kind,
         title: blocker.title || "Mission needs you",
         detail: blocker.detail,
-        payload: { request: blocker.request, reportStatus: report.status },
+        payload:
+          blocker.kind === "tool"
+            ? await enrichToolPayload(mission, reportPayload)
+            : reportPayload,
       });
       await addMissionMessage({
         missionId: mission.id,

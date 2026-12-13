@@ -56,6 +56,25 @@ All notable changes to this project will be documented in this file. The format 
   cursor alongside messages; blocker cards and artifact previews follow in
   later changes.
 
+- **Added: mission blocker cards and the tool-gap resolver.** A blocked
+  mission now renders its open blocker above the chat: an input form for the
+  agent's questions, write-only credential fields for a missing key, a
+  connection scaffold, or a tool card that names who can fix the gap and
+  how. Input answers are queued as a user message in the same transaction,
+  so the next cycle actually receives them. Resolving a blocker is
+  synchronous and lease-free — the blocker and the `blocked → queued`
+  transition commit together, with no worker command. The credential route
+  saves the value encrypted first and resolves in a second transaction, so a
+  failed resolve never discards a saved key; blank fields keep what is
+  already stored. Tool gaps run through a deterministic resolver (attached
+  tools, platform catalog health, org connectors, a small alias table)
+  instead of asking the user to "contact an admin"; matching normalizes
+  service names (version qualifiers included) and treats a whole attached
+  toolkit as one, the connector re-check reads the agent's current
+  requirements, a still-missing tool returns 409 with the current reason,
+  and an unreadable catalog returns 503 rather than claiming the mission is
+  fixed. Tool approvals and provider connections remain scaffolds.
+
 - **Fixed: the agent builder's Connect key form scrolls into view when it
   opens (#629).** The card renders below the builder's actions, so on a
   long form clicking Connect could look like it did nothing. The form now

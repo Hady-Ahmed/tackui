@@ -25,6 +25,10 @@ vi.mock("@/lib/agents/agent-store", () => ({
 vi.mock("@/lib/ratelimit/middleware", () => ({
   checkUserLimit: vi.fn().mockReturnValue(null),
 }));
+vi.mock("@/lib/agents/builder", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/agents/builder")>();
+  return { ...actual, fetchPlatformCatalog: vi.fn() };
+});
 
 import { GET as listGET, POST as createPOST } from "./route";
 import {
@@ -42,8 +46,11 @@ import { POST as stopPOST } from "./[id]/stop/route";
 import { POST as reopenPOST } from "./[id]/reopen/route";
 import { POST as retryPOST } from "./[id]/retry/route";
 import { POST as budgetPOST } from "./[id]/budget/route";
+import { POST as resolvePOST } from "./[id]/blockers/[bid]/resolve/route";
+import { POST as secretPOST } from "./[id]/blockers/[bid]/secret/route";
 import { getCurrentUser } from "@/lib/auth/context";
 import { getAgent } from "@/lib/agents/agent-store";
+import { fetchPlatformCatalog } from "@/lib/agents/builder";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import {
   addMissionMessage,
@@ -52,9 +59,16 @@ import {
   createMissionCycle,
   finishMissionCycle,
   getMission,
+  getOpenMissionBlocker,
+  openMissionBlocker,
   setCycleReportIfAbsent,
   type CreateMissionInput,
 } from "@/lib/missions/store";
+import {
+  getCredentialDecrypted,
+  setCredential,
+} from "@/lib/credentials/credential-store";
+import { upsertConnector } from "@/lib/connectors/connector-store";
 import type { Mission } from "@/lib/missions/types";
 
 const USER = {
@@ -82,6 +96,25 @@ const BUILDER_AGENT = {
   remoteAgentId: "remote-1",
 } as AgentEntry;
 
+function builderAgentWithConnectors(
+  connectors: Array<{ id: string; name: string }>,
+): AgentEntry {
+  return {
+    ...BUILDER_AGENT,
+    requirements: {
+      model: {
+        provider: "openai",
+        id: "gpt-4o",
+        platformTier: false,
+        depKey: "openai_api_key",
+        name: "OpenAIResponses",
+      },
+      tools: [],
+      connectors,
+    },
+  };
+}
+
 let restorePg: (() => void) | null = null;
 let pgStarted = false;
 
@@ -101,6 +134,10 @@ beforeEach(async () => {
   vi.mocked(getCurrentUser).mockResolvedValue(USER);
   vi.mocked(getAgent).mockResolvedValue(BUILDER_AGENT);
   vi.mocked(checkUserLimit).mockReturnValue(null);
+  vi.mocked(fetchPlatformCatalog).mockResolvedValue({
+    providers: [],
+    tools: [],
+  });
   if (!pgStarted) return;
   await runMigrations();
   await query("DELETE FROM missions");
@@ -109,6 +146,8 @@ beforeEach(async () => {
   await query("DELETE FROM run_state");
   await query("DELETE FROM thread_messages");
   await query("DELETE FROM deleted_threads");
+  await query("DELETE FROM credentials");
+  await query("DELETE FROM connectors");
 });
 
 function itPg(name: string, fn: () => Promise<void>): void {
@@ -156,6 +195,10 @@ function params(id: string) {
   return { params: Promise.resolve({ id }) };
 }
 
+function blockerParams(id: string, bid: string) {
+  return { params: Promise.resolve({ id, bid }) };
+}
+
 function post(path: string, body?: unknown): Request {
   return new Request(`http://localhost${path}`, {
     method: "POST",
@@ -185,6 +228,27 @@ async function makeRunning(
        lease_expires_at=now() + interval '5 minutes' WHERE id=$1`,
     [mission.id, worker],
   );
+}
+
+async function seedBlockedMission(options: {
+  kind: "input" | "secret" | "connection" | "tool" | "approval";
+  payload: Record<string, unknown>;
+  title?: string;
+  detail?: string;
+}): Promise<{ mission: Mission; blockerId: string }> {
+  const mission = await seedMission();
+  await query(
+    `UPDATE missions SET status='blocked', needs_attention=true WHERE id=$1`,
+    [mission.id],
+  );
+  const blocker = await openMissionBlocker({
+    missionId: mission.id,
+    kind: options.kind,
+    title: options.title ?? "Mission needs you",
+    detail: options.detail ?? "The agent needs something to continue.",
+    payload: options.payload,
+  });
+  return { mission, blockerId: blocker.id };
 }
 
 describe("GET /api/missions", () => {
@@ -844,5 +908,564 @@ describe("mission read sub-routes", () => {
       params(mission.id),
     );
     expect(invalid.status).toBe(400);
+  });
+});
+
+describe("mission blocker routes", () => {
+  function resolveRequest(
+    missionId: string,
+    blockerId: string,
+    body: unknown,
+  ): Request {
+    return post(
+      `/api/missions/${missionId}/blockers/${blockerId}/resolve`,
+      body,
+    );
+  }
+
+  function secretRequest(
+    missionId: string,
+    blockerId: string,
+    body: unknown,
+  ): Request {
+    return post(
+      `/api/missions/${missionId}/blockers/${blockerId}/secret`,
+      body,
+    );
+  }
+
+  itPg("resolves an input blocker synchronously without a worker command", async () => {
+    const { mission, blockerId } = await seedBlockedMission({
+      kind: "input",
+      payload: {
+        request: {
+          questions: [{ key: "shop_name", label: "Shop name", type: "text" }],
+        },
+        token: "should-never-reach-the-client",
+      },
+    });
+
+    const before = await detailGET(
+      new Request(`http://localhost/api/missions/${mission.id}`),
+      params(mission.id),
+    );
+    expect(before.status).toBe(200);
+    const beforeBody = (await before.json()) as {
+      blocker: {
+        kind: string;
+        payload: { request?: { questions?: unknown }; token?: string };
+      } | null;
+    };
+    expect(beforeBody.blocker?.kind).toBe("input");
+    expect(beforeBody.blocker?.payload.request?.questions).toHaveLength(1);
+    expect(beforeBody.blocker?.payload.token).toBe("[redacted]");
+
+    const res = await resolvePOST(
+      resolveRequest(mission.id, blockerId, {
+        resolution: { values: { shop_name: "My shop" } },
+      }),
+      blockerParams(mission.id, blockerId),
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      mission: { status: string; wakeReason: string };
+      blocker: unknown;
+    };
+    expect(body.mission.status).toBe("queued");
+    expect(body.mission.wakeReason).toBe("blocker_resolved");
+    expect(body.blocker).toBeNull();
+
+    // The answers must reach the next cycle: the resolve inserts a pending
+    // user message in the same transaction.
+    const pending = await query<{
+      role: string;
+      kind: string;
+      content: string;
+      consumed_at: Date | null;
+    }>(
+      `SELECT role, kind, content, consumed_at FROM mission_messages
+       WHERE mission_id = $1 AND role = 'user' AND consumed_at IS NULL`,
+      [mission.id],
+    );
+    expect(pending.rows).toHaveLength(1);
+    expect(pending.rows[0]!.kind).toBe("message");
+    expect(pending.rows[0]!.content).toContain("Shop name: My shop");
+
+    expect(await getOpenMissionBlocker(mission.id)).toBeNull();
+    const commands = await query<{ count: string }>(
+      `SELECT count(*)::text AS count FROM mission_commands WHERE mission_id = $1`,
+      [mission.id],
+    );
+    expect(commands.rows[0]!.count).toBe("0");
+
+    const detail = await detailGET(
+      new Request(`http://localhost/api/missions/${mission.id}`),
+      params(mission.id),
+    );
+    const detailBody = (await detail.json()) as {
+      blocker: unknown;
+      mission: { status: string; leaseHeartbeatAt: string | null };
+    };
+    expect(detailBody.blocker).toBeNull();
+    expect(detailBody.mission.status).toBe("queued");
+    expect(detailBody.mission.leaseHeartbeatAt).toBeNull();
+  });
+
+  itPg("requires every input question before resolving", async () => {
+    const { mission, blockerId } = await seedBlockedMission({
+      kind: "input",
+      payload: {
+        request: {
+          questions: [
+            { key: "shop_name", label: "Shop name" },
+            { key: "style", label: "Visual style", type: "select" },
+          ],
+        },
+      },
+    });
+    const res = await resolvePOST(
+      resolveRequest(mission.id, blockerId, {
+        resolution: { values: { shop_name: "My shop" } },
+      }),
+      blockerParams(mission.id, blockerId),
+    );
+    expect(res.status).toBe(400);
+    await expect(res.json()).resolves.toMatchObject({
+      code: "MISSION_BLOCKER_RESOLUTION_INVALID",
+    });
+    expect(await getOpenMissionBlocker(mission.id)).not.toBeNull();
+    expect((await getMission(mission.id))?.status).toBe("blocked");
+  });
+
+  itPg("keeps a tool blocker open until the connector is fixed", async () => {
+    vi.mocked(getAgent).mockResolvedValue(
+      builderAgentWithConnectors([{ id: "conn-1", name: "shop" }]),
+    );
+    const { mission, blockerId } = await seedBlockedMission({
+      kind: "tool",
+      payload: {
+        connectors: [{ id: "conn-1", name: "shop" }],
+        resolution: "add_connector",
+      },
+    });
+
+    const blocked = await resolvePOST(
+      resolveRequest(mission.id, blockerId, { resolution: {} }),
+      blockerParams(mission.id, blockerId),
+    );
+    expect(blocked.status).toBe(409);
+    await expect(blocked.json()).resolves.toMatchObject({
+      code: "MISSION_BLOCKER_UNRESOLVED",
+    });
+    expect((await getMission(mission.id))?.status).toBe("blocked");
+
+    await upsertConnector({
+      orgId: USER.orgId,
+      id: "conn-1",
+      name: "shop",
+      url: "https://shop.example.com",
+      token: "token",
+    });
+    const fixed = await resolvePOST(
+      resolveRequest(mission.id, blockerId, { resolution: {} }),
+      blockerParams(mission.id, blockerId),
+    );
+    expect(fixed.status).toBe(200);
+    await expect(fixed.json()).resolves.toMatchObject({
+      mission: { status: "queued" },
+    });
+    expect(await getOpenMissionBlocker(mission.id)).toBeNull();
+  });
+
+  itPg("re-checks the live agent requirements after a connector is recreated", async () => {
+    // The blocker froze the deleted connector's id. Re-adding under a new id
+    // and re-saving the agent must be able to clear the card.
+    vi.mocked(getAgent).mockResolvedValue(
+      builderAgentWithConnectors([{ id: "conn-old", name: "shop" }]),
+    );
+    const { mission, blockerId } = await seedBlockedMission({
+      kind: "tool",
+      payload: {
+        connectors: [{ id: "conn-old", name: "shop" }],
+        resolution: "add_connector",
+      },
+    });
+    await upsertConnector({
+      orgId: USER.orgId,
+      id: "conn-new",
+      name: "shop",
+      url: "https://shop.example.com",
+      token: "token",
+    });
+
+    const staleAgent = await resolvePOST(
+      resolveRequest(mission.id, blockerId, { resolution: {} }),
+      blockerParams(mission.id, blockerId),
+    );
+    expect(staleAgent.status).toBe(409);
+    expect((await getMission(mission.id))?.status).toBe("blocked");
+
+    vi.mocked(getAgent).mockResolvedValue(
+      builderAgentWithConnectors([{ id: "conn-new", name: "shop" }]),
+    );
+    const resaved = await resolvePOST(
+      resolveRequest(mission.id, blockerId, { resolution: {} }),
+      blockerParams(mission.id, blockerId),
+    );
+    expect(resaved.status).toBe(200);
+    await expect(resaved.json()).resolves.toMatchObject({
+      mission: { status: "queued" },
+    });
+  });
+
+  itPg("answers 503 when the platform catalog cannot be read", async () => {
+    const { mission, blockerId } = await seedBlockedMission({
+      kind: "tool",
+      payload: {
+        request: { service: "etsy", capability: "create a draft" },
+      },
+    });
+    vi.mocked(fetchPlatformCatalog).mockRejectedValueOnce(
+      new Error("platform down"),
+    );
+    const res = await resolvePOST(
+      resolveRequest(mission.id, blockerId, { resolution: {} }),
+      blockerParams(mission.id, blockerId),
+    );
+    expect(res.status).toBe(503);
+    await expect(res.json()).resolves.toMatchObject({
+      code: "MISSION_RESOLVER_UNAVAILABLE",
+    });
+    expect((await getMission(mission.id))?.status).toBe("blocked");
+  });
+
+  itPg("resolves a tool gap once the toolkit is attached to the agent", async () => {
+    vi.mocked(getAgent).mockResolvedValue({
+      ...BUILDER_AGENT,
+      requirements: {
+        model: {
+          provider: "openai",
+          id: "gpt-4o",
+          platformTier: false,
+          depKey: "openai_api_key",
+          name: "OpenAIResponses",
+        },
+        tools: [
+          {
+            name: "etsy_create_draft",
+            label: "Etsy draft",
+            provider: "etsy",
+            platformFallback: false,
+          },
+        ],
+        connectors: [],
+      },
+    });
+    const { mission, blockerId } = await seedBlockedMission({
+      kind: "tool",
+      payload: {
+        request: { service: "Etsy API", capability: "create a draft listing" },
+      },
+    });
+    const res = await resolvePOST(
+      resolveRequest(mission.id, blockerId, { resolution: {} }),
+      blockerParams(mission.id, blockerId),
+    );
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toMatchObject({
+      mission: { status: "queued" },
+    });
+    expect(await getOpenMissionBlocker(mission.id)).toBeNull();
+  });
+
+  itPg("refuses the generic resolve route for an approval", async () => {
+    const { mission, blockerId } = await seedBlockedMission({
+      kind: "approval",
+      payload: { toolCallId: "call-1", pauseType: "confirmation" },
+    });
+    const res = await resolvePOST(
+      resolveRequest(mission.id, blockerId, { resolution: {} }),
+      blockerParams(mission.id, blockerId),
+    );
+    expect(res.status).toBe(409);
+    await expect(res.json()).resolves.toMatchObject({
+      code: "MISSION_BLOCKER_KIND",
+    });
+    expect((await getMission(mission.id))?.status).toBe("blocked");
+  });
+
+  itPg("refuses the generic resolve route for a secret blocker", async () => {
+    const { mission, blockerId } = await seedBlockedMission({
+      kind: "secret",
+      payload: {
+        provider: "openai",
+        code: "MODEL_KEY_MISSING",
+        fields: [{ key: "api_key", label: "API key" }],
+      },
+    });
+    const res = await resolvePOST(
+      resolveRequest(mission.id, blockerId, { resolution: {} }),
+      blockerParams(mission.id, blockerId),
+    );
+    expect(res.status).toBe(409);
+    await expect(res.json()).resolves.toMatchObject({
+      code: "MISSION_BLOCKER_UNRESOLVED",
+    });
+    expect((await getMission(mission.id))?.status).toBe("blocked");
+  });
+
+  itPg("refuses to fake a connection resolve before the integration lands", async () => {
+    const { mission, blockerId } = await seedBlockedMission({
+      kind: "connection",
+      payload: {
+        provider: "etsy",
+        stage: "oauth",
+        scopes: ["listings_r"],
+      },
+    });
+    const res = await resolvePOST(
+      resolveRequest(mission.id, blockerId, { resolution: {} }),
+      blockerParams(mission.id, blockerId),
+    );
+    expect(res.status).toBe(409);
+    await expect(res.json()).resolves.toMatchObject({
+      code: "MISSION_BLOCKER_KIND",
+    });
+    expect((await getMission(mission.id))?.status).toBe("blocked");
+    expect(await getOpenMissionBlocker(mission.id)).not.toBeNull();
+  });
+
+  itPg("rejects a secret blocker whose provider or field names are not credential-safe", async () => {
+    const badProvider = await seedBlockedMission({
+      kind: "secret",
+      payload: {
+        provider: "bad provider!",
+        fields: [{ key: "api_key", label: "API key" }],
+      },
+    });
+    const providerRes = await secretPOST(
+      secretRequest(badProvider.mission.id, badProvider.blockerId, {
+        provider: "bad provider!",
+        values: { api_key: "sk-live-123" },
+      }),
+      blockerParams(badProvider.mission.id, badProvider.blockerId),
+    );
+    expect(providerRes.status).toBe(400);
+    expect((await getMission(badProvider.mission.id))?.status).toBe("blocked");
+
+    const badField = await seedBlockedMission({
+      kind: "secret",
+      payload: {
+        provider: "openai",
+        fields: [{ key: "api-key", label: "API key" }],
+      },
+    });
+    const fieldRes = await secretPOST(
+      secretRequest(badField.mission.id, badField.blockerId, {
+        provider: "openai",
+        values: { "api-key": "sk-live-123" },
+      }),
+      blockerParams(badField.mission.id, badField.blockerId),
+    );
+    expect(fieldRes.status).toBe(400);
+    expect((await getMission(badField.mission.id))?.status).toBe("blocked");
+  });
+
+  itPg("saves a secret write-only and then resolves the blocker", async () => {
+    const { mission, blockerId } = await seedBlockedMission({
+      kind: "secret",
+      payload: {
+        provider: "openai",
+        code: "MODEL_KEY_MISSING",
+        fields: [{ key: "api_key", label: "API key" }],
+      },
+    });
+
+    const wrongProvider = await secretPOST(
+      secretRequest(mission.id, blockerId, {
+        provider: "anthropic",
+        values: { api_key: "sk-live-123" },
+      }),
+      blockerParams(mission.id, blockerId),
+    );
+    expect(wrongProvider.status).toBe(400);
+
+    const unknownField = await secretPOST(
+      secretRequest(mission.id, blockerId, {
+        provider: "openai",
+        values: { other: "sk-live-123" },
+      }),
+      blockerParams(mission.id, blockerId),
+    );
+    expect(unknownField.status).toBe(400);
+
+    const res = await secretPOST(
+      secretRequest(mission.id, blockerId, {
+        provider: "openai",
+        values: { api_key: "sk-live-123" },
+      }),
+      blockerParams(mission.id, blockerId),
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      mission: { status: string };
+      resolved: boolean;
+      warning?: string;
+    };
+    expect(body.resolved).toBe(true);
+    expect(body.warning).toBeUndefined();
+    expect(body.mission.status).toBe("queued");
+    // The value is write-only: never echoed back.
+    expect(JSON.stringify(body)).not.toContain("sk-live-123");
+    expect(await getOpenMissionBlocker(mission.id)).toBeNull();
+
+    const saved = await getCredentialDecrypted(USER.id, "openai");
+    expect(saved?.api_key).toBe("sk-live-123");
+  });
+
+  itPg("completes a partially saved multi-field credential", async () => {
+    const { mission, blockerId } = await seedBlockedMission({
+      kind: "secret",
+      payload: {
+        provider: "x",
+        fields: [
+          { key: "consumer_key", label: "Consumer key" },
+          { key: "secret_key", label: "Secret key" },
+        ],
+      },
+    });
+    await setCredential({
+      userId: USER.id,
+      provider: "x",
+      kind: "tool",
+      fields: { consumer_key: "ck-saved" },
+    });
+
+    const res = await secretPOST(
+      secretRequest(mission.id, blockerId, {
+        provider: "x",
+        values: { secret_key: "sk-new" },
+      }),
+      blockerParams(mission.id, blockerId),
+    );
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toMatchObject({
+      resolved: true,
+      mission: { status: "queued" },
+    });
+    const saved = await getCredentialDecrypted(USER.id, "x");
+    expect(saved).toEqual({
+      consumer_key: "ck-saved",
+      secret_key: "sk-new",
+    });
+  });
+
+  itPg("keeps the saved credential when the resolve transaction fails", async () => {
+    const { mission, blockerId } = await seedBlockedMission({
+      kind: "secret",
+      payload: {
+        provider: "x",
+        fields: [{ key: "api_key", label: "API key" }],
+      },
+    });
+    // Fail only the SECOND transaction (the resolve). The credential save is
+    // already committed and must survive a lost blocked-state race.
+    await query(`
+      CREATE OR REPLACE FUNCTION test_fail_blocker_resolve()
+      RETURNS trigger AS $$
+      BEGIN
+        IF NEW.status = 'resolved' THEN
+          RAISE EXCEPTION 'injected resolve failure';
+        END IF;
+        RETURN NEW;
+      END;
+      $$ LANGUAGE plpgsql
+    `);
+    await query(`
+      CREATE TRIGGER test_fail_blocker_resolve
+      BEFORE UPDATE ON mission_blockers
+      FOR EACH ROW EXECUTE FUNCTION test_fail_blocker_resolve()
+    `);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const res = await secretPOST(
+        secretRequest(mission.id, blockerId, {
+          provider: "x",
+          values: { api_key: "sk-live-123" },
+        }),
+        blockerParams(mission.id, blockerId),
+      );
+      expect(res.status).toBe(200);
+      await expect(res.json()).resolves.toMatchObject({
+        resolved: false,
+        mission: { status: "blocked" },
+        warning: expect.stringContaining("still blocked"),
+      });
+      expect((await getMission(mission.id))?.status).toBe("blocked");
+      expect(await getOpenMissionBlocker(mission.id)).not.toBeNull();
+      expect(await getCredentialDecrypted(USER.id, "x")).toEqual({
+        api_key: "sk-live-123",
+      });
+      expect(warn).toHaveBeenCalledWith(
+        "[missions] credential saved but blocker resolve failed",
+        expect.objectContaining({
+          missionId: mission.id,
+          blockerId,
+          error: expect.any(String),
+        }),
+      );
+    } finally {
+      warn.mockRestore();
+      await query(
+        "DROP TRIGGER IF EXISTS test_fail_blocker_resolve ON mission_blockers",
+      );
+      await query("DROP FUNCTION IF EXISTS test_fail_blocker_resolve()");
+    }
+  });
+
+  itPg("rejects resolving a mission that is not blocked", async () => {
+    const mission = await seedMission();
+    const blocker = await openMissionBlocker({
+      missionId: mission.id,
+      kind: "input",
+      title: "Stale card",
+      detail: "This should never be actionable.",
+      payload: {},
+    });
+    const res = await resolvePOST(
+      resolveRequest(mission.id, blocker.id, { resolution: {} }),
+      blockerParams(mission.id, blocker.id),
+    );
+    expect(res.status).toBe(409);
+    await expect(res.json()).resolves.toMatchObject({
+      code: "MISSION_INVALID_STATE",
+    });
+  });
+
+  itPg("does not resolve another user's mission", async () => {
+    const { mission, blockerId } = await seedBlockedMission({
+      kind: "input",
+      payload: { request: { questions: [] } },
+    });
+    vi.mocked(getCurrentUser).mockResolvedValue(OTHER);
+    const res = await resolvePOST(
+      resolveRequest(mission.id, blockerId, { resolution: {} }),
+      blockerParams(mission.id, blockerId),
+    );
+    expect(res.status).toBe(404);
+    await expect(res.json()).resolves.toMatchObject({
+      code: "MISSION_NOT_FOUND",
+    });
+  });
+
+  it("returns 429 when the blocker route is rate limited", async () => {
+    vi.mocked(checkUserLimit).mockReturnValueOnce(
+      NextResponse.json({ error: "Rate limit exceeded" }, { status: 429 }),
+    );
+    const res = await resolvePOST(
+      resolveRequest("m1", "b1", { resolution: {} }),
+      blockerParams("m1", "b1"),
+    );
+    expect(res.status).toBe(429);
   });
 });

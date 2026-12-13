@@ -13,9 +13,11 @@ import {
   missionPlanSchema,
   missionReportSchema,
 } from "./schemas";
-import { emptyDossier } from "./dossier";
+import { emptyDossier, sanitizeState } from "./dossier";
+import type { PublicMissionBlocker } from "./blockers";
 import type {
   Mission,
+  MissionBlocker,
   MissionCycle,
   MissionEvent,
   MissionMessage,
@@ -26,6 +28,8 @@ import type {
   QuietHours,
   WakeReason,
 } from "./types";
+
+export type { PublicMissionBlocker } from "./blockers";
 
 export interface PublicMission {
   id: string;
@@ -169,6 +173,32 @@ export function toPublicMessage(message: MissionMessage): PublicMissionMessage {
   };
 }
 
+/**
+ * The mission's single open blocker for the card. The payload is model- or
+ * gate-authored, so it goes through the dossier sanitizer: secret-shaped keys
+ * are redacted and depth/width/strings are bounded before the payload reaches
+ * the client.
+ */
+export function toPublicBlocker(
+  blocker: MissionBlocker | null,
+): PublicMissionBlocker | null {
+  if (!blocker || blocker.status !== "open") return null;
+  const sanitized = sanitizeState(blocker.payload);
+  const payload =
+    sanitized && typeof sanitized === "object" && !Array.isArray(sanitized)
+      ? (sanitized as Record<string, unknown>)
+      : {};
+  return {
+    id: blocker.id,
+    kind: blocker.kind,
+    status: "open",
+    title: blocker.title,
+    detail: blocker.detail,
+    payload,
+    createdAt: blocker.createdAt.toISOString(),
+  };
+}
+
 export interface PublicMissionEvent {
   id: number;
   cycleId: string | null;
@@ -197,6 +227,8 @@ export interface MissionDetailResponse {
   mission: PublicMissionDetail;
   latestCycle: PublicMissionCycle | null;
   latestReport: PublicMissionCycle | null;
+  /** The single open blocker, when the mission is blocked. */
+  blocker?: PublicMissionBlocker | null;
   timeline?: PublicMissionEvent[];
   messages?: PublicMissionMessage[];
   messagesCursor?: number;

@@ -38,6 +38,8 @@ export const MAX_EVENT_PAYLOAD_BYTES = 8 * 1024;
 export const MAX_RESOLUTION_BYTES = 8 * 1024;
 /** Control-plane command payload cap (a steer carries only an id/text). */
 export const MAX_COMMAND_PAYLOAD_BYTES = 8 * 1024;
+/** Write-only credential body cap (fields are individually capped below). */
+export const MAX_SECRET_BODY_BYTES = 64 * 1024;
 /** Dossier state (merged across cycles) cap. */
 export const MAX_DOSSIER_STATE_BYTES = 32 * 1024;
 /** Recent steer/decision text retained for prompt rendering. */
@@ -278,10 +280,6 @@ export const missionReopenSchema = z.object({
   message: z.string().trim().min(1).max(MAX_MESSAGE_CHARS).optional(),
 });
 
-export const blockerResolveSchema = z.object({
-  resolution: z.record(z.string(), z.unknown()).default({}),
-});
-
 /** Resolution payload bound, enforced at the route and again in the store. */
 export const blockerResolutionSchema = z
   .record(z.string(), z.unknown())
@@ -289,6 +287,10 @@ export const blockerResolutionSchema = z
     (resolution) => serializedBytes(resolution) <= MAX_RESOLUTION_BYTES,
     { error: `Resolution must be at most ${MAX_RESOLUTION_BYTES} bytes.` },
   );
+
+export const blockerResolveSchema = z.object({
+  resolution: blockerResolutionSchema.default({}),
+});
 
 /** Payload for a control-plane command. Bounded at the store boundary too:
  *  the worker must never receive a payload too large to apply safely. */
@@ -301,13 +303,18 @@ export const missionCommandPayloadSchema = z
     },
   );
 
-export const blockerSecretSchema = z.object({
-  /** Credential provider whose fields are being saved (e.g. "openai"). */
-  provider: z.string().trim().min(1).max(100),
-  /** Field key → value. The route writes these with the credential store;
-   *  they are never echoed back. */
-  values: z.record(z.string().min(1).max(100), z.string().min(1).max(20_000)),
-});
+export const blockerSecretSchema = z
+  .object({
+    /** Credential provider whose fields are being saved (e.g. "openai"). */
+    provider: z.string().trim().min(1).max(100),
+    /** Field key → value. The route writes these with the credential store;
+     *  they are never echoed back. */
+    values: z.record(z.string().min(1).max(100), z.string().min(1).max(20_000)),
+  })
+  .refine((body) => serializedBytes(body.values) <= MAX_SECRET_BODY_BYTES, {
+    error: `Credential values must be at most ${MAX_SECRET_BODY_BYTES} bytes.`,
+    path: ["values"],
+  });
 
 export type BlockerSecretBody = z.infer<typeof blockerSecretSchema>;
 

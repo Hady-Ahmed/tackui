@@ -8,9 +8,10 @@ mission, runs one cycle, records the result, and schedules the next wake.
 
 This doc covers the data foundation (schema, state machine, wake arithmetic,
 dossier, store, claim/lease recovery), the worker that executes cycles, the
-session HTTP API that launches and controls missions, and the UI that
-surfaces them (header, chat, Plan/Artifacts/Timeline tabs, budget top-up,
-and liveness banners). Blocker/approval routes and artifact storage land in
+session HTTP API that launches and controls missions, the blocker cards and
+deterministic tool resolver, and the UI that surfaces them (header, chat,
+Plan/Artifacts/Timeline tabs, budget top-up, and liveness banners). Tool
+approvals, artifact storage, provider connections, and email delivery land in
 later changes; where this doc says "the worker does X", the primitive exists
 in `lib/missions/` and `scripts/mission-worker.ts` is its caller.
 
@@ -131,7 +132,7 @@ the surface instead of showing a list that can never progress.
 | --- | --- | --- | --- |
 | GET | `/api/missions` | launcher's missions, newest first | `missionRead` |
 | POST | `/api/missions` | create on a builder agent (active cap, default 5) | `missionCreate` |
-| GET | `/api/missions/:id` | detail + latest cycle/report; `include=timeline,messages&after=&messagesAfter=&messagesLimit=` | `missionRead` |
+| GET | `/api/missions/:id` | detail + latest cycle/report + open blocker; `include=timeline,messages&after=&messagesAfter=&messagesLimit=` | `missionRead` |
 | PATCH | `/api/missions/:id` | title (mirrored to the thread) / `emailNotifications` | `missionMutate` |
 | DELETE | `/api/missions/:id` | delete mission + thread rows + tombstone; 409 `MISSION_LIVE` while leased | `missionMutate` |
 | POST | `/api/missions/:id/seen` | clear `needs_attention` | `missionMutate` |
@@ -144,6 +145,8 @@ the surface instead of showing a list that can never progress.
 | POST | `/api/missions/:id/reopen` | `{message?}`; completed → queued | `missionMutate` |
 | POST | `/api/missions/:id/retry` | failed → queued | `missionMutate` |
 | POST | `/api/missions/:id/budget` | absolute `{maxCycles}`; +500/request, lifetime 2000 | `missionMutate` |
+| POST | `/api/missions/:id/blockers/:bid/resolve` | resolve the open input/tool/connection blocker; blocked → queued synchronously | `missionMutate` |
+| POST | `/api/missions/:id/blockers/:bid/secret` | write-only credential save, then resolve the secret blocker | `missionMutate` |
 
 `after` is the timeline event-id cursor; `messagesAfter` is the message
 `seq` cursor and the response's `messagesCursor` is the next value to send.
@@ -155,7 +158,8 @@ from the newest id through the combined poll.
 
 Two planes keep control deadlock-free (plan §6.3). A mission with no worker
 lease is transitioned synchronously by the route — pause/stop cancel an open
-blocker, steer/reopen queue the message in the same transaction, and
+blocker, resolving a blocker cancels it and queues the mission in the same
+transaction, steer/reopen queue the message in the same transaction, and
 reopen/retry re-check the active cap under the same per-user advisory lock a
 worker claim uses. A `running` mission is controlled through
 `mission_commands`: pause/stop/interrupt/steer are applied by the worker on
@@ -177,6 +181,80 @@ worker calls `runner.run()` directly, so these HTTP guards do not affect it.
 Mission deletion uses SQL for the thread tables (the runner's owner check is
 a process-local cache), inserts the `deleted_threads` tombstone, and removes
 the mission row in one transaction.
+
+## Blockers and the resolver (`lib/missions/blockers.ts`, `lib/missions/resolver.ts`)
+
+A blocked mission has at most one open `mission_blockers` row; the detail
+response carries it as `blocker` (payload redacted and bounded by the same
+dossier sanitizer), and the view replaces the card whenever the detail is
+refreshed. Two producers write blockers with different payload nesting — the
+builder run gate stores fields at the top level, an agent report stores them
+under `request` — so `normalizeMissionBlocker` merges both shapes and
+re-reads every field defensively instead of trusting either.
+
+- **Input.** The card renders the agent's questions (`text`/`select`) and
+  refuses to submit until every question is answered. The route repeats that
+  check, stores the answers in the blocker's resolution, and inserts them as
+  a pending user message in the same transaction — the next cycle's prompt
+  receives them through the dossier's queued-message section. Answers are
+  mission history, not encrypted storage; the card warns against entering
+  passwords or API keys there.
+- **Secret.** The card is write-only: field keys are pinned to the blocker's
+  declared fields, values are encrypted through the credential store under
+  the per-user keyed lock (merged over the fields already stored, never
+  logged or echoed), and the resolve happens in a SECOND transaction. A blank
+  field keeps the saved value; at least one new value is required. If the
+  mission already left the blocked state, the credential stays saved and the
+  response says so instead of rolling the save back. "Check again"
+  re-resolves once the credential is present.
+- **Tool.** The worker enriches the blocker payload with the deterministic
+  resolver outcome when it opens the card; resolving re-runs the resolver
+  against live state. Still missing → 409 with the current reason; catalog
+  unavailable → 503, and the mission stays blocked rather than resolving on
+  absent evidence.
+- **Connection.** Scaffold for the provider integration: shows provider,
+  stage, scopes, and the authorize URL (same-origin paths or http(s) only).
+  The generic resolve route refuses it (409 `MISSION_BLOCKER_KIND`) rather
+  than queueing a cycle the run gate would immediately block again;
+  provider-specific checks and the OAuth callback auto-resolve arrive with
+  that integration.
+- **Approval.** Not part of the resolve route: approvals get their own action
+  when the tool integration that creates them lands. The card placeholder
+  makes that explicit.
+
+Resolution is synchronous and lease-free: a blocked mission holds no lease,
+so the blocker write and `blocked → queued` commit together with
+`wake_reason='blocker_resolved'`. No worker command is enqueued; the next
+claim picks the mission up like any scheduled wake.
+
+`lib/missions/resolver.ts` answers "who can actually fix this?" in order: the
+agent snapshot's attached tools (already attached → `add_to_agent` with
+`attached: true`), the platform catalog (enabled, available, and
+deliverable but unattached → `add_to_agent`; installed but disabled →
+`enable_toolkit`; enabled but unavailable/undeliverable →
+`build_integration`), the org's MCP connectors (exists but unattached →
+`add_connector`, fixed by the agent author), a small code-owned alias table,
+and finally `build_integration`. Matching normalizes the service name and strips
+trailing qualifiers ("Etsy API v3" is "etsy"), and treats every function of one
+toolkit as a single attachment — the builder's default "take the whole
+toolkit" stores one entry per function. Product words may match a callable or
+a connector when the candidate also names the same known vendor (a "Sheet
+Sync" connector whose URL is on googleapis.com); generic qualifiers ("admin",
+"sync", "integration") never count as products, and a bare vendor word never
+decides the product, so neither an attached Google Calendar toolkit nor an
+Excel sheet tool satisfies a Google Sheets gap. A very short key ("git") must
+match a whole word, not a substring of "digitalocean", and a bare vendor gap
+that matches several toolkits stays ambiguous instead of claiming a match.
+The actor follows the resolution — agent author,
+org admin, platform admin (self-host names the operator), or developer — and
+an unknown capability never escalates to a generic "contact an admin". The
+gate's missing/unreadable MCP connector blockers resolve through the same
+card; the re-check reads the agent's CURRENT requirements (what the run gate
+actually checks), so deleting and recreating a connector under a new id works
+once the agent is re-saved. When more than one healthy toolkit matches, the
+card lists them and asks the author to attach one. Actor names stay
+role-based: the agent snapshot carries no owner identity, so the card names
+the role that can act rather than guessing a person.
 
 ## UI shell (`/app`)
 
@@ -209,8 +287,11 @@ existing sidebar and a view in the main pane, not a new route tree.
   cycles) or exhausted — except at the 2,000-cycle lifetime cap, where no
   top-up is possible and the banner points to a new mission instead. The
   tabs are Chat, Plan, Artifacts, and Timeline:
-  - **Chat** renders the curated `mission_messages` thread; blocker/approval
-    cards are added with the resolver (PR 6).
+  - **Chat** renders the curated `mission_messages` thread, with the open
+    blocker card above it. The card is typed by blocker kind: an input form,
+    write-only credential fields, a connection scaffold, or the tool card
+    showing the resolver's reason, actor, candidates, and a "Check again"
+    action. Approval blockers render a placeholder until their action lands.
   - **Plan** shows the goal, success criteria, constraints, the agent's plan
     steps with their statuses, and the dossier's decisions and notes.
   - **Artifacts** lists saved artifact names and ids until artifact storage
@@ -344,10 +425,11 @@ overrides at request time.
 
 ## Not implemented yet
 
-Blocker/approval/secret routes and cards, artifact storage and previews,
-Etsy connections, and email delivery follow in subsequent changes. The
-session API and the UI shell above (including the Plan/Artifacts/Timeline
-tabs and budget top-up), the internal report callback, and the worker
-process already exist (`app/api/missions/`, `components/missions/`,
+Tool approvals (the action behind an `approval` blocker), artifact storage and
+previews, Etsy/provider connections, and email delivery follow in subsequent
+changes. The session API, blocker cards and resolver, and the UI shell above
+(including the Plan/Artifacts/Timeline tabs and budget top-up), the internal
+report callback, and the worker process already exist
+(`app/api/missions/`, `components/missions/`, `lib/missions/resolver.ts`,
 `app/api/internal/missions/[id]/report/route.ts`, and
 `scripts/mission-worker.ts`).

@@ -12,6 +12,7 @@ import type { PublicAgent } from "@/lib/agents/agents.config";
 import type {
   MissionDetailResponse,
   PublicMission,
+  PublicMissionBlocker,
   PublicMissionEvent,
   PublicMissionMessage,
 } from "@/lib/missions/public";
@@ -97,6 +98,25 @@ function event(overrides: Partial<PublicMissionEvent> = {}): PublicMissionEvent 
   };
 }
 
+function blocker(
+  overrides: Partial<PublicMissionBlocker> = {},
+): PublicMissionBlocker {
+  return {
+    id: "b1",
+    kind: "input",
+    status: "open",
+    title: "Mission needs you",
+    detail: "The agent needs a shop name.",
+    payload: {
+      request: {
+        questions: [{ key: "shop_name", label: "Shop name", type: "text" }],
+      },
+    },
+    createdAt: new Date().toISOString(),
+    ...overrides,
+  };
+}
+
 function jsonResponse(body: unknown, status = 200) {
   return {
     ok: status >= 200 && status < 300,
@@ -118,12 +138,14 @@ function stubMissionFetch(options: {
   dossier?: MissionDossier;
   report?: unknown;
   heartbeatAt?: string | null;
+  blocker?: PublicMissionBlocker | null;
   onAction?: (action: string, body: unknown) => ActionResult;
 }) {
   const state = {
     mission: options.initial,
     messages: [...(options.messages ?? [])],
     events: [...(options.events ?? [])],
+    blocker: options.blocker ?? null,
   };
   const fetchMock = vi.fn(
     async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -150,6 +172,7 @@ function stubMissionFetch(options: {
                 report: options.report,
               }
             : null,
+          blocker: state.blocker,
         };
         if (params.get("include")?.includes("messages")) {
           payload.messages = state.messages;
@@ -175,6 +198,15 @@ function stubMissionFetch(options: {
       }
       const action = path.split("/").at(-1)!;
       const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      if (action === "resolve" && state.blocker) {
+        state.blocker = null;
+        state.mission = {
+          ...state.mission,
+          status: "queued",
+          needsAttention: false,
+          updatedAt: new Date(Date.now() + 1000).toISOString(),
+        };
+      }
       const result = options.onAction?.(action, body) ?? {
         mission: state.mission,
       };
@@ -247,6 +279,51 @@ describe("MissionView — header and chat", () => {
       expect(onMissionChanged).toHaveBeenCalledWith(
         expect.objectContaining({ id: "m1", needsAttention: false }),
       ),
+    );
+  });
+
+  it("renders the open blocker above the chat and clears it on resolve", async () => {
+    const { fetchMock } = stubMissionFetch({
+      initial: mission({ status: "blocked", needsAttention: true }),
+      blocker: blocker(),
+    });
+    const onMissionChanged = vi.fn();
+    render(
+      <MissionView
+        missionId="m1"
+        agents={[agent]}
+        onMissionChanged={onMissionChanged}
+      />,
+    );
+
+    expect(
+      await screen.findByRole("region", {
+        name: "Mission blocker: Mission needs you",
+      }),
+    ).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Shop name"), {
+      target: { value: "Copper & Pine" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send answers" }));
+
+    await waitFor(() =>
+      expect(onMissionChanged).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "m1", status: "queued" }),
+      ),
+    );
+    const resolveCall = fetchMock.mock.calls.find(([url]) =>
+      String(url).endsWith("/blockers/b1/resolve"),
+    );
+    expect(resolveCall).toBeTruthy();
+    expect(JSON.parse(String(resolveCall?.[1]?.body))).toEqual({
+      resolution: { values: { shop_name: "Copper & Pine" } },
+    });
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("region", {
+          name: "Mission blocker: Mission needs you",
+        }),
+      ).toBeNull(),
     );
   });
 

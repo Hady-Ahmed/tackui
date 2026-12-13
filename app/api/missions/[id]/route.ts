@@ -3,6 +3,7 @@ import {
   getLatestMissionCycle,
   getLatestReportedCycle,
   getMissionForUser,
+  getOpenMissionBlocker,
   listMissionEvents,
   listMissionMessages,
   listMissionMessagesAfter,
@@ -18,6 +19,7 @@ import {
   withMissionRoute,
 } from "@/lib/missions/http";
 import {
+  toPublicBlocker,
   toPublicCycle,
   toPublicEvent,
   toPublicMessage,
@@ -87,14 +89,16 @@ export function GET(
       );
     }
 
-    const [latestCycle, latestReported] = await Promise.all([
+    const [latestCycle, latestReported, blocker] = await Promise.all([
       getLatestMissionCycle(id),
       getLatestReportedCycle(id),
+      getOpenMissionBlocker(id),
     ]);
     const payload: Record<string, unknown> = {
       mission: toPublicMissionDetail(mission),
       latestCycle: toPublicCycle(latestCycle),
       latestReport: toPublicCycle(latestReported),
+      blocker: toPublicBlocker(blocker),
     };
 
     if (include.has("timeline")) {
