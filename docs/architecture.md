@@ -633,7 +633,9 @@ entirely by simply not setting the env vars.
   another reason (rate limiting, jobs). Not needed for single-instance OSS
   deploys.
 - **Generative UI / shared state (`useCoAgent`)** — requires backends to emit
-  `STATE_SNAPSHOT`/`STATE_DELTA` events; no backend currently does.
+  `STATE_SNAPSHOT`/`STATE_DELTA` events. The agent builder does (Agno's
+  AG-UI translator, given the `agui` extra's `jsonpatch`); a generic AG-UI
+  backend may not.
 - **Additional backends** — CrewAI, Mastra, Pydantic AI, Google ADK, AWS
   Strands, etc.
 - **Integration test suite (testcontainers + real Postgres):** pg-mem doesn't

@@ -21,6 +21,7 @@
 
 import { logError, logWarn, TEXT_LIMIT } from "@/lib/log/error";
 import { query } from "@/lib/db/pg";
+import { runner } from "@/lib/agents/runner-instance";
 import { claimDueMission, recoverExpiredLeases, type ClaimOptions } from "./scheduler";
 import type { MissionWorkerConfig } from "./lease";
 import {
@@ -52,6 +53,19 @@ export interface MissionWorkerOptions {
   shutdownTimeoutMs?: number;
   /** Called after each cycle settles (metrics/tests). */
   onCycleFinished?: (result: RunMissionResult) => void;
+}
+
+/**
+ * The production runner wiring. `runMission` takes its runner through deps
+ * (tests inject a fake), so the worker must supply the shared
+ * `PostgresAgentRunner` explicitly — without it every claimed mission dies
+ * with "runMission requires a runner".
+ */
+export function runMissionWithRunner(
+  mission: Mission,
+  options: RunMissionOptions,
+): Promise<RunMissionResult> {
+  return runMission(mission, options, { runner });
 }
 
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 30_000;
@@ -89,7 +103,7 @@ export class MissionWorker {
     this.deps = {
       claim: options.deps?.claim ?? claimDueMission,
       recover: options.deps?.recover ?? (() => recoverExpiredLeases()),
-      run: options.deps?.run ?? runMission,
+      run: options.deps?.run ?? runMissionWithRunner,
       sleep: options.deps?.sleep ?? delay,
     };
     if (options.signal) {

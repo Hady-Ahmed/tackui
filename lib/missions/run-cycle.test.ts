@@ -282,6 +282,28 @@ function options(
   };
 }
 
+function fakeAgent(): AbstractAgent {
+  return {
+    agentId: AGENT_ID,
+    description: "",
+    threadId: "",
+    messages: [] as RunAgentInput["messages"],
+    state: {} as Record<string, unknown>,
+    setMessages(
+      this: { messages: RunAgentInput["messages"] },
+      next: RunAgentInput["messages"],
+    ) {
+      this.messages = next;
+    },
+    setState(
+      this: { state: Record<string, unknown> },
+      next: Record<string, unknown>,
+    ) {
+      this.state = next;
+    },
+  } as unknown as AbstractAgent;
+}
+
 function deps(
   runner: MissionRunner,
   overrides: Partial<RunMissionDeps> = {},
@@ -291,7 +313,7 @@ function deps(
     loadAgentEntry: async () => THREAD_AGENT,
     checkGate: async () => emptyBuilderRunResolution(),
     consumeQuota: async () => null,
-    resolveAgent: async () => ({}) as AbstractAgent,
+    resolveAgent: async () => fakeAgent(),
     ...overrides,
   };
 }
@@ -451,6 +473,47 @@ describe("runMission — fresh cycle", () => {
       ),
     ).toBe(true);
     expect(runner.stops).toHaveLength(0);
+  });
+
+  it("seeds the agent with the cycle input before dispatch", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission: created, claimed } = await seed();
+
+    const dispatched: {
+      threadId: string;
+      prompt: string;
+      state: unknown;
+    } = { threadId: "", prompt: "", state: null };
+    const runner = fakeRunner([
+      async ({ emit, finish }) => {
+        await storeReport(created.id, {
+          status: "done",
+          summary: "Created five draft listings for review.",
+        });
+        emit(event(EventType.RUN_FINISHED));
+        finish();
+      },
+    ]);
+    // HttpAgent.runAgent() serializes the agent's own messages/threadId/state
+    // (prepareRunAgentInput ignores parameters.messages), so assert on what
+    // the runner is actually about to dispatch rather than on request.input.
+    const originalRun = runner.run.bind(runner);
+    runner.run = (request) => {
+      dispatched.threadId = request.agent.threadId;
+      const first = request.agent.messages[0];
+      dispatched.prompt =
+        typeof first?.content === "string" ? first.content : "";
+      dispatched.state = request.agent.state;
+      return originalRun(request);
+    };
+
+    const result = await runMission(claimed!, options(), deps(runner));
+
+    expect(result.outcome).toBe("completed");
+    expect(dispatched.threadId).toBe(created.threadId);
+    expect(dispatched.prompt).toContain("Create five draft listings.");
+    expect(dispatched.prompt).toContain("TRIGGER\ncreate");
+    expect(dispatched.state).toEqual({});
   });
 
   it("schedules a continue report and writes the next step to chat", async (ctx) => {

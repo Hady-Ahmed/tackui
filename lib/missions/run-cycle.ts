@@ -717,6 +717,17 @@ function runAttempt(params: AttemptParams): Promise<AttemptResult> {
     });
 
     try {
+      // AbstractAgent.runAgent() serializes the AGENT's own
+      // messages/threadId/state, not the RunAgentParameters it is handed
+      // (HttpAgent.prepareRunAgentInput ignores parameters.messages). The
+      // CopilotKit HTTP run handler applies those to the agent before
+      // dispatch; a caller that invokes a runner directly — the mission
+      // worker — must do the same, or every cycle reaches the backend on a
+      // random thread with an empty conversation.
+      params.agent.setMessages(params.input.messages);
+      params.agent.threadId = params.input.threadId;
+      params.agent.setState(params.input.state ?? {});
+
       const stream = params.runner.run({
         threadId: params.input.threadId,
         agent: params.agent,

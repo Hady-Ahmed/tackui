@@ -145,6 +145,22 @@ All notable changes to this project will be documented in this file. The format 
   against the same database, secrets, and plan flags as the app. The README
   documents the mission stack and its environment.
 
+- **Fixed: mission cycles now reach the backend on the mission's thread
+  with the dossier prompt, and the worker injects its shared runner.**
+  The worker calls `runner.run()` directly, bypassing the CopilotKit run
+  handler that normally copies the input's messages/threadId/state onto
+  the agent, so the executor now seeds the agent explicitly before
+  dispatch. The worker also passes the shared `PostgresAgentRunner` to the
+  executor; it previously omitted the required runner, so every claimed
+  mission failed with "runMission requires a runner". Regression tests pin
+  the dispatched thread/prompt and the runner wiring.
+
+- **Fixed: AG-UI runs now emit state deltas.** The agent builder installed
+  Agno without its `agui` extra, so every run logged `Failed to compute
+  state delta: No module named 'jsonpatch'` and clients only ever saw the
+  opening `STATE_SNAPSHOT`. Declaring the extra adds `jsonpatch` /
+  `jsonpointer` and restores `STATE_DELTA` events.
+
 - **Fixed: the agent builder's Connect key form scrolls into view when it
   opens (#629).** The card renders below the builder's actions, so on a
   long form clicking Connect could look like it did nothing. The form now

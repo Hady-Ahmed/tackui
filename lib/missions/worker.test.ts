@@ -1,10 +1,23 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import type { MissionWorkerConfig } from "./lease";
 import type { Mission } from "./types";
-import type { RunMissionResult } from "./run-cycle";
+import type { RunMissionOptions, RunMissionResult } from "./run-cycle";
+
+const { runMissionMock, sharedRunnerMock } = vi.hoisted(() => ({
+  runMissionMock: vi.fn(),
+  sharedRunnerMock: { run: vi.fn(), stop: vi.fn() },
+}));
+
+vi.mock("./run-cycle", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./run-cycle")>();
+  return { ...actual, runMission: runMissionMock };
+});
+vi.mock("@/lib/agents/runner-instance", () => ({ runner: sharedRunnerMock }));
+
 import {
   createMissionWorker,
   MissionWorker,
+  runMissionWithRunner,
   waitForMissionSchema,
 } from "./worker";
 
@@ -294,5 +307,18 @@ describe("waitForMissionSchema", () => {
       sleep: async () => undefined,
     });
     expect(calls).toBe(2);
+  });
+});
+
+describe("runMissionWithRunner", () => {
+  it("passes the shared Postgres runner to the cycle executor", async () => {
+    runMissionMock.mockResolvedValueOnce(result("m1"));
+    const options = { workerId: "worker-a" } as RunMissionOptions;
+    await runMissionWithRunner(mission("m1"), options);
+    expect(runMissionMock).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "m1" }),
+      options,
+      { runner: sharedRunnerMock },
+    );
   });
 });

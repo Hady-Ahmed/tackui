@@ -34,7 +34,12 @@ dependencies = [
     # dependency set (#233): every extension the service accepts must have
     # its real reader importable here — a missing one would surface only at
     # upload time as a FAILED content row.
-    "agno[mcp,tavily,website,pdf,csv,docx,excel,pptx,markdown,text,pgvector]==3.1.12",
+    #
+    # `agui` brings `jsonpatch`, which agno's AG-UI state translator imports
+    # to emit STATE_DELTA. Without it every run logged "Failed to compute
+    # state delta: No module named 'jsonpatch'" and clients only ever saw the
+    # opening STATE_SNAPSHOT.
+    "agno[mcp,tavily,website,pdf,csv,docx,excel,pptx,markdown,text,pgvector,agui]==3.1.12",
     "openai==3.46.0",
     "sqlalchemy==2.1.8",
     # SQLAlchemy 2.1 drops greenlet from its default dependencies (it

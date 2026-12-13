@@ -481,9 +481,19 @@ carries it out.
   migration fails with an operator-facing message instead of a crash loop.
 - **Loop.** Up to `MISSION_WORKER_CONCURRENCY` cycles run at once. The
   worker claims one due mission at a time through `claimDueMission`
-  (lease-safe, per-user cap), runs it with `runMission`, and polls again.
-  Recovery runs at boot and every `MISSION_RECOVERY_INTERVAL_MS`; a claim or
-  recovery error is logged and does not kill the loop.
+  (lease-safe, per-user cap), runs it with `runMissionWithRunner` (the
+  shared `PostgresAgentRunner` injected explicitly; `runMission` takes its
+  runner through deps so tests can fake it), and polls again. Recovery runs
+  at boot and every `MISSION_RECOVERY_INTERVAL_MS`; a claim or recovery
+  error is logged and does not kill the loop.
+- **Direct dispatch seeds the agent.** The worker calls `runner.run()`
+  directly instead of going through CopilotKit's HTTP run handler, so the
+  executor copies the cycle's `messages`, `threadId`, and `state` onto the
+  `AbstractAgent` before dispatch. `HttpAgent.runAgent()` serializes the
+  agent's own fields (`prepareRunAgentInput` ignores the parameters it is
+  handed), and without the copy every cycle would reach the backend on a
+  fresh thread with an empty conversation. `lib/missions/run-cycle.test.ts`
+  pins the dispatched thread and prompt.
 - **Per-cycle revalidation.** Before spending budget the executor re-checks
   that the launcher is still a member of the mission's org (solo: still the
   synthetic user) and that the agent still exists as a builder agent. A stale
