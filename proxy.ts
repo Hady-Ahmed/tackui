@@ -32,6 +32,11 @@ const HEALTH_PREFIX = "/api/health";
 // mission token may live under this prefix: never widen the bypass to an
 // internal route without its own token validation.
 const INTERNAL_API_PREFIX = "/api/internal/";
+// Artifact downloads are reached by the mission token from the Etsy toolkit
+// (no session cookie) as well as by the owner's browser session. The route
+// itself requires one of the two (bearer token or session) before streaming
+// bytes, so the cookie gate is redundant here and would block the toolkit.
+const ARTIFACT_DOWNLOAD_PREFIX = "/api/artifacts/";
 // Stripe webhooks are server-to-server with no session cookie and carry
 // their own signature verification (app/api/billing/webhook/route.ts).
 // Bypass the cookie gate + per-IP rate limit so Stripe's retries aren't
@@ -132,10 +137,14 @@ export async function proxy(request: NextRequest) {
     if (blocked) return blocked;
   }
 
-  // Token-authenticated internal callbacks (missions): the route verifies
-  // its own bearer token, so the cookie gate does not apply. Placed after
-  // the flood check on purpose — these remain under the per-IP cap.
-  if (pathname.startsWith(INTERNAL_API_PREFIX)) {
+  // Token-authenticated internal callbacks (missions) and artifact
+  // downloads: each route verifies its own bearer token, so the cookie gate
+  // does not apply. Placed after the flood check on purpose — these remain
+  // under the per-IP cap.
+  if (
+    pathname.startsWith(INTERNAL_API_PREFIX) ||
+    pathname.startsWith(ARTIFACT_DOWNLOAD_PREFIX)
+  ) {
     return NextResponse.next();
   }
 

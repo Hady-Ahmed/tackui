@@ -47,6 +47,7 @@ import { getAgent } from "@/lib/agents/agent-store";
 import { withKeyedLock, KeyedLockUnavailableError } from "@/lib/db/keyed-lock";
 import { withTransaction, type PgQueryable } from "@/lib/db/pg";
 import { logWarn } from "@/lib/log/error";
+import { deleteObject } from "@/lib/storage/client";
 import {
   isCredentialFieldKey,
   isCredentialProvider,
@@ -964,5 +965,21 @@ export async function deleteMission(
   actor: MissionActor,
   id: string,
 ): Promise<DeleteMissionResult> {
-  return deleteMissionForUser(id, actor.userId, actor.orgId);
+  const result = await deleteMissionForUser(id, actor.userId, actor.orgId);
+  if (result.status === "deleted" && result.storageKeys.length > 0) {
+    // The rows are gone; object cleanup is best-effort and logged. A failure
+    // must not resurrect the mission (the bucket owner can reap orphans).
+    const outcomes = await Promise.allSettled(
+      result.storageKeys.map((key) => deleteObject(key)),
+    );
+    outcomes.forEach((outcome, index) => {
+      if (outcome.status === "rejected") {
+        logWarn("[storage] failed to delete a mission artifact object", outcome.reason, {
+          missionId: id,
+          storageKey: result.storageKeys[index],
+        });
+      }
+    });
+  }
+  return result;
 }

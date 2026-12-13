@@ -95,6 +95,17 @@ function reportSummary(
   };
 }
 
+/** Artifact ids the latest report linked to its cycle (display only). */
+function reportArtifactIds(
+  cycle: MissionDetailResponse["latestReport"],
+): string[] {
+  const report = cycle?.report;
+  if (!report || typeof report !== "object") return [];
+  const value = (report as Record<string, unknown>).artifacts;
+  if (!Array.isArray(value)) return [];
+  return value.filter((id): id is string => typeof id === "string" && !!id);
+}
+
 /**
  * A mission's live view. One combined poll drives the header and the chat
  * tab: `GET /api/missions/:id?include=messages&messagesAfter=<seq>` every
@@ -488,6 +499,7 @@ export function MissionView({
   const mission = detail.mission;
   const agent = missionAgent(agents, mission.agentId);
   const report = reportSummary(detail.latestReport);
+  const artifactIds = reportArtifactIds(detail.latestReport);
   const active = !TERMINAL_MISSION_STATUSES.includes(mission.status);
   const canPause =
     mission.status === "queued" ||
@@ -644,6 +656,16 @@ export function MissionView({
               <p className="mt-0.5 text-zinc-500 dark:text-zinc-400">
                 Next: {report.nextStep}
               </p>
+            )}
+            {artifactIds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => selectTab("artifacts")}
+                className="mt-1.5 rounded border border-zinc-300 px-2 py-0.5 text-[11px] font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              >
+                View {artifactIds.length} artifact
+                {artifactIds.length === 1 ? "" : "s"}
+              </button>
             )}
           </div>
         )}

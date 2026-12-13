@@ -1048,7 +1048,13 @@ export async function topUpMissionBudget(
 }
 
 export type DeleteMissionResult =
-  | { status: "deleted"; missionId: string; threadId: string }
+  | {
+      status: "deleted";
+      missionId: string;
+      threadId: string;
+      /** Object keys captured before the cascade; delete after commit. */
+      storageKeys: string[];
+    }
   | { status: "not_found" }
   | { status: "live" };
 
@@ -1058,8 +1064,8 @@ export type DeleteMissionResult =
  * check reads a process-local cache and misses directly-inserted mission
  * threads. The `deleted_threads` tombstone stops the id from being run again.
  *
- * Artifacts (migration 0023) do not exist yet; when they do, capture their
- * storage keys in this transaction and remove the objects after commit.
+ * Artifact rows cascade with the mission; their object keys are captured in
+ * this transaction so the caller can remove the bytes after commit.
  */
 export async function deleteMissionForUser(
   id: string,
@@ -1083,6 +1089,12 @@ export async function deleteMissionForUser(
     if (!row) return { status: "not_found" as const };
     if (row.lease_live) return { status: "live" as const };
 
+    // Capture object keys before the mission row cascades the metadata rows.
+    const artifacts = await client.query<{ storage_key: string }>(
+      `SELECT storage_key FROM artifacts WHERE mission_id = $1`,
+      [id],
+    );
+
     // The mission row cascades cycles/events/messages/blockers/commands.
     await client.query(`DELETE FROM agent_runs WHERE thread_id = $1`, [
       row.thread_id,
@@ -1102,7 +1114,12 @@ export async function deleteMissionForUser(
       [row.thread_id],
     );
     await client.query(`DELETE FROM missions WHERE id = $1`, [id]);
-    return { status: "deleted" as const, missionId: id, threadId: row.thread_id };
+    return {
+      status: "deleted" as const,
+      missionId: id,
+      threadId: row.thread_id,
+      storageKeys: artifacts.rows.map((artifact) => artifact.storage_key),
+    };
   });
 }
 
@@ -1716,7 +1733,9 @@ function boundEventPayload(payload: Record<string, unknown>): Record<string, unk
   return bounded();
 }
 
-async function appendMissionEventTx(
+/** Transaction-scoped journal write, so a state change and its audit row
+ *  commit together (also used by the artifact insert). */
+export async function appendMissionEventTx(
   client: PgQueryable,
   missionId: string,
   cycleId: string | null,

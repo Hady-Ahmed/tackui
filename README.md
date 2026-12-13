@@ -341,6 +341,11 @@ See [`.env.example`](.env.example) for the full list with comments.
 | `APP_PORT` | No (docker-compose only) | Host port to expose the app on (default: `3000`) |
 | `AGENTOS_DB_PASSWORD` | No (docker-compose only) | Postgres password for the builder's own `db-builder` database (default: `agentos`) |
 | `AGENTOS_SENTRY_DSN` | No (docker-compose only) | Sentry DSN for the builder service itself (separate from the app's `SENTRY_DSN`) |
+| `STORAGE_ENDPOINT` / `STORAGE_REGION` / `STORAGE_BUCKET` | No | Private S3-compatible bucket for mission artifacts. Compose defaults to the bundled MinIO/Silo service; production uses S3 or R2. Unset disables artifact uploads/downloads with a 503. |
+| `STORAGE_ACCESS_KEY_ID` / `STORAGE_SECRET_ACCESS_KEY` | No | Bucket credentials. Leave unset on AWS to use the instance role. |
+| `STORAGE_FORCE_PATH_STYLE` | No | `true` for MinIO/Silo, `false` for S3/R2 (default: `true` in compose, unset otherwise). |
+| `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD` | No (docker-compose only) | Local bucket server credentials (defaults: `tackui` / `tackui-secret`). Not used against S3/R2. |
+| `MINIO_API_PORT` / `MINIO_CONSOLE_PORT` | No (docker-compose only) | Loopback-only ports for the local bucket/console (defaults: `9000` / `9001`). |
 
 ## Security
 

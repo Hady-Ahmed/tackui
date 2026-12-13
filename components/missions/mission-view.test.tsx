@@ -17,6 +17,7 @@ import type {
   PublicMissionMessage,
 } from "@/lib/missions/public";
 import type { MissionDossier } from "@/lib/missions/types";
+import type { PublicArtifact } from "@/lib/storage/public";
 import { MissionView } from "./mission-view";
 
 const agent: PublicAgent = {
@@ -139,6 +140,7 @@ function stubMissionFetch(options: {
   report?: unknown;
   heartbeatAt?: string | null;
   blocker?: PublicMissionBlocker | null;
+  artifacts?: PublicArtifact[];
   onAction?: (action: string, body: unknown) => ActionResult;
 }) {
   const state = {
@@ -191,6 +193,12 @@ function stubMissionFetch(options: {
         return jsonResponse({
           events: [...state.events].sort((a, b) => b.id - a.id),
         });
+      }
+      if (
+        method === "GET" &&
+        path === `/api/missions/${state.mission.id}/artifacts`
+      ) {
+        return jsonResponse(options.artifacts ?? []);
       }
       if (method === "POST" && path.endsWith("/seen")) {
         state.mission = { ...state.mission, needsAttention: false };
@@ -702,13 +710,20 @@ describe("MissionView — supervision tabs", () => {
     expect(screen.getByLabelText("Message the mission")).toBeTruthy();
   });
 
-  it("lists artifact metadata without inventing a preview URL", async () => {
+  it("previews image artifacts and links downloads", async () => {
     stubMissionFetch({
       initial: mission(),
-      dossier: {
-        ...DOSSIER,
-        artifacts: [{ id: "artifact-1", name: "draft.png" }],
-      },
+      artifacts: [
+        {
+          id: "artifact-1",
+          name: "draft.png",
+          mime: "image/png",
+          size: 2048,
+          cycleId: "cycle-1234",
+          metadata: {},
+          createdAt: new Date().toISOString(),
+        },
+      ],
     });
     render(
       <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
@@ -716,9 +731,44 @@ describe("MissionView — supervision tabs", () => {
     await screen.findByText("Mission: five drafts");
 
     fireEvent.click(screen.getByRole("button", { name: "Artifacts" }));
-    expect(screen.getByText("draft.png")).toBeTruthy();
-    expect(screen.getByText("artifact-1")).toBeTruthy();
-    expect(screen.getByText(/arrive with artifact storage/)).toBeTruthy();
+    expect(await screen.findByText("draft.png")).toBeTruthy();
+    expect(screen.getByRole("img", { name: "draft.png" }).getAttribute("src")).toBe(
+      "/api/artifacts/artifact-1",
+    );
+    const download = screen.getByRole("link", { name: "Download" });
+    expect(download.getAttribute("href")).toBe("/api/artifacts/artifact-1");
+    expect(download.getAttribute("download")).toBe("draft.png");
+    expect(screen.getByText(/image\/png/)).toBeTruthy();
+    expect(screen.getByText(/2\.0 KB/)).toBeTruthy();
+    expect(screen.getByText(/cycle cycle-12/)).toBeTruthy();
+  });
+
+  it("links the latest report's artifacts into the Artifacts tab", async () => {
+    stubMissionFetch({
+      initial: mission({ status: "completed" }),
+      report: { summary: "Saved two images.", artifacts: ["a1", "a2"] },
+      artifacts: [
+        {
+          id: "a1",
+          name: "one.png",
+          mime: "image/png",
+          size: 10,
+          cycleId: null,
+          metadata: {},
+          createdAt: new Date().toISOString(),
+        },
+      ],
+    });
+    render(
+      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+    );
+    await screen.findByText("Mission: five drafts");
+
+    fireEvent.click(await screen.findByRole("button", { name: "View 2 artifacts" }));
+    expect(await screen.findByText("one.png")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Artifacts" }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
   });
 
   it("seeds the timeline newest-first and polls forward from the newest id", async () => {

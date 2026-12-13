@@ -3,8 +3,8 @@
 What is pinned here:
 
 - normal runs get NO mission tool (chat is unchanged),
-- both reserved deps get exactly the ``mission_report`` Function, whether
-  ``mission_context`` arrives as a dict or a JSON string,
+- both reserved deps get the ``mission_report`` and ``save_artifact``
+  Functions, whether ``mission_context`` arrives as a dict or a JSON string,
 - malformed contexts, partial signals, and an unusable
   ``MISSION_CALLBACK_BASE_URL`` fail closed BEFORE anything is injected,
 - the entrypoint reads mission id/token from ``run_context.dependencies`` at
@@ -100,11 +100,21 @@ def _report_tool() -> Function:
     """Build the report Function under a valid env (helper for short tests).
 
     Returns:
-        The single mission Function.
+        The mission_report Function.
     """
     tools = mission_tools.build_mission_tools(_mission_deps())
-    assert len(tools) == 1
-    return tools[0]
+    assert [fn.name for fn in tools] == ["mission_report", "save_artifact"]
+    return next(fn for fn in tools if fn.name == mission_tools.MISSION_REPORT_TOOL_NAME)
+
+
+def _artifact_tool() -> Function:
+    """Build the artifact Function under a valid env (helper for short tests).
+
+    Returns:
+        The save_artifact Function.
+    """
+    tools = mission_tools.build_mission_tools(_mission_deps())
+    return next(fn for fn in tools if fn.name == mission_tools.SAVE_ARTIFACT_TOOL_NAME)
 
 
 # -- the injection gate ------------------------------------------------------
@@ -117,14 +127,15 @@ def test_normal_deps_get_no_mission_tools():
     assert mission_tools.build_mission_tools({"openai_api_key": "sk-runner"}) == []
 
 
-def test_both_mission_keys_get_the_report_tool(monkeypatch):
-    """Both reserved keys present -> exactly one ``mission_report`` Function."""
+def test_both_mission_keys_get_the_mission_tools(monkeypatch):
+    """Both reserved keys present -> the report and artifact Functions."""
     monkeypatch.setenv(mission_tools.MISSION_CALLBACK_BASE_URL_ENV, BASE_URL)
 
     tools = mission_tools.build_mission_tools(_mission_deps())
 
-    assert [fn.name for fn in tools] == ["mission_report"]
+    assert [fn.name for fn in tools] == ["mission_report", "save_artifact"]
     assert tools[0].parameters["required"] == ["status", "summary"]
+    assert tools[1].parameters["required"] == ["name", "mime"]
 
 
 def test_json_string_mission_context_is_parsed(monkeypatch):
@@ -136,7 +147,7 @@ def test_json_string_mission_context_is_parsed(monkeypatch):
 
     tools = mission_tools.build_mission_tools(deps)
 
-    assert [fn.name for fn in tools] == ["mission_report"]
+    assert [fn.name for fn in tools] == ["mission_report", "save_artifact"]
 
 
 @pytest.mark.parametrize(
@@ -412,6 +423,192 @@ async def test_non_2xx_error_body_is_truncated(monkeypatch):
     assert len(message) < 2000
 
 
+# -- save_artifact -----------------------------------------------------------
+
+
+def test_artifact_schema_requires_name_and_mime_and_leaks_nothing(monkeypatch):
+    """The artifact schema names the MIME allowlist and no transport secrets."""
+    monkeypatch.setenv(mission_tools.MISSION_CALLBACK_BASE_URL_ENV, BASE_URL)
+    fn = _artifact_tool()
+    params = fn.parameters
+
+    assert params["required"] == ["name", "mime"]
+    assert params["additionalProperties"] is False
+    assert set(params["properties"]["mime"]["enum"]) == {
+        "image/png",
+        "image/jpeg",
+        "image/webp",
+        "image/gif",
+        "application/pdf",
+        "text/csv",
+        "text/plain",
+        "application/zip",
+    }
+    assert "image/svg+xml" not in params["properties"]["mime"]["enum"]
+    assert "text/html" not in params["properties"]["mime"]["enum"]
+    assert "run_context" not in params["properties"]
+
+    model_facing = json.dumps({"description": fn.description, "parameters": params})
+    assert TOKEN not in model_facing
+    assert mission_tools.MISSION_CALLBACK_TOKEN_KEY not in model_facing
+    assert mission_tools.MISSION_CALLBACK_BASE_URL_ENV not in model_facing
+    assert "Bearer" not in model_facing
+    assert "http://" not in model_facing
+    assert "https://" not in model_facing
+
+
+async def test_artifact_posts_the_exact_callback_request(monkeypatch):
+    """Success: artifacts path, bearer header, JSON body == url arguments."""
+    monkeypatch.setenv(mission_tools.MISSION_CALLBACK_BASE_URL_ENV, BASE_URL)
+    fn = _artifact_tool()
+    seen = []
+
+    def handler(request):
+        """Record the request and answer like the artifact route."""
+        seen.append(request)
+        return httpx.Response(200, json={"artifact_id": "artifact-1"})
+
+    monkeypatch.setattr(mission_tools, "_HTTP_TRANSPORT", httpx.MockTransport(handler))
+
+    result = await fn.entrypoint(
+        run_context=_run_context(_mission_deps()),
+        name="listing-front.png",
+        mime="image/png",
+        url="https://cdn.example.com/front.png",
+        metadata={"width": 2000},
+    )
+
+    assert result == {"artifact_id": "artifact-1"}
+    assert len(seen) == 1
+    request = seen[0]
+    assert request.method == "POST"
+    assert str(request.url) == (
+        f"{BASE_URL}/api/internal/missions/{MISSION_ID}/artifacts"
+    )
+    assert request.headers["authorization"] == f"Bearer {TOKEN}"
+    assert request.headers["content-type"].startswith("application/json")
+    assert json.loads(request.content) == {
+        "name": "listing-front.png",
+        "mime": "image/png",
+        "url": "https://cdn.example.com/front.png",
+        "metadata": {"width": 2000},
+    }
+    assert TOKEN not in str(request.url)
+
+
+async def test_artifact_accepts_base64_only(monkeypatch):
+    """A small generated file travels as base64; no url key is invented."""
+    monkeypatch.setenv(mission_tools.MISSION_CALLBACK_BASE_URL_ENV, BASE_URL)
+    fn = _artifact_tool()
+    seen = []
+
+    def handler(request):
+        """Record the request."""
+        seen.append(request)
+        return httpx.Response(200, json={"artifact_id": "artifact-2"})
+
+    monkeypatch.setattr(mission_tools, "_HTTP_TRANSPORT", httpx.MockTransport(handler))
+
+    result = await fn.entrypoint(
+        run_context=_run_context(_mission_deps()),
+        name="notes.txt",
+        mime="text/plain",
+        base64="aGVsbG8=",
+    )
+
+    assert result == {"artifact_id": "artifact-2"}
+    body = json.loads(seen[0].content)
+    assert body == {"name": "notes.txt", "mime": "text/plain", "base64": "aGVsbG8="}
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"name": "x.png", "mime": "image/png"},
+        {
+            "name": "x.png",
+            "mime": "image/png",
+            "url": "https://a.example/x.png",
+            "base64": "aGVsbG8=",
+        },
+        {"name": "   ", "mime": "image/png", "base64": "aGVsbG8="},
+        {"name": "x.png", "mime": "", "base64": "aGVsbG8="},
+        {
+            "name": "x.png",
+            "mime": "image/png",
+            "base64": "a" * (mission_tools.MAX_ARTIFACT_BASE64_CHARS + 1),
+        },
+    ],
+)
+async def test_artifact_rejects_unusable_arguments_before_http(
+    monkeypatch, arguments
+):
+    """Bad argument shapes fail locally, with no network call."""
+    monkeypatch.setenv(mission_tools.MISSION_CALLBACK_BASE_URL_ENV, BASE_URL)
+    fn = _artifact_tool()
+    called = []
+
+    def handler(request):  # pragma: no cover - the test asserts it is not called
+        """Fail the test if a request is made."""
+        called.append(request)
+        return httpx.Response(200, json={"artifact_id": "nope"})
+
+    monkeypatch.setattr(mission_tools, "_HTTP_TRANSPORT", httpx.MockTransport(handler))
+
+    with pytest.raises(mission_tools.MissionArtifactError) as excinfo:
+        await fn.entrypoint(run_context=_run_context(_mission_deps()), **arguments)
+
+    assert called == []
+    assert TOKEN not in str(excinfo.value)
+
+
+async def test_artifact_non_2xx_error_includes_status_and_body_not_token(monkeypatch):
+    """A rejected upload is model-readable (status + body) and token-free."""
+    monkeypatch.setenv(mission_tools.MISSION_CALLBACK_BASE_URL_ENV, BASE_URL)
+    fn = _artifact_tool()
+
+    def handler(request):
+        """Reject the artifact like the route's MIME sniffing."""
+        return httpx.Response(
+            400,
+            json={
+                "error": "The artifact bytes are text/plain, not the declared image/png.",
+                "code": "ARTIFACT_INVALID",
+            },
+        )
+
+    monkeypatch.setattr(mission_tools, "_HTTP_TRANSPORT", httpx.MockTransport(handler))
+
+    with pytest.raises(mission_tools.MissionArtifactError) as excinfo:
+        await fn.entrypoint(
+            run_context=_run_context(_mission_deps()),
+            name="x.png",
+            mime="image/png",
+            base64="aGVsbG8=",
+        )
+
+    message = str(excinfo.value)
+    assert "400" in message
+    assert "declared image/png" in message
+    assert TOKEN not in message
+
+
+async def test_artifact_refuses_to_run_without_mission_deps(monkeypatch):
+    """A call on a reconstructed normal context fails instead of uploading."""
+    monkeypatch.setenv(mission_tools.MISSION_CALLBACK_BASE_URL_ENV, BASE_URL)
+    fn = _artifact_tool()
+
+    with pytest.raises(mission_tools.MissionArtifactError) as excinfo:
+        await fn.entrypoint(
+            run_context=_run_context({"openai_api_key": "sk-runner"}),
+            name="x.png",
+            mime="image/png",
+            base64="aGVsbG8=",
+        )
+
+    assert "only available on mission runs" in str(excinfo.value)
+
+
 # -- the dispatcher: refusal and injection -----------------------------------
 
 
@@ -423,9 +620,9 @@ async def test_resume_path_hands_the_mission_tool_to_resume_paused_run(monkeypat
     the one the route attached the mission tool to, with the mission deps.
     """
     monkeypatch.setenv(mission_tools.MISSION_CALLBACK_BASE_URL_ENV, BASE_URL)
-    fn = _report_tool()
+    tools = mission_tools.build_mission_tools(_mission_deps())
     deps = _mission_deps()
-    agent = SimpleNamespace(id="mission-resume-agent", tools=[fn])
+    agent = SimpleNamespace(id="mission-resume-agent", tools=tools)
     captured = {}
 
     async def fake_resume(entity, session_id, tool_messages, run_context, run_kwargs):
@@ -459,7 +656,7 @@ async def test_resume_path_hands_the_mission_tool_to_resume_paused_run(monkeypat
         )
     ]
 
-    assert captured["tools"] == ["mission_report"]
+    assert captured["tools"] == ["mission_report", "save_artifact"]
     assert captured["deps"] == deps
     assert events and events[0].type == EventType.RUN_STARTED
 
@@ -537,6 +734,7 @@ def test_wire_mission_run_injects_the_tool_and_normal_run_does_not(client, monke
     )
     assert mission_res.status_code == 200, mission_res.text
     assert captured and "mission_report" in captured[-1]
+    assert "save_artifact" in captured[-1]
     assert TOKEN not in mission_res.text
 
     normal_res = client.post(
@@ -546,6 +744,7 @@ def test_wire_mission_run_injects_the_tool_and_normal_run_does_not(client, monke
     )
     assert normal_res.status_code == 200, normal_res.text
     assert captured and "mission_report" not in captured[-1]
+    assert "save_artifact" not in captured[-1]
 
 
 def test_wire_mission_run_without_callback_url_is_refused_before_streaming(

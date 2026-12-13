@@ -37,7 +37,7 @@ full table lives in `lib/missions/state-machine.ts`; every status transition
 carries its expected current status, so a transition that lost a race returns
 "no row" rather than corrupting state.
 
-## Schema (`0022_missions.sql`)
+## Schema (`0022_missions.sql`, `0023_artifacts.sql`)
 
 - **`missions`** — the mission row: goal, success criteria, constraints,
   status, budget (`max_cycles` / `cycles_used`), schedule (`next_wake_at`,
@@ -64,6 +64,11 @@ carries its expected current status, so a transition that lost a race returns
   The web process cannot abort a run living in the worker, so it records the
   intent; the worker applies it and stamps the row. Applying a command and
   stamping it happen in one transaction, so a replay is a no-op.
+- **`artifacts`** — metadata for a saved image/file; the bytes live in the
+  private object bucket under `storage_key`. `mission_id` cascades, but the
+  objects are captured in the delete transaction and removed after commit.
+  The table keeps `org_id`/`user_id` so a non-mission artifact can exist
+  later, and `cycle_id` links a file to the cycle that produced it.
 
 A mission also owns a normal thread (`thread_metadata` + transcript tables)
 so its conversation is inspectable, but normal runs are rejected on that
@@ -134,10 +139,11 @@ the surface instead of showing a list that can never progress.
 | POST | `/api/missions` | create on a builder agent (active cap, default 5) | `missionCreate` |
 | GET | `/api/missions/:id` | detail + latest cycle/report + open blocker; `include=timeline,messages&after=&messagesAfter=&messagesLimit=` | `missionRead` |
 | PATCH | `/api/missions/:id` | title (mirrored to the thread) / `emailNotifications` | `missionMutate` |
-| DELETE | `/api/missions/:id` | delete mission + thread rows + tombstone; 409 `MISSION_LIVE` while leased | `missionMutate` |
+| DELETE | `/api/missions/:id` | delete mission + thread rows + tombstones the thread; removes artifact objects after commit; 409 `MISSION_LIVE` while leased | `missionMutate` |
 | POST | `/api/missions/:id/seen` | clear `needs_attention` | `missionMutate` |
 | GET | `/api/missions/:id/messages` | curated chat history (`before`, `limit`) | `missionRead` |
 | GET | `/api/missions/:id/timeline` | journal events (`after`, `order=asc\|desc`) | `missionRead` |
+| GET | `/api/missions/:id/artifacts` | artifact metadata, newest first (no storage keys) | `missionRead` |
 | POST | `/api/missions/:id/steer` | `{message, interrupt?}` | `missionMutate` |
 | POST | `/api/missions/:id/pause` | pause now, or queue the command while running | `missionMutate` |
 | POST | `/api/missions/:id/resume` | resume a paused mission (budget pauses need headroom) | `missionMutate` |
@@ -180,7 +186,54 @@ tombstone the id and permanently brick a mission that still has budget. The
 worker calls `runner.run()` directly, so these HTTP guards do not affect it.
 Mission deletion uses SQL for the thread tables (the runner's owner check is
 a process-local cache), inserts the `deleted_threads` tombstone, and removes
-the mission row in one transaction.
+the mission row in one transaction. The artifact storage keys are read before
+the cascade and the objects are deleted after commit; a failed object delete
+is logged and never resurrects the mission.
+
+## Artifacts and storage
+
+Mission cycles can save images/files with the dispatcher-injected
+`save_artifact(name, mime, url?, base64?, metadata?)` tool. The tool POSTs to
+`/api/internal/missions/:id/artifacts` with the same mission token as the
+report callback and returns only `{artifact_id}` — no bucket key, URL, or
+signed link.
+
+- **Bytes.** Exactly one of `url` (https only) or `base64`. URLs are fetched
+  with `assertSafeUrl` + `fetchGuardedRedirects`, so private/link-local
+  endpoints and redirects into them are refused. The body is counted as it
+  streams and capped at 25 MB decoded / 35 MB request; base64 is decoded
+  directly. The declared MIME is never trusted: the bytes are sniffed and a
+  mismatch is a 400.
+- **MIME allowlist.** PNG, JPEG, WebP, GIF, PDF, CSV, plain text, and zip.
+  SVG and HTML are deliberately excluded — an inline response from the app
+  origin would be a stored-XSS primitive.
+- **Caps.** 50 artifacts and 500 MB per mission, enforced in code under the
+  mission row lock. Bytes are uploaded before the transaction; if the cap
+  loses the race the just-uploaded object is deleted again and the agent gets
+  a readable 409. `metadata` is capped at 4 KB.
+- **Storage.** `lib/storage/client.ts` talks to any S3-compatible store:
+  `STORAGE_ENDPOINT`, `STORAGE_REGION`, `STORAGE_BUCKET`,
+  `STORAGE_ACCESS_KEY_ID`, `STORAGE_SECRET_ACCESS_KEY`, and
+  `STORAGE_FORCE_PATH_STYLE`. The bucket is private and keys are random
+  (`missions/<missionId>/<uuid>`); the app proxies downloads. The bundled
+  compose stack runs a MinIO-compatible server (`pgsty/silo` — upstream
+  MinIO deleted its community images in September 2026) and creates the
+  bucket once at startup. Production points at S3/R2 with the same client.
+  An unconfigured bucket answers 503 `ARTIFACT_STORAGE_UNAVAILABLE`; the
+  rest of the app boots normally.
+- **Download.** `GET /api/artifacts/:id` accepts either the owner's session
+  (rows are matched by user/org) or a mission token bound to the artifact's
+  mission. A token for another mission is a 403 even if the id leaks.
+  Raster images render `inline`; everything else is `attachment` with an
+  RFC 5987 filename. Responses carry `Cache-Control: private, no-store`,
+  `X-Content-Type-Options: nosniff`, and `Content-Security-Policy: sandbox`.
+  The bucket key never leaves the server. The proxy bypasses the cookie gate
+  for this route (the route does its own token/session check) but the global
+  per-IP flood cap still applies.
+- **Cleanup.** Mission delete captures storage keys inside the transaction,
+  deletes the metadata rows via the mission cascade, then removes objects
+  best-effort after commit. A failed delete is logged with the mission id and
+  key (never the bytes) and left for bucket lifecycle/reaping.
 
 ## Blockers and the resolver (`lib/missions/blockers.ts`, `lib/missions/resolver.ts`)
 
@@ -281,8 +334,9 @@ existing sidebar and a view in the main pane, not a new route tree.
   `POST /api/missions` starts the mission and selects it. With no builder
   agent the dialog explains why and links to the builder.
 - **Mission view.** The sticky header shows the title, status pill, agent,
-  current activity, latest report (summary + next step), budget, next wake,
-  and last update, with Pause/Resume/Reopen/Retry/Stop controls. A top-up
+  current activity, latest report (summary + next step, plus a link to the
+  artifacts the report linked), budget, next wake, and last update, with
+  Pause/Resume/Reopen/Retry/Stop controls. A top-up
   button appears when the remaining budget is close (within 10%, at least 2
   cycles) or exhausted — except at the 2,000-cycle lifetime cap, where no
   top-up is possible and the banner points to a new mission instead. The
@@ -294,8 +348,14 @@ existing sidebar and a view in the main pane, not a new route tree.
     action. Approval blockers render a placeholder until their action lands.
   - **Plan** shows the goal, success criteria, constraints, the agent's plan
     steps with their statuses, and the dossier's decisions and notes.
-  - **Artifacts** lists saved artifact names and ids until artifact storage
-    lands (PR 7) — it deliberately does not invent a preview URL.
+  - **Artifacts** lists the mission's saved files from
+    `GET /api/missions/:id/artifacts`: raster images render as inline
+    previews through the authenticated download route, other MIME types show
+    a type tile, and every card carries name, MIME, size, producing cycle,
+    and a download link. The tab fetches on open, polls every 5 s only while
+    the mission is `queued`/`running`/`waiting`, and fetches once more when
+    the status changes; terminal missions do not poll. 401/404/503 stop the
+    poll and show the reason.
   - **Timeline** seeds the newest 200 journal events, groups them by cycle
     newest-first, and expands tool calls/results behind a disclosure. Payload
     keys that look like credentials — including inside the JSON strings tool
@@ -375,7 +435,9 @@ carries it out.
   builder gate's credentials plus `mission_context`
   (`{mission_id, cycle_id, approval_mode, risk_tools}`) and
   `mission_callback_token` — travel as run context, never in the persisted
-  input. The callback token expires at cycle timeout + 15 minutes.
+  input. The dispatcher turns those deps into the `mission_report` and
+  `save_artifact` tools; both read the live deps at call time. The callback
+  token expires at cycle timeout + 15 minutes.
 - **Commands.** `pause` applies at the cycle boundary; `stop` stops the
   in-flight run and cancels the mission, while `interrupt` stops it and
   requeues the mission (`wake_reason='steer'`); `steer` only marks the
@@ -425,11 +487,12 @@ overrides at request time.
 
 ## Not implemented yet
 
-Tool approvals (the action behind an `approval` blocker), artifact storage and
-previews, Etsy/provider connections, and email delivery follow in subsequent
-changes. The session API, blocker cards and resolver, and the UI shell above
+Tool approvals (the action behind an `approval` blocker), Etsy/provider
+connections, and email delivery follow in subsequent changes. The session API,
+blocker cards and resolver, artifacts/storage, and the UI shell above
 (including the Plan/Artifacts/Timeline tabs and budget top-up), the internal
-report callback, and the worker process already exist
+report and artifact callbacks, and the worker process already exist
 (`app/api/missions/`, `components/missions/`, `lib/missions/resolver.ts`,
-`app/api/internal/missions/[id]/report/route.ts`, and
+`lib/storage/`, `app/api/internal/missions/[id]/report/route.ts`,
+`app/api/internal/missions/[id]/artifacts/route.ts`, and
 `scripts/mission-worker.ts`).

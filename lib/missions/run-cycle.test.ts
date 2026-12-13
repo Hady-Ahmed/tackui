@@ -611,6 +611,49 @@ describe("runMission — fresh cycle", () => {
     expect((await getLatestMissionCycle(created.id))?.status).toBe("completed");
   });
 
+  it("links mission-owned report artifact ids into the dossier", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission: created, claimed } = await seed();
+    const artifactId = randomUUID();
+    await query(
+      `INSERT INTO artifacts (id, org_id, user_id, mission_id, cycle_id, name,
+         mime, size, storage_key)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+      [
+        artifactId,
+        created.orgId,
+        created.userId,
+        created.id,
+        "cycle-1",
+        "draft.png",
+        "image/png",
+        10,
+        `missions/${created.id}/draft`,
+      ],
+    );
+
+    const runner = fakeRunner([
+      async ({ emit, finish }) => {
+        await storeReport(created.id, {
+          status: "done",
+          summary: "Saved the draft image.",
+          result: "One draft image is ready.",
+          artifacts: [artifactId, "not-my-artifact"],
+        });
+        emit(event(EventType.RUN_FINISHED));
+        finish();
+      },
+    ]);
+
+    const result = await runMission(claimed!, options(), deps(runner));
+
+    expect(result.outcome).toBe("completed");
+    const mission = await getMission(created.id);
+    expect(mission?.dossier.artifacts).toEqual([
+      { id: artifactId, name: "draft.png" },
+    ]);
+  });
+
   it("counts a failed report and queues with backoff", async (ctx) => {
     ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
     const { mission: created, claimed } = await seed();

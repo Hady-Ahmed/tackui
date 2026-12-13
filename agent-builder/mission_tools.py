@@ -8,9 +8,13 @@ reserved dependency items:
 - ``mission_callback_token`` — a short-lived, mission-scoped bearer token.
 
 Neither item belongs in the prompt. Instead, the dispatcher appends the
-``mission_report`` Function to the run's agent for the duration of that run:
-the model calls it to hand a structured cycle report back to tackui. The tool
-POSTs the report to tackui's internal callback route, which is the authority
+mission Functions to the run's agent for the duration of that run:
+
+- ``mission_report`` — hands a structured cycle report back to tackui;
+- ``save_artifact`` — uploads a generated file/image (URL or base64) to the
+  private artifact store and returns its artifact id.
+
+Both tools POST to tackui's internal callback routes, which are the authority
 for validation and persistence — this module deliberately duplicates only the
 transport contract, not the server's zod rules.
 
@@ -66,8 +70,12 @@ MISSION_TOKEN_ERROR = (
 MISSION_REPORT_ONLY_ON_MISSION_RUNS = (
     "mission_report is only available on mission runs."
 )
+SAVE_ARTIFACT_ONLY_ON_MISSION_RUNS = (
+    "save_artifact is only available on mission runs."
+)
 
 MISSION_REPORT_TOOL_NAME = "mission_report"
+SAVE_ARTIFACT_TOOL_NAME = "save_artifact"
 
 # A report callback is a small internal JSON write. 15s total / 5s connect is
 # generous for a same-deployment service while still bounded: a hung callback
@@ -75,6 +83,16 @@ MISSION_REPORT_TOOL_NAME = "mission_report"
 # hold the run open until the cycle timeout.
 MISSION_REPORT_TIMEOUT_SECONDS = 15.0
 MISSION_REPORT_CONNECT_TIMEOUT_SECONDS = 5.0
+
+# An artifact save may fetch a remote image (the route's own 60s fetch cap)
+# and stream up to 25 MB into the bucket. 120s total / 10s connect keeps a
+# slow-but-real asset possible while still bounding a hung callback.
+MISSION_ARTIFACT_TIMEOUT_SECONDS = 120.0
+MISSION_ARTIFACT_CONNECT_TIMEOUT_SECONDS = 10.0
+
+# Keep the model from pasting a base64 body it could not reasonably carry.
+# The route enforces the same decoded cap; refusing here saves a 35 MB POST.
+MAX_ARTIFACT_BASE64_CHARS = 35 * 1024 * 1024
 
 # Cap the response body echoed into a model-visible tool error. The route's
 # validation messages are short; a proxy/HTML error page is not, and the model
@@ -200,6 +218,68 @@ MISSION_REPORT_PARAMETERS: Dict[str, Any] = {
     "additionalProperties": False,
 }
 
+SAVE_ARTIFACT_DESCRIPTION = """Save a generated file or image as a mission artifact.
+
+Use this whenever a cycle produces something the user should keep: a listing
+image, a PDF, a CSV export. The bytes are stored privately; the user downloads
+them from the mission's Artifacts tab, and later cycles can reference the id.
+
+RULES
+- Provide exactly one of url or base64. Prefer url: base64 is only for small
+  generated files (the decoded limit is 25 MB).
+- mime must match the bytes: image/png, image/jpeg, image/webp, image/gif,
+  application/pdf, text/csv, text/plain, or application/zip. SVG and HTML are
+  refused.
+- name is the user-visible filename (max 200 chars), e.g. "listing-front.png".
+- metadata is optional JSON (max 4 KB), e.g. {"width": 2000, "cycle": 3}.
+- Put the returned artifact_id in mission_report.artifacts so the report links
+  the artifact to this cycle.
+- A mission may keep at most 50 artifacts / 500 MB total. Reuse an existing
+  artifact instead of re-uploading identical bytes."""
+
+SAVE_ARTIFACT_PARAMETERS: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "User-visible filename, e.g. 'listing-front.png'.",
+        },
+        "mime": {
+            "type": "string",
+            "enum": [
+                "image/png",
+                "image/jpeg",
+                "image/webp",
+                "image/gif",
+                "application/pdf",
+                "text/csv",
+                "text/plain",
+                "application/zip",
+            ],
+            "description": "The artifact's MIME type; must match the bytes.",
+        },
+        "url": {
+            "type": "string",
+            "maxLength": 2048,
+            "description": "HTTPS URL to fetch the bytes from. Use this OR base64.",
+        },
+        "base64": {
+            "type": "string",
+            "description": (
+                "Base64-encoded bytes for a small generated file. Use this OR url."
+            ),
+        },
+        "metadata": {
+            "type": "object",
+            "description": "Optional JSON metadata (max 4 KB).",
+        },
+    },
+    "required": ["name", "mime"],
+    "additionalProperties": False,
+}
+
 # Test seam: an httpx transport tests can replace with ``httpx.MockTransport``.
 # Production leaves it None so ``_post_json`` builds the default transport.
 _HTTP_TRANSPORT: Optional[httpx.AsyncBaseTransport] = None
@@ -221,6 +301,14 @@ class MissionReportError(RuntimeError):
     The text is fed back into the run as the tool's error result, so it must be
     actionable (HTTP status + truncated response body) — and must never
     contain the mission callback token.
+    """
+
+
+class MissionArtifactError(RuntimeError):
+    """A ``save_artifact`` delivery failed in a way the model can read.
+
+    Same contract as :class:`MissionReportError`: actionable, token-free, and
+    safe to surface as the tool's error result.
     """
 
 
@@ -383,14 +471,15 @@ def build_mission_tools(deps: Optional[Mapping[str, Any]]) -> List[Function]:
         deps: The run's dependency dict from ``extract_context``.
 
     Returns:
-        ``[mission_report]`` for a valid mission run, ``[]`` for a normal run.
+        ``[mission_report, save_artifact]`` for a valid mission run, ``[]`` for
+        a normal run.
 
     Raises:
         MissionConfigError: The deps signal a mission run that cannot report.
     """
     if not validate_mission_run(deps):
         return []
-    return [_mission_report_function()]
+    return [_mission_report_function(), _save_artifact_function()]
 
 
 def _mission_report_function() -> Function:
@@ -418,8 +507,35 @@ def _mission_report_function() -> Function:
     )
 
 
-async def _post_json(url: str, *, token: str, payload: Dict[str, Any]) -> httpx.Response:
-    """POST one report with the mission-scoped bearer token.
+def _save_artifact_function() -> Function:
+    """Construct the ``save_artifact`` Function.
+
+    Built without any run state: the entrypoint reads the mission id and
+    token from ``run_context.dependencies`` at call time, exactly like
+    ``mission_report``. ``skip_entrypoint_processing`` keeps the hand-written
+    schema (which the dispatcher's prompt and the route share) intact.
+
+    Returns:
+        A fresh Function instance (no run state captured).
+    """
+    return Function(
+        name=SAVE_ARTIFACT_TOOL_NAME,
+        description=SAVE_ARTIFACT_DESCRIPTION,
+        parameters=copy.deepcopy(SAVE_ARTIFACT_PARAMETERS),
+        entrypoint=_save_artifact,
+        skip_entrypoint_processing=True,
+        strict=False,
+    )
+
+
+async def _post_json(
+    url: str,
+    *,
+    token: str,
+    payload: Dict[str, Any],
+    timeout: Optional[httpx.Timeout] = None,
+) -> httpx.Response:
+    """POST one mission payload with the mission-scoped bearer token.
 
     The token travels in ``Authorization`` only — never in the URL/query
     string (access logs) or the body (which is persisted in the mission
@@ -428,16 +544,17 @@ async def _post_json(url: str, *, token: str, payload: Dict[str, Any]) -> httpx.
     Args:
         url: The callback route URL, derived server-side from the base env.
         token: The mission bearer token.
-        payload: The report arguments, verbatim.
+        payload: The tool arguments, verbatim.
+        timeout: Optional per-call timeout; artifacts need a longer one.
 
     Returns:
         The callback route's response.
     """
-    timeout = httpx.Timeout(
+    request_timeout = timeout or httpx.Timeout(
         MISSION_REPORT_TIMEOUT_SECONDS,
         connect=MISSION_REPORT_CONNECT_TIMEOUT_SECONDS,
     )
-    async with httpx.AsyncClient(timeout=timeout, transport=_HTTP_TRANSPORT) as client:
+    async with httpx.AsyncClient(timeout=request_timeout, transport=_HTTP_TRANSPORT) as client:
         return await client.post(
             url,
             json=payload,
@@ -520,3 +637,100 @@ async def _mission_report(run_context: RunContext, **report: Any) -> Dict[str, A
     ):
         cycle_id = returned["cycle_id"]
     return {"ok": True, "cycle_id": cycle_id}
+
+
+async def _save_artifact(run_context: RunContext, **artifact: Any) -> Dict[str, Any]:
+    """Save one artifact for the current mission.
+
+    Args:
+        run_context: agno's injected run context — the live dependency dict is
+            the only source of the mission id and callback token.
+        **artifact: The model's arguments (``name``, ``mime``, one of
+            ``url``/``base64``, optional ``metadata``).
+
+    Returns:
+        ``{"artifact_id": ...}`` on success.
+
+    Raises:
+        MissionConfigError: The run's dependencies no longer describe a usable
+            mission run (a reconstructed/resumed context that lost them).
+        MissionArtifactError: The arguments are unusable, the callback is
+            unreachable, or the route rejected the artifact.
+    """
+    deps = getattr(run_context, "dependencies", None)
+    if not validate_mission_run(deps):
+        raise MissionArtifactError(SAVE_ARTIFACT_ONLY_ON_MISSION_RUNS)
+
+    # Validate again and narrow: validate_mission_run only returns True for a
+    # Mapping carrying both reserved keys.
+    if not isinstance(deps, Mapping):  # pragma: no cover - validated above
+        raise MissionArtifactError(SAVE_ARTIFACT_ONLY_ON_MISSION_RUNS)
+    context = _parse_mission_context(deps.get(MISSION_CONTEXT_KEY))
+    token = _mission_callback_token(deps)
+    base_url = _callback_base_url()
+
+    name = artifact.get("name")
+    mime = artifact.get("mime")
+    url_arg = artifact.get("url")
+    base64_arg = artifact.get("base64")
+    if not isinstance(name, str) or not name.strip():
+        raise MissionArtifactError("save_artifact requires a non-blank 'name'.")
+    if not isinstance(mime, str) or not mime.strip():
+        raise MissionArtifactError("save_artifact requires a 'mime' string.")
+    has_url = isinstance(url_arg, str) and bool(url_arg.strip())
+    has_base64 = isinstance(base64_arg, str) and bool(base64_arg.strip())
+    if has_url == has_base64:
+        raise MissionArtifactError(
+            "save_artifact requires exactly one of 'url' or 'base64'."
+        )
+    if has_base64 and len(base64_arg) > MAX_ARTIFACT_BASE64_CHARS:
+        raise MissionArtifactError(
+            "save_artifact base64 is too large (decoded limit 25 MB). "
+            "Use a url instead."
+        )
+
+    payload = {
+        key: value
+        for key, value in artifact.items()
+        if key in ("name", "mime", "url", "base64", "metadata")
+    }
+    mission_id = context["mission_id"].strip()
+    url = f"{base_url}/api/internal/missions/{quote(mission_id, safe='')}/artifacts"
+    try:
+        response = await _post_json(
+            url,
+            token=token,
+            payload=payload,
+            timeout=httpx.Timeout(
+                MISSION_ARTIFACT_TIMEOUT_SECONDS,
+                connect=MISSION_ARTIFACT_CONNECT_TIMEOUT_SECONDS,
+            ),
+        )
+    except (httpx.HTTPError, httpx.InvalidURL) as e:
+        # Deliberately no URL in the text: the base URL is internal
+        # infrastructure, and the tool error is shown to the model/client.
+        raise MissionArtifactError(
+            "save_artifact could not reach the mission callback service "
+            f"({type(e).__name__})."
+        ) from e
+
+    if not 200 <= response.status_code < 300:
+        body = (response.text or "").strip()
+        if len(body) > MAX_ERROR_BODY_CHARS:
+            body = body[:MAX_ERROR_BODY_CHARS] + "..."
+        detail = body or "(empty response body)"
+        raise MissionArtifactError(
+            f"save_artifact was rejected (HTTP {response.status_code}): {detail} "
+            "Fix the artifact arguments and call save_artifact again."
+        )
+
+    try:
+        returned = response.json()
+    except ValueError:
+        returned = None
+    artifact_id = returned.get("artifact_id") if isinstance(returned, dict) else None
+    if not isinstance(artifact_id, str) or not artifact_id:
+        raise MissionArtifactError(
+            "save_artifact succeeded but the callback returned no artifact_id."
+        )
+    return {"artifact_id": artifact_id}

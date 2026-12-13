@@ -434,6 +434,7 @@ Enforced in route handlers, post-auth, keyed by `user.id`. Limits (see
 | `/api/billing/checkout` POST + `/api/billing/portal` POST | 10/min per user (`billingMutate`) — each creates an outbound Stripe session | — |
 | `/api/billing/subscription` GET + `/api/org` GET | 60/min per user (`accountRead`) | — |
 | `/api/internal/missions/*` POST | 120/min per token's user (`missionCallback`, `MISSION_CALLBACK_RATE_MAX`-overridable) — dispatcher report/artifact callbacks; keyed by the token's user after verification, and the per-IP flood cap still applies | — |
+| `/api/artifacts/[id]` GET | 180/min per token's user (mission token) or session user (`missionRead`, `MISSION_READ_RATE_MAX`-overridable) — owner-only; a token for another mission is 403 | — |
 | `/api/missions` GET + `/api/missions/[id]` GET + `/api/missions/[id]/messages` + `/api/missions/[id]/timeline` | 180/min per user (`missionRead`, `MISSION_READ_RATE_MAX`-overridable) — the combined detail poll is one request every 2s per open mission; the budget leaves headroom for two tabs | — |
 | `/api/missions` POST | 10/min per user (`missionCreate`, `MISSION_CREATE_RATE_MAX`-overridable); also capped by `MISSION_ACTIVE_LIMIT` active missions (default 5) | — |
 | `/api/missions/[id]` PATCH/DELETE + `/seen` + `/steer` + `/pause` + `/resume` + `/stop` + `/reopen` + `/retry` + `/budget` | 30/min per user (`missionMutate`, `MISSION_MUTATE_RATE_MAX`-overridable) | — |
@@ -573,6 +574,33 @@ is deliberately narrow:
   the declared `Content-Length` and the raw UTF-8 text actually received.
 - **Unconfigured channel** — when `MISSION_CALLBACK_SECRET` is unset the route
   returns 503 `MISSIONS_NOT_CONFIGURED`; app boot never depends on it.
+
+### Artifact callback and downloads
+
+`save_artifact` posts to `POST /api/internal/missions/:id/artifacts` with the
+same mission token, and `GET /api/artifacts/:id` accepts that token or the
+owner's session. Hardening:
+
+- **URL fetch is an SSRF sink** — `url` must be https; `assertSafeUrl` runs
+  before the fetch and `fetchGuardedRedirects` re-checks every redirect hop.
+  Private/link-local endpoints are refused so the agent cannot probe the
+  host's metadata service. Base64 bypasses the network entirely.
+- **Bytes are not trusted** — the declared MIME must match the sniffed magic
+  bytes / text validity, and the allowlist excludes SVG and HTML. The stored
+  response is served with `nosniff`, `CSP: sandbox`, and an attachment
+  disposition unless the type is a raster image.
+- **Bounded** — 25 MB decoded / 35 MB request, streamed with a running byte
+  count (a missing or lying `Content-Length` cannot bypass it), 50 artifacts
+  and 500 MB per mission, 4 KB metadata, and a 200-char name.
+- **Private bucket** — no public ACLs, random keys, no signed URLs. The bucket
+  key never appears in an API response; the app proxies every download.
+- **Download auth** — session rows are matched by `user_id`/`org_id`; a token
+  must match the artifact's mission and the mission must not be cancelled.
+  Another user's artifact is a 404 (no existence oracle).
+- **Cookie-gate bypass** — `/api/artifacts/` passes the cookie gate after the
+  per-IP flood check because the toolkit has no session; the route itself
+  requires a session or a valid mission token before it touches the bucket.
+  The bypass is an exact prefix; lookalike paths still hit the gate.
 
 ## Thread visibility (cross-tenant isolation)
 

@@ -73,6 +73,8 @@ function reportInstructions(mode: Mission["approvalMode"]): string {
     "- If you need a credential, connection, tool, or human decision, report",
     "  `blocked` with the specific request. Do not guess or ask in plain text.",
     "- If you must wait for an external job, report `wait` with `wake_at`.",
+    "- Save generated files/images with `save_artifact`; put the returned",
+    "  artifact ids in `mission_report.artifacts`.",
     "- If the goal is achieved, report `done` with a result summary and artifacts.",
     `- Approval mode: ${mode}. Never publish/spend/delete/send without approval`,
     "  when the mode requires it.",

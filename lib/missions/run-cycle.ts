@@ -82,6 +82,7 @@ import {
   computeWake,
 } from "./wake";
 import {
+  addArtifactRefs,
   applyReportToDossier,
   redactSecretValues,
 } from "./dossier";
@@ -91,6 +92,7 @@ import { evaluateToolBlocker } from "./resolver";
 import { readToolBlockerRequest } from "./blockers";
 import { createMissionCallbackToken } from "./token";
 import { startLeaseHeartbeat, type LeaseHeartbeatHandle } from "./lease";
+import { resolveReportArtifactRefs } from "@/lib/storage/artifacts";
 import {
   missionReportSchema,
   type MissionReport,
@@ -1079,7 +1081,18 @@ async function processReport(
   input: ProcessReportInput,
 ): Promise<{ outcome: RunOutcome; status: string }> {
   const { mission, cycle, report, now } = input;
-  const dossier = applyReportToDossier(mission.dossier, report);
+  // Report-linked artifact ids become dossier refs, but only after verify-
+  // ing the rows belong to THIS mission; unknown ids are ignored.
+  const artifactRefs =
+    report.artifacts && report.artifacts.length > 0
+      ? await resolveReportArtifactRefs(mission.id, report.artifacts)
+      : [];
+  const dossier = applyReportToDossier(
+    artifactRefs.length > 0
+      ? addArtifactRefs(mission.dossier, artifactRefs)
+      : mission.dossier,
+    report,
+  );
   let stallCount = 0;
   let failures = mission.consecutiveFailures;
   let target: Mission["status"];

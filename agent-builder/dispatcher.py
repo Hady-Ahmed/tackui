@@ -23,9 +23,10 @@ mounts ``POST /agui/{agent_id}``, which
    deliberately no platform-env fallback (BYOK-only) — and
 7. streams AG-UI events with the run's credentials installed for the
    duration of the stream (runner keys win, platform env keys fall back),
-8. injects the mission-only ``mission_report`` tool when the run's deps carry
-   the reserved mission items — and REFUSES such a run before it starts when
-   the report capability is unusable (see mission_tools.py).
+8. injects the mission-only ``mission_report`` and ``save_artifact`` tools when
+   the run's deps carry the reserved mission items — and REFUSES such a run
+   before it starts when the report capability is unusable (see
+   mission_tools.py).
 
 Deliberate divergence from the stock AG-UI router: dependencies are NOT
 appended to the user message (``add_dependencies_to_context`` stays False).

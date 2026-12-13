@@ -243,6 +243,17 @@ describe("proxy — per-IP rate limiting (AUTH_DISABLED=false)", () => {
     expect(res.status).not.toBe(429);
   });
 
+  it("leaves artifact downloads to the route's own token/session check", async () => {
+    // The Etsy toolkit has no session cookie; the route validates the
+    // mission token before streaming bytes.
+    const allowed = await proxy(makeRequest("/api/artifacts/a-1"));
+    expect(allowed.status).toBe(200);
+
+    // Exact prefix, not a lookalike: ordinary API routes still need a cookie.
+    const gated = await proxy(makeRequest("/api/artifactsXYZ"));
+    expect(gated.status).toBe(401);
+  });
+
   it("still caps /api/internal/* with the global IP flood limit (cookie bypass comes after the count)", async () => {
     // Internal mission callbacks bypass the cookie gate (token auth in the
     // route) but must remain under the per-IP cap. Exhaust the bucket with

@@ -75,6 +75,25 @@ All notable changes to this project will be documented in this file. The format 
   and an unreadable catalog returns 503 rather than claiming the mission is
   fixed. Tool approvals and provider connections remain scaffolds.
 
+- **Added: mission artifacts and private object storage.** Mission agents can
+  now save generated images/files with the dispatcher-injected
+  `save_artifact` tool. Bytes go to a private S3-compatible bucket (MinIO in
+  the bundled compose stack, S3/R2 in production) and the metadata row links
+  them to the mission and cycle. The Artifacts tab lists name, MIME, size,
+  and cycle with inline previews for raster images and download links for
+  everything else; the latest-report card links the artifacts a report
+  claimed. Downloads are authenticated by session (owner-only) or the mission
+  token and served from the app with `nosniff`/CSP hardening; the bucket key
+  never reaches the browser. Uploads are SSRF-guarded, MIME-sniffed (SVG and
+  HTML are refused), and capped at 25 MB each / 50 files / 500 MB per
+  mission. Deleting a mission removes its artifact objects after the row
+  commit.
+
+- **Changed: the mission worker injects `save_artifact` alongside
+  `mission_report`.** Both tools read the mission id and callback token from
+  the live run dependencies at call time, so a resumed run reports with its
+  own deps and the token is never captured in the tool object.
+
 - **Fixed: the agent builder's Connect key form scrolls into view when it
   opens (#629).** The card renders below the builder's actions, so on a
   long form clicking Connect could look like it did nothing. The form now
