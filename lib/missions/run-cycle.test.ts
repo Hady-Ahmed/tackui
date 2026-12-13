@@ -1,0 +1,1554 @@
+/**
+ * Worker cycle executor tests (plan §8.3–§8.5). Real Postgres: the executor
+ * relies on `FOR UPDATE` in the store, advisory-locked claims, and transaction
+ * boundaries; pg-mem cannot model them.
+ *
+ * The AG-UI runner is faked with a ReplaySubject so the tests control event
+ * order, pauses, and completion. Reports are stored with the same
+ * `setCycleReportIfAbsent` the callback route uses, which keeps the executor's
+ * read path honest (the callback is the only report writer).
+ */
+import { randomUUID } from "node:crypto";
+import { NextResponse } from "next/server";
+import { ReplaySubject } from "rxjs";
+import type {
+  AbstractAgent,
+  BaseEvent,
+  RunAgentInput,
+} from "@ag-ui/client";
+import { EventType } from "@ag-ui/client";
+import type {
+  AgentRunnerRunRequest,
+  AgentRunnerStopRequest,
+} from "@copilotkit/runtime/v2";
+import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { query } from "@/lib/db/pg";
+import { runMigrations } from "@/lib/db/migrate";
+import { useRealPostgres } from "@/lib/db/test-postgres";
+import {
+  emptyBuilderRunResolution,
+  type BuilderRunResolution,
+} from "@/lib/agents/run-gate";
+import type { AgentEntry } from "@/lib/agents/agents.config";
+import {
+  getReservedDepKeys,
+  getRunContextItems,
+  type RunContextItem,
+} from "@/lib/auth/request-context";
+import { SYNTHETIC_ID } from "@/lib/auth/synthetic-id";
+import {
+  runMission,
+  type MissionRunner,
+  type RunMissionDeps,
+  type RunMissionOptions,
+} from "./run-cycle";
+import { claimDueMission } from "./scheduler";
+import {
+  addMissionMessage,
+  appendMissionEvent,
+  createMission,
+  createMissionCycle,
+  enqueueMissionCommand,
+  finishMissionCycle,
+  getLatestMissionCycle,
+  getMission,
+  listMissionBlockers,
+  listMissionEvents,
+  listMissionMessages,
+  listPendingMissionCommands,
+  recordApprovalDecision,
+  releaseMissionLease,
+  setCycleReportIfAbsent,
+  transitionMission,
+  type CreateMissionInput,
+} from "./store";
+import {
+  verifyMissionCallbackToken,
+  type MissionCallbackClaims,
+} from "./token";
+import type { MissionReport } from "./schemas";
+
+const ORG = "org-missions";
+const WORKER = "worker-test";
+const AGENT_ID = "agent-1";
+const THREAD_AGENT = {
+  id: AGENT_ID,
+  name: "Draft agent",
+  description: "",
+  endpoint: "http://agent.test",
+  orgId: ORG,
+  authMode: "none",
+  origin: "builder",
+  remoteAgentId: "remote-agent-1",
+} as AgentEntry;
+
+const savedEnv = {
+  AUTH_DISABLED: process.env.AUTH_DISABLED,
+  MISSION_CALLBACK_SECRET: process.env.MISSION_CALLBACK_SECRET,
+  MISSION_CALLBACK_BASE_URL: process.env.MISSION_CALLBACK_BASE_URL,
+};
+
+function restoreEnv(name: keyof typeof savedEnv): void {
+  const value = savedEnv[name];
+  if (value === undefined) delete process.env[name];
+  else process.env[name] = value;
+}
+
+let restorePg: (() => void) | null = null;
+let pgStarted = false;
+
+beforeAll(async () => {
+  process.env.AUTH_DISABLED = "true";
+  process.env.MISSION_CALLBACK_SECRET = "mission-worker-test-secret-".padEnd(
+    48,
+    "x",
+  );
+  process.env.MISSION_CALLBACK_BASE_URL = "http://dispatcher.test:8000";
+  restorePg = await useRealPostgres();
+  pgStarted = restorePg !== null;
+});
+
+afterAll(() => {
+  restoreEnv("AUTH_DISABLED");
+  restoreEnv("MISSION_CALLBACK_SECRET");
+  restoreEnv("MISSION_CALLBACK_BASE_URL");
+  restorePg?.();
+  restorePg = null;
+});
+
+beforeEach(async () => {
+  if (!pgStarted) return;
+  await runMigrations();
+  await query("DELETE FROM missions");
+  await query("DELETE FROM thread_metadata");
+  await query("DELETE FROM run_state");
+});
+
+/* ---------------------------------------------------------------------- */
+/* Harness                                                                */
+/* ---------------------------------------------------------------------- */
+
+function missionInput(
+  overrides: Partial<CreateMissionInput> = {},
+): CreateMissionInput {
+  return {
+    orgId: ORG,
+    userId: SYNTHETIC_ID,
+    userName: "Local user",
+    userEmail: null,
+    userRole: "admin",
+    agentId: AGENT_ID,
+    threadId: `thread-${randomUUID()}`,
+    title: "Mission: five drafts",
+    goal: "Create five draft listings.",
+    successCriteria: "Five drafts exist.",
+    constraints: "Never publish.",
+    approvalMode: "ask_before_risky",
+    maxCycles: 100,
+    cycleTimeoutMinutes: 60,
+    quietHours: null,
+    minWakeMinutes: 5,
+    emailNotifications: false,
+    ...overrides,
+  };
+}
+
+async function seed(
+  overrides: Partial<CreateMissionInput> = {},
+): Promise<{ mission: Awaited<ReturnType<typeof createMission>>; claimed: Awaited<ReturnType<typeof claimDueMission>> }> {
+  const mission = await createMission(missionInput(overrides));
+  const claimed = await claimDueMission({
+    workerId: WORKER,
+    leaseTtlMs: 120_000,
+    maxConcurrentPerUser: 3,
+  });
+  if (!claimed || claimed.id !== mission.id) {
+    throw new Error("test setup: the mission was not claimable");
+  }
+  return { mission, claimed };
+}
+
+async function reclaim(
+  missionId: string,
+): Promise<NonNullable<Awaited<ReturnType<typeof claimDueMission>>>> {
+  const claimed = await claimDueMission({
+    workerId: WORKER,
+    leaseTtlMs: 120_000,
+    maxConcurrentPerUser: 3,
+  });
+  if (!claimed || claimed.id !== missionId) {
+    throw new Error("test setup: the mission was not reclaimed");
+  }
+  return claimed;
+}
+
+function event(
+  type: EventType,
+  payload: Record<string, unknown> = {},
+): BaseEvent {
+  return { type, ...payload } as unknown as BaseEvent;
+}
+
+interface ScriptContext {
+  input: RunAgentInput;
+  emit: (event: BaseEvent) => void;
+  finish: () => void;
+  fail: (message: string) => void;
+}
+
+type RunScript = (context: ScriptContext) => void | Promise<void>;
+
+interface FakeRunner extends MissionRunner {
+  calls: RunAgentInput[];
+  stops: AgentRunnerStopRequest[];
+  waitForRun: () => Promise<void>;
+  finish: () => void;
+  emit: (event: BaseEvent) => void;
+}
+
+function fakeRunner(
+  scripts: RunScript[],
+  options: { finishOnStop?: boolean } = {},
+): FakeRunner {
+  const calls: RunAgentInput[] = [];
+  const stops: AgentRunnerStopRequest[] = [];
+  const waiters: Array<() => void> = [];
+  let index = 0;
+  let active: ReplaySubject<BaseEvent> | null = null;
+
+  const runner: FakeRunner = {
+    calls,
+    stops,
+    run(request: AgentRunnerRunRequest) {
+      const subject = new ReplaySubject<BaseEvent>();
+      active = subject;
+      calls.push(request.input);
+      for (const resolve of waiters.splice(0)) resolve();
+      const script = scripts[Math.min(index, scripts.length - 1)];
+      index += 1;
+      const context: ScriptContext = {
+        input: request.input,
+        emit: (e) => subject.next(e),
+        finish: () => subject.complete(),
+        fail: (message) => subject.error(new Error(message)),
+      };
+      void Promise.resolve()
+        .then(() => script(context))
+        .catch((err: unknown) => subject.error(err));
+      return subject.asObservable();
+    },
+    async stop(request: AgentRunnerStopRequest) {
+      stops.push(request);
+      if (options.finishOnStop) active?.complete();
+      return true;
+    },
+    waitForRun: () =>
+      calls.length > 0
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => {
+            waiters.push(resolve);
+          }),
+    finish: () => active?.complete(),
+    emit: (e) => active?.next(e),
+  };
+  return runner;
+}
+
+function options(
+  overrides: Partial<RunMissionOptions> & {
+    limits?: Partial<NonNullable<RunMissionOptions["limits"]>>;
+  } = {},
+): RunMissionOptions {
+  const { limits, ...rest } = overrides;
+  return {
+    workerId: WORKER,
+    leaseTtlMs: 120_000,
+    heartbeatMs: 60_000,
+    commandPollMs: 10,
+    ...rest,
+    limits: {
+      timeoutMs: 10_000,
+      stopGraceMs: 500,
+      commandPollMs: 10,
+      riskTools: [],
+      ...limits,
+    },
+  };
+}
+
+function deps(
+  runner: MissionRunner,
+  overrides: Partial<RunMissionDeps> = {},
+): RunMissionDeps {
+  return {
+    runner,
+    loadAgentEntry: async () => THREAD_AGENT,
+    checkGate: async () => emptyBuilderRunResolution(),
+    consumeQuota: async () => null,
+    resolveAgent: async () => ({}) as AbstractAgent,
+    ...overrides,
+  };
+}
+
+async function storeReport(
+  missionId: string,
+  report: MissionReport,
+): Promise<void> {
+  const cycle = await getLatestMissionCycle(missionId);
+  if (!cycle) throw new Error("test setup: no cycle to report on");
+  const stored = await setCycleReportIfAbsent(cycle.id, report);
+  if (!stored) throw new Error("test setup: the report was already stored");
+}
+
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void;
+  const promise = new Promise<void>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
+/* ---------------------------------------------------------------------- */
+/* Fresh cycle                                                            */
+/* ---------------------------------------------------------------------- */
+
+describe("runMission — fresh cycle", () => {
+  it("runs the agent, injects context/token, and processes a done report", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission: created, claimed } = await seed();
+    await addMissionMessage({
+      missionId: created.id,
+      role: "user",
+      kind: "steer",
+      content: "Use a vintage style.",
+    });
+
+    let prompt = "";
+    const captured: { input: RunAgentInput | null } = { input: null };
+    let contextItems: RunContextItem[] = [];
+    let reserved: string[] = [];
+    let claims: MissionCallbackClaims | null = null;
+
+    const runner = fakeRunner([
+      async ({ input: runInput, emit, finish }) => {
+        captured.input = runInput;
+        prompt = String(
+          (runInput.messages[0] as { content: string }).content,
+        );
+        contextItems = getRunContextItems();
+        reserved = getReservedDepKeys();
+        const tokenItem = contextItems.find(
+          (item) => item.description === "mission_callback_token",
+        );
+        claims = verifyMissionCallbackToken(tokenItem?.value ?? "");
+        await storeReport(created.id, {
+          status: "done",
+          summary: "Created five draft listings for review.",
+          result: "Five drafts are ready.",
+          title: "Drafts ready for review",
+        });
+        emit(event(EventType.RUN_FINISHED));
+        finish();
+      },
+    ]);
+
+    const result = await runMission(
+      claimed!,
+      options(),
+      deps(runner, {
+        checkGate: async (): Promise<BuilderRunResolution> => ({
+          ...emptyBuilderRunResolution(),
+          contextItems: [
+            { description: "openai_api_key", value: "sk-test-secret-value" },
+          ],
+          reservedDepKeys: ["openai_api_key"],
+        }),
+      }),
+    );
+
+    expect(result.outcome).toBe("completed");
+    const mission = await getMission(created.id);
+    expect(mission?.status).toBe("completed");
+    expect(mission?.cyclesUsed).toBe(1);
+    expect(mission?.leaseOwner).toBeNull();
+    expect(mission?.title).toBe("Drafts ready for review");
+    expect(mission?.lastReportAt).not.toBeNull();
+
+    const thread = await query<{ title: string }>(
+      "SELECT title FROM thread_metadata WHERE thread_id = $1",
+      [created.threadId],
+    );
+    expect(thread.rows[0]?.title).toBe("Drafts ready for review");
+
+    const cycle = await getLatestMissionCycle(created.id);
+    expect(cycle?.status).toBe("completed");
+    expect(cycle?.report).not.toBeNull();
+
+    // The single user message carries the prompt (goal + queued steer), and
+    // the server-resolved items stay out of the persisted RunAgentInput.
+    expect(prompt).toContain("Create five draft listings.");
+    expect(prompt).toContain("Use a vintage style.");
+    expect(prompt).toContain("TRIGGER\ncreate");
+    expect(captured.input?.context).toEqual([]);
+    expect(captured.input?.tools).toEqual([]);
+
+    expect(contextItems.map((item) => item.description)).toEqual(
+      expect.arrayContaining([
+        "openai_api_key",
+        "mission_context",
+        "mission_callback_token",
+      ]),
+    );
+    expect(reserved).toEqual(
+      expect.arrayContaining([
+        "openai_api_key",
+        "mission_context",
+        "mission_callback_token",
+      ]),
+    );
+    const missionContext = JSON.parse(
+      contextItems.find((item) => item.description === "mission_context")
+        ?.value ?? "{}",
+    );
+    expect(missionContext).toEqual({
+      mission_id: created.id,
+      cycle_id: cycle?.id,
+      approval_mode: "ask_before_risky",
+      risk_tools: [],
+    });
+    expect(claims).toEqual({
+      missionId: created.id,
+      cycleId: cycle?.id,
+      orgId: ORG,
+      userId: SYNTHETIC_ID,
+    });
+
+    const messages = await listMissionMessages(created.id, { limit: 100 });
+    expect(
+      messages.some(
+        (message) =>
+          message.kind === "result" &&
+          message.content === "Five drafts are ready.",
+      ),
+    ).toBe(true);
+
+    const events = await listMissionEvents(created.id);
+    expect(
+      events.some(
+        (e) =>
+          e.type === "report_processed" &&
+          e.payload.cycleId === cycle?.id &&
+          e.payload.reconciled === false,
+      ),
+    ).toBe(true);
+    expect(runner.stops).toHaveLength(0);
+  });
+
+  it("schedules a continue report and writes the next step to chat", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission: created, claimed } = await seed({ minWakeMinutes: 1 });
+    const runner = fakeRunner([
+      async ({ emit, finish }) => {
+        await storeReport(created.id, {
+          status: "continue",
+          summary: "Drafted the first listing.",
+          next_step: "Draft the second listing.",
+          state: { drafts: 1 },
+          plan: [{ step: "Draft listings", status: "doing" }],
+        });
+        emit(event(EventType.RUN_FINISHED));
+        finish();
+      },
+    ]);
+
+    const result = await runMission(claimed!, options(), deps(runner));
+    expect(result.outcome).toBe("waiting");
+
+    const mission = await getMission(created.id);
+    expect(mission?.status).toBe("waiting");
+    expect(mission?.consecutiveFailures).toBe(0);
+    expect(mission?.nextWakeAt.getTime()).toBeGreaterThan(Date.now() + 30_000);
+    expect(mission?.plan).toEqual([{ step: "Draft listings", status: "doing" }]);
+
+    const cycle = await getLatestMissionCycle(created.id);
+    expect(cycle?.status).toBe("completed");
+
+    const messages = await listMissionMessages(created.id, { limit: 100 });
+    expect(
+      messages.some(
+        (message) =>
+          message.kind === "summary" &&
+          message.content.includes("Next: Draft the second listing."),
+      ),
+    ).toBe(true);
+
+    const processed = (await listMissionEvents(created.id)).find(
+      (e) => e.type === "report_processed",
+    );
+    expect(typeof processed?.payload.fingerprint).toBe("string");
+    expect(processed?.payload.stallCount).toBe(1);
+  });
+
+  it("pauses budget after the final cycle instead of scheduling another wake", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission: created, claimed } = await seed({
+      minWakeMinutes: 1,
+      maxCycles: 1,
+    });
+    const runner = fakeRunner([
+      async ({ emit, finish }) => {
+        await storeReport(created.id, {
+          status: "continue",
+          summary: "Drafted the first listing.",
+          next_step: "Draft the second listing.",
+        });
+        emit(event(EventType.RUN_FINISHED));
+        finish();
+      },
+    ]);
+
+    const result = await runMission(claimed!, options(), deps(runner));
+    expect(result.outcome).toBe("paused");
+
+    const mission = await getMission(created.id);
+    expect(mission?.status).toBe("paused");
+    expect(mission?.pausedReason).toBe("budget");
+    expect(mission?.needsAttention).toBe(true);
+    expect(mission?.cyclesUsed).toBe(1);
+
+    const cycle = await getLatestMissionCycle(created.id);
+    expect(cycle?.status).toBe("completed");
+    const processed = (await listMissionEvents(created.id)).find(
+      (e) => e.type === "report_processed",
+    );
+    expect(processed?.payload.targetStatus).toBe("paused");
+  });
+
+  it("completes a done report even when it spends the last budget unit", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission: created, claimed } = await seed({ maxCycles: 1 });
+    const runner = fakeRunner([
+      async ({ emit, finish }) => {
+        await storeReport(created.id, {
+          status: "done",
+          summary: "Created the last draft listing.",
+          result: "All drafts are ready.",
+        });
+        emit(event(EventType.RUN_FINISHED));
+        finish();
+      },
+    ]);
+
+    const result = await runMission(claimed!, options(), deps(runner));
+    expect(result.outcome).toBe("completed");
+    const mission = await getMission(created.id);
+    expect(mission?.status).toBe("completed");
+    expect(mission?.pausedReason).toBeNull();
+  });
+
+  it("waits until the requested wake time", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission: created, claimed } = await seed({ minWakeMinutes: 1 });
+    const wakeAt = new Date(Date.now() + 10 * 60_000);
+    const runner = fakeRunner([
+      async ({ emit, finish }) => {
+        await storeReport(created.id, {
+          status: "wait",
+          summary: "Waiting for the marketplace API window.",
+          wake_at: wakeAt.toISOString(),
+        });
+        emit(event(EventType.RUN_FINISHED));
+        finish();
+      },
+    ]);
+
+    const result = await runMission(claimed!, options(), deps(runner));
+    expect(result.outcome).toBe("waiting");
+    const mission = await getMission(created.id);
+    expect(mission?.status).toBe("waiting");
+    expect(mission?.nextWakeAt.getTime()).toBeGreaterThan(
+      wakeAt.getTime() - 5_000,
+    );
+  });
+
+  it("opens one blocker for a blocked report", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission: created, claimed } = await seed();
+    const runner = fakeRunner([
+      async ({ emit, finish }) => {
+        await storeReport(created.id, {
+          status: "blocked",
+          summary: "Need the shop name.",
+          blocker: {
+            kind: "input",
+            title: "Shop name",
+            detail: "Which shop should the listings go to?",
+            request: { question: "Shop name?" },
+          },
+        });
+        emit(event(EventType.RUN_FINISHED));
+        finish();
+      },
+    ]);
+
+    const result = await runMission(claimed!, options(), deps(runner));
+    expect(result.outcome).toBe("blocked");
+    const mission = await getMission(created.id);
+    expect(mission?.status).toBe("blocked");
+    expect(mission?.needsAttention).toBe(true);
+
+    const blockers = await listMissionBlockers(created.id);
+    expect(blockers).toHaveLength(1);
+    expect(blockers[0]).toMatchObject({
+      kind: "input",
+      status: "open",
+      title: "Shop name",
+    });
+    expect(blockers[0]?.payload.request).toEqual({ question: "Shop name?" });
+
+    const messages = await listMissionMessages(created.id, { limit: 100 });
+    expect(messages.some((message) => message.kind === "blocker")).toBe(true);
+    expect((await getLatestMissionCycle(created.id))?.status).toBe("completed");
+  });
+
+  it("counts a failed report and queues with backoff", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission: created, claimed } = await seed();
+    const runner = fakeRunner([
+      async ({ emit, finish }) => {
+        await storeReport(created.id, {
+          status: "failed",
+          summary: "The marketplace rejected the session.",
+        });
+        emit(event(EventType.RUN_FINISHED));
+        finish();
+      },
+    ]);
+
+    const result = await runMission(claimed!, options(), deps(runner));
+    expect(result.outcome).toBe("queued");
+    const mission = await getMission(created.id);
+    expect(mission?.status).toBe("queued");
+    expect(mission?.consecutiveFailures).toBe(1);
+    expect(mission?.nextWakeAt.getTime()).toBeGreaterThan(Date.now() + 30_000);
+    expect((await getLatestMissionCycle(created.id))?.status).toBe("failed");
+
+    const messages = await listMissionMessages(created.id, { limit: 100 });
+    expect(
+      messages.some((message) => message.kind === "system"),
+    ).toBe(true);
+  });
+
+  it("pauses a stalled continue loop on the third identical report", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission: created, claimed } = await seed({ minWakeMinutes: 1 });
+    const report: MissionReport = {
+      status: "continue",
+      summary: "Still working on the same step.",
+      next_step: "Step one",
+      state: { step: 1 },
+    };
+
+    const first = fakeRunner([
+      async ({ emit, finish }) => {
+        await storeReport(created.id, report);
+        emit(event(EventType.RUN_FINISHED));
+        finish();
+      },
+    ]);
+    await runMission(claimed!, options(), deps(first));
+
+    const firstCycle = await getLatestMissionCycle(created.id);
+    const fingerprint = (await listMissionEvents(created.id)).find(
+      (e) => e.type === "report_processed",
+    )?.payload.fingerprint;
+    expect(typeof fingerprint).toBe("string");
+
+    // Two identical continues already happened as far as the detector is
+    // concerned; force the mission due and claim it again.
+    await query(
+      `UPDATE missions SET
+         status = 'queued', lease_owner = NULL, lease_expires_at = NULL,
+         lease_heartbeat_at = NULL, wake_reason = 'wake',
+         next_wake_at = now(), stall_count = 2
+       WHERE id = $1`,
+      [created.id],
+    );
+    await appendMissionEvent(
+      created.id,
+      "report_processed",
+      {
+        status: "continue",
+        fingerprint,
+        stallCount: 2,
+        targetStatus: "waiting",
+      },
+      firstCycle?.id ?? null,
+    );
+
+    const claimedAgain = await reclaim(created.id);
+    const second = fakeRunner([
+      async ({ emit, finish }) => {
+        await storeReport(created.id, report);
+        emit(event(EventType.RUN_FINISHED));
+        finish();
+      },
+    ]);
+    const result = await runMission(
+      claimedAgain,
+      options(),
+      deps(second),
+    );
+
+    expect(result.outcome).toBe("paused");
+    const mission = await getMission(created.id);
+    expect(mission?.status).toBe("paused");
+    expect(mission?.pausedReason).toBe("stalled");
+    expect(mission?.stallCount).toBe(3);
+  });
+});
+
+/* ---------------------------------------------------------------------- */
+/* Approval pause + resume                                                */
+/* ---------------------------------------------------------------------- */
+
+describe("runMission — tool approval pause", () => {
+  it("detects an unanswered risk-tool call and resumes the same cycle", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission: created, claimed } = await seed();
+    const riskTools = ["publish_listing"];
+
+    const paused = fakeRunner([
+      ({ emit, finish }) => {
+        emit(
+          event(EventType.TOOL_CALL_START, {
+            toolCallId: "call-1",
+            toolCallName: "publish_listing",
+          }),
+        );
+        emit(
+          event(EventType.TOOL_CALL_ARGS, {
+            toolCallId: "call-1",
+            delta: '{"listingId":"l1"}',
+          }),
+        );
+        emit(event(EventType.TOOL_CALL_END, { toolCallId: "call-1" }));
+        emit(event(EventType.RUN_FINISHED));
+        finish();
+      },
+    ]);
+
+    const first = await runMission(
+      claimed!,
+      options({ limits: { riskTools } }),
+      deps(paused),
+    );
+    expect(first.outcome).toBe("waiting_approval");
+
+    const pausedCycle = await getLatestMissionCycle(created.id);
+    expect(pausedCycle?.status).toBe("waiting_approval");
+    expect(pausedCycle?.endedAt).toBeNull();
+    expect((await getMission(created.id))?.status).toBe("blocked");
+
+    const blockers = await listMissionBlockers(created.id);
+    expect(blockers).toHaveLength(1);
+    expect(blockers[0]).toMatchObject({
+      kind: "approval",
+      status: "open",
+      title: "Approve publish_listing",
+    });
+    expect(blockers[0]?.payload).toMatchObject({
+      action: "publish_listing",
+      args: { listingId: "l1" },
+      toolCallId: "call-1",
+      pauseType: "confirmation",
+    });
+
+    // The approval route's two durable writes: record the decision, then move
+    // the mission back to queued for the next claim.
+    await recordApprovalDecision(
+      created.id,
+      blockers[0]!.id,
+      { accepted: true },
+      SYNTHETIC_ID,
+    );
+    await transitionMission({
+      id: created.id,
+      expected: "blocked",
+      to: "queued",
+      patch: { wakeReason: "approval_resolved" },
+    });
+
+    const claimedAgain = await reclaim(created.id);
+    let resumeMessage: { role?: string; toolCallId?: string; content?: string } | null =
+      null;
+    const resumed = fakeRunner([
+      async ({ input, emit, finish }) => {
+        resumeMessage = input.messages[0] as {
+          role?: string;
+          toolCallId?: string;
+          content?: string;
+        };
+        await storeReport(created.id, {
+          status: "done",
+          summary: "Published the approved listing.",
+          result: "Listing is live.",
+        });
+        emit(event(EventType.RUN_FINISHED));
+        finish();
+      },
+    ]);
+
+    const second = await runMission(
+      claimedAgain,
+      options({ limits: { riskTools } }),
+      deps(resumed),
+    );
+    expect(second.outcome).toBe("completed");
+    expect(resumeMessage).toMatchObject({
+      role: "tool",
+      toolCallId: "call-1",
+      content: '{"accepted":true}',
+    });
+
+    const finalCycle = await getLatestMissionCycle(created.id);
+    expect(finalCycle?.id).toBe(pausedCycle?.id);
+    expect(finalCycle?.status).toBe("completed");
+    expect(finalCycle?.runId).not.toBe(pausedCycle?.runId);
+    // The resumed model run is charged once, on top of the paused run.
+    expect((await getMission(created.id))?.cyclesUsed).toBe(2);
+    expect((await getMission(created.id))?.status).toBe("completed");
+  });
+
+  it("prefers the dispatcher's custom approval event when present", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission: created, claimed } = await seed();
+    const runner = fakeRunner([
+      ({ emit, finish }) => {
+        emit(
+          event(EventType.CUSTOM, {
+            name: "mission.approval_required",
+            value: {
+              toolCallId: "call-custom",
+              action: "delete_listing",
+              args: { listingId: "l9" },
+              risk: "Deleting a listing is irreversible.",
+            },
+          }),
+        );
+        emit(event(EventType.RUN_FINISHED));
+        finish();
+      },
+    ]);
+
+    const result = await runMission(claimed!, options(), deps(runner));
+    expect(result.outcome).toBe("waiting_approval");
+    const blockers = await listMissionBlockers(created.id);
+    expect(blockers[0]?.detail).toBe(
+      "Deleting a listing is irreversible.",
+    );
+    expect(blockers[0]?.payload).toMatchObject({
+      action: "delete_listing",
+      args: { listingId: "l9" },
+      toolCallId: "call-custom",
+      pauseType: "confirmation",
+    });
+  });
+});
+
+/* ---------------------------------------------------------------------- */
+/* Corrective retry                                                       */
+/* ---------------------------------------------------------------------- */
+
+describe("runMission — missing report", () => {
+  it("retries once within the same cycle without spending more budget", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission: created, claimed } = await seed();
+    const runner = fakeRunner([
+      ({ input, emit, finish }) => {
+        expect(input.messages[0]?.role).toBe("user");
+        emit(event(EventType.RUN_FINISHED));
+        finish();
+      },
+      async ({ emit, finish }) => {
+        await storeReport(created.id, {
+          status: "done",
+          summary: "Reported after the corrective retry.",
+          result: "Done.",
+        });
+        emit(event(EventType.RUN_FINISHED));
+        finish();
+      },
+    ]);
+
+    const result = await runMission(claimed!, options(), deps(runner));
+    expect(result.outcome).toBe("completed");
+    expect(runner.calls).toHaveLength(2);
+    expect(runner.calls[1]?.runId).not.toBe(runner.calls[0]?.runId);
+    expect(
+      String(
+        (runner.calls[1]?.messages[0] as { content: string }).content,
+      ),
+    ).toContain("Call it now");
+
+    const cycle = await getLatestMissionCycle(created.id);
+    expect(cycle?.status).toBe("completed");
+    expect(cycle?.runId).toBe(runner.calls[1]?.runId);
+    expect((await getMission(created.id))?.cyclesUsed).toBe(1);
+  });
+
+  it("fails the cycle when the corrective retry also ends without a report", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission: created, claimed } = await seed();
+    const runner = fakeRunner([
+      ({ emit, finish }) => {
+        emit(event(EventType.RUN_FINISHED));
+        finish();
+      },
+    ]);
+
+    const result = await runMission(claimed!, options(), deps(runner));
+    expect(result.outcome).toBe("failed");
+    expect(runner.calls).toHaveLength(2);
+    const mission = await getMission(created.id);
+    expect(mission?.status).toBe("queued");
+    expect(mission?.consecutiveFailures).toBe(1);
+    expect((await getLatestMissionCycle(created.id))?.status).toBe("failed");
+  });
+});
+
+/* ---------------------------------------------------------------------- */
+/* Failure, timeout, and command paths                                    */
+/* ---------------------------------------------------------------------- */
+
+describe("runMission — failures and commands", () => {
+  it("requeues a Thread already running error without counting a failure", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission: created, claimed } = await seed();
+    const runner = fakeRunner([
+      ({ fail }) => {
+        fail("Thread already running");
+      },
+    ]);
+
+    const result = await runMission(claimed!, options(), deps(runner));
+    expect(result.outcome).toBe("queued");
+    expect(result.reason).toBe("thread_running");
+    const mission = await getMission(created.id);
+    expect(mission?.status).toBe("queued");
+    expect(mission?.consecutiveFailures).toBe(0);
+    expect(mission?.nextWakeAt.getTime()).toBeGreaterThan(Date.now() + 5_000);
+    expect(mission?.nextWakeAt.getTime()).toBeLessThan(Date.now() + 20_000);
+  });
+
+  it("counts an agent error and pauses at the third consecutive failure", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const mission = await createMission(missionInput());
+    await query("UPDATE missions SET consecutive_failures = 2 WHERE id = $1", [
+      mission.id,
+    ]);
+    const claimed = await reclaim(mission.id);
+    const runner = fakeRunner([
+      ({ fail }) => {
+        fail("upstream exploded");
+      },
+    ]);
+
+    const result = await runMission(claimed, options(), deps(runner));
+    expect(result.outcome).toBe("paused");
+    const after = await getMission(mission.id);
+    expect(after?.status).toBe("paused");
+    expect(after?.pausedReason).toBe("failures");
+    expect(after?.consecutiveFailures).toBe(3);
+    expect(after?.needsAttention).toBe(true);
+    expect((await getLatestMissionCycle(mission.id))?.status).toBe("failed");
+  });
+
+  it("times out and holds the lease when the run ignores the grace window", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission: created, claimed } = await seed();
+    const runner = fakeRunner([
+      ({ emit }) => {
+        emit(event(EventType.RUN_STARTED));
+      },
+    ]);
+
+    const result = await runMission(
+      claimed!,
+      options({
+        limits: { timeoutMs: 30, stopGraceMs: 30, commandPollMs: 10 },
+      }),
+      deps(runner),
+    );
+
+    expect(result.outcome).toBe("uncertain");
+    expect(runner.stops).toHaveLength(1);
+    const cycle = await getLatestMissionCycle(created.id);
+    expect(cycle?.status).toBe("interrupted");
+    expect(cycle?.uncertain).toBe(true);
+    // The lease is deliberately not released under a possibly-writing run.
+    const mission = await getMission(created.id);
+    expect(mission?.status).toBe("running");
+    expect(mission?.leaseOwner).toBe(WORKER);
+  });
+
+  it("marks a timed-out run that stops within the grace window as timed_out", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission: created, claimed } = await seed();
+    const runner = fakeRunner(
+      [
+        ({ emit }) => {
+          emit(event(EventType.RUN_STARTED));
+        },
+      ],
+      { finishOnStop: true },
+    );
+
+    const result = await runMission(
+      claimed!,
+      options({
+        limits: { timeoutMs: 30, stopGraceMs: 500, commandPollMs: 10 },
+      }),
+      deps(runner),
+    );
+
+    expect(result.outcome).toBe("failed");
+    const cycle = await getLatestMissionCycle(created.id);
+    expect(cycle?.status).toBe("timed_out");
+    const mission = await getMission(created.id);
+    expect(mission?.status).toBe("queued");
+    expect(mission?.consecutiveFailures).toBe(1);
+  });
+
+  it("applies a stop command before creating a cycle", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission: created, claimed } = await seed();
+    await enqueueMissionCommand(created.id, "stop");
+    const runner = fakeRunner([
+      () => {
+        throw new Error("the runner must not start");
+      },
+    ]);
+
+    const result = await runMission(claimed!, options(), deps(runner));
+    expect(result.outcome).toBe("cancelled");
+    expect(runner.calls).toHaveLength(0);
+    expect(await getLatestMissionCycle(created.id)).toBeNull();
+    expect((await getMission(created.id))?.status).toBe("cancelled");
+  });
+
+  it("applies a pause command before creating a cycle", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission: created, claimed } = await seed();
+    await enqueueMissionCommand(created.id, "pause");
+    const runner = fakeRunner([
+      () => {
+        throw new Error("the runner must not start");
+      },
+    ]);
+
+    const result = await runMission(claimed!, options(), deps(runner));
+    expect(result.outcome).toBe("paused");
+    expect(runner.calls).toHaveLength(0);
+    const mission = await getMission(created.id);
+    expect(mission?.status).toBe("paused");
+    expect(mission?.pausedReason).toBe("user");
+  });
+
+  it("stops an in-flight run when a stop command arrives", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission: created, claimed } = await seed();
+    const runner = fakeRunner(
+      [
+        ({ emit }) => {
+          emit(event(EventType.RUN_STARTED));
+        },
+      ],
+      { finishOnStop: true },
+    );
+
+    const running = runMission(claimed!, options(), deps(runner));
+    await runner.waitForRun();
+    await enqueueMissionCommand(created.id, "stop");
+    const result = await running;
+
+    expect(result.outcome).toBe("cancelled");
+    expect(runner.stops).toHaveLength(1);
+    expect((await getMission(created.id))?.status).toBe("cancelled");
+    expect((await getLatestMissionCycle(created.id))?.status).toBe(
+      "interrupted",
+    );
+    const commands = await query<{ status: string }>(
+      "SELECT status FROM mission_commands WHERE mission_id = $1",
+      [created.id],
+    );
+    expect(commands.rows.map((row) => row.status)).toEqual(["applied"]);
+  });
+
+  it("lets a pause command finish the cycle and then pauses", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission: created, claimed } = await seed({ minWakeMinutes: 1 });
+    const gate = deferred();
+    const runner = fakeRunner([
+      async ({ emit, finish }) => {
+        emit(event(EventType.RUN_STARTED));
+        await gate.promise;
+        await storeReport(created.id, {
+          status: "continue",
+          summary: "Finished the current step before pausing.",
+          next_step: "Continue after the user resumes.",
+        });
+        emit(event(EventType.RUN_FINISHED));
+        finish();
+      },
+    ]);
+
+    const running = runMission(claimed!, options(), deps(runner));
+    await runner.waitForRun();
+    await enqueueMissionCommand(created.id, "pause");
+    // Give the command poll a few ticks to record the pause before the
+    // report lands (the pause applies at the cycle boundary).
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    gate.resolve();
+    const result = await running;
+
+    expect(result.outcome).toBe("paused");
+    const mission = await getMission(created.id);
+    expect(mission?.status).toBe("paused");
+    expect(mission?.pausedReason).toBe("user");
+    expect((await getLatestMissionCycle(created.id))?.status).toBe("completed");
+    const commands = await query<{ status: string }>(
+      "SELECT status FROM mission_commands WHERE mission_id = $1",
+      [created.id],
+    );
+    expect(commands.rows.map((row) => row.status)).toEqual(["applied"]);
+  });
+
+  it("keeps a pause command pending when the report transition loses the lease", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission: created, claimed } = await seed({ minWakeMinutes: 1 });
+    const runner = fakeRunner([
+      async ({ emit, finish }) => {
+        await enqueueMissionCommand(created.id, "pause");
+        await storeReport(created.id, {
+          status: "continue",
+          summary: "Finished the step.",
+          next_step: "Keep going.",
+        });
+        // The report transition checks a LIVE lease; expiring it after the
+        // pre-check makes only that guarded write fail.
+        await query(
+          `UPDATE missions SET lease_expires_at = now() - interval '1 second'
+           WHERE id = $1`,
+          [created.id],
+        );
+        emit(event(EventType.RUN_FINISHED));
+        finish();
+      },
+    ]);
+
+    const result = await runMission(claimed!, options(), deps(runner));
+    expect(result.outcome).toBe("lease_lost");
+
+    // The pause must survive: the next owner applies it at the cycle start
+    // instead of the lost worker silently consuming it.
+    const pending = await listPendingMissionCommands(created.id);
+    expect(pending.map((command) => command.type)).toEqual(["pause"]);
+    expect(
+      (await listMissionMessages(created.id, { limit: 100 })).filter(
+        (message) => message.role === "assistant",
+      ),
+    ).toHaveLength(0);
+  });
+
+  it("stops the run and reports lease_lost when the heartbeat loses the lease", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission: created, claimed } = await seed();
+    const runner = fakeRunner(
+      [
+        ({ emit }) => {
+          emit(event(EventType.RUN_STARTED));
+        },
+      ],
+      { finishOnStop: true },
+    );
+
+    const running = runMission(
+      claimed!,
+      options({
+        heartbeatMs: 20,
+        leaseTtlMs: 1_000,
+        limits: { commandPollMs: 20 },
+      }),
+      deps(runner),
+    );
+    await runner.waitForRun();
+    await releaseMissionLease(created.id, WORKER);
+    const result = await running;
+
+    expect(result.outcome).toBe("lease_lost");
+    expect(runner.stops).toHaveLength(1);
+    // Recovery, not this worker, settles the abandoned cycle.
+    const cycle = await getLatestMissionCycle(created.id);
+    expect(cycle?.status).toBe("running");
+    const mission = await getMission(created.id);
+    expect(mission?.status).toBe("running");
+    expect(mission?.leaseOwner).toBeNull();
+  });
+});
+
+/* ---------------------------------------------------------------------- */
+/* Gate / revalidation / budget                                           */
+/* ---------------------------------------------------------------------- */
+
+describe("runMission — gates and revalidation", () => {
+  it("pauses owner_unavailable when the launcher is not the solo user", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission: created, claimed } = await seed({ userId: "someone-else" });
+    const runner = fakeRunner([
+      () => {
+        throw new Error("the runner must not start");
+      },
+    ]);
+
+    const result = await runMission(claimed!, options(), deps(runner));
+    expect(result.outcome).toBe("paused");
+    expect(runner.calls).toHaveLength(0);
+    const mission = await getMission(created.id);
+    expect(mission?.status).toBe("paused");
+    expect(mission?.pausedReason).toBe("owner_unavailable");
+    expect(await getLatestMissionCycle(created.id)).toBeNull();
+  });
+
+  it("pauses agent_config when the agent is missing or no longer a builder", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission: created, claimed } = await seed();
+    const runner = fakeRunner([
+      () => {
+        throw new Error("the runner must not start");
+      },
+    ]);
+
+    const result = await runMission(
+      claimed!,
+      options(),
+      deps(runner, { loadAgentEntry: async () => null }),
+    );
+    expect(result.outcome).toBe("paused");
+    expect(runner.calls).toHaveLength(0);
+    const mission = await getMission(created.id);
+    expect(mission?.status).toBe("paused");
+    expect(mission?.pausedReason).toBe("agent_config");
+  });
+
+  it("opens a blocker for gate blockers without creating a cycle", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission: created, claimed } = await seed();
+    const runner = fakeRunner([
+      () => {
+        throw new Error("the runner must not start");
+      },
+    ]);
+
+    const result = await runMission(
+      claimed!,
+      options(),
+      deps(runner, {
+        checkGate: async () => ({
+          ...emptyBuilderRunResolution(),
+          blockers: [
+            {
+              kind: "secret",
+              code: "MODEL_KEY_MISSING",
+              message: "Add your OpenAI key.",
+              provider: "openai",
+              fields: [{ key: "api_key", label: "API key" }],
+            },
+          ],
+        }),
+      }),
+    );
+
+    expect(result.outcome).toBe("blocked");
+    expect(runner.calls).toHaveLength(0);
+    expect(await getLatestMissionCycle(created.id)).toBeNull();
+    expect((await getMission(created.id))?.cyclesUsed).toBe(0);
+    const blockers = await listMissionBlockers(created.id);
+    expect(blockers[0]).toMatchObject({
+      kind: "secret",
+      status: "open",
+    });
+    expect(blockers[0]?.payload).toMatchObject({
+      provider: "openai",
+      code: "MODEL_KEY_MISSING",
+    });
+  });
+
+  it("opens no gate blocker when the lease is already gone", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission: created, claimed } = await seed();
+    const runner = fakeRunner([
+      () => {
+        throw new Error("the runner must not start");
+      },
+    ]);
+
+    const result = await runMission(
+      claimed!,
+      options(),
+      deps(runner, {
+        checkGate: async () => {
+          await releaseMissionLease(created.id, WORKER);
+          return {
+            ...emptyBuilderRunResolution(),
+            blockers: [
+              {
+                kind: "secret",
+                code: "MODEL_KEY_MISSING",
+                message: "Add your OpenAI key.",
+              },
+            ],
+          };
+        },
+      }),
+    );
+
+    expect(result.outcome).toBe("lease_lost");
+    expect(await listMissionBlockers(created.id)).toEqual([]);
+    expect(
+      (await listMissionMessages(created.id, { limit: 100 })).filter(
+        (message) => message.kind === "blocker",
+      ),
+    ).toHaveLength(0);
+    expect((await getMission(created.id))?.status).toBe("running");
+  });
+
+  it("pauses agent_config for a config blocker instead of opening a card", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission: created, claimed } = await seed();
+    const runner = fakeRunner([
+      () => {
+        throw new Error("the runner must not start");
+      },
+    ]);
+
+    const result = await runMission(
+      claimed!,
+      options(),
+      deps(runner, {
+        checkGate: async () => ({
+          ...emptyBuilderRunResolution(),
+          blockers: [
+            {
+              kind: "config",
+              code: "AGENT_REQUIREMENTS_STALE",
+              message: "Re-save the agent.",
+            },
+          ],
+        }),
+      }),
+    );
+
+    expect(result.outcome).toBe("paused");
+    expect((await getMission(created.id))?.pausedReason).toBe("agent_config");
+    expect(await listMissionBlockers(created.id)).toEqual([]);
+    const messages = await listMissionMessages(created.id, { limit: 100 });
+    expect(
+      messages.some((message) => message.content.includes("Re-save the agent.")),
+    ).toBe(true);
+  });
+
+  it("pauses a platform-key run whose quota is exhausted", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission: created, claimed } = await seed();
+    const runner = fakeRunner([
+      () => {
+        throw new Error("the runner must not start");
+      },
+    ]);
+    let consumed = 0;
+
+    const result = await runMission(
+      claimed!,
+      options(),
+      deps(runner, {
+        checkGate: async () => ({
+          ...emptyBuilderRunResolution(),
+          platformKeyRun: true,
+        }),
+        consumeQuota: async () => {
+          consumed += 1;
+          return NextResponse.json(
+            { code: "PLATFORM_QUOTA_EXCEEDED" },
+            { status: 402 },
+          );
+        },
+      }),
+    );
+
+    expect(consumed).toBe(1);
+    expect(result.outcome).toBe("paused");
+    expect((await getMission(created.id))?.pausedReason).toBe("quota");
+    expect(await getLatestMissionCycle(created.id)).toBeNull();
+  });
+
+  it("pauses budget without creating a cycle when the cap is reached", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission: created, claimed } = await seed({ maxCycles: 1 });
+    await query("UPDATE missions SET cycles_used = max_cycles WHERE id = $1", [
+      created.id,
+    ]);
+    const runner = fakeRunner([
+      () => {
+        throw new Error("the runner must not start");
+      },
+    ]);
+
+    const result = await runMission(claimed!, options(), deps(runner));
+    expect(result.outcome).toBe("paused");
+    const mission = await getMission(created.id);
+    expect(mission?.status).toBe("paused");
+    expect(mission?.pausedReason).toBe("budget");
+    expect(mission?.cyclesUsed).toBe(1);
+    expect(await getLatestMissionCycle(created.id)).toBeNull();
+  });
+});
+
+/* ---------------------------------------------------------------------- */
+/* Late reports                                                           */
+/* ---------------------------------------------------------------------- */
+
+describe("runMission — late report reconciliation", () => {
+  it("processes a stored report on a terminal cycle without spending budget or rerunning", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission: created } = await seed();
+    const { cycle } = await createMissionCycle({
+      missionId: created.id,
+      workerId: WORKER,
+      runId: "run-before-crash",
+    });
+    await setCycleReportIfAbsent(cycle.id, {
+      status: "done",
+      summary: "Completed before the worker crashed.",
+      result: "Drafts are ready.",
+    });
+    await finishMissionCycle(cycle.id, "completed");
+    await transitionMission({
+      id: created.id,
+      expected: "running",
+      to: "queued",
+      patch: { wakeReason: "wake", nextWakeAt: new Date() },
+    });
+
+    const claimedAgain = await reclaim(created.id);
+    const runner = fakeRunner([
+      () => {
+        throw new Error("the model must not run again");
+      },
+    ]);
+
+    const result = await runMission(claimedAgain, options(), deps(runner));
+    expect(result.outcome).toBe("reconciled");
+    expect(runner.calls).toHaveLength(0);
+    const mission = await getMission(created.id);
+    expect(mission?.status).toBe("completed");
+    expect(mission?.cyclesUsed).toBe(1);
+    expect((await getLatestMissionCycle(created.id))?.id).toBe(cycle.id);
+
+    const processed = (await listMissionEvents(created.id)).find(
+      (event) => event.type === "report_processed",
+    );
+    expect(processed?.payload.reconciled).toBe(true);
+  });
+
+  it("reconciles the most recent cycle that has a report, not only the latest", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission: created, claimed } = await seed();
+
+    const { cycle: older } = await createMissionCycle({
+      missionId: created.id,
+      workerId: WORKER,
+      runId: "run-older",
+    });
+    await setCycleReportIfAbsent(older.id, {
+      status: "done",
+      summary: "Completed before the crash.",
+      result: "Drafts are ready.",
+    });
+    await finishMissionCycle(older.id, "completed");
+
+    // A later cycle started and died without a report (the mission row was
+    // never reconciled after the first crash).
+    const { cycle: newer } = await createMissionCycle({
+      missionId: created.id,
+      workerId: WORKER,
+      runId: "run-newer",
+    });
+    await finishMissionCycle(newer.id, "interrupted", {
+      error: "Worker crashed",
+      uncertain: false,
+    });
+
+    const runner = fakeRunner([
+      () => {
+        throw new Error("the model must not run again");
+      },
+    ]);
+    const result = await runMission(claimed!, options(), deps(runner));
+
+    expect(result.outcome).toBe("reconciled");
+    expect(result.cycleId).toBe(older.id);
+    expect(runner.calls).toHaveLength(0);
+    const mission = await getMission(created.id);
+    expect(mission?.status).toBe("completed");
+    const processed = (await listMissionEvents(created.id)).find(
+      (event) => event.type === "report_processed",
+    );
+    expect(processed?.payload.cycleId).toBe(older.id);
+    expect(processed?.payload.reconciled).toBe(true);
+  });
+
+  it("does not reprocess a report that was already processed", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission: created, claimed } = await seed();
+    const runner = fakeRunner([
+      async ({ emit, finish }) => {
+        await storeReport(created.id, {
+          status: "done",
+          summary: "Created five draft listings for review.",
+          result: "Five drafts are ready.",
+        });
+        emit(event(EventType.RUN_FINISHED));
+        finish();
+      },
+    ]);
+    await runMission(claimed!, options(), deps(runner));
+
+    // A stale report wake-up with the same cycle terminal must not re-apply
+    // the report or spend budget.
+    await transitionMission({
+      id: created.id,
+      expected: "completed",
+      to: "queued",
+      patch: { wakeReason: "wake", nextWakeAt: new Date() },
+    });
+    const claimedAgain = await reclaim(created.id);
+    const secondRunner = fakeRunner([
+      ({ emit, finish }) => {
+        emit(event(EventType.RUN_FINISHED));
+        finish();
+      },
+    ]);
+    const result = await runMission(
+      claimedAgain,
+      options(),
+      deps(secondRunner),
+    );
+
+    // The claim is a fresh cycle: the old terminal report was processed, so
+    // the mission runs again rather than re-applying it.
+    expect(result.outcome).toBe("failed");
+    expect(secondRunner.calls).toHaveLength(2);
+    expect((await getMission(created.id))?.cyclesUsed).toBe(2);
+  });
+});

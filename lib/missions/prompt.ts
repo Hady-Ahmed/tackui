@@ -1,0 +1,139 @@
+/**
+ * The cycle prompt (plan §7.2). Every mission run is a normal AG-UI run with
+ * ONE user message composed here: fixed rules, the rendered dossier, a trigger
+ * line that tells the agent why it woke, and the queued user messages consumed
+ * for this cycle. The dossier renderer already owns the memory; the prompt
+ * owns the protocol instructions and the lateness/interruption notes.
+ *
+ * No secrets: the dossier is rendered through its redaction pass and the final
+ * text gets the run's exact secret values scrubbed as defense in depth.
+ */
+
+import {
+  redactSecretValues,
+  renderDossier,
+  type RenderDossierContext,
+} from "./dossier";
+import type {
+  BlockerKind,
+  Mission,
+  MissionCycleStatus,
+  MissionMessage,
+  WakeReason,
+} from "./types";
+
+/** A scheduler delay beyond this is called out in the prompt (plan §6.5). */
+export const LATE_CYCLE_THRESHOLD_MS = 15 * 60_000;
+
+export interface CyclePromptInput {
+  mission: Mission;
+  /** User messages consumed for this exact cycle, oldest first. */
+  messages: readonly MissionMessage[];
+  openBlocker?: (RenderDossierContext["openBlocker"] & {
+    kind: BlockerKind;
+  }) | null;
+  /** The cycle before this one (used for the "verify external state" note). */
+  previousCycle?: {
+    status: MissionCycleStatus;
+    uncertain: boolean;
+  } | null;
+  now?: Date;
+  /** The time the mission was due; defaults to the mission's next wake. */
+  scheduledFor?: Date | null;
+  /** Exact secret values the gate delivered for this run. */
+  redactValues?: readonly string[];
+}
+
+const WAKE_REASON_LABELS: Record<WakeReason, string> = {
+  create: "create",
+  wake: "scheduled wake",
+  steer: "user steer",
+  blocker_resolved: "blocker resolved",
+  approval_resolved: "approval resolved",
+  reopen: "mission reopened by the user",
+  retry: "retry after failure",
+};
+
+export function wakeReasonLabel(reason: WakeReason): string {
+  return WAKE_REASON_LABELS[reason];
+}
+
+function wasInterrupted(cycle: CyclePromptInput["previousCycle"]): boolean {
+  if (!cycle) return false;
+  return cycle.uncertain || cycle.status === "interrupted";
+}
+
+function reportInstructions(mode: Mission["approvalMode"]): string {
+  return [
+    "MISSION RULES",
+    "- Work in one bounded cycle. Do not try to run forever.",
+    "- End every cycle by calling `mission_report`. Do not end without it.",
+    "- Keep durable state in `mission_report.state` / the plan; do not rely on",
+    "  chat history alone.",
+    "- If you need a credential, connection, tool, or human decision, report",
+    "  `blocked` with the specific request. Do not guess or ask in plain text.",
+    "- If you must wait for an external job, report `wait` with `wake_at`.",
+    "- If the goal is achieved, report `done` with a result summary and artifacts.",
+    `- Approval mode: ${mode}. Never publish/spend/delete/send without approval`,
+    "  when the mode requires it.",
+  ].join("\n");
+}
+
+/**
+ * Render the single user message for a fresh cycle. Approval resumes use a
+ * trailing tool message instead (plan §7.5) and never call this helper.
+ */
+export function renderCyclePrompt(input: CyclePromptInput): string {
+  const { mission } = input;
+  const now = input.now ?? new Date();
+  const scheduledFor = input.scheduledFor ?? mission.nextWakeAt;
+  const late =
+    scheduledFor !== null &&
+    now.getTime() - scheduledFor.getTime() > LATE_CYCLE_THRESHOLD_MS;
+
+  const dossier = renderDossier(
+    { mission, openBlocker: input.openBlocker ?? null },
+    { redactValues: input.redactValues },
+  );
+
+  const trigger: string[] = [
+    "TRIGGER",
+    wakeReasonLabel(mission.wakeReason),
+  ];
+  if (wasInterrupted(input.previousCycle)) {
+    trigger.push(
+      "previous cycle interrupted: verify external state before acting",
+    );
+  }
+
+  const timing = [
+    `NOW: ${now.toISOString()}`,
+    `SCHEDULED FOR: ${scheduledFor.toISOString()}`,
+  ];
+  if (late) {
+    timing.push(
+      "this cycle is running late; re-check external state before acting.",
+    );
+  }
+
+  const queued = input.messages
+    .map((message) => message.content.trim())
+    .filter((content) => content.length > 0)
+    .map((content) => `- ${content}`)
+    .join("\n");
+
+  const sections = [
+    `You are running the mission "${mission.title}" as a persistent background agent.`,
+    reportInstructions(mission.approvalMode),
+    "MISSION DOSSIER",
+    dossier,
+    trigger.join("\n"),
+    timing.join("\n"),
+    ["QUEUED USER MESSAGES", queued || "(none)"].join("\n"),
+  ];
+
+  const rendered = sections.join("\n\n").trim();
+  return input.redactValues && input.redactValues.length > 0
+    ? redactSecretValues(rendered, input.redactValues)
+    : rendered;
+}

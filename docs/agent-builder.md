@@ -1112,7 +1112,8 @@ agents).
 **Credential keys are server-authoritative.** Before merging, the
 middleware strips any client-sent context item whose `description`
 matches a reserved dep key — the mechanical namespaces (`mcp_connectors`,
-`<provider>_api_key`) plus, inside a builder-run scope, the run gate's
+`<provider>_api_key`, `mission_context`, `mission_callback_token`) plus,
+inside a builder-run scope, the run gate's
 exact delivered set (`getReservedDepKeys()`, which covers multi-field
 contract deps like `x_consumer_key`). Those keys reach the backend as
 dependencies the dispatcher trusts, so a client-supplied value would

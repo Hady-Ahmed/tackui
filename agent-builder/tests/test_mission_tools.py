@@ -1,0 +1,613 @@
+"""Mission tools: injection gate, call-time callback, and dispatcher refusal.
+
+What is pinned here:
+
+- normal runs get NO mission tool (chat is unchanged),
+- both reserved deps get exactly the ``mission_report`` Function, whether
+  ``mission_context`` arrives as a dict or a JSON string,
+- malformed contexts, partial signals, and an unusable
+  ``MISSION_CALLBACK_BASE_URL`` fail closed BEFORE anything is injected,
+- the entrypoint reads mission id/token from ``run_context.dependencies`` at
+  CALL time (not construction time) and posts the exact URL/header/body,
+- a non-2xx callback surfaces the status and response body — never the token,
+- the dispatcher injects the tool on mission runs (fresh and resume share the
+  same pre-stream attach) and refuses a mission run that cannot report before
+  starting the stream.
+
+The wire tests use the real app/component fixtures and monkeypatch the stream
+function: the point is the dispatcher's attach/refusal decision, not a model
+call or MCP attach.
+"""
+import json
+import logging
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from ag_ui.core import EventType, RunAgentInput, ToolMessage
+from agno.run.base import RunContext
+from agno.tools.function import Function, FunctionCall
+
+import dispatcher
+import mission_tools
+from platform_test_helpers import admin_headers, agui_body, component_payload, user_headers
+
+BASE_URL = "http://tackui.internal:3000"
+MISSION_ID = "mission-abc123"
+CYCLE_ID = "cycle-1"
+TOKEN = "mission-token-secret-value-do-not-log"
+
+
+@pytest.fixture(autouse=True)
+def scrub_mission_env(monkeypatch):
+    """Make every test hermetic against a developer's mission env.
+
+    Args:
+        monkeypatch: pytest's patcher (restores the env after each test).
+    """
+    monkeypatch.delenv(mission_tools.MISSION_CALLBACK_BASE_URL_ENV, raising=False)
+
+
+def _mission_context(**overrides):
+    """A well-formed mission context payload.
+
+    Args:
+        **overrides: Fields to replace/add.
+
+    Returns:
+        The context dict.
+    """
+    context = {
+        "mission_id": MISSION_ID,
+        "cycle_id": CYCLE_ID,
+        "approval_mode": "ask_before_risky",
+        "risk_tools": [],
+    }
+    context.update(overrides)
+    return context
+
+
+def _mission_deps(**overrides):
+    """A well-formed mission dependency dict.
+
+    Args:
+        **overrides: Dependency keys to replace/add.
+
+    Returns:
+        The deps dict.
+    """
+    deps = {
+        mission_tools.MISSION_CONTEXT_KEY: _mission_context(),
+        mission_tools.MISSION_CALLBACK_TOKEN_KEY: TOKEN,
+    }
+    deps.update(overrides)
+    return deps
+
+
+def _run_context(deps):
+    """A RunContext carrying one run's deps (the entrypoint's only input).
+
+    Args:
+        deps: The dependency dict.
+
+    Returns:
+        A RunContext for a mission cycle.
+    """
+    return RunContext(run_id="run-1", session_id="thread-1", dependencies=deps)
+
+
+def _report_tool() -> Function:
+    """Build the report Function under a valid env (helper for short tests).
+
+    Returns:
+        The single mission Function.
+    """
+    tools = mission_tools.build_mission_tools(_mission_deps())
+    assert len(tools) == 1
+    return tools[0]
+
+
+# -- the injection gate ------------------------------------------------------
+
+
+def test_normal_deps_get_no_mission_tools():
+    """A normal chat run (no deps, empty deps, credential deps) is untouched."""
+    assert mission_tools.build_mission_tools(None) == []
+    assert mission_tools.build_mission_tools({}) == []
+    assert mission_tools.build_mission_tools({"openai_api_key": "sk-runner"}) == []
+
+
+def test_both_mission_keys_get_the_report_tool(monkeypatch):
+    """Both reserved keys present -> exactly one ``mission_report`` Function."""
+    monkeypatch.setenv(mission_tools.MISSION_CALLBACK_BASE_URL_ENV, BASE_URL)
+
+    tools = mission_tools.build_mission_tools(_mission_deps())
+
+    assert [fn.name for fn in tools] == ["mission_report"]
+    assert tools[0].parameters["required"] == ["status", "summary"]
+
+
+def test_json_string_mission_context_is_parsed(monkeypatch):
+    """Older/test paths may deliver the context as a JSON string; parse it."""
+    monkeypatch.setenv(mission_tools.MISSION_CALLBACK_BASE_URL_ENV, BASE_URL)
+    deps = _mission_deps(
+        **{mission_tools.MISSION_CONTEXT_KEY: json.dumps(_mission_context())}
+    )
+
+    tools = mission_tools.build_mission_tools(deps)
+
+    assert [fn.name for fn in tools] == ["mission_report"]
+
+
+@pytest.mark.parametrize(
+    ("context", "needle"),
+    [
+        ("not-json{", None),
+        (json.dumps({"cycle_id": CYCLE_ID}), "mission_id"),
+        ({"mission_id": "   ", "cycle_id": CYCLE_ID}, "mission_id"),
+        ({"mission_id": MISSION_ID, "cycle_id": ""}, "cycle_id"),
+        ({"mission_id": 7, "cycle_id": CYCLE_ID}, "mission_id"),
+        (["mission", "cycle"], None),
+        (None, None),
+    ],
+)
+def test_malformed_mission_context_fails_closed(monkeypatch, context, needle):
+    """Missing/blank ids and non-object contexts are refused, never injected."""
+    monkeypatch.setenv(mission_tools.MISSION_CALLBACK_BASE_URL_ENV, BASE_URL)
+    deps = _mission_deps(**{mission_tools.MISSION_CONTEXT_KEY: context})
+
+    with pytest.raises(mission_tools.MissionConfigError) as excinfo:
+        mission_tools.build_mission_tools(deps)
+
+    message = str(excinfo.value)
+    assert mission_tools.MISSION_CONTEXT_ERROR in message
+    if needle is not None:
+        assert needle in message
+    assert TOKEN not in message
+
+
+def test_mission_context_without_token_fails_closed(monkeypatch):
+    """A context-only signal is a malformed mission run, not normal chat."""
+    monkeypatch.setenv(mission_tools.MISSION_CALLBACK_BASE_URL_ENV, BASE_URL)
+    deps = {mission_tools.MISSION_CONTEXT_KEY: _mission_context()}
+
+    with pytest.raises(mission_tools.MissionConfigError) as excinfo:
+        mission_tools.build_mission_tools(deps)
+
+    assert str(excinfo.value) == mission_tools.MISSION_TOKEN_ERROR
+
+
+def test_mission_token_without_context_fails_closed(monkeypatch):
+    """A token-only signal is refused the same way."""
+    monkeypatch.setenv(mission_tools.MISSION_CALLBACK_BASE_URL_ENV, BASE_URL)
+    deps = {mission_tools.MISSION_CALLBACK_TOKEN_KEY: TOKEN}
+
+    with pytest.raises(mission_tools.MissionConfigError) as excinfo:
+        mission_tools.build_mission_tools(deps)
+
+    assert mission_tools.MISSION_CONTEXT_ERROR in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        None,  # unset
+        "",  # blank
+        "   ",  # whitespace
+        "not-a-url",
+        "ftp://example.com",
+        "http://",
+        "http://example.com/?query=1",
+        "http://example.com/#fragment",
+        "http://example.com:notaport",
+        "http://[bad",
+        "http://example.com/a b",
+    ],
+)
+def test_unusable_callback_base_url_is_refused(monkeypatch, value):
+    """Unset/blank/invalid base URL refuses the run before any tool exists."""
+    if value is None:
+        monkeypatch.delenv(mission_tools.MISSION_CALLBACK_BASE_URL_ENV, raising=False)
+    else:
+        monkeypatch.setenv(mission_tools.MISSION_CALLBACK_BASE_URL_ENV, value)
+
+    with pytest.raises(mission_tools.MissionConfigError) as excinfo:
+        mission_tools.build_mission_tools(_mission_deps())
+
+    assert str(excinfo.value) == mission_tools.MISSION_CALLBACK_URL_ERROR
+    assert TOKEN not in str(excinfo.value)
+
+
+# -- the tool contract -------------------------------------------------------
+
+
+def test_schema_requires_status_and_summary_and_leaks_nothing(monkeypatch):
+    """The model-facing schema carries the five statuses and no token/URL."""
+    monkeypatch.setenv(mission_tools.MISSION_CALLBACK_BASE_URL_ENV, BASE_URL)
+    fn = _report_tool()
+    params = fn.parameters
+
+    assert params["required"] == ["status", "summary"]
+    assert params["properties"]["status"]["enum"] == [
+        "continue",
+        "wait",
+        "blocked",
+        "done",
+        "failed",
+    ]
+    assert params["properties"]["blocker"]["properties"]["kind"]["enum"] == [
+        "input",
+        "secret",
+        "connection",
+        "tool",
+        "approval",
+    ]
+    assert "run_context" not in params["properties"]
+
+    model_facing = json.dumps({"description": fn.description, "parameters": params})
+    assert TOKEN not in model_facing
+    assert mission_tools.MISSION_CALLBACK_TOKEN_KEY not in model_facing
+    assert mission_tools.MISSION_CALLBACK_BASE_URL_ENV not in model_facing
+    assert "Bearer" not in model_facing
+    assert "http://" not in model_facing
+    assert "https://" not in model_facing
+    assert "MISSION RULES" in fn.description
+    assert "blocked" in fn.description
+
+
+async def test_report_posts_the_exact_callback_request(monkeypatch):
+    """Success: mission-id path, bearer header, JSON body == report args."""
+    monkeypatch.setenv(mission_tools.MISSION_CALLBACK_BASE_URL_ENV, BASE_URL + "/")
+    fn = _report_tool()
+    seen = []
+
+    def handler(request):
+        """Record the request and answer like tackui's report route."""
+        seen.append(request)
+        return httpx.Response(200, json={"ok": True, "cycle_id": CYCLE_ID})
+
+    monkeypatch.setattr(mission_tools, "_HTTP_TRANSPORT", httpx.MockTransport(handler))
+    report = {
+        "status": "continue",
+        "summary": "Drafted the first three listings.",
+        "next_step": "Publish after approval.",
+    }
+
+    result = await fn.entrypoint(run_context=_run_context(_mission_deps()), **report)
+
+    assert result == {"ok": True, "cycle_id": CYCLE_ID}
+    assert len(seen) == 1
+    request = seen[0]
+    assert request.method == "POST"
+    assert str(request.url) == f"{BASE_URL}/api/internal/missions/{MISSION_ID}/report"
+    assert request.headers["authorization"] == f"Bearer {TOKEN}"
+    assert request.headers["content-type"].startswith("application/json")
+    assert json.loads(request.content) == report
+    assert TOKEN not in str(request.url)
+
+
+async def test_entrypoint_reads_the_token_and_ids_at_call_time(monkeypatch):
+    """The Function captures no mission state: the LIVE deps win at call time."""
+    monkeypatch.setenv(mission_tools.MISSION_CALLBACK_BASE_URL_ENV, BASE_URL)
+    # Built from one mission's deps...
+    fn = _report_tool()
+    other_id = "mission-from-call-time"
+    other_token = "token-from-call-time"
+    other_deps = {
+        mission_tools.MISSION_CONTEXT_KEY: _mission_context(mission_id=other_id),
+        mission_tools.MISSION_CALLBACK_TOKEN_KEY: other_token,
+    }
+    seen = []
+
+    def handler(request):
+        """Record the request (the call-time deps must be the source)."""
+        seen.append(request)
+        return httpx.Response(200, json={"ok": True, "cycle_id": CYCLE_ID})
+
+    monkeypatch.setattr(mission_tools, "_HTTP_TRANSPORT", httpx.MockTransport(handler))
+
+    await fn.entrypoint(
+        run_context=_run_context(other_deps), status="done", summary="Finished."
+    )
+
+    # ...but the call uses the run_context's deps, not the factory's.
+    assert str(seen[0].url) == f"{BASE_URL}/api/internal/missions/{other_id}/report"
+    assert seen[0].headers["authorization"] == f"Bearer {other_token}"
+
+
+async def test_agno_injects_run_context_into_the_report_call(monkeypatch):
+    """agno supplies the live RunContext; the model never sees that parameter."""
+    monkeypatch.setenv(mission_tools.MISSION_CALLBACK_BASE_URL_ENV, BASE_URL)
+    fn = _report_tool()
+    fn.process_entrypoint(strict=False)
+    fn._run_context = _run_context(_mission_deps())
+    seen = []
+
+    def handler(request):
+        """Record the request made through agno's FunctionCall path."""
+        seen.append(request)
+        return httpx.Response(200, json={"ok": True, "cycle_id": CYCLE_ID})
+
+    monkeypatch.setattr(mission_tools, "_HTTP_TRANSPORT", httpx.MockTransport(handler))
+
+    result = await FunctionCall(
+        function=fn,
+        arguments={"status": "continue", "summary": "Did the work."},
+    ).aexecute()
+
+    assert result.status == "success"
+    assert result.result == {"ok": True, "cycle_id": CYCLE_ID}
+    assert fn._framework_params == {"run_context"}
+    assert fn.parameters["required"] == ["status", "summary"]
+    assert "run_context" not in fn.parameters["properties"]
+    assert str(seen[0].url).endswith(f"/missions/{MISSION_ID}/report")
+
+
+async def test_report_refuses_to_run_without_mission_deps(monkeypatch):
+    """A call on a reconstructed normal context fails instead of reporting."""
+    monkeypatch.setenv(mission_tools.MISSION_CALLBACK_BASE_URL_ENV, BASE_URL)
+    fn = _report_tool()
+
+    with pytest.raises(mission_tools.MissionReportError) as excinfo:
+        await fn.entrypoint(
+            run_context=_run_context({"openai_api_key": "sk-runner"}),
+            status="continue",
+            summary="No mission here.",
+        )
+
+    assert "only available on mission runs" in str(excinfo.value)
+
+
+async def test_non_2xx_error_includes_status_and_body_not_token(monkeypatch):
+    """Non-2xx is model-readable (status + body) and token-free."""
+    monkeypatch.setenv(mission_tools.MISSION_CALLBACK_BASE_URL_ENV, BASE_URL)
+    fn = _report_tool()
+
+    def handler(request):
+        """Reject the report like the route's zod validation."""
+        return httpx.Response(
+            422,
+            json={
+                "code": "INVALID_REPORT",
+                "message": "A blocked report must include a blocker request.",
+            },
+        )
+
+    monkeypatch.setattr(mission_tools, "_HTTP_TRANSPORT", httpx.MockTransport(handler))
+
+    with pytest.raises(mission_tools.MissionReportError) as excinfo:
+        await fn.entrypoint(
+            run_context=_run_context(_mission_deps()),
+            status="blocked",
+            summary="Need an approval.",
+        )
+
+    message = str(excinfo.value)
+    assert "422" in message
+    assert "A blocked report must include a blocker request." in message
+    assert TOKEN not in message
+
+
+async def test_non_2xx_error_body_is_truncated(monkeypatch):
+    """A huge error page must not be echoed wholesale into the tool result."""
+    monkeypatch.setenv(mission_tools.MISSION_CALLBACK_BASE_URL_ENV, BASE_URL)
+    fn = _report_tool()
+
+    def handler(request):
+        """Answer with a body far beyond the cap."""
+        return httpx.Response(500, text="x" * 5000)
+
+    monkeypatch.setattr(mission_tools, "_HTTP_TRANSPORT", httpx.MockTransport(handler))
+
+    with pytest.raises(mission_tools.MissionReportError) as excinfo:
+        await fn.entrypoint(
+            run_context=_run_context(_mission_deps()),
+            status="continue",
+            summary="Working.",
+        )
+
+    message = str(excinfo.value)
+    assert "HTTP 500" in message
+    assert "..." in message
+    assert len(message) < 2000
+
+
+# -- the dispatcher: refusal and injection -----------------------------------
+
+
+async def test_resume_path_hands_the_mission_tool_to_resume_paused_run(monkeypatch):
+    """The approval-resume branch receives the same agent, mission tool included.
+
+    A true paused-run resume needs a real agno session row; this pins the
+    dispatcher's side of it: the agent passed into ``resume_paused_run`` is
+    the one the route attached the mission tool to, with the mission deps.
+    """
+    monkeypatch.setenv(mission_tools.MISSION_CALLBACK_BASE_URL_ENV, BASE_URL)
+    fn = _report_tool()
+    deps = _mission_deps()
+    agent = SimpleNamespace(id="mission-resume-agent", tools=[fn])
+    captured = {}
+
+    async def fake_resume(entity, session_id, tool_messages, run_context, run_kwargs):
+        """Record what the resume branch would execute with."""
+        captured["tools"] = [tool.name for tool in (entity.tools or [])]
+        captured["deps"] = run_context.dependencies
+
+        async def empty_stream():
+            """No agno events — the point is the resume hand-off."""
+            if False:  # pragma: no cover - makes this an async generator
+                yield
+
+        return empty_stream()
+
+    monkeypatch.setattr(dispatcher, "resume_paused_run", fake_resume)
+    run_input = RunAgentInput(
+        threadId="thread-resume",
+        runId="run-resume",
+        messages=[
+            ToolMessage(id="tm-1", content='{"accepted": true}', toolCallId="call-1")
+        ],
+        tools=[],
+        context=[],
+        state={},
+    )
+
+    events = [
+        event
+        async for event in dispatcher._stream_component_run(
+            agent, run_input, user_id="user-1", deps=deps
+        )
+    ]
+
+    assert captured["tools"] == ["mission_report"]
+    assert captured["deps"] == deps
+    assert events and events[0].type == EventType.RUN_STARTED
+
+
+def _create_component(client, component_id: str) -> None:
+    """Create a published component with no config tools.
+
+    Args:
+        client: The TestClient fixture.
+        component_id: The component's handle.
+    """
+    res = client.post(
+        "/components",
+        headers=admin_headers(sub="frontend-service"),
+        json=component_payload(component_id=component_id),
+    )
+    assert res.status_code in (200, 201), res.text
+
+
+def _capture_stream(monkeypatch):
+    """Replace the run stream and record the agent's tool names per run.
+
+    Args:
+        monkeypatch: pytest's patcher.
+
+    Returns:
+        The list of captured tool-name lists, appended once per started run.
+    """
+    captured = []
+
+    async def fake_stream(agent, run_input, user_id, deps):
+        """Record what the dispatcher attached, then stream nothing."""
+        captured.append(
+            [getattr(tool, "name", type(tool).__name__) for tool in (agent.tools or [])]
+        )
+        if False:  # pragma: no cover - makes this an async generator
+            yield
+
+    monkeypatch.setattr(dispatcher, "_stream_component_run", fake_stream)
+    return captured
+
+
+def _mission_wire_context():
+    """The AG-UI context items a mission run delivers (JSON-encoded values).
+
+    Returns:
+        The ``context`` list for ``agui_body``.
+    """
+    return [
+        {
+            "description": mission_tools.MISSION_CONTEXT_KEY,
+            "value": json.dumps(_mission_context()),
+        },
+        {
+            "description": mission_tools.MISSION_CALLBACK_TOKEN_KEY,
+            "value": TOKEN,
+        },
+    ]
+
+
+def test_wire_mission_run_injects_the_tool_and_normal_run_does_not(client, monkeypatch):
+    """Dispatcher attach: mission deps add the tool; normal deps do not."""
+    monkeypatch.setenv(mission_tools.MISSION_CALLBACK_BASE_URL_ENV, BASE_URL)
+    component_id = "mission-inject-agent"
+    _create_component(client, component_id)
+    captured = _capture_stream(monkeypatch)
+
+    mission_res = client.post(
+        f"/agui/{component_id}",
+        headers=user_headers(),
+        json=agui_body(
+            thread_id="thread-mission-inject",
+            context=_mission_wire_context(),
+        ),
+    )
+    assert mission_res.status_code == 200, mission_res.text
+    assert captured and "mission_report" in captured[-1]
+    assert TOKEN not in mission_res.text
+
+    normal_res = client.post(
+        f"/agui/{component_id}",
+        headers=user_headers(),
+        json=agui_body(thread_id="thread-normal-inject"),
+    )
+    assert normal_res.status_code == 200, normal_res.text
+    assert captured and "mission_report" not in captured[-1]
+
+
+def test_wire_mission_run_without_callback_url_is_refused_before_streaming(
+    client, monkeypatch, caplog
+):
+    """No base URL: the run ends with the constant RUN_ERROR, stream never starts."""
+    component_id = "mission-refused-agent"
+    _create_component(client, component_id)
+    captured = _capture_stream(monkeypatch)
+    built = []
+
+    def build_spy(*args, **kwargs):
+        """Record any agent construction (the run must refuse before it)."""
+        built.append(True)
+        return dispatcher.build_agent_for_run(*args, **kwargs)
+
+    monkeypatch.setattr(dispatcher, "build_agent_for_run", build_spy)
+
+    with caplog.at_level(logging.ERROR):
+        res = client.post(
+            f"/agui/{component_id}",
+            headers=user_headers(),
+            json=agui_body(
+                thread_id="thread-mission-refused",
+                context=_mission_wire_context(),
+            ),
+        )
+
+    assert res.status_code == 200, res.text
+    assert "RUN_ERROR" in res.text
+    assert mission_tools.MISSION_CALLBACK_URL_ERROR in res.text
+    assert captured == [], "the stream must not start without a callback URL"
+    assert built == [], "the refusal must happen before agent construction"
+    assert TOKEN not in res.text
+    assert TOKEN not in caplog.text
+
+
+def test_wire_malformed_mission_context_is_refused_before_streaming(client, monkeypatch):
+    """A malformed context is refused before the agent/stream is built."""
+    monkeypatch.setenv(mission_tools.MISSION_CALLBACK_BASE_URL_ENV, BASE_URL)
+    component_id = "mission-malformed-agent"
+    _create_component(client, component_id)
+    captured = _capture_stream(monkeypatch)
+    context = [
+        {
+            "description": mission_tools.MISSION_CONTEXT_KEY,
+            "value": json.dumps({"cycle_id": CYCLE_ID}),  # no mission_id
+        },
+        {
+            "description": mission_tools.MISSION_CALLBACK_TOKEN_KEY,
+            "value": TOKEN,
+        },
+    ]
+
+    res = client.post(
+        f"/agui/{component_id}",
+        headers=user_headers(),
+        json=agui_body(thread_id="thread-mission-malformed", context=context),
+    )
+
+    assert res.status_code == 200, res.text
+    assert "RUN_ERROR" in res.text
+    assert mission_tools.MISSION_CONTEXT_ERROR in res.text
+    assert captured == []
+    assert TOKEN not in res.text

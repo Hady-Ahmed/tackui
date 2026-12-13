@@ -1,0 +1,522 @@
+"""Mission-only server tools injected by the dispatcher.
+
+A mission cycle is a normal AG-UI run against a builder agent, plus two
+reserved dependency items:
+
+- ``mission_context`` — a non-secret JSON object/string
+  ``{mission_id, cycle_id, approval_mode, risk_tools}``,
+- ``mission_callback_token`` — a short-lived, mission-scoped bearer token.
+
+Neither item belongs in the prompt. Instead, the dispatcher appends the
+``mission_report`` Function to the run's agent for the duration of that run:
+the model calls it to hand a structured cycle report back to tackui. The tool
+POSTs the report to tackui's internal callback route, which is the authority
+for validation and persistence — this module deliberately duplicates only the
+transport contract, not the server's zod rules.
+
+Two invariants shape the implementation:
+
+1. **The token and callback URL never travel through construction-time
+   objects.** The Function object is built without either value; its entrypoint
+   reads both from ``run_context.dependencies`` at CALL time (agno injects the
+   live RunContext into the entrypoint). A resumed run therefore reports with
+   the deps of the resumed run, and the token can never leak through a
+   serialized/stored Function.
+2. **A mission run either reports or does not run.** If the deps signal a
+   mission run but the report capability is unusable (no/invalid
+   ``MISSION_CALLBACK_BASE_URL``, malformed context, missing token), the
+   dispatcher refuses the run before the agent is built. Streaming an agent
+   that cannot report would burn a cycle and leave the mission waiting on a
+   report that can never arrive.
+"""
+import copy
+import json
+import os
+from typing import Any, Dict, List, Mapping, Optional
+from urllib.parse import quote, urlsplit
+
+import httpx
+
+from agno.run.base import RunContext
+from agno.tools.function import Function
+
+# The two reserved dependency keys tackui's worker supplies on a mission run.
+# They are added to the per-run reservedDepKeys set in lib/agents/registry.ts
+# as well, so a browser/client cannot forge them into a normal run.
+MISSION_CONTEXT_KEY = "mission_context"
+MISSION_CALLBACK_TOKEN_KEY = "mission_callback_token"
+
+# Server-side base URL for tackui. The dispatcher derives the callback URL
+# from THIS value — never from the wire — so a forged context item can never
+# become an SSRF primitive. The value is an internal service origin.
+MISSION_CALLBACK_BASE_URL_ENV = "MISSION_CALLBACK_BASE_URL"
+
+# Constant, operator/model-safe refusal messages. They name no configured
+# value and never include the token: the dispatcher echoes them to the
+# member's chat through the AG-UI RUN_ERROR contract.
+MISSION_CALLBACK_URL_ERROR = (
+    "Mission runs require MISSION_CALLBACK_BASE_URL; this run cannot report back."
+)
+MISSION_CONTEXT_ERROR = (
+    "Mission runs require a valid mission_context; this run cannot report back."
+)
+MISSION_TOKEN_ERROR = (
+    "Mission runs require mission_callback_token; this run cannot report back."
+)
+MISSION_REPORT_ONLY_ON_MISSION_RUNS = (
+    "mission_report is only available on mission runs."
+)
+
+MISSION_REPORT_TOOL_NAME = "mission_report"
+
+# A report callback is a small internal JSON write. 15s total / 5s connect is
+# generous for a same-deployment service while still bounded: a hung callback
+# must fail the tool call so the model can retry/correct within the cycle, not
+# hold the run open until the cycle timeout.
+MISSION_REPORT_TIMEOUT_SECONDS = 15.0
+MISSION_REPORT_CONNECT_TIMEOUT_SECONDS = 5.0
+
+# Cap the response body echoed into a model-visible tool error. The route's
+# validation messages are short; a proxy/HTML error page is not, and the model
+# only needs the first part to correct its arguments.
+MAX_ERROR_BODY_CHARS = 500
+
+MISSION_REPORT_DESCRIPTION = """Call this exactly once at the end of every mission cycle to report the outcome.
+
+MISSION RULES
+- Work in one bounded cycle. Do not try to run forever.
+- End every cycle by calling mission_report. Do not end without it.
+- Keep durable state in mission_report.state / plan; do not rely on chat history alone.
+- If you need a credential, connection, tool, or human decision, report "blocked" with a specific blocker. Do not guess or ask in plain text.
+- If you must wait for an external job, report "wait" with an ISO 8601 wake_at (including a timezone offset) or a next_step explaining the wait.
+- If the goal is achieved, report "done" with a result summary and any artifact IDs.
+- Never publish, spend, delete, or send anything without approval when the mission's approval mode requires it.
+
+REPORT RULES
+- status and summary are required.
+- status "blocked" requires blocker {kind, title, detail, request}; kind is one of input, secret, connection, tool, approval.
+- status "done" needs result (or a substantive summary).
+- artifacts are IDs owned by this mission; unknown IDs are ignored.
+- state is a JSON object for durable, non-secret state (max 8 KB)."""
+
+MISSION_REPORT_PARAMETERS: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "status": {
+            "type": "string",
+            "enum": ["continue", "wait", "blocked", "done", "failed"],
+            "description": (
+                "The cycle outcome: continue (more cycles needed), wait "
+                "(external job/pacing), blocked (a specific request is needed), "
+                "done (goal achieved), or failed (the approach failed)."
+            ),
+        },
+        "summary": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "description": "What happened this cycle (or the error, for failed).",
+        },
+        "next_step": {
+            "type": "string",
+            "maxLength": 1000,
+            "description": "What the next cycle should do.",
+        },
+        "wake_at": {
+            "type": ["string", "null"],
+            "format": "date-time",
+            "description": (
+                "For wait: the earliest next run, ISO 8601 with a timezone "
+                "offset (e.g. 2026-01-01T09:00:00+00:00)."
+            ),
+        },
+        "title": {
+            "type": "string",
+            "maxLength": 120,
+            "description": "Optional short mission title.",
+        },
+        "plan": {
+            "type": "array",
+            "maxItems": 50,
+            "description": "The current durable plan (replaces the stored plan).",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "step": {"type": "string", "minLength": 1, "maxLength": 500},
+                    "status": {
+                        "type": "string",
+                        "enum": ["todo", "doing", "done", "blocked"],
+                    },
+                },
+                "required": ["step", "status"],
+                "additionalProperties": False,
+            },
+        },
+        "blocker": {
+            "type": ["object", "null"],
+            "description": (
+                "Required when status is blocked: the specific request a human "
+                "or the platform must resolve before another cycle can proceed."
+            ),
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "enum": ["input", "secret", "connection", "tool", "approval"],
+                },
+                "title": {"type": "string", "maxLength": 200},
+                "detail": {"type": "string", "maxLength": 4000},
+                "request": {
+                    "type": "object",
+                    "description": (
+                        "Kind-specific payload: input -> questions[]; secret -> "
+                        "provider + fields[]; connection -> provider + stage; "
+                        "tool -> service + capability; approval -> action + risk."
+                    ),
+                },
+            },
+            "required": ["kind", "title", "detail", "request"],
+            "additionalProperties": False,
+        },
+        "artifacts": {
+            "type": "array",
+            "maxItems": 50,
+            "items": {"type": "string", "minLength": 1, "maxLength": 100},
+            "description": "Artifact IDs owned by this mission to link to the cycle.",
+        },
+        "state": {
+            "type": "object",
+            "description": (
+                "Durable, non-secret mission state to carry into later cycles "
+                "(max 8 KB after JSON serialization)."
+            ),
+        },
+        "result": {
+            "type": "string",
+            "maxLength": 4000,
+            "description": "For done: the final result summary.",
+        },
+    },
+    "required": ["status", "summary"],
+    "additionalProperties": False,
+}
+
+# Test seam: an httpx transport tests can replace with ``httpx.MockTransport``.
+# Production leaves it None so ``_post_json`` builds the default transport.
+_HTTP_TRANSPORT: Optional[httpx.AsyncBaseTransport] = None
+
+
+class MissionConfigError(Exception):
+    """A run signals a mission run whose report capability is unusable.
+
+    Raised BEFORE the agent is built, so the dispatcher can refuse the run
+    with the AG-UI terminal error instead of streaming an agent that cannot
+    report. The message is a constant this service controls (the details name
+    fields, never configured values or the token).
+    """
+
+
+class MissionReportError(RuntimeError):
+    """A ``mission_report`` delivery failed in a way the model can read.
+
+    The text is fed back into the run as the tool's error result, so it must be
+    actionable (HTTP status + truncated response body) — and must never
+    contain the mission callback token.
+    """
+
+
+def _signals_mission_run(deps: Optional[Mapping[str, Any]]) -> bool:
+    """Does this dependency dict claim to be a mission run?
+
+    Presence, not truthiness: a malformed/empty mission item is still a
+    mission-run signal and must fail closed rather than silently running as
+    normal chat.
+
+    Args:
+        deps: The run's dependency dict from ``extract_context``.
+
+    Returns:
+        True when either reserved mission key is present.
+    """
+    if not isinstance(deps, Mapping):
+        return False
+    return MISSION_CONTEXT_KEY in deps or MISSION_CALLBACK_TOKEN_KEY in deps
+
+
+def _parse_mission_context(raw: Any) -> Dict[str, Any]:
+    """Parse and minimally validate the non-secret ``mission_context`` item.
+
+    ``extract_context`` JSON-decodes context values, so this normally arrives
+    as a dict. It may still be a JSON string in tests or older dispatch paths,
+    hence the parse. Only the addressing fields are required here; the
+    callback route owns the rest of the report contract.
+
+    Args:
+        raw: The dependency value (dict or JSON string).
+
+    Returns:
+        The parsed context dict.
+
+    Raises:
+        MissionConfigError: The value is not a JSON object or lacks a
+            non-blank string ``mission_id``/``cycle_id``.
+    """
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError as e:
+            raise MissionConfigError(MISSION_CONTEXT_ERROR) from e
+    if not isinstance(raw, dict):
+        raise MissionConfigError(MISSION_CONTEXT_ERROR)
+    for field in ("mission_id", "cycle_id"):
+        value = raw.get(field)
+        if not isinstance(value, str) or not value.strip():
+            raise MissionConfigError(f"{MISSION_CONTEXT_ERROR} (missing or blank '{field}')")
+    return raw
+
+
+def _mission_callback_token(deps: Mapping[str, Any]) -> str:
+    """Read the mission bearer token from the run's dependencies.
+
+    Never log, echo, or serialize the value. A present-but-not-string value is
+    the same failure as a missing one: the run cannot authenticate.
+
+    Args:
+        deps: The run's dependency dict.
+
+    Returns:
+        The token string.
+
+    Raises:
+        MissionConfigError: The token is missing, blank, or not a string.
+    """
+    token = deps.get(MISSION_CALLBACK_TOKEN_KEY)
+    if not isinstance(token, str) or not token.strip():
+        raise MissionConfigError(MISSION_TOKEN_ERROR)
+    return token.strip()
+
+
+def _callback_base_url(env: Optional[Mapping[str, str]] = None) -> str:
+    """Resolve and validate the server-side callback origin.
+
+    Read at call time (not import time) so a deployment env change does not
+    need a re-import, and so tests can set it per case. Blank, non-HTTP(S),
+    control/whitespace-bearing, host-less, invalid-port, and
+    query/fragment-bearing values are all refused with the same constant
+    message — appending a path to such a URL would address a different (or no)
+    resource than intended.
+
+    Args:
+        env: Optional environment mapping (defaults to ``os.environ``).
+
+    Returns:
+        The base URL without a trailing slash.
+
+    Raises:
+        MissionConfigError: The env var is unset, blank, or not a usable
+            HTTP(S) base URL.
+    """
+    source = os.environ if env is None else env
+    raw = source.get(MISSION_CALLBACK_BASE_URL_ENV)
+    if not isinstance(raw, str) or not raw.strip():
+        raise MissionConfigError(MISSION_CALLBACK_URL_ERROR)
+    base = raw.strip()
+    # A space or control character in an origin is a paste/typo, never a
+    # usable URL — reject it here rather than letting httpx raise a raw
+    # InvalidURL mid-cycle (which is not an httpx.HTTPError).
+    if any(ch.isspace() or ord(ch) < 0x20 for ch in base):
+        raise MissionConfigError(MISSION_CALLBACK_URL_ERROR)
+    try:
+        parsed = urlsplit(base)
+        # Accessing .port validates a numeric port; malformed IPv6 brackets
+        # make urlsplit raise ValueError outright.
+        _ = parsed.port
+    except ValueError:
+        raise MissionConfigError(MISSION_CALLBACK_URL_ERROR) from None
+    if (
+        parsed.scheme not in ("http", "https")
+        or not parsed.hostname
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise MissionConfigError(MISSION_CALLBACK_URL_ERROR)
+    return base.rstrip("/")
+
+
+def validate_mission_run(deps: Optional[Mapping[str, Any]]) -> bool:
+    """Decide whether this run is a usable mission run.
+
+    The dispatcher calls this (through :func:`build_mission_tools`) before any
+    agent is built. Normal runs return False and are completely unaffected;
+    mission runs must prove they can report before they are allowed to start.
+
+    Args:
+        deps: The run's dependency dict from ``extract_context``.
+
+    Returns:
+        True for a valid mission run, False for a normal run.
+
+    Raises:
+        MissionConfigError: The deps signal a mission run but its callback
+            capability is unusable.
+    """
+    if not isinstance(deps, Mapping):
+        return False
+    if MISSION_CONTEXT_KEY not in deps and MISSION_CALLBACK_TOKEN_KEY not in deps:
+        return False
+    # Validate infrastructure first: without a base URL no mission tool can
+    # ever deliver, even if the context/token happen to be well-formed.
+    _callback_base_url()
+    _parse_mission_context(deps.get(MISSION_CONTEXT_KEY))
+    _mission_callback_token(deps)
+    return True
+
+
+def build_mission_tools(deps: Optional[Mapping[str, Any]]) -> List[Function]:
+    """Build the mission Functions for one run (empty for normal chat).
+
+    The returned Function carries no mission state: its entrypoint reads
+    ``run_context.dependencies`` at call time. Validation here is the
+    pre-flight refusal — the token and callback URL are deliberately not
+    captured or embedded.
+
+    Args:
+        deps: The run's dependency dict from ``extract_context``.
+
+    Returns:
+        ``[mission_report]`` for a valid mission run, ``[]`` for a normal run.
+
+    Raises:
+        MissionConfigError: The deps signal a mission run that cannot report.
+    """
+    if not validate_mission_run(deps):
+        return []
+    return [_mission_report_function()]
+
+
+def _mission_report_function() -> Function:
+    """Construct the ``mission_report`` Function.
+
+    ``skip_entrypoint_processing`` keeps the hand-written JSON schema (agno
+    would otherwise rebuild the parameter list from the entrypoint signature)
+    and avoids a per-call pydantic wrapper on the args. The framework still
+    injects ``run_context`` by parameter name and hides it from the schema.
+
+    Returns:
+        A fresh Function instance (no run state captured).
+    """
+    return Function(
+        name=MISSION_REPORT_TOOL_NAME,
+        description=MISSION_REPORT_DESCRIPTION,
+        parameters=copy.deepcopy(MISSION_REPORT_PARAMETERS),
+        entrypoint=_mission_report,
+        skip_entrypoint_processing=True,
+        # Pin strict off: if a mission agent ever sets an output_schema, agno
+        # would otherwise force every top-level field into ``required`` for a
+        # strict-mode provider — turning the optional report fields into
+        # mandatory arguments. The hand-written schema is the contract.
+        strict=False,
+    )
+
+
+async def _post_json(url: str, *, token: str, payload: Dict[str, Any]) -> httpx.Response:
+    """POST one report with the mission-scoped bearer token.
+
+    The token travels in ``Authorization`` only — never in the URL/query
+    string (access logs) or the body (which is persisted in the mission
+    journal).
+
+    Args:
+        url: The callback route URL, derived server-side from the base env.
+        token: The mission bearer token.
+        payload: The report arguments, verbatim.
+
+    Returns:
+        The callback route's response.
+    """
+    timeout = httpx.Timeout(
+        MISSION_REPORT_TIMEOUT_SECONDS,
+        connect=MISSION_REPORT_CONNECT_TIMEOUT_SECONDS,
+    )
+    async with httpx.AsyncClient(timeout=timeout, transport=_HTTP_TRANSPORT) as client:
+        return await client.post(
+            url,
+            json=payload,
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+            },
+        )
+
+
+async def _mission_report(run_context: RunContext, **report: Any) -> Dict[str, Any]:
+    """Deliver this cycle's structured report to tackui.
+
+    Args:
+        run_context: agno's injected run context — the live dependency dict is
+            the only source of the mission id and callback token.
+        **report: The model's report arguments (validated by the callback
+            route; only the required presence of ``status``/``summary`` is
+            enforced here so the error is immediate and transport-shaped).
+
+    Returns:
+        ``{"ok": True, "cycle_id": ...}`` on success.
+
+    Raises:
+        MissionConfigError: The run's dependencies no longer describe a usable
+            mission run (a reconstructed/resumed context that lost them).
+        MissionReportError: The arguments cannot be sent, the callback is
+            unreachable, or the route rejected the report.
+    """
+    deps = getattr(run_context, "dependencies", None)
+    if not validate_mission_run(deps):
+        raise MissionReportError(MISSION_REPORT_ONLY_ON_MISSION_RUNS)
+
+    # Validate again and narrow: validate_mission_run only returns True for a
+    # Mapping carrying both reserved keys.
+    if not isinstance(deps, Mapping):  # pragma: no cover - validated above
+        raise MissionReportError(MISSION_REPORT_ONLY_ON_MISSION_RUNS)
+    context = _parse_mission_context(deps.get(MISSION_CONTEXT_KEY))
+    token = _mission_callback_token(deps)
+    base_url = _callback_base_url()
+
+    if not isinstance(report.get("status"), str) or not isinstance(report.get("summary"), str):
+        raise MissionReportError(
+            "mission_report requires 'status' and 'summary' strings."
+        )
+
+    mission_id = context["mission_id"].strip()
+    url = f"{base_url}/api/internal/missions/{quote(mission_id, safe='')}/report"
+    try:
+        response = await _post_json(url, token=token, payload=report)
+    except (httpx.HTTPError, httpx.InvalidURL) as e:
+        # Deliberately no URL in the text: the base URL is internal
+        # infrastructure, and the tool error is shown to the model/client.
+        # InvalidURL is not an HTTPError subclass; validation above catches
+        # every shape we know, and this is the belt-and-braces seam.
+        raise MissionReportError(
+            "mission_report could not reach the mission callback service "
+            f"({type(e).__name__})."
+        ) from e
+
+    if not 200 <= response.status_code < 300:
+        body = (response.text or "").strip()
+        if len(body) > MAX_ERROR_BODY_CHARS:
+            body = body[:MAX_ERROR_BODY_CHARS] + "..."
+        detail = body or "(empty response body)"
+        raise MissionReportError(
+            f"mission_report was rejected (HTTP {response.status_code}): {detail} "
+            "Fix the report arguments and call mission_report again."
+        )
+
+    cycle_id = context["cycle_id"].strip()
+    try:
+        returned = response.json()
+    except ValueError:
+        returned = None
+    if (
+        isinstance(returned, dict)
+        and isinstance(returned.get("cycle_id"), str)
+        and returned["cycle_id"]
+    ):
+        cycle_id = returned["cycle_id"]
+    return {"ok": True, "cycle_id": cycle_id}

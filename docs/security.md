@@ -433,6 +433,7 @@ Enforced in route handlers, post-auth, keyed by `user.id`. Limits (see
 | `/api/admin/platform/catalog` PUT + `/api/admin/platform/test-model` POST | 30/min per user (`adminMutate`) — separate from `agentMutate`: admin configuration legitimately bursts (fix-and-resave loops, model testing) and must not compete with the member-facing mutation budget | — |
 | `/api/billing/checkout` POST + `/api/billing/portal` POST | 10/min per user (`billingMutate`) — each creates an outbound Stripe session | — |
 | `/api/billing/subscription` GET + `/api/org` GET | 60/min per user (`accountRead`) | — |
+| `/api/internal/missions/*` POST | 120/min per token's user (`missionCallback`, `MISSION_CALLBACK_RATE_MAX`-overridable) — dispatcher report/artifact callbacks; keyed by the token's user after verification, and the per-IP flood cap still applies | — |
 
 Org member mutations (create workspace, invites, role changes) have no
 custom route to limit — they go through Better Auth's own endpoints
@@ -532,6 +533,43 @@ The in-memory store (`lib/ratelimit/store.ts`) is per-process. For
 multi-instance deployments, replace it with a Redis-backed store — the
 interface (`checkLimit` / `incrementConcurrent` / `decrementConcurrent`) stays
 the same.
+
+## Internal mission callbacks
+
+The dispatcher posts a mission's report to
+`POST /api/internal/missions/:id/report` with no browser session. The channel
+is deliberately narrow:
+
+- **Token shape** — HS256 signed with `MISSION_CALLBACK_SECRET` (read at call
+  time, never a boot-time const), JOSE header `typ: "mission"`, audience
+  `mission-callback`, payload bound to `{ missionId, cycleId, orgId, userId }`,
+  and `exp = now + ttl` (the worker uses the cycle timeout plus a grace
+  window). Verification rejects a wrong signature/algorithm, a non-`mission`
+  `typ`, the wrong audience, expiry, and missing or wrongly-typed claims. The
+  route re-checks every claim against the stored rows (path mission id, mission
+  owner/org, cycle id, and cycle→mission) before writing.
+- **Header only** — the token travels in `Authorization: Bearer <token>`.
+  Query-string and body tokens are ignored (a query string ends up in access
+  logs). The callback URL itself is derived server-side from
+  `MISSION_CALLBACK_BASE_URL` and is never part of the token.
+- **Cookie-gate bypass placement** — `proxy.ts` bypasses the cookie gate for
+  `/api/internal/` **after** the `/api/*` per-IP flood check, so dispatcher
+  callbacks stay under the global 300/min IP cap. Only routes that verify a
+  mission token may live under that prefix; never widen the bypass to an
+  internal route without its own token validation. After verification the
+  route applies the per-user `missionCallback` bucket keyed by the token's
+  user.
+- **No status mutation on late reports** — the route stores a report only
+  when `mission_cycles.report IS NULL`, never mutates mission or cycle
+  status, and accepts a late report for a cycle that already ended (the
+  worker/dossier reconciliation reads it). A second report returns
+  `stored: false` and does not overwrite the authoritative one. The
+  `report_received` event carries only `{ cycleId, status, stored }` — never
+  the report body.
+- **64 KB cap** — the report body is capped at 64 KiB, checked against both
+  the declared `Content-Length` and the raw UTF-8 text actually received.
+- **Unconfigured channel** — when `MISSION_CALLBACK_SECRET` is unset the route
+  returns 503 `MISSIONS_NOT_CONFIGURED`; app boot never depends on it.
 
 ## Thread visibility (cross-tenant isolation)
 

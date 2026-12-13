@@ -1,14 +1,13 @@
 import { headers } from "next/headers";
-import { auth, isAuthDisabled } from "./auth";
 import { ensureAuthTables } from "./migrate";
 import {
   runWithUserAsync,
   type RequestUser,
 } from "./request-context";
 import { getSoloOrgId } from "./solo-org";
+import { SYNTHETIC_ID } from "./synthetic-id";
 import { query } from "@/lib/db/pg";
 
-const SYNTHETIC_ID = "local";
 const SYNTHETIC_NAME = "Local user";
 
 /**
@@ -44,6 +43,11 @@ function sessionToUser(session: {
 export async function getRequestUser(
   request: Request,
 ): Promise<RequestUser | null> {
+  // Lazy import: this module is reachable from process-side code (the
+  // mission worker loads the agent registry) that must not construct Better
+  // Auth at import time — auth.ts throws without BETTER_AUTH_SECRET in auth
+  // mode. A real request path still initializes it on first use.
+  const { auth, isAuthDisabled } = await import("./auth");
   if (isAuthDisabled()) return getSyntheticAdmin();
   await ensureAuthTables();
   const session = await auth.api.getSession({ headers: request.headers });
@@ -52,6 +56,7 @@ export async function getRequestUser(
 }
 
 export async function getCurrentUser(): Promise<RequestUser | null> {
+  const { auth, isAuthDisabled } = await import("./auth");
   if (isAuthDisabled()) return getSyntheticAdmin();
   await ensureAuthTables();
   const h = await headers();

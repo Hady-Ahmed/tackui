@@ -358,6 +358,59 @@ describe("status transitions", () => {
     expect(waiting?.leaseHeartbeatAt).toBeNull();
   });
 
+  it("refuses a worker transition without a live lease and keeps the owner", async () => {
+    const created = await createMission(input());
+    await query(
+      `UPDATE missions SET status='running', lease_owner=$2,
+         lease_expires_at=now() + interval '5 minutes',
+         lease_heartbeat_at=now() WHERE id=$1`,
+      [created.id, WORKER],
+    );
+
+    const wrongOwner = await transitionMission({
+      id: created.id,
+      expected: "running",
+      to: "waiting",
+      leaseOwner: "other-worker",
+    });
+    expect(wrongOwner).toBeNull();
+    const stillRunning = await getMission(created.id);
+    expect(stillRunning?.status).toBe("running");
+    expect(stillRunning?.leaseOwner).toBe(WORKER);
+
+    // An expired lease is no authority either, even with the right owner.
+    await query(
+      `UPDATE missions SET lease_expires_at = now() - interval '1 second'
+       WHERE id=$1`,
+      [created.id],
+    );
+    const expired = await transitionMission({
+      id: created.id,
+      expected: "running",
+      to: "waiting",
+      leaseOwner: WORKER,
+    });
+    expect(expired).toBeNull();
+
+    await query(
+      `UPDATE missions SET lease_expires_at = now() + interval '5 minutes'
+       WHERE id=$1`,
+      [created.id],
+    );
+    const owned = await transitionMission({
+      id: created.id,
+      expected: "running",
+      to: "waiting",
+      leaseOwner: WORKER,
+      events: [{ type: "cycle_interrupted", payload: { reason: "test" } }],
+    });
+    expect(owned?.status).toBe("waiting");
+    expect(owned?.leaseOwner).toBeNull();
+    expect((await listMissionEvents(created.id)).map((e) => e.type)).toContain(
+      "cycle_interrupted",
+    );
+  });
+
   it("rejects an invalid terminal-state transition", async () => {
     const created = await createMission(input());
     await transitionMission({ id: created.id, expected: "queued", to: "cancelled" });

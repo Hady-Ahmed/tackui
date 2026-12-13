@@ -22,7 +22,10 @@ mounts ``POST /agui/{agent_id}``, which
    a fresh Knowledge instance is built with the RUNNER's embedding key —
    deliberately no platform-env fallback (BYOK-only) — and
 7. streams AG-UI events with the run's credentials installed for the
-   duration of the stream (runner keys win, platform env keys fall back).
+   duration of the stream (runner keys win, platform env keys fall back),
+8. injects the mission-only ``mission_report`` tool when the run's deps carry
+   the reserved mission items — and REFUSES such a run before it starts when
+   the report capability is unusable (see mission_tools.py).
 
 Deliberate divergence from the stock AG-UI router: dependencies are NOT
 appended to the user message (``add_dependencies_to_context`` stays False).
@@ -71,6 +74,10 @@ from credentials import resolve_from_deps, reset_run_credentials, set_run_creden
 # call below must resolve the attribute at call time (a ``from knowledge
 # import build_knowledge_for`` would pin the original past the patch).
 import knowledge as knowledge_store
+
+# Same module-style import: the mission tool factory is the seam tests
+# monkeypatch, and the dispatcher must see the patched version at run time.
+import mission_tools
 
 # Cap for each MCP connector handshake during run attach. A hung endpoint
 # (unreachable host, silent drop) must not hold the run start indefinitely —
@@ -778,6 +785,34 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
         # streaming generator installs the same dict for the run's duration.
         deps = extract_context(run_input.context)
 
+        # Mission runs are identified by the reserved dependency keys and are
+        # refused here — before any agent is built — when their report
+        # capability is unusable (no/invalid MISSION_CALLBACK_BASE_URL,
+        # malformed mission_context, missing token). The tool is built from
+        # this validation but captures NOTHING: its entrypoint re-reads the
+        # live deps at call time. Normal runs return [] and see no change.
+        try:
+            mission_fns = mission_tools.build_mission_tools(deps)
+        except mission_tools.MissionConfigError as e:
+            # Same surfacing contract as ModelBindingError: a RUN_ERROR event
+            # reaches the member's chat verbatim, while an HTTP error body
+            # would be dropped by the runtime's SSE plumbing. The message is a
+            # constant this service controls — safe to echo, and it never
+            # contains the callback token.
+            log_error(
+                f"dispatcher: refusing mission run for component '{agent_id}': {e}"
+            )
+            return StreamingResponse(
+                iter(
+                    [
+                        encoder.encode(
+                            RunErrorEvent(type=EventType.RUN_ERROR, message=str(e))
+                        )
+                    ]
+                ),
+                media_type="text/event-stream",
+            )
+
         try:
             # Same event-loop discipline as ensure_current above: agent
             # construction instantiates models/toolkits (network clients,
@@ -815,8 +850,11 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
         if agent_and_config is None:
             raise HTTPException(status_code=404, detail="Agent not found")
         agent, stored_config, fresh_fns = agent_and_config
-        if fresh_fns:
-            agent.tools = (agent.tools or []) + fresh_fns
+        # Mission tools ride beside the per-run keyed-toolkit Functions. They
+        # are attached BEFORE the stream starts, so both a fresh run and an
+        # approval resume (which reuses this agent object) can report.
+        if fresh_fns or mission_fns:
+            agent.tools = (agent.tools or []) + fresh_fns + mission_fns
 
         # The thread id is client-supplied and becomes the session id — refuse
         # a run into another user's session before streaming starts.

@@ -120,6 +120,33 @@ const STALE_LOCK_GRACE_MS = 10_000;
 const TOMBSTONE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 
 /**
+ * Reserved context keys added to EVERY redaction/persistence set,
+ * regardless of what the runner ALS holds. `mcp_connectors` is the org MCP
+ * connector payload; `mission_context` and `mission_callback_token` are the
+ * mission-scoped run identity + bearer callback token a mission cycle
+ * injects. The mission pair MUST be here: a mission thread's worker can
+ * persist a run outside the interactive gate's ALS scope (or after the ALS
+ * list is lost), and a persisted callback token would be readable by any
+ * browser replaying the thread's history. The gate's exact dep-key set is
+ * additive on top.
+ */
+export const UNCONDITIONAL_RESERVED_DEP_KEYS = [
+  "mcp_connectors",
+  "mission_context",
+  "mission_callback_token",
+] as const;
+
+/** The reserved set for the current run: the gate's exact dep keys (empty
+ *  outside a runner ALS scope) plus the unconditional keys above. One helper
+ *  so live-event redaction and storeRun can never drift apart. */
+export function reservedDepKeysForRun(): Set<string> {
+  const keys = [...getReservedDepKeys(), ...UNCONDITIONAL_RESERVED_DEP_KEYS];
+  // Lower-cased: dep keys arrive through Python/TOML with no casing
+  // guarantee, and the registry's client-side strip is case-insensitive.
+  return new Set(keys.map((key) => key.toLowerCase()));
+}
+
+/**
  * Defense in depth against secret persistence: the AG-UI schema allows
  * events (and the stored run input) to carry the full request input,
  * whose `context` array is where the run gate INJECTS this run's
@@ -138,10 +165,14 @@ export function redactReservedContext<T extends object>(
 ): T | undefined {
   const context = (holder as { context?: unknown } | undefined)?.context;
   if (!holder || !Array.isArray(context)) return holder;
+  const lowerReserved = new Set([...reserved].map((key) => key.toLowerCase()));
   const kept = context.filter((item) => {
     if (typeof item !== "object" || item === null) return true;
     const { description, name } = item as { description?: unknown; name?: unknown };
-    return !reserved.has(String(description ?? "")) && !reserved.has(String(name ?? ""));
+    return (
+      !lowerReserved.has(String(description ?? "").toLowerCase()) &&
+      !lowerReserved.has(String(name ?? "").toLowerCase())
+    );
   });
   if (kept.length === context.length) return holder;
   return { ...holder, context: kept };
@@ -1160,7 +1191,7 @@ export class PostgresAgentRunner extends AgentRunner {
       // (storeRun below). Captured here — inside the runner ALS scope,
       // which spans this whole async chain — so the redaction never
       // depends on where a callback happens to run.
-      const liveReserved = new Set([...getReservedDepKeys(), "mcp_connectors"]);
+      const liveReserved = reservedDepKeysForRun();
       // OUTER safety net: everything after the lock claim runs inside this
       // try. A throw from the historic read or the pre-run parent
       // resolution previously escaped the fire-and-forget wrapper entirely
@@ -2007,9 +2038,11 @@ export class PostgresAgentRunner extends AgentRunner {
 
     // Reserved dep keys (this run's injected secrets) come from the
     // runner ALS — storeRun only ever runs inside that scope. The
-    // non-contract key is added unconditionally so the redaction never
-    // depends on ALS presence alone. See redactReservedContext.
-    const reserved = new Set([...getReservedDepKeys(), "mcp_connectors"]);
+    // non-contract keys are added unconditionally so the redaction never
+    // depends on ALS presence alone (mission_context +
+    // mission_callback_token must never be persisted). See
+    // redactReservedContext.
+    const reserved = reservedDepKeysForRun();
     const compactedEvents = compactEvents(events).map((event) =>
       redactReservedEvent(event as { input?: { context?: unknown } }, reserved) as BaseEvent,
     );

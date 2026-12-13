@@ -80,4 +80,21 @@ describe("LIMITS env overrides", () => {
     const { LIMITS: junk } = await import("./limits");
     expect(junk.globalIp.max).toBe(300);
   });
+
+  it("keeps the missionCallback preset when no override is set", async () => {
+    const { LIMITS } = await import("./limits");
+    expect(LIMITS.missionCallback.max).toBe(120);
+    expect(LIMITS.missionCallback.windowMs).toBe(60_000);
+  });
+
+  it("raises missionCallback when MISSION_CALLBACK_RATE_MAX is a positive integer, ignores junk", async () => {
+    vi.stubEnv("MISSION_CALLBACK_RATE_MAX", "300");
+    const { LIMITS } = await import("./limits");
+    expect(LIMITS.missionCallback.max).toBe(300);
+
+    vi.stubEnv("MISSION_CALLBACK_RATE_MAX", "banana");
+    vi.resetModules();
+    const { LIMITS: junk } = await import("./limits");
+    expect(junk.missionCallback.max).toBe(120);
+  });
 });

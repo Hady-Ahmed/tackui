@@ -27,10 +27,14 @@ export type AgentsMap = Record<string, AbstractAgent>;
  * (run gate → stash) or not at all. `mcp_connectors` carries org MCP
  * connector ids + tokens (attach URLs resolve server-side from the
  * platform's registry, never the wire); `<provider>_api_key` carries BYOK
- * secrets. Both reach the backend as dependencies the dispatcher trusts,
- * so a client-supplied value would bypass the run gate's org scoping
- * (SSRF / credential injection). Mirrors the dep-key convention the
- * AgentOS dispatchers consume (see docs/agent-builder.md).
+ * secrets. `mission_context` and `mission_callback_token` carry the
+ * mission-scoped run identity + callback token the worker injects — both
+ * are bearer-grade and must never be client-forgeable (a forged token
+ * could post a report to another mission). All of these reach the backend
+ * as dependencies the dispatcher trusts, so a client-supplied value would
+ * bypass the run gate's org scoping (SSRF / credential injection). Mirrors
+ * the dep-key convention the AgentOS dispatchers consume (see
+ * docs/agent-builder.md).
  *
  * Two layers: the mechanical `_api_key` family regex (covers the model
  * key convention even outside a gated run) plus — inside a builder-run
@@ -40,7 +44,8 @@ export type AgentsMap = Record<string, AbstractAgent>;
  * through AgentOS dispatchers, where Python attribute access and TOML
  * key lookup don't guarantee casing either way.
  */
-const RESERVED_DEP_KEY = /^(mcp_connectors|[a-z0-9_-]+_api_key)$/i;
+const RESERVED_DEP_KEY =
+  /^(mcp_connectors|mission_context|mission_callback_token|[a-z0-9_-]+_api_key)$/i;
 
 /**
  * Resolve the calling user's org into the runtime's agent registry
@@ -59,6 +64,18 @@ const RESERVED_DEP_KEY = /^(mcp_connectors|[a-z0-9_-]+_api_key)$/i;
 export async function getAgents(request?: Request): Promise<AgentsMap> {
   const user = await getRequestUser(request ?? new Request("http://localhost"));
   if (!user) throw new Error("No agents available — not authenticated.");
+  return getAgentsForUser(user);
+}
+
+/**
+ * Build the registry for a caller whose identity is already resolved.
+ *
+ * Exists for the mission worker (and any other server-side caller): it has
+ * a mission's user snapshot but no browser session, so it must not read
+ * the request ALS. Keep this function free of `getRequestUser` /
+ * `getRunnerUser` — identity arrives only through the `user` parameter.
+ */
+export async function getAgentsForUser(user: RequestUser): Promise<AgentsMap> {
   const entries = await listAgents(user.orgId);
 
   // Live-resolve catalog agents (managed-plugin model): the template is

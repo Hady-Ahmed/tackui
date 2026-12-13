@@ -242,6 +242,30 @@ describe("proxy — per-IP rate limiting (AUTH_DISABLED=false)", () => {
     const res = await proxy(makeRequest("/agents", { ip: "1.2.3.4" }));
     expect(res.status).not.toBe(429);
   });
+
+  it("still caps /api/internal/* with the global IP flood limit (cookie bypass comes after the count)", async () => {
+    // Internal mission callbacks bypass the cookie gate (token auth in the
+    // route) but must remain under the per-IP cap. Exhaust the bucket with
+    // internal POSTs themselves — if the bypass had been placed before the
+    // flood check (like health/webhook), none of these would count.
+    for (let i = 0; i < 300; i++) {
+      const ok = await proxy(
+        makeRequest("/api/internal/missions/m-1/report", {
+          ip: "1.2.3.4",
+          method: "POST",
+        }),
+      );
+      expect(ok.status).toBe(200);
+    }
+    const res = await proxy(
+      makeRequest("/api/internal/missions/m-1/report", {
+        ip: "1.2.3.4",
+        method: "POST",
+      }),
+    );
+    expect(res.status).toBe(429);
+    expect(res.headers.get("X-RateLimit-Limit")).toBe("300");
+  });
 });
 
 describe("proxy — /sentry-tunnel flood cap (AUTH_DISABLED=false)", () => {
@@ -485,6 +509,33 @@ describe("proxy — cookie gate (AUTH_DISABLED=false)", () => {
     const res = await proxy(makeRequest("/", { ip: "1.2.3.4" }));
     expect(res.status).toBe(307);
     expect(res.headers.get("Location")).toContain("/login");
+  });
+
+  it("passes an unauthenticated internal callback POST through the cookie gate", async () => {
+    // The mission report route authenticates with a bearer token inside the
+    // route; a dispatcher callback carries no session cookie. Only the
+    // /api/internal/ prefix is opened — enforced by the prefix check.
+    mockGetSessionCookie.mockReturnValue(null);
+    const res = await proxy(
+      makeRequest("/api/internal/missions/m-1/report", {
+        ip: "1.2.3.4",
+        method: "POST",
+      }),
+    );
+    expect(res.status).toBe(200);
+  });
+
+  it("does not open non-internal API routes to anonymous callers", async () => {
+    // The pin for the line above: only /api/internal/ bypasses. A
+    // lookalike path (/api/internals/...) stays gated and 401s.
+    mockGetSessionCookie.mockReturnValue(null);
+    const res = await proxy(
+      makeRequest("/api/internals/missions/m-1/report", {
+        ip: "1.2.3.4",
+        method: "POST",
+      }),
+    );
+    expect(res.status).toBe(401);
   });
 
   it("does not prefix-match the Sentry tunnel bypass (/sentry-tunnelXYZ stays gated)", async () => {

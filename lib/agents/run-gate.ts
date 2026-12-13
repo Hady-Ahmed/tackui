@@ -46,6 +46,56 @@ import { getAgent } from "./agent-store";
 import type { AgentEntry } from "./agents.config";
 import type { RunContextItem, RequestUser } from "@/lib/auth/request-context";
 
+/** One named secret the runner must add before the agent can run. Keys are
+ *  credential-store field names (e.g. "api_key", "consumer_key"), NOT wire
+ *  dep keys — the mission blocker UI saves them through the same store. */
+export interface RunGateBlockerField {
+  key: string;
+  label: string;
+}
+
+/** How the user fixes a structured blocker. `add_to_agent` links to the
+ *  credentials page, `add_connector` to the org connectors page; the rest
+ *  are reserved for later surfaces (toolkit enablement, OAuth integrations). */
+export type RunGateBlockerResolution =
+  | "add_to_agent"
+  | "enable_toolkit"
+  | "add_connector"
+  | "build_integration";
+
+/** The mission worker maps this kind onto a mission blocker:
+ *  secret → needs_secret, connection → needs_connection,
+ *  tool → needs_tool, config → pause agent_config, input → needs_input. */
+export type RunGateBlockerKind =
+  | "secret"
+  | "connection"
+  | "tool"
+  | "input"
+  | "config";
+
+/**
+ * Structured form of one 402 blocker. The human-readable `message` is the
+ * exact line aggregated into the 402's `error` string, so the worker can
+ * open a mission blocker without re-parsing prose. Additive to the wire:
+ * the 402 keeps `code: "AGENT_REQUIREMENTS_MISSING"` and its `error` text.
+ */
+export interface RunGateBlocker {
+  kind: RunGateBlockerKind;
+  /** Stable machine code — e.g. MODEL_KEY_MISSING. Never user-facing. */
+  code: string;
+  message: string;
+  /** Credential provider the missing fields belong to (secret blockers). */
+  provider?: string;
+  /** Credential-store fields the user must fill (secret blockers). */
+  fields?: RunGateBlockerField[];
+  resolution?: RunGateBlockerResolution;
+  /** Connection blockers only — which OAuth stage is missing. Reserved for
+   *  the connection resolver; not produced by this gate yet. */
+  stage?: "app_credentials" | "oauth" | "scopes";
+  /** Non-secret context for the UI/worker (e.g. connector ids/names). */
+  meta?: Record<string, unknown>;
+}
+
 export interface BuilderRunResolution {
   /** null when the run is allowed; otherwise the 402 to return. */
   response: NextResponse | null;
@@ -62,7 +112,14 @@ export interface BuilderRunResolution {
       covered by the mechanical `_api_key` family regex — they must
       come from here, exactly as delivered). */
   reservedDepKeys: string[];
+  /** Structured blockers, always present (`[]` when the run is allowed).
+      The mission worker reads this unconditionally — an undefined field
+      would be a crash, not an empty list. */
+  blockers: RunGateBlocker[];
 }
+
+const STALE_REQUIREMENTS_MESSAGE =
+  "This agent's saved requirements are out of date — open it in the agent builder and save it again to run it.";
 
 export function emptyBuilderRunResolution(): BuilderRunResolution {
   return {
@@ -70,6 +127,7 @@ export function emptyBuilderRunResolution(): BuilderRunResolution {
     contextItems: [],
     platformKeyRun: false,
     reservedDepKeys: [],
+    blockers: [],
   };
 }
 
@@ -97,18 +155,26 @@ export async function checkBuilderRunGate(
     // deliver no key — and the platform's env-key fallback would then run
     // the agent on the PLATFORM's credential, the exact leak this gate
     // exists to prevent. Fail closed with the re-save instruction.
+    const staleBlockers: RunGateBlocker[] = [
+      {
+        kind: "config",
+        code: "AGENT_REQUIREMENTS_STALE",
+        message: STALE_REQUIREMENTS_MESSAGE,
+      },
+    ];
     return {
       response: NextResponse.json(
         {
-          error:
-            "This agent's saved requirements are out of date — open it in the agent builder and save it again to run it.",
+          error: STALE_REQUIREMENTS_MESSAGE,
           code: "AGENT_REQUIREMENTS_MISSING",
+          blockers: staleBlockers,
         },
         { status: 402 },
       ),
       contextItems: [],
       platformKeyRun: false,
       reservedDepKeys: [],
+      blockers: staleBlockers,
     };
   }
   const requirements = agent.requirements;
@@ -117,7 +183,15 @@ export async function checkBuilderRunGate(
   // 0014; single-key providers have exactly one field, "api_key").
   const runnerFields = await getCredentialSecrets(user.id);
   const contextItems: RunContextItem[] = [];
-  const blockers: string[] = [];
+  // Both shapes of every blocker: the human sentence aggregated into the
+  // 402's `error` (unchanged copy), and the structured entry the worker
+  // maps onto a mission blocker. The helper keeps the two in lockstep.
+  const blockerMessages: string[] = [];
+  const blockers: RunGateBlocker[] = [];
+  const addBlocker = (blocker: RunGateBlocker): void => {
+    blockerMessages.push(blocker.message);
+    blockers.push(blocker);
+  };
   // TIER DORMANCY (wakes at Phase 3 publishing): builder runs are 100% BYOK
   // — the platform env key serves nothing today, so `platformKeyRun` is
   // never true (const — not a forgotten write; the mechanism is dormant).
@@ -158,18 +232,26 @@ export async function checkBuilderRunGate(
     // schema rejects it at read time; this branch guards in-memory
     // callers. Guessing `<slug>_api_key` here would silently demand a
     // key nobody can save for door-slug providers — refuse instead.
-    blockers.push(
-      "This agent's saved requirements are out of date — open it in the agent builder and save it again to run it.",
-    );
+    addBlocker({
+      kind: "config",
+      code: "AGENT_REQUIREMENTS_STALE",
+      message: STALE_REQUIREMENTS_MESSAGE,
+    });
   } else if (modelKey) {
     contextItems.push({ description: modelKeyName, value: modelKey });
   } else {
     // The banner names the VENDOR the key is saved under ("OpenAI"), not
     // the door slug — the member's fix is the same key either way.
-    const providerLabel = prettifyProviderLabel(providerForDepKey(modelKeyName));
-    blockers.push(
-      `This agent runs on ${requirements.model.id} — add your own ${providerLabel} key to run it.`,
-    );
+    const provider = providerForDepKey(modelKeyName);
+    const providerLabel = prettifyProviderLabel(provider);
+    addBlocker({
+      kind: "secret",
+      code: "MODEL_KEY_MISSING",
+      message: `This agent runs on ${requirements.model.id} — add your own ${providerLabel} key to run it.`,
+      provider,
+      fields: [{ key: fieldForDepKey(provider, modelKeyName), label: "API key" }],
+      resolution: "add_to_agent",
+    });
   }
 
   // --- Knowledge: the embedding provider's key. BYOK-only (no platform ---
@@ -216,9 +298,19 @@ export async function checkBuilderRunGate(
     if (knowledgeKey && !modelCoversIt) {
       contextItems.push({ description: knowledgeDepKey, value: knowledgeKey });
     } else if (!knowledgeKey && !modelCoversIt) {
-      blockers.push(
-        `This agent uses knowledge — add your own ${prettifyProviderLabel(knowledgeProvider)} key to run it.`,
-      );
+      addBlocker({
+        kind: "secret",
+        code: "KNOWLEDGE_KEY_MISSING",
+        message: `This agent uses knowledge — add your own ${prettifyProviderLabel(knowledgeProvider)} key to run it.`,
+        provider: knowledgeProvider,
+        fields: [
+          {
+            key: fieldForDepKey(knowledgeProvider, knowledgeDepKey),
+            label: "API key",
+          },
+        ],
+        resolution: "add_to_agent",
+      });
     }
   }
 
@@ -257,9 +349,18 @@ export async function checkBuilderRunGate(
       const toolLabel = tool.label ?? tool.name;
       const providerLabel = prettifyProviderLabel(provider);
       const noun = contract.length > 1 ? "credentials" : "key";
-      blockers.push(
-        `This agent uses ${toolLabel} — add your own ${providerLabel} ${noun} to run it.`,
-      );
+      addBlocker({
+        kind: "secret",
+        code: "TOOL_CREDENTIALS_MISSING",
+        message: `This agent uses ${toolLabel} — add your own ${providerLabel} ${noun} to run it.`,
+        provider,
+        fields: missing.map((cred) => ({
+          key: fieldForDepKey(provider, cred.depKey),
+          label: cred.label,
+        })),
+        resolution: "add_to_agent",
+        meta: { tool: tool.name },
+      });
     }
   }
 
@@ -280,9 +381,15 @@ export async function checkBuilderRunGate(
     const missing = requirements.connectors.filter((c) => !connectors.has(c.id));
     if (missing.length > 0) {
       const names = missing.map((c) => c.name);
-      blockers.push(
-        `This agent uses the ${names.join(" and ")} connector${missing.length === 1 ? "" : "s"} — an org admin needs to add it and re-save this agent in the agent builder before it can run.`,
-      );
+      addBlocker({
+        kind: "tool",
+        code: "MCP_CONNECTOR_MISSING",
+        message: `This agent uses the ${names.join(" and ")} connector${missing.length === 1 ? "" : "s"} — an org admin needs to add it and re-save this agent in the agent builder before it can run.`,
+        resolution: "add_connector",
+        meta: {
+          connectors: missing.map((c) => ({ id: c.id, name: c.name })),
+        },
+      });
     }
     // An undecryptable stored token is NOT "no auth": the run would attach
     // an empty bearer token and fail mid-run. 402 with the re-entry
@@ -290,9 +397,15 @@ export async function checkBuilderRunGate(
     const unreadable = [...connectors.values()].filter((c) => c.tokenUndecryptable);
     if (unreadable.length > 0) {
       const names = unreadable.map((c) => c.name);
-      blockers.push(
-        `The ${names.join(" and ")} connector${unreadable.length === 1 ? "'s saved token can't be read" : "s' saved tokens can't be read"} — an org admin needs to re-enter ${unreadable.length === 1 ? "it" : "them"} before the agent can run.`,
-      );
+      addBlocker({
+        kind: "tool",
+        code: "MCP_CONNECTOR_UNREADABLE",
+        message: `The ${names.join(" and ")} connector${unreadable.length === 1 ? "'s saved token can't be read" : "s' saved tokens can't be read"} — an org admin needs to re-enter ${unreadable.length === 1 ? "it" : "them"} before the agent can run.`,
+        resolution: "add_connector",
+        meta: {
+          connectors: unreadable.map((c) => ({ id: c.id, name: c.name })),
+        },
+      });
     }
     if (connectors.size > 0 && unreadable.length === 0 && missing.length === 0) {
       // Keyed by the connector's stable ID, and deliberately carrying NO
@@ -317,12 +430,17 @@ export async function checkBuilderRunGate(
   if (blockers.length > 0) {
     return {
       response: NextResponse.json(
-        { error: blockers.join(" "), code: "AGENT_REQUIREMENTS_MISSING" },
+        {
+          error: blockerMessages.join(" "),
+          code: "AGENT_REQUIREMENTS_MISSING",
+          blockers,
+        },
         { status: 402 },
       ),
       contextItems: [],
       platformKeyRun: false,
       reservedDepKeys: [...reservedDepKeys],
+      blockers,
     };
   }
 
@@ -350,6 +468,7 @@ export async function checkBuilderRunGate(
     contextItems: dedupedContextItems,
     platformKeyRun,
     reservedDepKeys: [...reservedDepKeys],
+    blockers: [],
   };
 }
 

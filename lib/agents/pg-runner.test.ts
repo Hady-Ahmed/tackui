@@ -2,7 +2,12 @@ import { describe, it, expect, beforeEach, beforeAll, afterAll, vi } from "vites
 import { EventType, type BaseEvent, type Message } from "@ag-ui/core";
 import { verifyEvents, type AbstractAgent } from "@ag-ui/client";
 import { from, ReplaySubject, Subject } from "rxjs";
-import { PostgresAgentRunner, redactReservedContext, redactReservedEvent } from "./pg-runner";
+import {
+  PostgresAgentRunner,
+  redactReservedContext,
+  redactReservedEvent,
+  reservedDepKeysForRun,
+} from "./pg-runner";
 import { runWithUser, runWithRunnerContext, type RequestUser } from "@/lib/auth/request-context";
 import {
   query,
@@ -4041,6 +4046,53 @@ describe("redactReservedContext", () => {
   it("returns events without an embedded input untouched", () => {
     const event = { type: EventType.RUN_STARTED };
     expect(redactReservedEvent(event, reserved)).toBe(event);
+  });
+
+  it("strips the mission keys even with an empty runner ALS (unconditional reserved set)", () => {
+    // storeRun/live redaction build their set via reservedDepKeysForRun().
+    // Outside a run ALS scope (or when the gate's list was lost) only the
+    // unconditional keys remain — mission_context and
+    // mission_callback_token MUST be among them: persisting the callback
+    // token would expose it to every browser replaying the thread.
+    const unconditional = reservedDepKeysForRun();
+    const input = {
+      context: [
+        { description: "mission_context", value: '{"mission_id":"m-1"}' },
+        { description: "mission_callback_token", value: "jwt-mission-token" },
+        { description: "user_note", value: "keep me" },
+      ],
+    };
+    expect(redactReservedContext(input, unconditional)).toEqual({
+      context: [{ description: "user_note", value: "keep me" }],
+    });
+    const event = {
+      type: EventType.RUN_STARTED,
+      input: {
+        context: [
+          { description: "mission_callback_token", value: "jwt-mission-token" },
+          { description: "user_doc", value: "keep" },
+        ],
+      },
+    };
+    const out = redactReservedEvent(event, unconditional);
+    expect((out as { input: { context: unknown[] } }).input.context).toEqual([
+      { description: "user_doc", value: "keep" },
+    ]);
+
+    // A mixed-case echo (an upstream that title-cases keys) must not slip
+    // past the exact-string set.
+    expect(
+      redactReservedContext(
+        {
+          context: [
+            { description: "Mission_Callback_Token", value: "jwt" },
+            { description: "Mission_Context", value: "{}" },
+            { description: "user_note", value: "keep me" },
+          ],
+        },
+        unconditional,
+      ),
+    ).toEqual({ context: [{ description: "user_note", value: "keep me" }] });
   });
 });
 

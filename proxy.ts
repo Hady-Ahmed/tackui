@@ -24,6 +24,14 @@ const PUBLIC_ROUTES = SAAS_MODE
   : AUTH_ROUTES;
 const AUTH_API_PREFIX = "/api/auth";
 const HEALTH_PREFIX = "/api/health";
+// Dispatcher → app machine callbacks (mission reports/artifacts) carry no
+// session cookie; they authenticate with a mission token inside the route
+// itself. The cookie-gate bypass must come AFTER the `/api/*` global IP
+// flood check (the health/webhook early-return is BEFORE it — copying that
+// placement would silently drop the IP cap). Only routes that verify a
+// mission token may live under this prefix: never widen the bypass to an
+// internal route without its own token validation.
+const INTERNAL_API_PREFIX = "/api/internal/";
 // Stripe webhooks are server-to-server with no session cookie and carry
 // their own signature verification (app/api/billing/webhook/route.ts).
 // Bypass the cookie gate + per-IP rate limit so Stripe's retries aren't
@@ -122,6 +130,13 @@ export async function proxy(request: NextRequest) {
   if (pathname.startsWith("/api/") && !pathname.startsWith(AUTH_API_PREFIX)) {
     const blocked = globalIpFloodCheck(request);
     if (blocked) return blocked;
+  }
+
+  // Token-authenticated internal callbacks (missions): the route verifies
+  // its own bearer token, so the cookie gate does not apply. Placed after
+  // the flood check on purpose — these remain under the per-IP cap.
+  if (pathname.startsWith(INTERNAL_API_PREFIX)) {
+    return NextResponse.next();
   }
 
   if (

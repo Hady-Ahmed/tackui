@@ -10,6 +10,16 @@ All notable changes to this project will be documented in this file. The format 
   dossier memory, Postgres store, and crash-safe claim/lease recovery. No
   user-facing behavior changes yet.
 
+- **Added: the missions worker (internal; the missions API and UI follow).**
+  `npm run worker` starts a separate process that claims due missions, runs
+  one bounded agent cycle on the mission's thread, applies the agent's report
+  to the dossier, and schedules the next wake. It renews leases with
+  heartbeats, recovers expired leases at boot and periodically, detects
+  tool-approval pauses, applies stop/pause/interrupt commands, and drains
+  in-flight cycles on shutdown. Requires `MISSION_CALLBACK_SECRET` (≥32
+  bytes) and `MISSION_CALLBACK_BASE_URL`; the web app still boots without
+  them. No user-facing behavior changes yet.
+
 - **Fixed: the agent builder's Connect key form scrolls into view when it
   opens (#629).** The card renders below the builder's actions, so on a
   long form clicking Connect could look like it did nothing. The form now

@@ -314,7 +314,10 @@ guarded block so a throw from any step — including `finalizeRunEvents` —
 can't skip the teardown. `instrumentation.ts` also resets stale
 `is_running = true` rows at boot (single-instance constraint: no run can be
 in flight in a process that is still starting), so a crash no longer leaves
-threads permanently "already running".
+threads permanently "already running". Mission-backed threads are excluded
+from that reset: their `run_state` lock belongs to the worker across app
+restarts, and lease recovery (or the runner's 10 s stale-lock steal) reclaims
+it. See `docs/missions.md` → "Claim, lease, and recovery".
 
 `connect()` never replays a run twice: when a run is in flight, live
 events are bridged from its subject — but if the historic replay snapshot

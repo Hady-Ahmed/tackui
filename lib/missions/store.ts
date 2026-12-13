@@ -646,6 +646,28 @@ export interface TransitionMissionInput {
   /** Defaults to true when `to` is terminal (a queued steer must not
    *  surface for a cancelled mission). */
   supersedePendingCommands?: boolean;
+  /**
+   * Worker-owned transitions only: the write succeeds only while this
+   * worker still holds a LIVE lease (`lease_owner = $n AND
+   * lease_expires_at > now()`), otherwise zero rows. Without it a stale
+   * worker could transition the mission and clear the new owner's lease —
+   * every worker transition releases the lease columns. Idle-state actions
+   * from the routes omit it: they run on a mission nobody leases.
+   */
+  leaseOwner?: string;
+  /** Journal rows written in the SAME transaction as the transition, so an
+   *  idempotency marker (`report_processed`) can never be absent after the
+   *  state it guards was committed. */
+  events?: readonly {
+    type: string;
+    payload?: Record<string, unknown>;
+    cycleId?: string | null;
+  }[];
+  /** Report title, mirrored onto the mission and its thread row in the same
+   *  transaction (no "processed but untitled" crash window). */
+  title?: string;
+  /** One chat-facing message appended in the same transaction. */
+  message?: Omit<AddMissionMessageInput, "missionId">;
 }
 
 const NEEDS_ATTENTION_STATUSES: readonly MissionStatus[] = [
@@ -676,11 +698,18 @@ export async function transitionMissionTx(
     ? [...input.expected]
     : [input.expected];
   const placeholders = expected.map((_, i) => `$${i + 2}`).join(", ");
+  const selectValues: unknown[] = [input.id, ...expected];
+  let selectLeaseClause = "";
+  if (input.leaseOwner !== undefined) {
+    selectValues.push(input.leaseOwner);
+    selectLeaseClause = ` AND lease_owner = $${selectValues.length}
+       AND lease_expires_at > now()`;
+  }
   const locked = await client.query<{ id: string; status: string }>(
     `SELECT id, status FROM missions
-     WHERE id = $1 AND status IN (${placeholders})
+     WHERE id = $1 AND status IN (${placeholders})${selectLeaseClause}
      FOR UPDATE`,
-    [input.id, ...expected],
+    selectValues,
   );
   const current = locked.rows[0];
   if (!current) return null;
@@ -767,14 +796,57 @@ export async function transitionMissionTx(
     "lease_heartbeat_at = NULL",
   );
 
+  let leaseClause = "";
+  if (input.leaseOwner !== undefined) {
+    leaseClause = ` AND lease_owner = $${param} AND lease_expires_at > now()`;
+    values.push(input.leaseOwner);
+    param += 1;
+  }
+
   const result = await client.query<MissionRow>(
     `UPDATE missions SET ${setClauses.join(", ")}
-     WHERE id = $1
+     WHERE id = $1${leaseClause}
      RETURNING ${MISSION_COLUMNS}`,
     values,
   );
   const updated = result.rows[0];
   if (!updated) return null;
+
+  for (const event of input.events ?? []) {
+    await appendMissionEventTx(
+      client,
+      input.id,
+      event.cycleId ?? null,
+      event.type,
+      event.payload ?? {},
+    );
+  }
+
+  if (input.title) {
+    const trimmed = input.title.trim().slice(0, 120);
+    if (trimmed) {
+      const titled = await client.query<{ thread_id: string }>(
+        `UPDATE missions SET title = $2, updated_at = now()
+         WHERE id = $1 RETURNING thread_id`,
+        [input.id, trimmed],
+      );
+      const threadId = titled.rows[0]?.thread_id;
+      if (threadId) {
+        await client.query(
+          `UPDATE thread_metadata SET title = $2, updated_at = now()
+           WHERE thread_id = $1`,
+          [threadId, trimmed],
+        );
+      }
+    }
+  }
+
+  if (input.message) {
+    await addMissionMessageTx(client, {
+      ...input.message,
+      missionId: input.id,
+    });
+  }
 
   if (input.cancelOpenBlocker) {
     await client.query(
@@ -841,6 +913,31 @@ export async function setMissionMaxCycles(
     [id, maxCycles],
   );
   return result.rows[0] ? rowToMission(result.rows[0]) : null;
+}
+
+/** Set the mission title and mirror it onto the thread row in one
+ *  transaction (plan §8.5: a report's `title` updates both). */
+export async function setMissionTitle(
+  id: string,
+  title: string,
+): Promise<void> {
+  const trimmed = title.trim().slice(0, 120);
+  if (!trimmed) return;
+  await withTransaction(async (client) => {
+    const result = await client.query<{ thread_id: string }>(
+      `UPDATE missions SET title = $2, updated_at = now()
+       WHERE id = $1 RETURNING thread_id`,
+      [id, trimmed],
+    );
+    const threadId = result.rows[0]?.thread_id;
+    if (threadId) {
+      await client.query(
+        `UPDATE thread_metadata SET title = $2, updated_at = now()
+         WHERE thread_id = $1`,
+        [threadId, trimmed],
+      );
+    }
+  });
 }
 
 /** Locally refresh the launcher snapshot from the member row (worker §8.3). */
@@ -1129,6 +1226,91 @@ export async function resumeWaitingApprovalCycleTx(
   );
 }
 
+export interface ResumeApprovalCycleInput {
+  missionId: string;
+  cycleId: string;
+  workerId: string;
+  /** Fresh run id for the resume request (the paused run id already exists). */
+  runId: string;
+}
+
+export interface ResumedApprovalCycle {
+  cycle: MissionCycle;
+  mission: Mission;
+}
+
+/**
+ * Start the resume run for a `waiting_approval` cycle. This is the worker's
+ * cycle-start path for an approval: it re-checks the live lease and budget,
+ * flips the existing cycle back to `running` with the new run id, and charges
+ * the resumed model run exactly once — all in one transaction. A generic
+ * `transitionMission`/`resumeWaitingApprovalCycle` cannot do this safely:
+ * budget + lease + cycle state must move together, or a stale worker could
+ * resume a cycle someone else recovered.
+ */
+export async function resumeMissionCycleForApproval(
+  input: ResumeApprovalCycleInput,
+): Promise<ResumedApprovalCycle> {
+  return withTransaction(async (client) => {
+    const locked = await client.query<MissionRow & { lease_live: boolean }>(
+      `SELECT ${MISSION_COLUMNS}, lease_expires_at > now() AS lease_live
+       FROM missions WHERE id = $1 FOR UPDATE`,
+      [input.missionId],
+    );
+    const missionRow = locked.rows[0];
+    if (!missionRow) {
+      throw new Error(`Mission ${input.missionId} not found`);
+    }
+    const mission = rowToMission(missionRow);
+    if (
+      mission.status !== "running" ||
+      mission.leaseOwner !== input.workerId ||
+      !missionRow.lease_live
+    ) {
+      throw new MissionLeaseLostError(input.missionId);
+    }
+    if (mission.cyclesUsed >= mission.maxCycles) {
+      throw new MissionBudgetExhaustedError();
+    }
+
+    const resumed = await client.query<CycleRow>(
+      `UPDATE mission_cycles SET
+         status = 'running', run_id = $3, wake_reason = 'approval_resolved',
+         ended_at = NULL, error = NULL
+       WHERE id = $1 AND mission_id = $2 AND status = 'waiting_approval'
+       RETURNING id, mission_id, seq, run_id, status, wake_reason,
+                 platform_key_run, report, error, uncertain, started_at, ended_at`,
+      [input.cycleId, input.missionId, input.runId],
+    );
+    const cycleRow = resumed.rows[0];
+    if (!cycleRow) {
+      throw new Error(
+        `Mission cycle ${input.cycleId} is not waiting for approval`,
+      );
+    }
+
+    const updated = await client.query<MissionRow>(
+      `UPDATE missions SET
+         status = 'running',
+         cycles_used = cycles_used + 1,
+         last_cycle_start = now(),
+         wake_reason = 'wake',
+         current_activity = $2,
+         current_activity_at = now(),
+         last_activity_at = now(),
+         updated_at = now()
+       WHERE id = $1
+       RETURNING ${MISSION_COLUMNS}`,
+      [input.missionId, "Resuming an approved action"],
+    );
+
+    return {
+      cycle: rowToCycle(cycleRow),
+      mission: rowToMission(updated.rows[0]),
+    };
+  });
+}
+
 /* ---------------------------------------------------------------------- */
 /* Leases                                                                 */
 /* ---------------------------------------------------------------------- */
@@ -1182,12 +1364,13 @@ export interface AddMissionMessageInput {
   consumed?: boolean;
 }
 
-export async function addMissionMessage(
+async function addMissionMessageTx(
+  client: PgQueryable,
   input: AddMissionMessageInput,
 ): Promise<MissionMessage> {
   const content = input.content.slice(0, MAX_MESSAGE_CHARS);
   const consumed = input.consumed ?? input.role !== "user";
-  const result = await query<MessageRow>(
+  const result = await client.query<MessageRow>(
     `INSERT INTO mission_messages (
        id, mission_id, cycle_id, role, kind, content, metadata, consumed_at
      ) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8)
@@ -1205,6 +1388,12 @@ export async function addMissionMessage(
     ],
   );
   return rowToMessage(result.rows[0]);
+}
+
+export async function addMissionMessage(
+  input: AddMissionMessageInput,
+): Promise<MissionMessage> {
+  return withTransaction((client) => addMissionMessageTx(client, input));
 }
 
 export async function listMissionMessages(
@@ -1647,11 +1836,16 @@ export async function listPendingMissionCommands(
  *  applied it (idempotent replay). */
 export async function markMissionCommandApplied(
   commandId: number,
+  options: { supersededByTransition?: boolean } = {},
 ): Promise<boolean> {
+  // A terminal transition (`stop`) supersedes every pending command in the
+  // same transaction. The command that CAUSED that transition was applied,
+  // not superseded, so the worker may claim it back from `superseded`.
   const result = await query(
     `UPDATE mission_commands SET status = 'applied', applied_at = now(), error = NULL
-     WHERE id = $1 AND status = 'pending'`,
-    [commandId],
+     WHERE id = $1
+       AND (status = 'pending' OR ($2 AND status = 'superseded'))`,
+    [commandId, options.supersededByTransition === true],
   );
   return (result.rowCount ?? 0) > 0;
 }

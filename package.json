@@ -27,6 +27,7 @@
     "test:e2e:local": "playwright test",
     "test:e2e:headed": "playwright test --headed",
     "migrate": "npx tsx scripts/migrate.ts",
+    "worker": "npx tsx scripts/mission-worker.ts",
     "create-admin": "npx tsx scripts/create-admin.ts"
   },
   "dependencies": {

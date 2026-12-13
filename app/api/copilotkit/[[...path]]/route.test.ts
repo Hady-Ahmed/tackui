@@ -95,6 +95,7 @@ function resolution(overrides: Partial<BuilderRunResolution> = {}): BuilderRunRe
     contextItems: [],
     platformKeyRun: false,
     reservedDepKeys: [],
+    blockers: [],
     ...overrides,
   };
 }

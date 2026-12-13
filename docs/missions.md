@@ -7,9 +7,10 @@ stops it. The web app never holds the mission open: a worker claims the
 mission, runs one cycle, records the result, and schedules the next wake.
 
 This doc covers the data foundation (schema, state machine, wake arithmetic,
-dossier, store, claim/lease recovery). The worker, HTTP API, and UI land in
-later changes; where this doc says "the worker does X", the store primitive
-exists and the worker is its caller.
+dossier, store, claim/lease recovery) and the worker that executes cycles.
+The HTTP API and UI land in later changes; where this doc says "the worker
+does X", the primitive exists in `lib/missions/` and
+`scripts/mission-worker.ts` is its caller.
 
 ## Statuses and transitions
 
@@ -115,10 +116,87 @@ prompt is capped at ~4k tokens.
   the next cycle reads the authoritative report with `getLatestReportedCycle`
   and reconciles it. Repeated interruptions eventually pause the mission.
 
+## Worker (`scripts/mission-worker.ts`)
+
+`npm run worker` starts the only process that executes mission cycles. The
+Next app never calls the agent runner for a mission; the routes will record
+intent (status changes, commands, resolved blockers) and the worker carries
+it out.
+
+- **Boot.** The script loads env the way Next does (`.env.local` in dev, the
+  real environment in production) before importing app modules, then
+  validates the worker's own environment: `DATABASE_URL`, a ≥32-byte
+  `MISSION_CALLBACK_SECRET`, an absolute http(s)
+  `MISSION_CALLBACK_BASE_URL`, and `DB_ENCRYPTION_KEY` whenever auth is
+  enabled. It waits (bounded, 60 × 2 s) for migration `0022` to appear and
+  never runs migrations itself — the app applies them at boot. A missing
+  migration fails with an operator-facing message instead of a crash loop.
+- **Loop.** Up to `MISSION_WORKER_CONCURRENCY` cycles run at once. The
+  worker claims one due mission at a time through `claimDueMission`
+  (lease-safe, per-user cap), runs it with `runMission`, and polls again.
+  Recovery runs at boot and every `MISSION_RECOVERY_INTERVAL_MS`; a claim or
+  recovery error is logged and does not kill the loop.
+- **Per-cycle revalidation.** Before spending budget the executor re-checks
+  that the launcher is still a member of the mission's org (solo: still the
+  synthetic user) and that the agent still exists as a builder agent. A stale
+  owner pauses `owner_unavailable`; a missing or converted agent pauses
+  `agent_config`.
+- **Prompt and context.** The cycle sends one user message: the rendered
+  dossier (goal, criteria, constraints, plan, and messages received while
+  asleep) plus the wake reason and timing. Server-side dependencies — the
+  builder gate's credentials plus `mission_context`
+  (`{mission_id, cycle_id, approval_mode, risk_tools}`) and
+  `mission_callback_token` — travel as run context, never in the persisted
+  input. The callback token expires at cycle timeout + 15 minutes.
+- **Commands.** `pause` applies at the cycle boundary; `stop` stops the
+  in-flight run and cancels the mission, while `interrupt` stops it and
+  requeues the mission (`wake_reason='steer'`); `steer` only marks the
+  command applied because the route already queued the message. Every
+  applied command is stamped.
+- **Approval pauses (plan §7.5).** A run that ends with a tool call from the
+  risk list unanswered by `TOOL_CALL_RESULT` is a confirmation pause: the
+  cycle becomes `waiting_approval` (it does not consume another budget unit),
+  the mission becomes `blocked`, and an `approval` blocker carries
+  `{action, args?, toolCallId, pauseType: "confirmation"}`. The dispatcher's
+  `mission.approval_required` custom event wins when present. The detector
+  ships with an empty risk list; the first write integration populates it.
+- **Settlement.** A report is read from the cycle row, never from model text,
+  and processed once — the `report_processed` journal row is the
+  idempotency marker. Continues/wakes update the dossier and schedule the
+  next claim; `blocked` opens the one mission card; `done` completes;
+  `failed` counts toward the three-strike pause. A missing report gets one
+  corrective retry inside the same cycle. A late report found on a settled
+  cycle is reconciled at the next claim without spending budget; the
+  reconciler uses the most recent cycle that has a report, not merely the
+  highest sequence number.
+- **Timeout and interruption.** A run past the cycle timeout is stopped and
+  gets a bounded grace window. If it settles, the cycle is `timed_out` and
+  counts a failure; if it ignores the stop, the cycle is `interrupted` +
+  `uncertain`, consumed messages are re-delivered, and the lease is left to
+  expire rather than released under a possibly-writing run.
+- **Shutdown.** SIGINT/SIGTERM stop new claims, abort in-flight runs (which
+  mark their cycle interrupted, re-deliver messages, and return the mission
+  to `queued` without counting a failure), and wait up to 30 s. A claim that
+  lands after shutdown is returned to `queued`. Recovery settles anything a
+  hard exit leaves behind.
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `MISSION_WORKER_CONCURRENCY` | `4` | Cycles in flight per process. |
+| `MISSION_MAX_CONCURRENT_PER_USER` | `1` | Claim-time cap; raising it lets one user's missions overlap. |
+| `MISSION_LEASE_TTL_MS` | `120000` | Must exceed the heartbeat. |
+| `MISSION_HEARTBEAT_MS` | `30000` | Lease renewal interval. |
+| `MISSION_COMMAND_POLL_MS` | `3000` | Clamped to 1000–10000. |
+| `MISSION_WORKER_POLL_MS` | `1000` | Delay when the claim finds nothing. |
+| `MISSION_RECOVERY_INTERVAL_MS` | `30000` | Expired-lease sweep cadence. |
+
+All values are integers; junk fails boot. The web app does not read these
+variables, and it boots before the worker's callback environment exists.
+
 ## Not implemented yet
 
-The worker process (`scripts/mission-worker.ts`), the internal report
-callback, the HTTP routes, blocker resolution, artifact storage, and the UI
-follow in subsequent changes. `MISSION_CALLBACK_SECRET` and the mission
-worker configuration are not required for the app to boot until those
-routes exist.
+The HTTP routes (launch, resume, stop/pause/steer, blocker resolution),
+artifact storage, and the missions UI follow in subsequent changes. The
+internal report callback and the worker process already exist
+(`app/api/internal/missions/[id]/report/route.ts` and
+`scripts/mission-worker.ts`).
