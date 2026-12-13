@@ -77,14 +77,14 @@ function stubFetch(response: ReturnType<typeof jsonResponse>) {
 }
 
 function renderCard(current: PublicMissionBlocker, onResolved = vi.fn()) {
-  render(
+  const result = render(
     <MissionBlockerCard
       missionId="m1"
       blocker={current}
       onResolved={onResolved}
     />,
   );
-  return { onResolved };
+  return { onResolved, rerender: result.rerender };
 }
 
 afterEach(() => {
@@ -363,9 +363,35 @@ describe("MissionBlockerCard", () => {
     expect(screen.getByRole("button", { name: "Check again" })).toBeTruthy();
   });
 
-  it("renders the connection scaffold with a same-origin setup link", () => {
-    stubFetch(jsonResponse({}));
+  it("trusts the server's app status over a stale blocker payload", async () => {
+    // The card's payload froze `hasAppCredentials: false`; the user then
+    // connected from /app/connections. Offering the app form here would
+    // silently replace the live app and drop its grant.
+    stubFetch(jsonResponse({ connection: { appConfigured: true } }));
     renderCard(
+      blocker({
+        kind: "connection",
+        title: "Connect Etsy",
+        detail: "Authorize the shop.",
+        payload: {
+          provider: "etsy",
+          stage: "app_credentials",
+          scopes: ["listings_r"],
+          hasAppCredentials: false,
+        },
+      }),
+    );
+
+    expect(
+      await screen.findByRole("button", { name: "Connect account" }),
+    ).toBeTruthy();
+    expect(screen.queryByLabelText("Keystring")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save app credentials" })).toBeNull();
+  });
+
+  it("renders the Etsy app-credential step and the OAuth connect step", async () => {
+    stubFetch(jsonResponse({}));
+    const { rerender } = renderCard(
       blocker({
         kind: "connection",
         title: "Connect Etsy",
@@ -380,12 +406,36 @@ describe("MissionBlockerCard", () => {
       }),
     );
 
-    expect(screen.getByText(/etsy — app credentials/)).toBeTruthy();
+    expect(screen.getByText(/Etsy — app credentials/)).toBeTruthy();
     expect(screen.getByText(/listings_r, listings_w/)).toBeTruthy();
+    expect(await screen.findByLabelText("Keystring")).toBeTruthy();
+    expect(screen.getByLabelText("Shared secret")).toBeTruthy();
     expect(
-      screen.getByRole("link", { name: "Open connection setup" }).getAttribute(
-        "href",
-      ),
-    ).toBe("/api/connections/etsy/authorize");
+      screen.getByRole("link", { name: "Manage connections" }).getAttribute("href"),
+    ).toBe("/app/connections");
+    expect(screen.queryByRole("button", { name: "Connect account" })).toBeNull();
+
+    rerender(
+      <MissionBlockerCard
+        missionId="m1"
+        blocker={blocker({
+          kind: "connection",
+          title: "Connect Etsy",
+          detail: "Authorize the shop.",
+          payload: {
+            provider: "etsy",
+            stage: "oauth",
+            scopes: ["listings_r", "listings_w"],
+            hasAppCredentials: true,
+            authUrl: "/api/connections/etsy/authorize",
+          },
+        })}
+        onResolved={() => {}}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: "Connect account" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Check again" })).toBeTruthy();
+    expect(screen.queryByLabelText("Keystring")).toBeNull();
   });
 });

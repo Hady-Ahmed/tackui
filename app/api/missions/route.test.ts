@@ -29,6 +29,10 @@ vi.mock("@/lib/agents/builder", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/agents/builder")>();
   return { ...actual, fetchPlatformCatalog: vi.fn() };
 });
+vi.mock("@/lib/storage/client", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/storage/client")>();
+  return { ...actual, deleteObject: vi.fn() };
+});
 
 import { GET as listGET, POST as createPOST } from "./route";
 import {
@@ -68,8 +72,10 @@ import {
   getCredentialDecrypted,
   setCredential,
 } from "@/lib/credentials/credential-store";
+import { resolveConnectionBlockers } from "@/lib/missions/actions";
 import { upsertConnector } from "@/lib/connectors/connector-store";
 import type { Mission } from "@/lib/missions/types";
+import { deleteObject } from "@/lib/storage/client";
 
 const USER = {
   id: "user-missions",
@@ -138,6 +144,7 @@ beforeEach(async () => {
     providers: [],
     tools: [],
   });
+  vi.mocked(deleteObject).mockReset().mockResolvedValue(undefined);
   if (!pgStarted) return;
   await runMigrations();
   await query("DELETE FROM missions");
@@ -148,6 +155,7 @@ beforeEach(async () => {
   await query("DELETE FROM deleted_threads");
   await query("DELETE FROM credentials");
   await query("DELETE FROM connectors");
+  await query("DELETE FROM oauth_connections");
 });
 
 function itPg(name: string, fn: () => Promise<void>): void {
@@ -554,6 +562,39 @@ describe("PATCH/DELETE /api/missions/:id", () => {
       [mission.threadId],
     );
     expect(tombstone.rowCount).toBe(1);
+  });
+
+  itPg("removes artifact objects after the mission delete commits", async () => {
+    const mission = await seedMission();
+    const key = `missions/${mission.id}/artifact-object`;
+    await query(
+      `INSERT INTO artifacts (id, org_id, user_id, mission_id, cycle_id, name,
+         mime, size, storage_key)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+      [
+        randomUUID(),
+        USER.orgId,
+        USER.id,
+        mission.id,
+        "cycle-1",
+        "draft.png",
+        "image/png",
+        10,
+        key,
+      ],
+    );
+
+    const res = await detailDELETE(
+      new Request(`http://localhost/api/missions/${mission.id}`, { method: "DELETE" }),
+      params(mission.id),
+    );
+
+    expect(res.status).toBe(204);
+    expect(deleteObject).toHaveBeenCalledWith(key);
+    const rows = await query(`SELECT 1 FROM artifacts WHERE mission_id = $1`, [
+      mission.id,
+    ]);
+    expect(rows.rowCount).toBe(0);
   });
 
   itPg("refuses deletion while a worker holds a live lease", async () => {
@@ -1214,7 +1255,7 @@ describe("mission blocker routes", () => {
     expect((await getMission(mission.id))?.status).toBe("blocked");
   });
 
-  itPg("refuses to fake a connection resolve before the integration lands", async () => {
+  itPg("refuses a connection resolve before the app and OAuth grant exist", async () => {
     const { mission, blockerId } = await seedBlockedMission({
       kind: "connection",
       payload: {
@@ -1229,10 +1270,41 @@ describe("mission blocker routes", () => {
     );
     expect(res.status).toBe(409);
     await expect(res.json()).resolves.toMatchObject({
-      code: "MISSION_BLOCKER_KIND",
+      code: "MISSION_BLOCKER_UNRESOLVED",
     });
     expect((await getMission(mission.id))?.status).toBe("blocked");
     expect(await getOpenMissionBlocker(mission.id)).not.toBeNull();
+  });
+
+  itPg("queues a blocked mission once the Etsy connection is ready", async () => {
+    const { mission, blockerId } = await seedBlockedMission({
+      kind: "connection",
+      payload: {
+        provider: "etsy",
+        stage: "oauth",
+        scopes: ["listings_r", "listings_w", "shops_r"],
+      },
+    });
+    await query(
+      `INSERT INTO oauth_connections
+         (id, user_id, org_id, provider, keystring_encrypted,
+          app_secret_encrypted, refresh_token_encrypted,
+          access_token_encrypted, access_expires_at, scopes, shop_id,
+          shop_name, status)
+       VALUES ($1,$2,$3,'etsy','key','secret','refresh','access',
+               now() + interval '1 hour',
+               ARRAY['listings_r','listings_w','shops_r'],'shop-1','Shop','connected')`,
+      [randomUUID(), USER.id, USER.orgId],
+    );
+
+    const res = await resolvePOST(
+      resolveRequest(mission.id, blockerId, { resolution: {} }),
+      blockerParams(mission.id, blockerId),
+    );
+
+    expect(res.status).toBe(200);
+    expect((await getMission(mission.id))?.status).toBe("queued");
+    expect(await getOpenMissionBlocker(mission.id)).toBeNull();
   });
 
   itPg("rejects a secret blocker whose provider or field names are not credential-safe", async () => {
@@ -1467,5 +1539,87 @@ describe("mission blocker routes", () => {
       blockerParams("m1", "b1"),
     );
     expect(res.status).toBe(429);
+  });
+});
+
+describe("connection blocker auto-resolve", () => {
+  async function seedReadyEtsyConnection(): Promise<void> {
+    await query(
+      `INSERT INTO oauth_connections
+         (id, user_id, org_id, provider, keystring_encrypted,
+          app_secret_encrypted, refresh_token_encrypted,
+          access_token_encrypted, access_expires_at, scopes, shop_id,
+          shop_name, status)
+       VALUES ($1,$2,$3,'etsy','key','secret','refresh','access',
+               now() + interval '1 hour',
+               ARRAY['listings_r','listings_w','shops_r'],'shop-1','Shop','connected')`,
+      [randomUUID(), USER.id, USER.orgId],
+    );
+  }
+
+  itPg("resolves every blocked mission waiting on the provider", async () => {
+    await seedReadyEtsyConnection();
+    const flat = await seedBlockedMission({
+      kind: "connection",
+      payload: { provider: "etsy", stage: "oauth" },
+    });
+    const nested = await seedBlockedMission({
+      kind: "connection",
+      payload: { request: { provider: "etsy" } },
+    });
+    const mismatch = await seedBlockedMission({
+      kind: "connection",
+      payload: { provider: "etsy_other", stage: "oauth" },
+    });
+    // A queued mission with a stale open card must not be touched: the
+    // resolver only acts on missions currently blocked.
+    const queued = await seedMission();
+    await openMissionBlocker({
+      missionId: queued.id,
+      kind: "connection",
+      title: "Stale connection card",
+      detail: "Not actionable while queued.",
+      payload: { provider: "etsy" },
+    });
+
+    const count = await resolveConnectionBlockers(USER.id, "etsy");
+
+    expect(count).toBe(2);
+    expect((await getMission(flat.mission.id))?.status).toBe("queued");
+    expect((await getMission(nested.mission.id))?.status).toBe("queued");
+    expect(await getOpenMissionBlocker(flat.mission.id)).toBeNull();
+    expect(await getOpenMissionBlocker(nested.mission.id)).toBeNull();
+    expect((await getMission(mismatch.mission.id))?.status).toBe("blocked");
+    expect(await getOpenMissionBlocker(mismatch.mission.id)).not.toBeNull();
+    expect((await getMission(queued.id))?.status).toBe("queued");
+    expect(await getOpenMissionBlocker(queued.id)).not.toBeNull();
+  });
+
+  itPg("resolves nothing when the connection is not ready", async () => {
+    const { mission } = await seedBlockedMission({
+      kind: "connection",
+      payload: { provider: "etsy", stage: "oauth" },
+    });
+
+    // No row at all.
+    expect(await resolveConnectionBlockers(USER.id, "etsy")).toBe(0);
+    // App credentials present but the grant is gone.
+    await query(
+      `INSERT INTO oauth_connections
+         (id, user_id, org_id, provider, keystring_encrypted,
+          app_secret_encrypted, refresh_token_encrypted,
+          access_token_encrypted, access_expires_at, scopes, shop_id, status)
+       VALUES ($1,$2,$3,'etsy','key','secret',NULL,NULL,NULL,
+               ARRAY['listings_r','listings_w','shops_r'],NULL,'connected')`,
+      [randomUUID(), USER.id, USER.orgId],
+    );
+    expect(await resolveConnectionBlockers(USER.id, "etsy")).toBe(0);
+
+    expect((await getMission(mission.id))?.status).toBe("blocked");
+    expect(await getOpenMissionBlocker(mission.id)).not.toBeNull();
+  });
+
+  it("ignores an unknown provider", async () => {
+    await expect(resolveConnectionBlockers(USER.id, "unknown")).resolves.toBe(0);
   });
 });

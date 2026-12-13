@@ -9,11 +9,12 @@ mission, runs one cycle, records the result, and schedules the next wake.
 This doc covers the data foundation (schema, state machine, wake arithmetic,
 dossier, store, claim/lease recovery), the worker that executes cycles, the
 session HTTP API that launches and controls missions, the blocker cards and
-deterministic tool resolver, and the UI that surfaces them (header, chat,
-Plan/Artifacts/Timeline tabs, budget top-up, and liveness banners). Tool
-approvals, artifact storage, provider connections, and email delivery land in
+deterministic tool resolver, artifact storage, provider connections, and the
+UI that surfaces them (header, chat, Plan/Artifacts/Timeline tabs, budget
+top-up, and liveness banners). Tool approvals and email delivery land in
 later changes; where this doc says "the worker does X", the primitive exists
-in `lib/missions/` and `scripts/mission-worker.ts` is its caller.
+in `lib/missions/` and `scripts/mission-worker.ts` is its caller. Connections
+have their own doc: [connections.md](./connections.md).
 
 ## Statuses and transitions
 
@@ -265,12 +266,16 @@ re-reads every field defensively instead of trusting either.
   against live state. Still missing → 409 with the current reason; catalog
   unavailable → 503, and the mission stays blocked rather than resolving on
   absent evidence.
-- **Connection.** Scaffold for the provider integration: shows provider,
-  stage, scopes, and the authorize URL (same-origin paths or http(s) only).
-  The generic resolve route refuses it (409 `MISSION_BLOCKER_KIND`) rather
-  than queueing a cycle the run gate would immediately block again;
-  provider-specific checks and the OAuth callback auto-resolve arrive with
-  that integration.
+- **Connection.** The card shows provider, stage (app credentials / OAuth /
+  scopes), required scopes, and the authorize URL. When the app pair is
+  missing it embeds the same write-only keystring/shared-secret form as
+  `/app/connections`; "Connect account" starts the PKCE flow and "Check
+  again" re-runs the run gate's live readiness check. A connection resolve
+  is accepted only when `connectionReadiness` passes (app → grant → scopes);
+  otherwise it returns 409 `MISSION_BLOCKER_UNRESOLVED` with the
+  stage-specific remedy instead of queueing a cycle the gate would
+  immediately block again. The OAuth callback auto-resolves open connection
+  blockers for the user/provider. See [connections.md](./connections.md).
 - **Approval.** Not part of the resolve route: approvals get their own action
   when the tool integration that creates them lands. The card placeholder
   makes that explicit.
@@ -487,12 +492,13 @@ overrides at request time.
 
 ## Not implemented yet
 
-Tool approvals (the action behind an `approval` blocker), Etsy/provider
-connections, and email delivery follow in subsequent changes. The session API,
-blocker cards and resolver, artifacts/storage, and the UI shell above
-(including the Plan/Artifacts/Timeline tabs and budget top-up), the internal
-report and artifact callbacks, and the worker process already exist
-(`app/api/missions/`, `components/missions/`, `lib/missions/resolver.ts`,
-`lib/storage/`, `app/api/internal/missions/[id]/report/route.ts`,
+Tool approvals (the action behind an `approval` blocker) and email delivery
+follow in subsequent changes. The session API, blocker cards and resolver,
+artifacts/storage, provider connections, and the UI shell above (including
+the Plan/Artifacts/Timeline tabs and budget top-up), the internal report and
+artifact callbacks, and the worker process already exist
+(`app/api/missions/`, `components/missions/`,
+`app/api/connections/`, `lib/missions/resolver.ts`, `lib/storage/`,
+`app/api/internal/missions/[id]/report/route.ts`,
 `app/api/internal/missions/[id]/artifacts/route.ts`, and
 `scripts/mission-worker.ts`).

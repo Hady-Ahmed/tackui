@@ -376,6 +376,45 @@ describe("modelKeyState", () => {
   });
 });
 
+describe("toolKeyState — connection-backed toolkits", () => {
+  const etsy: BuilderToolOption = {
+    name: "create_draft_listing",
+    label: "Create draft listing",
+    requiresKey: "etsy_keystring",
+    platformFallback: false,
+    toolkit: "etsy",
+    connection: "etsy",
+    credentials: [
+      { depKey: "etsy_keystring", label: "Etsy keystring" },
+      { depKey: "etsy_shared_secret", label: "Etsy shared secret" },
+    ],
+  };
+
+  it("reports a connection requirement instead of the missing-key state", () => {
+    // The OAuth flow owns these secrets; there is no /credentials form to
+    // "connect", so a missing-key badge would send the user to a dead end.
+    expect(toolKeyState(etsy, credentialsState([]))).toEqual({
+      status: "connection",
+      providerLabel: "Etsy",
+    });
+  });
+
+  it("uses the catalog label when one exists", () => {
+    const state = toolKeyState(etsy, {
+      ...credentialsState([]),
+      catalog: {
+        etsy: {
+          kind: "tool",
+          keyName: "etsy_keystring",
+          label: "Etsy shop",
+          fields: [],
+        },
+      },
+    });
+    expect(state).toEqual({ status: "connection", providerLabel: "Etsy shop" });
+  });
+});
+
 describe("toolKeyState", () => {
   it("treats a free tool as none", () => {
     expect(toolKeyState(TOOLS[0], credentialsState([]))).toEqual({ status: "none" });

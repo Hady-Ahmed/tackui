@@ -231,6 +231,15 @@ no Docker required, no cleanup between runs (see `vitest.config.mjs`).
   zod schema strips undeclared fields on EVERY write AND read (the
   round-trip test pins it), so removing the field silently drops the
   contract and the run gate never fires. See docs/agent-builder.md.
+- **Connection-backed toolkits are gated by `requirements.tools[].connection`,
+  and the zod schema strips undeclared fields** — the marker travels
+  discovery → `/api/tools` → `buildRequirements` → the agent snapshot → the
+  run gate, all in the same change. The gate resolves each provider ONCE,
+  delivers `etsy_keystring` / `etsy_shared_secret` / `etsy_access_token` /
+  `etsy_shop_id`, and skips those tools in the generic credential loop.
+  Removing the field silently disables the gate; `/credentials` must not
+  offer a form for these toolkits (the OAuth flow owns them). See
+  docs/connections.md.
 - **AG-UI protocol spec:** https://docs.ag-ui.com — see
   [Events](https://docs.ag-ui.com/concepts/events),
   [Messages](https://docs.ag-ui.com/concepts/messages), and
@@ -285,6 +294,10 @@ full how-it-works detail this file deliberately omits:
   storage_key identity, the authz matrix, the explicit attach/detach lifecycle
   and the delete cascade, migration/backfill, the route map, the `/knowledge`
   management page
+- **`docs/connections.md`** — per-user third-party OAuth connections (Etsy
+  first): the BYO Seller App model, migration 0024, PKCE authorize/callback,
+  the access-token broker, `requirements.tools[].connection` + run-gate
+  blockers, the credentials-catalog exclusion, and the `/app/connections` UI
 - **`docs/catalog.md`** — templates vs installed copies, install semantics,
   lifecycle/tombstones, run gates, monetization gates + copy policy
 - **`docs/auth-and-orgs.md`** — Better Auth setup, access control, orgs,

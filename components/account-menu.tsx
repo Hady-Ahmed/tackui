@@ -379,6 +379,18 @@ export function AccountMenu({ collapsed = false }: { collapsed?: boolean } = {})
           >
             API keys
           </button>
+          {/* Connections — per-user OAuth accounts (Etsy Seller App + shop).
+              Secrets are managed by the OAuth flow, not the generic key
+              store, so this is a separate surface. */}
+          <button
+            onClick={() => {
+              router.push("/app/connections");
+              setOpen(false);
+            }}
+            className="block w-full px-3 py-2 text-left text-sm text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
+          >
+            Connections
+          </button>
           {/* New workspace — always available on SaaS. Lives here (not in
               the org switcher) so it's reachable even when the user has
               only one org and the switcher is hidden. Free workspaces

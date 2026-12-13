@@ -34,6 +34,7 @@ export async function GET() {
         // The toolkit slug (the credential provider) + the full credential
         // contract — multi-credential toolkits list several fields.
         toolkit: t.toolkit,
+        connection: t.connection ?? null,
         credentials: t.credentials,
         parameters: t.parameters ?? null,
       })),

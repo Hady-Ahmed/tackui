@@ -23,6 +23,13 @@ vi.mock("@/lib/connectors/connector-store", () => ({
   getConnectorsByIds: (...a: unknown[]) => mockGetConnectorsByIds(...a),
 }));
 
+// The connection resolver owns the OAuth row + token broker; its own suite
+// covers those. Here it stands in for the deps the gate must pass through.
+const mockResolveConnectionDeps = vi.fn();
+vi.mock("@/lib/integrations/connections", () => ({
+  resolveConnectionDeps: (...a: unknown[]) => mockResolveConnectionDeps(...a),
+}));
+
 const mockConsumeQuota = vi.fn();
 vi.mock("@/lib/ratelimit/platform-quota", () => ({
   consumePlatformKeyQuota: (...a: unknown[]) => mockConsumeQuota(...a),
@@ -103,6 +110,7 @@ describe("lib/agents/run-gate", () => {
     mockGetAgent.mockReset();
     mockGetCredentialSecrets.mockReset();
     mockGetConnectorsByIds.mockReset();
+    mockResolveConnectionDeps.mockReset();
     mockConsumeQuota.mockReset();
     mockGetEnforcementLimits.mockReset();
     mockConsumeQuota.mockReturnValue({
@@ -722,6 +730,7 @@ describe("lib/agents/run-gate — contract present despite null requiresKey", ()
     mockGetAgent.mockReset();
     mockGetCredentialSecrets.mockReset();
     mockGetConnectorsByIds.mockReset();
+    mockResolveConnectionDeps.mockReset();
     mockConsumeQuota.mockReset();
     mockGetEnforcementLimits.mockReset();
     mockConsumeQuota.mockReturnValue({ allowed: true, resetAt: Date.now() + 1000, used: 1 });
@@ -811,6 +820,7 @@ describe("lib/agents/run-gate — knowledge", () => {
     mockGetAgent.mockReset();
     mockGetCredentialSecrets.mockReset();
     mockGetConnectorsByIds.mockReset();
+    mockResolveConnectionDeps.mockReset();
     mockConsumeQuota.mockReset();
     mockGetEnforcementLimits.mockReset();
     mockConsumeQuota.mockReturnValue({ allowed: true, resetAt: Date.now() + 1000, used: 1 });
@@ -1011,6 +1021,7 @@ describe("lib/agents/run-gate — structured blockers", () => {
     mockGetAgent.mockReset();
     mockGetCredentialSecrets.mockReset();
     mockGetConnectorsByIds.mockReset();
+    mockResolveConnectionDeps.mockReset();
     mockConsumeQuota.mockReset();
     mockGetEnforcementLimits.mockReset();
     mockConsumeQuota.mockReturnValue({ allowed: true, resetAt: Date.now() + 1000, used: 1 });
@@ -1125,6 +1136,147 @@ describe("lib/agents/run-gate — structured blockers", () => {
     const { checkBuilderRunGate } = await loadGate();
     const result = await checkBuilderRunGate(user, "agent-1");
     expect(result.blockers.map((b) => b.code)).toEqual(["MODEL_KEY_MISSING"]);
+  });
+
+  it("resolves a connection-backed toolkit once and skips the generic credential loop", async () => {
+    mockGetAgent.mockResolvedValue(
+      builderAgent({
+        model: { provider: "openai", id: "gpt-5", platformTier: false, depKey: "openai_api_key", name: "OpenAIChat" },
+        tools: [
+          {
+            name: "create_draft_listing",
+            label: "Create draft listing",
+            requiresKey: "etsy_keystring",
+            provider: "etsy",
+            connection: "etsy",
+            platformFallback: false,
+            credentials: [
+              { depKey: "etsy_keystring", label: "Etsy keystring" },
+              { depKey: "etsy_shared_secret", label: "Etsy shared secret" },
+            ],
+          },
+          {
+            name: "get_listing",
+            label: "Get listing",
+            requiresKey: "etsy_keystring",
+            provider: "etsy",
+            connection: "etsy",
+            platformFallback: false,
+            credentials: [
+              { depKey: "etsy_keystring", label: "Etsy keystring" },
+              { depKey: "etsy_shared_secret", label: "Etsy shared secret" },
+            ],
+          },
+        ],
+        connectors: [],
+      }),
+    );
+    mockGetCredentialSecrets.mockResolvedValue({ openai: { api_key: "sk-runner" } });
+    mockResolveConnectionDeps.mockResolvedValue({
+      ok: true,
+      row: { provider: "etsy", shopId: "42" },
+      deps: {
+        contextItems: [
+          { description: "etsy_keystring", value: "ks" },
+          { description: "etsy_shared_secret", value: "ss" },
+          { description: "etsy_access_token", value: "tok" },
+          { description: "etsy_shop_id", value: "42" },
+        ],
+        reservedDepKeys: [
+          "etsy_keystring",
+          "etsy_shared_secret",
+          "etsy_access_token",
+          "etsy_shop_id",
+        ],
+      },
+    });
+    const { checkBuilderRunGate } = await loadGate();
+    const result = await checkBuilderRunGate(user, "agent-1");
+
+    expect(result.response).toBeNull();
+    expect(result.blockers).toEqual([]);
+    // One toolkit, many functions → ONE resolve.
+    expect(mockResolveConnectionDeps).toHaveBeenCalledTimes(1);
+    expect(mockResolveConnectionDeps).toHaveBeenCalledWith("user-1", "etsy");
+    expect(result.contextItems).toEqual([
+      { description: "openai_api_key", value: "sk-runner" },
+      { description: "etsy_keystring", value: "ks" },
+      { description: "etsy_shared_secret", value: "ss" },
+      { description: "etsy_access_token", value: "tok" },
+      { description: "etsy_shop_id", value: "42" },
+    ]);
+    expect(result.reservedDepKeys).toEqual(
+      expect.arrayContaining([
+        "etsy_keystring",
+        "etsy_shared_secret",
+        "etsy_access_token",
+        "etsy_shop_id",
+      ]),
+    );
+    // The generic loop would have 402'd for a key the /credentials page can
+    // never store; the connection path owns it instead.
+    expect(mockGetCredentialSecrets).toHaveBeenCalledWith("user-1");
+  });
+
+  it("turns an unresolved connection into ONE needs-connection blocker", async () => {
+    mockGetAgent.mockResolvedValue(
+      builderAgent({
+        model: { provider: "openai", id: "gpt-5", platformTier: false, depKey: "openai_api_key", name: "OpenAIChat" },
+        tools: [
+          {
+            name: "create_draft_listing",
+            label: "Create draft listing",
+            requiresKey: "etsy_keystring",
+            provider: "etsy",
+            connection: "etsy",
+            platformFallback: false,
+          },
+          {
+            name: "get_listing",
+            label: "Get listing",
+            requiresKey: "etsy_keystring",
+            provider: "etsy",
+            connection: "etsy",
+            platformFallback: false,
+          },
+        ],
+        connectors: [],
+      }),
+    );
+    mockGetCredentialSecrets.mockResolvedValue({ openai: { api_key: "sk-runner" } });
+    mockResolveConnectionDeps.mockResolvedValue({
+      ok: false,
+      blocker: {
+        kind: "connection",
+        code: "CONNECTION_OAUTH_MISSING",
+        message: "Connect your Etsy shop to run it.",
+        provider: "etsy",
+        stage: "oauth",
+        meta: {
+          provider: "etsy",
+          stage: "oauth",
+          scopes: ["listings_r"],
+          hasAppCredentials: true,
+          authUrl: "/api/connections/etsy/authorize",
+        },
+      },
+    });
+    const { checkBuilderRunGate } = await loadGate();
+    const result = await checkBuilderRunGate(user, "agent-1");
+
+    expect(result.response?.status).toBe(402);
+    expect(result.blockers).toEqual([
+      expect.objectContaining({
+        kind: "connection",
+        code: "CONNECTION_OAUTH_MISSING",
+        provider: "etsy",
+        stage: "oauth",
+      }),
+    ]);
+    expect(mockResolveConnectionDeps).toHaveBeenCalledTimes(1);
+    // A refused run delivers nothing — the 402 short-circuits before the
+    // final dedupe, exactly like every other blocker.
+    expect(result.contextItems).toEqual([]);
   });
 
   it("missing tool credentials → a secret blocker listing exactly the missing fields", async () => {
@@ -1255,6 +1407,7 @@ describe("lib/agents/run-gate — structural context-item dedupe", () => {
     mockGetAgent.mockReset();
     mockGetCredentialSecrets.mockReset();
     mockGetConnectorsByIds.mockReset();
+    mockResolveConnectionDeps.mockReset();
     mockConsumeQuota.mockReset();
     mockGetEnforcementLimits.mockReset();
     mockConsumeQuota.mockReturnValue({ allowed: true, resetAt: Date.now() + 1000, used: 1 });

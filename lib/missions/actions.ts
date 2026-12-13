@@ -45,9 +45,15 @@ import {
 } from "@/lib/credentials/credential-store";
 import { getAgent } from "@/lib/agents/agent-store";
 import { withKeyedLock, KeyedLockUnavailableError } from "@/lib/db/keyed-lock";
-import { withTransaction, type PgQueryable } from "@/lib/db/pg";
+import { query, withTransaction, type PgQueryable } from "@/lib/db/pg";
 import { logWarn } from "@/lib/log/error";
 import { deleteObject } from "@/lib/storage/client";
+import {
+  connectionProviderMeta,
+  connectionReadiness,
+  getConnection,
+  isConnectionProvider,
+} from "@/lib/integrations/connections";
 import {
   isCredentialFieldKey,
   isCredentialProvider,
@@ -544,6 +550,9 @@ function blockerResolutionMessage(
   if (kind === "secret" && normalized.provider) {
     return `I saved the ${normalized.provider} credential.`;
   }
+  if (kind === "connection" && normalized.provider) {
+    return `I connected my ${normalized.provider} account.`;
+  }
   return null;
 }
 
@@ -706,15 +715,33 @@ export async function resolveBlocker(
       }
       break;
     }
-    case "connection":
-      // Scaffold: provider-specific checks land with the connection
-      // integration. Merely confirming here would queue a cycle that the run
-      // gate immediately blocks again, so refuse instead of faking progress.
-      throw new MissionActionError(
-        409,
-        "MISSION_BLOCKER_KIND",
-        "Connecting accounts arrives with the provider integration — this card can't resolve yet.",
-      );
+    case "connection": {
+      const provider = normalized.provider;
+      if (!provider || !isConnectionProvider(provider)) {
+        throw new MissionActionError(
+          400,
+          "MISSION_BLOCKER_RESOLUTION_INVALID",
+          "This blocker doesn't name a supported connection provider.",
+        );
+      }
+      const row = await getConnection(actor.userId, provider);
+      const readiness = connectionReadiness(row, provider);
+      if (!readiness.ready) {
+        const label = connectionProviderMeta(provider).label;
+        const message =
+          readiness.stage === "app_credentials"
+            ? `Save your ${label} Seller App credentials first.`
+            : readiness.stage === "scopes"
+              ? `Reconnect your ${label} shop and approve the required permissions first.`
+              : `Connect your ${label} shop first.`;
+        throw new MissionActionError(
+          409,
+          "MISSION_BLOCKER_UNRESOLVED",
+          message,
+        );
+      }
+      break;
+    }
     case "approval":
       throw new MissionActionError(
         409,
@@ -982,4 +1009,64 @@ export async function deleteMission(
     });
   }
   return result;
+}
+
+/**
+ * Auto-resolve every open `needs_connection` blocker for this user/provider
+ * after a successful OAuth callback. Each mission resolves in its own
+ * transaction; one already moved by another tab (or a stale row) is logged
+ * and skipped, never rolled into another mission's outcome.
+ *
+ * Returns the number of missions queued. The connection grant is stored
+ * before this runs, so a failure here is recoverable with Check again.
+ */
+export async function resolveConnectionBlockers(
+  userId: string,
+  provider: string,
+): Promise<number> {
+  if (!isConnectionProvider(provider)) return 0;
+  const readiness = connectionReadiness(
+    await getConnection(userId, provider),
+    provider,
+  );
+  if (!readiness.ready) return 0;
+
+  const rows = await query<{ mission_id: string; blocker_id: string }>(
+    `SELECT m.id AS mission_id, b.id AS blocker_id
+     FROM missions m
+     JOIN mission_blockers b
+       ON b.mission_id = m.id AND b.status = 'open'
+     WHERE m.user_id = $1
+       AND m.status = 'blocked'
+       AND b.kind = 'connection'
+       AND COALESCE(b.payload->>'provider', b.payload->'request'->>'provider') = $2`,
+    [userId, provider],
+  );
+
+  let resolved = 0;
+  for (const row of rows.rows) {
+    try {
+      const blocker = await getOpenMissionBlocker(row.mission_id);
+      if (!blocker || blocker.id !== row.blocker_id) continue;
+      await withTransaction(
+        resolveTransition(
+          row.mission_id,
+          blocker,
+          { provider, source: "oauth_callback" },
+          userId,
+          blockerResolutionMessage("connection", normalizeMissionBlocker({
+            kind: "connection",
+            payload: blocker.payload,
+          }), { provider, source: "oauth_callback" }),
+        ),
+      );
+      resolved += 1;
+    } catch (err) {
+      logWarn("[missions] failed to auto-resolve a connection blocker", err, {
+        missionId: row.mission_id,
+        provider,
+      });
+    }
+  }
+  return resolved;
 }

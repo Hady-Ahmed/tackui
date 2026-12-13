@@ -254,6 +254,27 @@ describe("proxy — per-IP rate limiting (AUTH_DISABLED=false)", () => {
     expect(gated.status).toBe(401);
   });
 
+  it("leaves only the OAuth callback to its single-use state check", async () => {
+    // The provider's cross-site redirect may drop the session cookie; the
+    // callback authenticates by the oauth_states row it consumes.
+    const callback = await proxy(makeRequest("/api/connections/etsy/callback"));
+    expect(callback.status).toBe(200);
+
+    // The authorize/setup routes still need a session cookie.
+    const authorize = await proxy(makeRequest("/api/connections/etsy/authorize"));
+    expect(authorize.status).toBe(401);
+
+    // Exact `<provider>/callback` shape — lookalikes are not the callback.
+    for (const path of [
+      "/api/connections/etsy/callbackXYZ",
+      "/api/connections/callback",
+      "/api/connections/a/b/callback",
+      "/api/connections/",
+    ]) {
+      expect((await proxy(makeRequest(path))).status).toBe(401);
+    }
+  });
+
   it("still caps /api/internal/* with the global IP flood limit (cookie bypass comes after the count)", async () => {
     // Internal mission callbacks bypass the cookie gate (token auth in the
     // route) but must remain under the per-IP cap. Exhaust the bucket with

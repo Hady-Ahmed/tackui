@@ -94,6 +94,29 @@ All notable changes to this project will be documented in this file. The format 
   the live run dependencies at call time, so a resumed run reports with its
   own deps and the token is never captured in the tool object.
 
+- **Added: per-user Etsy connections (BYO Seller App OAuth).** A user can
+  save their own Etsy Seller App keystring/shared secret on
+  `/app/connections`, connect their shop through PKCE OAuth, and let builder
+  agents use the new Etsy toolkit (shop, taxonomy, draft listings, image
+  upload, listing update). App credentials and tokens are encrypted at rest
+  and write-only; the OAuth state is stored hashed and consumed atomically;
+  a token broker refreshes under a row lock because Etsy rotates refresh
+  tokens. Agents declare `requirements.tools[].connection`; the run gate
+  resolves each provider once, delivers `etsy_keystring`,
+  `etsy_shared_secret`, `etsy_access_token`, and `etsy_shop_id`, and turns a
+  missing app, grant, or scope into a connection blocker card instead of a
+  failed run. The credentials page no longer offers a dead key form for
+  connection-backed toolkits; the builder shows a "Requires Etsy connection"
+  badge. Etsy has no sandbox, so tests mock the API.
+
+- **Changed: mission blocker cards now handle provider connections for
+  real.** A `needs_connection` blocker shows the provider, setup stage, and
+  required scopes, accepts the Seller App pair inline when it is missing,
+  offers Connect account / Check again / Manage connections, and is
+  auto-resolved by the OAuth callback. The generic resolve route is gated
+  on live readiness (app → grant → scopes) and 409s with the stage-specific
+  remedy rather than queueing a cycle the gate would block again.
+
 - **Fixed: the agent builder's Connect key form scrolls into view when it
   opens (#629).** The card renders below the builder's actions, so on a
   long form clicking Connect could look like it did nothing. The form now

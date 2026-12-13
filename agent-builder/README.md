@@ -58,6 +58,12 @@ At boot the service scans everything agno ships on THIS deployment
 - Toolkits are constructed once with throwaway dummy credentials purely to
   read their identity, function list, and json-schema parameters; the
   dummies never reach the network.
+- This service's own `toolkits/` package is scanned with the same class and
+  credential derivation as `agno.tools.*`; the module leaf is the provider
+  slug (`toolkits/etsy.py` → `etsy`, so dep keys are `etsy_keystring` /
+  `etsy_shared_secret`). A class that sets `connection_provider` takes its
+  credentials from a platform-managed connection (OAuth); the platform
+  payload carries the marker as `connection`.
 
 So the admin menu shows exactly what this deployment can actually serve —
 nothing dead is ever offered.

@@ -84,6 +84,10 @@ export interface AgentRequirements {
     label?: string;
     requiresKey?: string | null;
     provider?: string | null;
+    /** Connection provider slug (e.g. "etsy") for OAuth-backed toolkits;
+     *  the generic credential loop skips these and the gate resolves the
+     *  whole dep set from the user's connection row. */
+    connection?: string;
     /**
      * Always present after the store parses a requirements payload —
      * old snapshots default to false (fail-closed: the run gate then

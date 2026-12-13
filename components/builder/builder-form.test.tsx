@@ -559,6 +559,7 @@ const TOOLKIT_TOOLS: BuilderToolOption[] = [
     requiresKey: "tavily_api_key",
     platformFallback: true,
     toolkit: "tavily",
+    connection: null,
     credentials: [{ depKey: "tavily_api_key", label: "Tavily api key" }],
   },
   {
@@ -567,6 +568,7 @@ const TOOLKIT_TOOLS: BuilderToolOption[] = [
     requiresKey: "tavily_api_key",
     platformFallback: true,
     toolkit: "tavily",
+    connection: null,
     credentials: [{ depKey: "tavily_api_key", label: "Tavily api key" }],
   },
 ];
@@ -613,6 +615,35 @@ describe("BuilderForm — the Tools palette name spans (#483, #619)", () => {
         }) as HTMLInputElement
       ).getAttribute("aria-label"),
     ).toBe("Web search (Tavily)");
+  });
+
+  it("renders a connection requirement badge that links to the Connections page", () => {
+    const etsyTools: BuilderToolOption[] = [
+      {
+        name: "create_draft_listing",
+        label: "Create draft listing",
+        requiresKey: "etsy_keystring",
+        platformFallback: false,
+        toolkit: "etsy",
+        connection: "etsy",
+        credentials: [
+          { depKey: "etsy_keystring", label: "Etsy keystring" },
+          { depKey: "etsy_shared_secret", label: "Etsy shared secret" },
+        ],
+      },
+    ];
+    render(<BuilderForm {...builderProps({ tools: etsyTools })} />);
+
+    expect(screen.getByText(/Requires Etsy connection/)).toBeTruthy();
+    expect(
+      screen.getByRole("link", { name: "Connect" }).getAttribute("href"),
+    ).toBe("/app/connections");
+    expect(screen.queryByText(/Needs your Etsy key/)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Expand Etsy" }));
+    // No in-palette key form for a connection toolkit — the badge is the
+    // whole affordance.
+    expect(screen.queryByLabelText(/Etsy keystring/)).toBeNull();
   });
 
   it("first expand leaves an empty selection empty — the chevron is pure disclosure (#628)", () => {

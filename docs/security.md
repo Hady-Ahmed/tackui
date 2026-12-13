@@ -153,6 +153,16 @@ secret stores whose boundaries are worth stating explicitly:
   connector at a private/internal address is a 400 (the AgentOS fetches
   connector URLs at run time with the org's token attached; http(s)-only
   alone doesn't stop `https://169.254.169.254/`).
+- **Third-party OAuth connections** (`lib/integrations/connections.ts`,
+  migration 0024) — per-user Etsy Seller App credentials and OAuth tokens.
+  Both are encrypted at rest (same AES-256-GCM mechanism) and write-only:
+  responses carry presence booleans/display fields only. The OAuth
+  `state` is stored **hashed** and consumed with an atomic `DELETE`; the
+  PKCE verifier is encrypted. Saving a new app clears the old grant
+  (its refresh token belongs to the old app). The token broker is the
+  only refresher, under a row `FOR UPDATE` lock, because Etsy rotates the
+  refresh token on every use. See
+  [connections.md](./connections.md#security-notes).
 
 **The platform resolves MCP attach URLs from its own registry — never
 from the run wire.** Connector create/edit **push-first-sync** the
@@ -435,6 +445,8 @@ Enforced in route handlers, post-auth, keyed by `user.id`. Limits (see
 | `/api/billing/subscription` GET + `/api/org` GET | 60/min per user (`accountRead`) | — |
 | `/api/internal/missions/*` POST | 120/min per token's user (`missionCallback`, `MISSION_CALLBACK_RATE_MAX`-overridable) — dispatcher report/artifact callbacks; keyed by the token's user after verification, and the per-IP flood cap still applies | — |
 | `/api/artifacts/[id]` GET | 180/min per token's user (mission token) or session user (`missionRead`, `MISSION_READ_RATE_MAX`-overridable) — owner-only; a token for another mission is 403 | — |
+| `/api/connections/[provider]` GET | 60/min per user (shares `agentRead`) — status reads never expose a secret | — |
+| `/api/connections/[provider]` PUT/DELETE + `/app` PUT + `/authorize` GET + `/callback` GET + `/test` POST | 20/min per user (`connectionMutate`; the callback is keyed by the state row's user) — every one of these encrypts/decrypts secrets or makes an outbound Etsy call | — |
 | `/api/missions` GET + `/api/missions/[id]` GET + `/api/missions/[id]/messages` + `/api/missions/[id]/timeline` | 180/min per user (`missionRead`, `MISSION_READ_RATE_MAX`-overridable) — the combined detail poll is one request every 2s per open mission; the budget leaves headroom for two tabs | — |
 | `/api/missions` POST | 10/min per user (`missionCreate`, `MISSION_CREATE_RATE_MAX`-overridable); also capped by `MISSION_ACTIVE_LIMIT` active missions (default 5) | — |
 | `/api/missions/[id]` PATCH/DELETE + `/seen` + `/steer` + `/pause` + `/resume` + `/stop` + `/reopen` + `/retry` + `/budget` | 30/min per user (`missionMutate`, `MISSION_MUTATE_RATE_MAX`-overridable) | — |
@@ -601,6 +613,26 @@ owner's session. Hardening:
   per-IP flood check because the toolkit has no session; the route itself
   requires a session or a valid mission token before it touches the bucket.
   The bypass is an exact prefix; lookalike paths still hit the gate.
+
+### Provider OAuth callbacks
+
+Etsy's cross-site redirect may not carry the session cookie, so
+`/api/connections/<provider>/callback` is the one connections route exempt
+from the cookie gate — **after** the per-IP flood count, and only on that
+exact suffix:
+
+- The route authenticates by the single-use `oauth_states` row it consumes
+  (hashed lookup, unexpired) BEFORE any token exchange. A missing/replayed
+  state is a 400, not a redirect; the row is deleted atomically so a
+  replay cannot reach Etsy twice.
+- When a session does ride through, it must be the state row's user. The
+  state row's provider must match the path. Both mismatches are 403.
+- `return_to` is same-origin only and is re-validated at callback time
+  (`safeReturnTo`), so a tampered state row still cannot open-redirect.
+- Authorize/setup/test/status routes still require a session; lookalike
+  callback paths stay gated. The per-user `connectionMutate` bucket is
+  applied to the state row's user, so the callback cannot be used as an
+  anonymous Etsy-fetch amplifier.
 
 ## Thread visibility (cross-tenant isolation)
 

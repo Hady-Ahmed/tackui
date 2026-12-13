@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import type {
   PublicMission,
   PublicMissionBlocker,
@@ -88,19 +88,6 @@ function actorLine(outcome: ToolBlockerOutcome | null): string | null {
   return `${role} can fix this.`;
 }
 
-/** Only follow same-origin paths or http(s) URLs supplied by the server. */
-function safeHref(value: string | null): string | null {
-  if (!value) return null;
-  if (value.startsWith("/") && !value.startsWith("//")) return value;
-  try {
-    const url = new URL(value);
-    return url.protocol === "http:" || url.protocol === "https:"
-      ? value
-      : null;
-  } catch {
-    return null;
-  }
-}
 
 function QuestionField({
   question,
@@ -147,9 +134,9 @@ function QuestionField({
  *
  * `input` opens a form; `secret` writes credentials through the dedicated
  * write-only route and never echoes them; `tool` shows the resolver's
- * actor/resolution and a Check again action; `connection` is the generic
- * scaffold until the provider integration lands. `approval` has no action yet
- * (the tool integrations that create it arrive later).
+ * actor/resolution and a Check again action; `connection` shows the setup
+ * stage and either the app form or the OAuth authorize action; `approval`
+ * has no action yet (the tool integrations that create it arrive later).
  */
 export function MissionBlockerCard({
   missionId,
@@ -168,11 +155,64 @@ export function MissionBlockerCard({
   onRefresh?: () => void;
 }) {
   const view = normalizeMissionBlocker(blocker);
-  const [busy, setBusy] = useState<"resolve" | "secret" | null>(null);
+  const [busy, setBusy] = useState<
+    "resolve" | "secret" | "connection" | null
+  >(null);
   const [error, setError] = useState<string | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [secrets, setSecrets] = useState<Record<string, string>>({});
+  const [connectionKeys, setConnectionKeys] = useState({
+    keystring: "",
+    sharedSecret: "",
+  });
+  const [appSaved, setAppSaved] = useState(false);
+  // A blocker payload is a snapshot. Saving app credentials clears the
+  // grant, so the card must not trust a stale `hasAppCredentials: false` and
+  // offer to overwrite a live app+grant. `null` = still checking the server.
+  const [appConfigured, setAppConfigured] = useState<boolean | null>(
+    view.hasAppCredentials ? true : null,
+  );
+
+  useEffect(() => {
+    if (blocker.kind !== "connection" || view.hasAppCredentials) return;
+    const provider = view.provider;
+    let cancelled = false;
+    const check = async () => {
+      if (!provider) {
+        if (!cancelled) setAppConfigured(false);
+        return;
+      }
+      try {
+        const res = await fetch(
+          `/api/connections/${encodeURIComponent(provider)}`,
+          { cache: "no-store" },
+        );
+        if (!res.ok) {
+          if (!cancelled) setAppConfigured(false);
+          return;
+        }
+        const body: unknown = await res.json().catch(() => null);
+        const configured =
+          body &&
+          typeof body === "object" &&
+          "connection" in body &&
+          body.connection &&
+          typeof body.connection === "object" &&
+          "appConfigured" in body.connection
+            ? body.connection.appConfigured === true
+            : false;
+        if (!cancelled) setAppConfigured(configured);
+      } catch {
+        // The blocker snapshot is the fallback when status is unreachable.
+        if (!cancelled) setAppConfigured(view.hasAppCredentials);
+      }
+    };
+    void check();
+    return () => {
+      cancelled = true;
+    };
+  }, [blocker.kind, view.hasAppCredentials, view.provider]);
 
   async function send(path: string, body: unknown) {
     const res = await fetch(`/api/missions/${missionId}/blockers/${blocker.id}/${path}`, {
@@ -292,7 +332,44 @@ export function MissionBlockerCard({
     }
   }
 
-  const href = safeHref(view.authUrl);
+  async function submitConnectionApp(event: FormEvent) {
+    event.preventDefault();
+    if (busy || !view.provider) return;
+    const { keystring, sharedSecret } = connectionKeys;
+    if (!keystring.trim() || !sharedSecret.trim()) {
+      setError("Enter your Seller App keystring and shared secret.");
+      return;
+    }
+    setBusy("connection");
+    setError(null);
+    setWarning(null);
+    try {
+      const res = await fetch(
+        `/api/connections/${encodeURIComponent(view.provider)}/app`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ keystring, sharedSecret }),
+          signal: requestSignal(),
+        },
+      );
+      const payload: unknown = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new BlockerRequestError(
+          serverError(payload, "Couldn't save the app credentials — try again."),
+          res.status,
+          null,
+        );
+      }
+      setAppSaved(true);
+      setConnectionKeys({ keystring: "", sharedSecret: "" });
+    } catch (err) {
+      reportError(err);
+    } finally {
+      setBusy(null);
+    }
+  }
+
   const gap = view.toolGap;
   const gapLink = gap ? ACTION_LINKS[gap.resolution] : undefined;
 
@@ -401,22 +478,114 @@ export function MissionBlockerCard({
       {blocker.kind === "connection" && (
         <div className="mt-3 space-y-2 text-xs">
           <p>
-            {view.provider ?? "This provider"}
+            {view.provider
+              ? `${view.provider.charAt(0).toUpperCase()}${view.provider.slice(1)}`
+              : "This provider"}
             {view.stage ? ` — ${view.stage.replaceAll("_", " ")}` : ""}
             {view.scopes.length > 0 ? ` (scopes: ${view.scopes.join(", ")})` : ""}
           </p>
-          <p>
-            Connecting this account arrives with the provider integration;
-            this card can&apos;t confirm the connection yet.
-          </p>
-          {href && (
-            <a
-              href={href}
-              className="inline-block rounded-lg border border-amber-400 px-3 py-1.5 font-medium underline-offset-2 hover:underline"
-            >
-              Open connection setup
-            </a>
+          {!view.hasAppCredentials && !appSaved && appConfigured === false ? (
+            <form onSubmit={submitConnectionApp} noValidate className="space-y-2">
+              <p>
+                Create your own {view.provider ?? "provider"} app, then paste
+                its credentials here. The callback URL is on the{" "}
+                <a href="/app/connections" className="underline">
+                  Connections page
+                </a>
+                .
+              </p>
+              <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                Keystring
+                <input
+                  aria-label="Keystring"
+                  type="text"
+                  autoComplete="off"
+                  value={connectionKeys.keystring}
+                  onChange={(event) =>
+                    setConnectionKeys((previous) => ({
+                      ...previous,
+                      keystring: event.target.value,
+                    }))
+                  }
+                  className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2 py-1.5 text-sm text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                />
+              </label>
+              <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                Shared secret
+                <input
+                  aria-label="Shared secret"
+                  type="password"
+                  autoComplete="new-password"
+                  value={connectionKeys.sharedSecret}
+                  onChange={(event) =>
+                    setConnectionKeys((previous) => ({
+                      ...previous,
+                      sharedSecret: event.target.value,
+                    }))
+                  }
+                  className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2 py-1.5 text-sm text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                />
+              </label>
+              <button
+                type="submit"
+                disabled={
+                  busy !== null ||
+                  !connectionKeys.keystring.trim() ||
+                  !connectionKeys.sharedSecret.trim()
+                }
+                className="rounded-lg bg-amber-900 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50 dark:bg-amber-200 dark:text-amber-950"
+              >
+                {busy === "connection" ? "Saving…" : "Save app credentials"}
+              </button>
+            </form>
+          ) : appConfigured === null &&
+            !view.hasAppCredentials &&
+            !appSaved ? (
+            <p>Checking the saved connection…</p>
+          ) : (
+            <div className="space-y-2">
+              <p>
+                Credentials saved. Connect the account to approve the scopes
+                this agent needs.
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!view.provider) return;
+                    const returnTo = `${window.location.pathname}${window.location.search}`;
+                    // Absolute URL: an API route, not an app page, so the
+                    // Next router must not intercept it. The OAuth route
+                    // replies with a redirect to the provider.
+                    window.location.assign(
+                      new URL(
+                        `/api/connections/${encodeURIComponent(
+                          view.provider,
+                        )}/authorize?return_to=${encodeURIComponent(returnTo)}`,
+                        window.location.origin,
+                      ).toString(),
+                    );
+                  }}
+                  className="rounded-lg bg-amber-900 px-3 py-1.5 text-xs font-semibold text-white dark:bg-amber-200 dark:text-amber-950"
+                >
+                  Connect account
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void checkAgain()}
+                  disabled={busy !== null}
+                  className="rounded-lg border border-amber-400 px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+                >
+                  {busy === "resolve" ? "Checking…" : "Check again"}
+                </button>
+              </div>
+            </div>
           )}
+          <p>
+            <a href="/app/connections" className="underline">
+              Manage connections
+            </a>
+          </p>
         </div>
       )}
 
@@ -466,17 +635,6 @@ export function MissionBlockerCard({
         <p className="mt-3 text-xs text-amber-900/70 dark:text-amber-100/70">
           This approval will be actionable when the tool integration that
           requested it lands.
-        </p>
-      )}
-
-      {error && (
-        <p role="alert" className="mt-2 text-xs font-medium text-red-700 dark:text-red-400">
-          {error}
-        </p>
-      )}
-      {warning && (
-        <p className="mt-2 text-xs font-medium text-amber-800 dark:text-amber-200">
-          {warning}
         </p>
       )}
     </section>

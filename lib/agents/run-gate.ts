@@ -39,6 +39,7 @@ import {
   providerForDepKey,
 } from "@/lib/credentials/catalog";
 import { getConnectorsByIds } from "@/lib/connectors/connector-store";
+import { resolveConnectionDeps } from "@/lib/integrations/connections";
 import { consumePlatformKeyQuota } from "@/lib/ratelimit/platform-quota";
 import { getEnforcementLimits, formatCountdown } from "@/lib/plans/enforcement";
 import { SAAS_MODE } from "@/lib/config/saas";
@@ -89,8 +90,8 @@ export interface RunGateBlocker {
   /** Credential-store fields the user must fill (secret blockers). */
   fields?: RunGateBlockerField[];
   resolution?: RunGateBlockerResolution;
-  /** Connection blockers only — which OAuth stage is missing. Reserved for
-   *  the connection resolver; not produced by this gate yet. */
+  /** Connection blockers only — which OAuth stage is missing. Produced by
+   *  the connection resolver and projected through this gate. */
   stage?: "app_credentials" | "oauth" | "scopes";
   /** Non-secret context for the UI/worker (e.g. connector ids/names). */
   meta?: Record<string, unknown>;
@@ -320,7 +321,36 @@ export async function checkBuilderRunGate(
   // requirements snapshot — no live catalog, no hardcode. A snapshot that
   // predates the credentials/provider fields parses with the provider
   // re-derived from the dep key and the single dep as the contract.
+  //
+  // Connection-backed tools are excluded from the generic credential loop:
+  // their provider row supplies app credentials, access token, and shop id
+  // (the OAuth flow owns them; the /credentials page never shows them). One
+  // toolkit can contribute many functions — resolve its connection once.
+  const connectionResolutions = new Map<
+    string,
+    Awaited<ReturnType<typeof resolveConnectionDeps>>
+  >();
+  const connectionBlockersSeen = new Set<string>();
   for (const tool of requirements.tools) {
+    if (tool.connection) {
+      let resolution = connectionResolutions.get(tool.connection);
+      if (!resolution) {
+        resolution = await resolveConnectionDeps(user.id, tool.connection);
+        connectionResolutions.set(tool.connection, resolution);
+      }
+      if (resolution.ok) {
+        for (const key of resolution.deps.reservedDepKeys) {
+          reservedDepKeys.add(key);
+        }
+        for (const item of resolution.deps.contextItems) {
+          contextItems.push(item);
+        }
+      } else if (!connectionBlockersSeen.has(tool.connection)) {
+        connectionBlockersSeen.add(tool.connection);
+        addBlocker(resolution.blocker);
+      }
+      continue;
+    }
     // A present credential contract is authoritative even when the legacy
     // single-dep field is null (upstream row inconsistency) — skipping it
     // would let a tool the gate can never satisfy run unrequested and

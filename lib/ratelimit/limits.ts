@@ -134,6 +134,13 @@ export const LIMITS = {
     max: maxFromEnv("MISSION_CREATE_RATE_MAX", 10),
     windowMs: 60_000,
   },
+  /** Per-user: OAuth connection setup (save app keys, authorize, disconnect,
+   *  test). A human-paced flow; the callback applies it keyed by the state
+   *  row's user after the state resolves. */
+  connectionMutate: {
+    max: maxFromEnv("CONNECTION_MUTATE_RATE_MAX", 20),
+    windowMs: 60_000,
+  },
 } as const;
 
 export type LimitName = keyof typeof LIMITS;

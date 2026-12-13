@@ -131,6 +131,9 @@ export interface AgentosTool {
   platform_fallback: boolean;
   /** The toolkit slug this function belongs to (the credential provider). */
   toolkit: string;
+  /** Connection provider (e.g. "etsy") when the toolkit authenticates via
+   *  OAuth instead of per-run credentials. */
+  connection?: string | null;
   /** The full credential contract — multi-credential toolkits list several. */
   credentials: AgentosToolCredential[];
   parameters?: Record<string, unknown>;
@@ -903,6 +906,11 @@ export function buildRequirements(
         // provider "" and the gate 402s with an empty provider label.
         provider: entry.toolkit || (entry.requires_key ? providerForDepKey(entry.requires_key) : null),
         platformFallback: entry.platform_fallback,
+        // Connection-backed toolkits carry the OAuth provider slug; the run
+        // gate resolves the whole dep set from the user's connection row.
+        // `||` so an empty upstream field is omitted (the read schema
+        // rejects empty strings).
+        connection: entry.connection || undefined,
         // The full credential contract — multi-credential toolkits carry
         // several; single-key tools carry exactly one.
         // Fail closed: a platform catalog entry missing its contract
