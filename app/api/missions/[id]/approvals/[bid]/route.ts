@@ -9,7 +9,7 @@ import {
   withMissionRoute,
 } from "@/lib/missions/http";
 import { toPublicMission } from "@/lib/missions/public";
-import { approvalDecisionSchema } from "@/lib/missions/schemas";
+import { missionApprovalSchema } from "@/lib/missions/schemas";
 import { validationFailedResponse } from "@/lib/api/validation";
 
 /**
@@ -27,7 +27,7 @@ export function POST(
     const { id, bid } = await params;
     const json = await readJson(request);
     if (!json.ok) return json.response;
-    const parsed = approvalDecisionSchema.safeParse(json.body);
+    const parsed = missionApprovalSchema.safeParse(json.body);
     if (!parsed.success) return validationFailedResponse(parsed.error);
 
     const actor: MissionActor = { userId: user.id, orgId: user.orgId };

@@ -819,9 +819,17 @@ export async function resolveApproval(
     accepted: decision.accepted,
     ...(note ? { note } : {}),
   };
+  // Tool-level approve resumes the paused tool call with a ToolMessage, so the
+  // protocol-level "Approved:" message would be a duplicate. A note attached
+  // to an approve cannot ride that ToolMessage (Agno only reads `note` when
+  // rejecting), so persist it for the agent's next cycle instead of dropping
+  // what the user typed. Tool-level deny already carries its note in the
+  // rejection payload.
   const message =
     toolCallId !== null
-      ? null
+      ? decision.accepted && note
+        ? `Approved: ${action}\nNote: ${note}`
+        : null
       : decision.accepted
         ? `Approved: ${action}${note ? `\nNote: ${note}` : ""}`
         : `Denied: ${action}; do not proceed; propose an alternative.${

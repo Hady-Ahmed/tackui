@@ -281,7 +281,9 @@ private artifacts, and email the owner on the transitions that need them.
 Missions are off until `MISSION_CALLBACK_SECRET` is set (32+ bytes; the worker
 refuses to boot with a weak secret). The worker also needs
 `MISSION_CALLBACK_BASE_URL` — the app's origin as reachable from the
-agent-builder container — and the same `DB_ENCRYPTION_KEY` as the app. In
+agent-builder container — the same `DB_ENCRYPTION_KEY` as the app, and the
+same `SAAS_MODE`/`BILLING_ENABLED` values (the worker re-runs the run gate, so
+these decide whether plan and platform-key quota limits apply). In
 Docker Compose the `worker` service runs the bundled entrypoint; for local
 development run `npm run worker` beside `npm run dev`. Artifacts need the
 `STORAGE_*` bucket (Compose starts MinIO/Silo for you). Etsy missions

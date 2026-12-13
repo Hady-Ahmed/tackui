@@ -608,7 +608,7 @@ describe("MissionView — header and chat", () => {
     expect(
       screen.getByText(/Retry from the header to continue/),
     ).toBeTruthy();
-    expect(screen.getByText(/The last cycle failed/)).toBeTruthy();
+    expect(screen.getByText(/agent was deleted/)).toBeTruthy();
     expect(screen.queryByLabelText("Message the mission")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));

@@ -1590,6 +1590,30 @@ describe("mission approval route", () => {
     ).toBe(false);
   });
 
+  itPg("carries a note on a tool-level approval into the next cycle", async () => {
+    const { mission, blockerId } = await seedBlockedMission({
+      kind: "approval",
+      title: "Approve update_listing",
+      payload: { action: "update_listing", toolCallId: "call-note" },
+    });
+
+    const res = await approvalPOST(
+      approvalRequest(mission.id, blockerId, {
+        accepted: true,
+        note: "Only change the summer collection.",
+      }),
+      blockerParams(mission.id, blockerId),
+    );
+
+    expect(res.status).toBe(200);
+    const messages = await listMissionMessages(mission.id, { limit: 100 });
+    const decision = messages.find((message) =>
+      message.content.includes("Approved: update_listing"),
+    );
+    expect(decision?.content).toContain("Only change the summer collection.");
+    expect((await getMission(mission.id))?.status).toBe("queued");
+  });
+
   itPg("queues a protocol-level denial as a user message with the note", async () => {
     const { mission, blockerId } = await seedBlockedMission({
       kind: "approval",

@@ -736,7 +736,8 @@ export function MissionBlockerCard({
           <p className="text-[11px] text-amber-900/70 dark:text-amber-100/70">
             A denied action is not retried; the agent must propose an
             alternative. Approving resumes the paused tool call if the
-            integration paused mid-run.
+            integration paused mid-run. A note on approve is delivered to the
+            agent on its next cycle.
           </p>
         </div>
       )}

@@ -292,13 +292,6 @@ export const blockerResolveSchema = z.object({
   resolution: blockerResolutionSchema.default({}),
 });
 
-/** Approval decision for an `approval` blocker. Tool-level approvals resume
- *  the paused run; protocol-level ones queue the next cycle. */
-export const approvalDecisionSchema = z.object({
-  accepted: z.boolean(),
-  note: z.string().trim().max(2000).optional(),
-});
-
 /** Payload for a control-plane command. Bounded at the store boundary too:
  *  the worker must never receive a payload too large to apply safely. */
 export const missionCommandPayloadSchema = z

@@ -34,12 +34,14 @@ function appBaseUrl(): string {
 /**
  * Send one opt-in mission email, at most once per dedupe key.
  *
- * The marker is a `notification_sent` mission event inserted conditionally in
- * one statement, so a worker retry (or two workers settling the same lease)
- * cannot send twice. Email is best-effort: a missing RESEND_API_KEY makes
+ * The marker is a `notification_sent` mission event claimed with
+ * `ON CONFLICT DO NOTHING` against the unique `(mission, payload->>'key')`
+ * index, so a worker retry (or two workers settling the same lease) cannot
+ * send twice. Email is best-effort: a missing RESEND_API_KEY makes
  * `sendEmail` a no-op, and a DB/send failure is logged, never surfaced as a
- * cycle failure. In-app needs-attention is independent and always written by
- * the transition itself.
+ * cycle failure. Delivery is at-most-once: the marker is claimed before the
+ * provider call, so a transient send failure is not retried. In-app
+ * needs-attention is independent and always written by the transition itself.
  */
 export async function notifyMissionTransition(
   input: MissionNotificationInput,
@@ -50,18 +52,12 @@ export async function notifyMissionTransition(
   try {
     const claimed = await query<{ id: number }>(
       `INSERT INTO mission_events (mission_id, cycle_id, type, payload)
-       SELECT $1, NULL, 'notification_sent', $2::jsonb
-       WHERE NOT EXISTS (
-         SELECT 1 FROM mission_events
-         WHERE mission_id = $1
-           AND type = 'notification_sent'
-           AND payload->>'key' = $3
-       )
+       VALUES ($1, NULL, 'notification_sent', $2::jsonb)
+       ON CONFLICT DO NOTHING
        RETURNING id`,
       [
         mission.id,
         JSON.stringify({ key: input.key, kind: input.kind }),
-        input.key,
       ],
     );
     if ((claimed.rowCount ?? 0) === 0) return false;

@@ -134,12 +134,15 @@ All notable changes to this project will be documented in this file. The format 
 - **Added: mission email updates and production worker packaging.** Missions
   can email their owner on blocked, completed, failed, and system-paused
   transitions; the per-mission opt-in is available at creation and from the
-  mission header. Sends are deduped by a `notification_sent` journal event
-  (blocker id for a card, cycle id for terminal states), so retries never
-  send twice, and a user pause sends nothing. Emails are link-only and stay
+  mission header. Sends are deduped by a unique `notification_sent` journal
+  event (blocker id for a card, cycle id for terminal states), so retries and
+  concurrent workers never send twice, and a user pause sends nothing. A
+  mission whose agent was deleted now ends in `failed` (the plan's retryable
+  terminal state) instead of pausing as a configuration error, which is the
+  path that makes the failed email reachable. Emails are link-only and stay
   off when `RESEND_API_KEY` is unset. The worker now ships as an esbuild
   bundle in the production image, and Compose runs it as a `worker` service
-  against the same database and callback secret as the app. The README
+  against the same database, secrets, and plan flags as the app. The README
   documents the mission stack and its environment.
 
 - **Fixed: the agent builder's Connect key form scrolls into view when it

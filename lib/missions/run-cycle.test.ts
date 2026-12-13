@@ -62,6 +62,7 @@ import {
   listPendingMissionCommands,
   recordApprovalDecision,
   releaseMissionLease,
+  resumeMissionCycleForApproval,
   setCycleReportIfAbsent,
   transitionMission,
   type CreateMissionInput,
@@ -985,6 +986,49 @@ describe("runMission — tool approval pause", () => {
     expect((await getMission(created.id))?.status).toBe("completed");
   });
 
+  it("resumes a waiting_approval cycle exactly once at the store boundary", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission: created, claimed } = await seed();
+    expect(claimed?.leaseOwner).toBe(WORKER);
+    const cycle = await createMissionCycle({
+      missionId: created.id,
+      workerId: WORKER,
+      runId: randomUUID(),
+    });
+    await finishMissionCycle(cycle.cycle.id, "waiting_approval");
+    expect((await getMission(created.id))?.cyclesUsed).toBe(1);
+
+    await expect(
+      resumeMissionCycleForApproval({
+        missionId: created.id,
+        cycleId: cycle.cycle.id,
+        workerId: "another-worker",
+        runId: randomUUID(),
+      }),
+    ).rejects.toMatchObject({ code: "MISSION_LEASE_LOST" });
+    expect((await getMission(created.id))?.cyclesUsed).toBe(1);
+
+    const resumed = await resumeMissionCycleForApproval({
+      missionId: created.id,
+      cycleId: cycle.cycle.id,
+      workerId: WORKER,
+      runId: randomUUID(),
+    });
+    expect(resumed.cycle.id).toBe(cycle.cycle.id);
+    expect(resumed.cycle.status).toBe("running");
+    expect(resumed.mission.cyclesUsed).toBe(2);
+
+    await expect(
+      resumeMissionCycleForApproval({
+        missionId: created.id,
+        cycleId: cycle.cycle.id,
+        workerId: WORKER,
+        runId: randomUUID(),
+      }),
+    ).rejects.toThrow(/not waiting for approval/);
+    expect((await getMission(created.id))?.cyclesUsed).toBe(2);
+  });
+
   it("ships a non-empty code-owned risk list for the write toolkit", () => {
     expect(MISSION_RISK_TOOLS).toEqual(
       expect.arrayContaining([
@@ -1402,7 +1446,7 @@ describe("runMission — gates and revalidation", () => {
     expect(await getLatestMissionCycle(created.id)).toBeNull();
   });
 
-  it("pauses agent_config when the agent is missing or no longer a builder", async (ctx) => {
+  it("fails terminally when the mission's agent was deleted", async (ctx) => {
     ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
     const { mission: created, claimed } = await seed();
     const runner = fakeRunner([
@@ -1415,6 +1459,41 @@ describe("runMission — gates and revalidation", () => {
       claimed!,
       options(),
       deps(runner, { loadAgentEntry: async () => null }),
+    );
+    expect(result.outcome).toBe("failed");
+    expect(runner.calls).toHaveLength(0);
+    const mission = await getMission(created.id);
+    expect(mission?.status).toBe("failed");
+    expect(mission?.needsAttention).toBe(true);
+    expect(await getLatestMissionCycle(created.id)).toBeNull();
+    expect(
+      (await listMissionEvents(created.id, { limit: 50 })).some(
+        (event) => event.type === "mission_failed",
+      ),
+    ).toBe(true);
+    expect(notifyMissionTransition).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "failed",
+        key: "failed:preflight",
+      }),
+    );
+  });
+
+  it("pauses agent_config when the agent is no longer a builder agent", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission: created, claimed } = await seed();
+    const runner = fakeRunner([
+      () => {
+        throw new Error("the runner must not start");
+      },
+    ]);
+
+    const result = await runMission(
+      claimed!,
+      options(),
+      deps(runner, {
+        loadAgentEntry: async () => ({ ...THREAD_AGENT, origin: "manual" }),
+      }),
     );
     expect(result.outcome).toBe("paused");
     expect(runner.calls).toHaveLength(0);

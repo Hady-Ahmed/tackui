@@ -861,6 +861,55 @@ async function pauseRunningMission(
 }
 
 /**
+ * Terminal failure for a mission whose agent no longer exists. Unlike a
+ * configuration error, deleting an agent cannot be fixed in place (the id is
+ * immutable), so the mission stops in `failed` with the retry path the plan
+ * reserves for it. A retry re-queues and fails again while the agent is gone.
+ */
+async function failRunningMission(
+  mission: Mission,
+  options: { workerId: string; cycleId?: string | null; detail: string },
+): Promise<Mission | null> {
+  const updated = await transitionMission({
+    id: mission.id,
+    expected: "running",
+    to: "failed",
+    leaseOwner: options.workerId,
+    patch: {
+      needsAttention: true,
+      currentActivity: "Failed: the agent was deleted",
+      currentActivityAt: new Date(),
+      lastActivityAt: new Date(),
+    },
+  });
+  if (updated) {
+    await addMissionMessage({
+      missionId: mission.id,
+      cycleId: options.cycleId ?? null,
+      role: "system",
+      kind: "system",
+      content: `Failed\n${options.detail}`,
+    });
+    await appendMissionEvent(
+      mission.id,
+      "mission_failed",
+      { detail: options.detail },
+      options.cycleId ?? null,
+    );
+    await notifyMissionTransition({
+      mission: updated,
+      kind: "failed",
+      key: `failed:${
+        options.cycleId ??
+        mission.lastCycleStart?.toISOString() ??
+        "preflight"
+      }`,
+    });
+  }
+  return updated;
+}
+
+/**
  * Enrich a tool blocker's stored payload with the deterministic resolver's
  * outcome (who can fix it, which resolution). A catalog/DB failure must not
  * cost the blocker itself: the card still renders from the stored request.
@@ -1661,11 +1710,23 @@ export async function runMission(
   }
 
   const agentEntry = await loadAgentEntry(mission.agentId, mission.orgId);
-  if (!agentEntry || agentEntry.origin !== "builder" || !agentEntry.remoteAgentId) {
+  if (!agentEntry) {
+    const failed = await failRunningMission(mission, {
+      workerId: options.workerId,
+      detail:
+        "The mission's agent was deleted. Recreate the agent, then retry the mission.",
+    });
+    return {
+      missionId: mission.id,
+      cycleId: null,
+      outcome: failed ? "failed" : "lease_lost",
+    };
+  }
+  if (agentEntry.origin !== "builder" || !agentEntry.remoteAgentId) {
     const paused = await pauseRunningMission(mission, "agent_config", {
       workerId: options.workerId,
       detail:
-        "The mission's agent is missing or is no longer a builder agent. Open the agent builder and save it again.",
+        "The mission's agent is no longer a builder agent. Open the agent builder and save it again.",
     });
     return {
       missionId: mission.id,

@@ -108,6 +108,26 @@ describe("notifyMissionTransition", () => {
     expect((await getMission(mission.id))?.lastNotifiedStatus).toBe("blocked");
   });
 
+  it("sends once when two claims race for the same key", async () => {
+    const mission = await createMission(input());
+
+    const [first, second] = await Promise.all([
+      notifyMissionTransition({
+        mission,
+        kind: "completed",
+        key: "completed:c1",
+      }),
+      notifyMissionTransition({
+        mission,
+        kind: "completed",
+        key: "completed:c1",
+      }),
+    ]);
+
+    expect([first, second].filter(Boolean)).toHaveLength(1);
+    expect(sendEmail).toHaveBeenCalledTimes(1);
+  });
+
   it("sends again when a resolved mission blocks for a different reason", async () => {
     const mission = await createMission(input());
 

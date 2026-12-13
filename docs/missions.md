@@ -25,7 +25,7 @@ caller. Connections have their own doc: [connections.md](./connections.md).
 | `blocked` | One open blocker needs the user (input, secret, connection, tool, approval). |
 | `paused` | Stopped by the user, budget, repeated failures, quota, or an owner/agent configuration problem. |
 | `completed` | The agent reported `done`; only a reopen (`completed → queued`) revives it. |
-| `failed` | The agent reported `failed` or the mission exhausted its failure budget; retry is `failed → queued`. |
+| `failed` | Terminal failure: the mission's agent was deleted before a cycle could run. Retry is `failed → queued` (it fails again while the agent is gone). |
 | `cancelled` | Terminal. A cancelled mission cannot be reopened. |
 
 Only `queued` and `waiting` are claimable. A blocked or paused mission is
@@ -348,13 +348,19 @@ deliberately safe and stay unguarded.
   rather than retrying the write. The resume charges budget once and flips
   the existing cycle `waiting_approval → running`; it never creates a second
   cycle or charges twice. A missing decision is never guessed: the cycle
-  settles as a failure and requeues.
+  settles as a failure and requeues. A note submitted with **Approve** is
+  stored as a queued user message for the mission's next cycle — the paused
+  tool call itself re-executes with its original arguments, and Agno only
+  reads `note` on rejection — so what the user typed is never dropped. A note
+  submitted with **Deny** rides the rejection tool result and guides the
+  model's retry.
 - **Protocol-level.** A `blocked` report with `kind:"approval"` has no
   tool call to resume. Its `request` may describe the action, but a
-  model-supplied `toolCallId` is deliberately not trusted or carried into the
-  blocker payload. Accept/deny queues a user message (`Approved: …` /
-  `Denied: …`) for the next cycle, so the model sees the decision in its
-  dossier.
+  model-supplied `toolCallId` is deliberately not trusted or carried at the
+  top level of the blocker payload (the raw request may still echo it under
+  `payload.request`; nothing reads that value). Accept/deny queues a user
+  message (`Approved: …` / `Denied: …`) for the next cycle, so the model sees
+  the decision in its dossier.
 
 ## UI shell (`/app`)
 
@@ -535,11 +541,13 @@ carries it out.
 | `MISSION_COMMAND_POLL_MS` | `3000` | Clamped to 1000–10000. |
 | `MISSION_WORKER_POLL_MS` | `1000` | Delay when the claim finds nothing. |
 | `MISSION_RECOVERY_INTERVAL_MS` | `30000` | Expired-lease sweep cadence. |
+| `SAAS_MODE` / `BILLING_ENABLED` | app value | Must match the app: the worker re-runs the run gate, and these decide whether the plan/platform-key quota path is enforced. |
 
-All values are integers; junk fails boot. The web app does not read these
-variables, and it boots before the worker's callback environment exists.
-The web app does read `MISSION_ACTIVE_LIMIT` (default 5) and the mission rate
-overrides at request time.
+All `MISSION_*` values are integers; junk fails boot. The web app does not
+read the worker-only `MISSION_*` variables, and it boots before the worker's
+callback environment exists. It does read `MISSION_ACTIVE_LIMIT` (default 5),
+the mission rate overrides at request time, and the same
+`SAAS_MODE`/`BILLING_ENABLED` flags the worker uses.
 
 ## Notifications
 
@@ -552,15 +560,20 @@ does not set it. The sidebar sorts needs-attention first and shows the badge.
 Email is per-mission opt-in (the creation checkbox and the header toggle both
 PATCH `emailNotifications`). When enabled, `notifyMissionTransition`
 (`lib/missions/notifications.ts`) sends on the same transitions except a
-user-initiated pause — never per cycle. Dedupe is a conditional
-`notification_sent` mission event: `blocked:<blocker id>` for a card (a
-mission can block again after a resolve) and `<status>:<cycle id>` for
-completed/failed/paused, so a worker retry cannot send twice. The email is
-link-only: mission title, the human pause reason, and an
-`/app?mission=<id>` link built from `BETTER_AUTH_URL`/`APP_URL`; it never
-includes transcripts, tool arguments, credentials, or artifact contents.
-Without `RESEND_API_KEY` delivery is a no-op; a send or marker failure is
-logged and never changes the cycle outcome.
+user-initiated pause — never per cycle. Dedupe is a unique
+`notification_sent` mission event claimed with `ON CONFLICT DO NOTHING`:
+`blocked:<blocker id>` for a card (a mission can block again after a
+resolve), `completed:<cycle id>`, `failed:<cycle id|preflight>` for the
+pre-cycle agent-deletion case, and `paused:<reason>:<cycle id|last cycle
+start|gate>`. The unique index makes two concurrent workers settling the same
+transition race safely. The email is link-only: mission title, the human pause
+reason, and an `/app?mission=<id>` link built from
+`BETTER_AUTH_URL`/`APP_URL`; it never includes transcripts, tool arguments,
+credentials, or artifact contents. Without `RESEND_API_KEY` delivery is a
+no-op; a send or marker failure is logged and never changes the cycle
+outcome. Delivery is at-most-once: the marker is claimed before the provider
+call, so a transient send failure is not retried (a later transition with a
+new key will send again).
 
 ## Running and dogfooding
 

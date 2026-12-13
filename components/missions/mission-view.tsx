@@ -456,7 +456,8 @@ export function MissionView({
     }
   }, [busy, detail, missionId, onMissionChanged, refreshDetail]);
 
-  const send = useCallback(async () => {    if (sending || !detail) return;
+  const send = useCallback(async () => {
+    if (sending || !detail) return;
     const statusNow = detail.mission.status;
     const message = draft.trim();
     if (statusNow === "failed" || statusNow === "cancelled") return;
@@ -752,7 +753,8 @@ export function MissionView({
         )}
         {mission.status === "failed" && (
           <div className="mt-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
-            The last cycle failed. Review the chat, then retry when ready.
+            The mission&apos;s agent was deleted. Recreate it, then retry when
+            ready.
           </div>
         )}
         {workerStalled && (
