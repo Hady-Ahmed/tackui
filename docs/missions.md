@@ -11,9 +11,9 @@ dossier, store, claim/lease recovery), the worker that executes cycles, the
 session HTTP API that launches and controls missions, the blocker cards and
 deterministic tool resolver, artifact storage, provider connections, and the
 UI that surfaces them (header, chat, Plan/Artifacts/Timeline tabs, budget
-top-up, and liveness banners). Email delivery lands in a later change; where
-this doc says "the worker does X", the primitive exists in `lib/missions/`
-and `scripts/mission-worker.ts` is its caller. Connections have their own doc: [connections.md](./connections.md).
+top-up, and liveness banners). Where this doc says "the worker does X", the
+primitive exists in `lib/missions/` and `scripts/mission-worker.ts` is its
+caller. Connections have their own doc: [connections.md](./connections.md).
 
 ## Statuses and transitions
 
@@ -541,16 +541,45 @@ variables, and it boots before the worker's callback environment exists.
 The web app does read `MISSION_ACTIVE_LIMIT` (default 5) and the mission rate
 overrides at request time.
 
-## Not implemented yet
+## Notifications
 
-Email delivery follows in the next change. The session API, blocker cards,
-tool approvals and resume, the resolver, artifacts/storage, provider
-connections, the Etsy toolkit and mission template, and the UI shell above
-(including the Plan/Artifacts/Timeline tabs and budget top-up), the internal
-report and artifact callbacks, and the worker process already exist
-(`app/api/missions/`, `components/missions/`,
-`app/api/connections/`, `agent-builder/toolkits/etsy.py`,
-`lib/missions/resolver.ts`, `lib/storage/`,
-`app/api/internal/missions/[id]/report/route.ts`,
+In-app attention is independent of email. `needs_attention` is set on
+`blocked`, `completed`, `failed`, and every system pause (budget, quota,
+failures, stalled, agent/owner configuration, worker error), and cleared when
+the mission view opens through `POST /api/missions/:id/seen`. A user pause
+does not set it. The sidebar sorts needs-attention first and shows the badge.
+
+Email is per-mission opt-in (the creation checkbox and the header toggle both
+PATCH `emailNotifications`). When enabled, `notifyMissionTransition`
+(`lib/missions/notifications.ts`) sends on the same transitions except a
+user-initiated pause — never per cycle. Dedupe is a conditional
+`notification_sent` mission event: `blocked:<blocker id>` for a card (a
+mission can block again after a resolve) and `<status>:<cycle id>` for
+completed/failed/paused, so a worker retry cannot send twice. The email is
+link-only: mission title, the human pause reason, and an
+`/app?mission=<id>` link built from `BETTER_AUTH_URL`/`APP_URL`; it never
+includes transcripts, tool arguments, credentials, or artifact contents.
+Without `RESEND_API_KEY` delivery is a no-op; a send or marker failure is
+logged and never changes the cycle outcome.
+
+## Limitations and deferred work
+
+The plan's final gaps, both deliberate:
+
+- Etsy has no sandbox. Every Etsy test mocks HTTP; connecting a real shop and
+  creating drafts happens in Etsy Developer Mode. Real publish/delete/
+  inventory tools are a phase-2 follow-up.
+- The browser Tier 2 mission journey is not in the Playwright harness yet:
+  the mission run path needs the AgentOS dispatcher, which the Tier 1 harness
+  does not start, and mission creation rejects manual agents. Coverage lives
+  at the worker/executor level (`lib/missions/run-cycle.test.ts`) and the
+  Etsy tool boundary (`agent-builder/tests/test_etsy_mission_flow.py`), which
+  runs five drafts, five image uploads, and one done report. See
+  [e2e.md](./e2e.md).
+
+Everything else in this document exists (`app/api/missions/`,
+`components/missions/`, `app/api/connections/`,
+`agent-builder/toolkits/etsy.py`, `lib/missions/`,
+`lib/storage/`, `app/api/internal/missions/[id]/report/route.ts`,
 `app/api/internal/missions/[id]/artifacts/route.ts`, and
 `scripts/mission-worker.ts`).

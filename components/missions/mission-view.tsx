@@ -419,8 +419,44 @@ export function MissionView({
     [busy, missionId, onMissionChanged, refreshDetail],
   );
 
-  const send = useCallback(async () => {
-    if (sending || !detail) return;
+  const toggleEmail = useCallback(async () => {
+    if (busy || !detail) return;
+    setBusy("email");
+    setActionError(null);
+    try {
+      const res = await fetch(`/api/missions/${missionId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          emailNotifications: !detail.mission.emailNotifications,
+        }),
+      });
+      const body: unknown = await res.json().catch(() => null);
+      if (!res.ok) {
+        setActionError(
+          serverError(
+            body,
+            res.status === 429
+              ? "Too many changes — wait a moment and try again."
+              : "Couldn't update email updates.",
+          ),
+        );
+        return;
+      }
+      const mission =
+        body && typeof body === "object" && "mission" in body
+          ? (body as { mission?: PublicMission }).mission
+          : undefined;
+      if (mission) onMissionChanged(mission);
+      await refreshDetail();
+    } catch {
+      setActionError(TRANSPORT_ERROR);
+    } finally {
+      setBusy(null);
+    }
+  }, [busy, detail, missionId, onMissionChanged, refreshDetail]);
+
+  const send = useCallback(async () => {    if (sending || !detail) return;
     const statusNow = detail.mission.status;
     const message = draft.trim();
     if (statusNow === "failed" || statusNow === "cancelled") return;
@@ -637,6 +673,24 @@ export function MissionView({
           <div className="flex gap-1">
             <dt>Last update</dt>
             <dd>{formatRelativeTime(mission.lastActivityAt)}</dd>
+          </div>
+          <div className="flex items-center gap-1">
+            <dt className="sr-only">Email updates</dt>
+            <dd>
+              <button
+                type="button"
+                aria-pressed={mission.emailNotifications}
+                onClick={() => void toggleEmail()}
+                disabled={busy !== null}
+                className="rounded border border-zinc-300 px-1.5 py-0.5 text-[10px] font-medium text-zinc-600 transition-colors hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
+              >
+                {busy === "email"
+                  ? "Saving…"
+                  : mission.emailNotifications
+                    ? "Email updates on"
+                    : "Email updates off"}
+              </button>
+            </dd>
           </div>
           {mission.lastReportAt && (
             <div className="flex gap-1">

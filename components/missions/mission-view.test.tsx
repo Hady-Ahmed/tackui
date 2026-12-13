@@ -204,6 +204,17 @@ function stubMissionFetch(options: {
         state.mission = { ...state.mission, needsAttention: false };
         return jsonResponse({ mission: state.mission });
       }
+      if (method === "PATCH" && path === `/api/missions/${state.mission.id}`) {
+        const body = JSON.parse(String(init?.body)) as {
+          emailNotifications?: boolean;
+        };
+        state.mission = {
+          ...state.mission,
+          emailNotifications:
+            body.emailNotifications ?? state.mission.emailNotifications,
+        };
+        return jsonResponse({ mission: state.mission });
+      }
       const action = path.split("/").at(-1)!;
       const body = init?.body ? JSON.parse(String(init.body)) : undefined;
       if (action === "resolve" && state.blocker) {
@@ -658,6 +669,39 @@ describe("MissionView — header and chat", () => {
     );
     expect(await screen.findByText("Mission not found")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Reload" })).toBeTruthy();
+  });
+
+  it("toggles email updates through the settings PATCH", async () => {
+    const { fetchMock, state } = stubMissionFetch({
+      initial: mission({ emailNotifications: false }),
+    });
+    const onMissionChanged = vi.fn();
+    render(
+      <MissionView
+        missionId="m1"
+        agents={[agent]}
+        onMissionChanged={onMissionChanged}
+      />,
+    );
+
+    const toggle = await screen.findByRole("button", {
+      name: "Email updates off",
+    });
+    fireEvent.click(toggle);
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/missions/m1",
+        expect.objectContaining({
+          method: "PATCH",
+          body: JSON.stringify({ emailNotifications: true }),
+        }),
+      ),
+    );
+    await waitFor(() => expect(state.mission.emailNotifications).toBe(true));
+    expect(onMissionChanged).toHaveBeenCalledWith(
+      expect.objectContaining({ emailNotifications: true }),
+    );
   });
 });
 

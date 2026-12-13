@@ -11,6 +11,7 @@ const eslintConfig = defineConfig([
     ".next/**",
     "out/**",
     "build/**",
+    "dist/**",
     "next-env.d.ts",
     // Untracked Python virtualenvs — vendored wheel JS (e.g. matplotlib
     // bundles) trips lint rules and poisons the local lint baseline. The

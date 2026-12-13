@@ -76,6 +76,7 @@ import {
   MissionCycleInFlightError,
   MissionLeaseLostError,
 } from "./store";
+import { notifyMissionTransition } from "./notifications";
 import {
   failureBackoffMs,
   WAIT_FALLBACK_MINUTES,
@@ -786,6 +787,30 @@ function pauseActivity(reason: PausedReason): string {
   }
 }
 
+/** Short, user-safe pause reasons for the notification email. */
+function pauseEmailReason(reason: PausedReason): string | null {
+  switch (reason) {
+    case "budget":
+      return "the cycle budget is exhausted";
+    case "quota":
+      return "the platform-key daily quota is exhausted";
+    case "agent_config":
+      return "the agent needs configuration";
+    case "owner_unavailable":
+      return "the mission owner is no longer available";
+    case "failures":
+      return "repeated cycle failures";
+    case "stalled":
+      return "it stopped making progress";
+    case "error":
+      return "a worker error";
+    case "user":
+      return null;
+    default:
+      return null;
+  }
+}
+
 async function pauseRunningMission(
   mission: Mission,
   reason: PausedReason,
@@ -819,6 +844,18 @@ async function pauseRunningMission(
       { reason, ...(options.detail ? { detail: options.detail } : {}) },
       options.cycleId ?? null,
     );
+    if (reason !== "user") {
+      const dedupe =
+        options.cycleId ??
+        mission.lastCycleStart?.toISOString() ??
+        "gate";
+      await notifyMissionTransition({
+        mission: updated,
+        kind: "paused",
+        key: `paused:${reason}:${dedupe}`,
+        reason: pauseEmailReason(reason),
+      });
+    }
   }
   return updated;
 }
@@ -874,7 +911,7 @@ async function blockRunningMission(
     supersedePendingCommands: false,
   });
   if (!updated) return null;
-  await openMissionBlocker({
+  const blocker = await openMissionBlocker({
     missionId: mission.id,
     cycleId,
     kind: draft.kind,
@@ -902,6 +939,11 @@ async function blockRunningMission(
     },
     cycleId,
   );
+  await notifyMissionTransition({
+    mission: updated,
+    kind: "blocked",
+    key: `blocked:${blocker.id}`,
+  });
   return updated;
 }
 
@@ -1045,6 +1087,14 @@ async function recordCycleFailure(
       { cycleId: cycle.id, error: safeError, failures, paused },
       cycle.id,
     );
+    if (paused) {
+      await notifyMissionTransition({
+        mission: updated,
+        kind: "paused",
+        key: `paused:${cycle.id}`,
+        reason: pauseEmailReason("failures"),
+      });
+    }
   }
   return {
     missionId: mission.id,
@@ -1132,6 +1182,7 @@ async function processReport(
   let wakeReason: "wake" | undefined;
   let fingerprint: string | null = null;
   let activity = "Working";
+  let openedBlockerId: string | null = null;
 
   switch (report.status) {
     case "continue": {
@@ -1212,7 +1263,7 @@ async function processReport(
         request: blocker.request,
         reportStatus: report.status,
       };
-      await openMissionBlocker({
+      const opened = await openMissionBlocker({
         missionId: mission.id,
         cycleId: cycle.id,
         kind: blocker.kind,
@@ -1225,6 +1276,7 @@ async function processReport(
               ? { ...reportPayload, ...readApprovalRequest(blocker.request) }
               : reportPayload,
       });
+      openedBlockerId = opened.id;
       await addMissionMessage({
         missionId: mission.id,
         cycleId: cycle.id,
@@ -1392,6 +1444,29 @@ async function processReport(
   // transition would drop the user's pause when a stale worker loses it.
   for (const command of input.pauseCommands) {
     await markMissionCommandApplied(command.id);
+  }
+
+  // Notification is best-effort and deduped by the transition that caused it;
+  // it never changes the cycle outcome.
+  if (target === "blocked") {
+    await notifyMissionTransition({
+      mission: updated,
+      kind: "blocked",
+      key: `blocked:${openedBlockerId ?? cycle.id}`,
+    });
+  } else if (target === "completed") {
+    await notifyMissionTransition({
+      mission: updated,
+      kind: "completed",
+      key: `completed:${cycle.id}`,
+    });
+  } else if (target === "paused" && pausedReason !== "user") {
+    await notifyMissionTransition({
+      mission: updated,
+      kind: "paused",
+      key: `paused:${cycle.id}`,
+      reason: pausedReason ? pauseEmailReason(pausedReason) : null,
+    });
   }
 
   const outcome: RunOutcome =

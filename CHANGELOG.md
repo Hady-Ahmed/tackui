@@ -131,6 +131,17 @@ All notable changes to this project will be documented in this file. The format 
   listings, drafts only. A mocked end-to-end toolkit test covers five
   drafts, five image uploads, and one done report.
 
+- **Added: mission email updates and production worker packaging.** Missions
+  can email their owner on blocked, completed, failed, and system-paused
+  transitions; the per-mission opt-in is available at creation and from the
+  mission header. Sends are deduped by a `notification_sent` journal event
+  (blocker id for a card, cycle id for terminal states), so retries never
+  send twice, and a user pause sends nothing. Emails are link-only and stay
+  off when `RESEND_API_KEY` is unset. The worker now ships as an esbuild
+  bundle in the production image, and Compose runs it as a `worker` service
+  against the same database and callback secret as the app. The README
+  documents the mission stack and its environment.
+
 - **Fixed: the agent builder's Connect key form scrolls into view when it
   opens (#629).** The card renders below the builder's actions, so on a
   long form clicking Connect could look like it did nothing. The form now

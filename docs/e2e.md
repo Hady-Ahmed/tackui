@@ -12,6 +12,20 @@ install — the journey that closes the pure-app tier), below. Run
 with `npm run test:e2e` (builds first) — or `npm run test:e2e:local` to
 reuse an existing build.
 
+### Missions are not in this harness yet
+
+A Tier 2 mission browser journey (`e2e/missions/`, `test:e2e:missions`) is
+not part of the suite. The mission run path needs the Python AgentOS
+dispatcher, which this harness does not start, and mission creation correctly
+rejects the seeded manual agent. Do not add a mission spec to the Tier 1
+battery: without the dispatcher it would hang or flake. The mission flow is
+covered where the real boundary is reachable — `lib/missions/run-cycle.test.ts`
+(real Postgres, fake AG-UI runner: claims, cycles, pauses, approvals) and
+`agent-builder/tests/test_etsy_mission_flow.py` (real toolkit, mocked Etsy
+HTTP: five drafts, five images, one done report). Adding the browser journey
+means extending `e2e/web-server.mjs` to boot AgentOS and seeding a
+builder-origin agent; that is a separate harness change.
+
 ## What's real, what's faked
 
 The suite runs the **real built app** — the standalone `server.js` the

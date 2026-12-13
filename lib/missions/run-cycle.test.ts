@@ -21,7 +21,7 @@ import type {
   AgentRunnerRunRequest,
   AgentRunnerStopRequest,
 } from "@copilotkit/runtime/v2";
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import { query } from "@/lib/db/pg";
 import { runMigrations } from "@/lib/db/migrate";
 import { useRealPostgres } from "@/lib/db/test-postgres";
@@ -43,6 +43,9 @@ import {
   type RunMissionDeps,
   type RunMissionOptions,
 } from "./run-cycle";
+
+const notifyMissionTransition = vi.hoisted(() => vi.fn());
+vi.mock("./notifications", () => ({ notifyMissionTransition }));
 import { claimDueMission } from "./scheduler";
 import {
   addMissionMessage,
@@ -119,6 +122,7 @@ afterAll(() => {
 
 beforeEach(async () => {
   if (!pgStarted) return;
+  notifyMissionTransition.mockClear();
   await runMigrations();
   await query("DELETE FROM missions");
   await query("DELETE FROM thread_metadata");
@@ -374,6 +378,9 @@ describe("runMission — fresh cycle", () => {
     expect(mission?.leaseOwner).toBeNull();
     expect(mission?.title).toBe("Drafts ready for review");
     expect(mission?.lastReportAt).not.toBeNull();
+    expect(notifyMissionTransition).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "completed" }),
+    );
 
     const thread = await query<{ title: string }>(
       "SELECT title FROM thread_metadata WHERE thread_id = $1",
@@ -597,6 +604,9 @@ describe("runMission — fresh cycle", () => {
     const mission = await getMission(created.id);
     expect(mission?.status).toBe("blocked");
     expect(mission?.needsAttention).toBe(true);
+    expect(notifyMissionTransition).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "blocked" }),
+    );
 
     const blockers = await listMissionBlockers(created.id);
     expect(blockers).toHaveLength(1);
@@ -791,6 +801,12 @@ describe("runMission — fresh cycle", () => {
     expect(mission?.status).toBe("paused");
     expect(mission?.pausedReason).toBe("stalled");
     expect(mission?.stallCount).toBe(3);
+    expect(notifyMissionTransition).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "paused",
+        reason: "it stopped making progress",
+      }),
+    );
   });
 });
 
@@ -1280,6 +1296,9 @@ describe("runMission — failures and commands", () => {
     expect(mission?.status).toBe("paused");
     expect(mission?.pausedReason).toBe("user");
     expect((await getLatestMissionCycle(created.id))?.status).toBe("completed");
+    expect(notifyMissionTransition).not.toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "paused" }),
+    );
     const commands = await query<{ status: string }>(
       "SELECT status FROM mission_commands WHERE mission_id = $1",
       [created.id],
