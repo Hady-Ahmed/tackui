@@ -7,11 +7,12 @@ stops it. The web app never holds the mission open: a worker claims the
 mission, runs one cycle, records the result, and schedules the next wake.
 
 This doc covers the data foundation (schema, state machine, wake arithmetic,
-dossier, store, claim/lease recovery), the worker that executes cycles, and
-the session HTTP API that launches and controls missions. The missions UI,
-blocker/approval routes, and artifact storage land in later changes; where
-this doc says "the worker does X", the primitive exists in `lib/missions/`
-and `scripts/mission-worker.ts` is its caller.
+dossier, store, claim/lease recovery), the worker that executes cycles, the
+session HTTP API that launches and controls missions, and the UI shell that
+surfaces them. Blocker/approval routes, artifact storage, and the remaining
+mission tabs land in later changes; where this doc says "the worker does X",
+the primitive exists in `lib/missions/` and `scripts/mission-worker.ts` is
+its caller.
 
 ## Statuses and transitions
 
@@ -174,6 +175,59 @@ Mission deletion uses SQL for the thread tables (the runner's owner check is
 a process-local cache), inserts the `deleted_threads` tombstone, and removes
 the mission row in one transaction.
 
+## UI shell (`/app`)
+
+The app keeps its single `ChatShell` surface; missions are a section of the
+existing sidebar and a view in the main pane, not a new route tree.
+
+- **Sidebar.** The expanded sidebar lists missions under the agents:
+  needs-attention first, then running, queued/waiting, paused, completed,
+  and failed/cancelled. A row carries the agent avatar with a status dot,
+  the title, a live subtitle ("Needs you", the current activity, the next
+  wake, or a pause reason), and `cycles_used / max_cycles`. The collapsed
+  rail shows a few mission tiles (first letter + status dot) and a
+  new-mission button. When `GET /api/missions` answers
+  `503 MISSIONS_NOT_CONFIGURED`, the section is hidden — a deployment
+  without `MISSION_CALLBACK_SECRET` cannot receive reports, so a visible
+  list would be a dead end.
+- **Thread filtering.** Mission thread ids are excluded from each agent's
+  Conversations list client-side; the runtime's thread APIs still work for
+  replay, and the server-side guard above is the authority.
+- **New mission dialog.** Agent picker (builder agents only), goal,
+  success criteria, constraints, approval mode, cycle budget
+  (25/50/100/200/custom), cycle timeout (15–120 min), minimum wake, optional
+  quiet hours with a browser-timezone default, and per-mission email opt-in.
+  `POST /api/missions` starts the mission and selects it. With no builder
+  agent the dialog explains why and links to the builder.
+- **Mission view.** The sticky header shows the title, status pill, agent,
+  current activity, latest report (summary + next step), budget, next wake,
+  and last update, with Pause/Resume/Reopen/Retry/Stop controls. The Chat
+  tab renders the curated `mission_messages` thread; blocker/approval cards
+  are added with the resolver (PR 6). A "Needs you" banner appears while
+  the mission is blocked.
+- **Composer.** Sending steers the mission (`POST /steer`); while a cycle
+  is running an **Interrupt now** checkbox sends `{interrupt: true}`. On a
+  completed mission the send action is Reopen (with the message queued for
+  the new cycle). Failed and cancelled missions show Retry/stop copy instead
+  of a composer. Enter-to-send follows the same pointer contract as the
+  chat composer: coarse pointer inserts a newline, fine pointer sends.
+- **Polling.** One combined request —
+  `GET /api/missions/:id?include=messages&messagesAfter=<message seq>` —
+  every 2 s while the mission is `queued`, `running`, or `waiting`. An
+  in-flight tick is skipped rather than stacked, a stalled request is
+  aborted after 10 s so it cannot wedge the guard, and a response older than
+  the one on screen (by `updatedAt`) is ignored. Messages merge by id and
+  the cursor only moves forward; terminal missions stop polling, and a
+  404/401/503 stops the timer and shows the reason instead of polling a
+  mission that no longer exists. Timeline events join this poll with the
+  Timeline tab (PR 5). The sidebar list polls every 15 s and on focus while
+  the tab is visible.
+- **Stop.** Stopping is confirmed through the shared `ConfirmDialog`; the
+  mission goes to `cancelled` and cannot be resumed (reopen is only for
+  completed missions, retry only for failed ones).
+- **Deep link.** `/app?mission=<id>` selects the mission after the list
+  loads and strips the param, mirroring `?agent=`.
+
 ## Worker (`scripts/mission-worker.ts`)
 
 `npm run worker` starts the only process that executes mission cycles. The
@@ -255,8 +309,10 @@ overrides at request time.
 
 ## Not implemented yet
 
-Blocker/approval/secret routes, artifact storage, Etsy connections, email
-notifications, and the missions UI follow in subsequent changes. The session
-API above, the internal report callback, and the worker process already exist
-(`app/api/missions/`, `app/api/internal/missions/[id]/report/route.ts`, and
+Plan/Artifacts/Timeline tabs, blocker/approval/secret routes and cards,
+budget top-up UI, worker-liveness banners, artifact storage, Etsy
+connections, and email delivery follow in subsequent changes. The session
+API and the UI shell above, the internal report callback, and the worker
+process already exist (`app/api/missions/`, `components/missions/`,
+`app/api/internal/missions/[id]/report/route.ts`, and
 `scripts/mission-worker.ts`).

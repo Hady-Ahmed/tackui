@@ -1,8 +1,16 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { ChatShell } from "./chat-shell";
 import { MobileAwareTextArea } from "./mobile-aware-textarea";
+import type { PublicMission } from "@/lib/missions/public";
 
 /**
  * Class-level pin for the mobile-viewport contract (#617/#618). jsdom has
@@ -42,7 +50,70 @@ vi.mock("@copilotkit/react-core/v2", () => ({
 }));
 
 vi.mock("./agent-sidebar", () => ({
-  AgentSidebar: () => <aside />,
+  AgentSidebar: (props: {
+    missionsEnabled: boolean;
+    onSelectMission: (id: string) => void;
+    onSelectAgent: (id: string) => void;
+    onSelectThread: (id: string) => void;
+    onNewChat: () => void;
+    onNewMission: () => void;
+  }) => (
+    <aside>
+      <span data-testid="missions-enabled">{String(props.missionsEnabled)}</span>
+      <button
+        type="button"
+        data-testid="select-mission"
+        onClick={() => props.onSelectMission("m1")}
+      />
+      <button
+        type="button"
+        data-testid="select-agent"
+        onClick={() => props.onSelectAgent("agent-1")}
+      />
+      <button
+        type="button"
+        data-testid="select-thread"
+        onClick={() => props.onSelectThread("thread-2")}
+      />
+      <button
+        type="button"
+        data-testid="new-chat"
+        onClick={() => props.onNewChat()}
+      />
+      <button
+        type="button"
+        data-testid="new-mission"
+        onClick={() => props.onNewMission()}
+      />
+    </aside>
+  ),
+}));
+
+vi.mock("./missions/new-mission-dialog", () => ({
+  NewMissionDialog: ({
+    open,
+    onCreated,
+  }: {
+    open: boolean;
+    onCreated: (mission: { id: string }) => void;
+    onClose: () => void;
+  }) =>
+    open ? (
+      <div data-testid="new-mission-dialog">
+        <button
+          type="button"
+          onClick={() => onCreated({ id: "m-created" })}
+        >
+          Mock create
+        </button>
+      </div>
+    ) : null,
+}));
+
+vi.mock("./missions/mission-view", () => ({
+  MissionView: ({ missionId }: { missionId: string }) => (
+    <div data-testid="mission-view">{missionId}</div>
+  ),
 }));
 
 vi.mock("./hitl/approval-card", () => ({
@@ -61,11 +132,97 @@ vi.mock("@/lib/billing/use-billing", () => ({
   useBilling: () => ({ billing: null }),
 }));
 
+function missionFixture(overrides: Partial<PublicMission> = {}): PublicMission {
+  return {
+    id: "m1",
+    agentId: "agent-1",
+    threadId: "thread-1",
+    title: "Mission: five drafts",
+    goal: "Create five drafts.",
+    successCriteria: null,
+    constraints: null,
+    status: "queued",
+    pausedReason: null,
+    approvalMode: "ask_before_risky",
+    maxCycles: 100,
+    cyclesUsed: 0,
+    consecutiveFailures: 0,
+    stallCount: 0,
+    nextWakeAt: new Date().toISOString(),
+    wakeReason: "create",
+    quietHours: null,
+    minWakeMinutes: 5,
+    cycleTimeoutMinutes: 60,
+    emailNotifications: false,
+    needsAttention: false,
+    currentActivity: null,
+    currentActivityAt: null,
+    lastActivityAt: null,
+    lastReportAt: null,
+    plan: [],
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    ...overrides,
+  };
+}
+
+/** Agents list plus a missions response — the two fetches ChatShell makes on
+ *  mount. `missionsStatus` lets a test drive the 503 "not configured" path. */
+function stubShellFetch(
+  options: {
+    missions?: PublicMission[];
+    missionsStatus?: number;
+  } = {},
+) {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url === "/api/agents") {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => [
+          {
+            id: "agent-1",
+            name: "Test Agent",
+            description: "Probe",
+            endpoint: "https://example.com/agent",
+            orgId: "org-1",
+            authMode: "none",
+            hasJwtSecret: false,
+            jwtSecretStatus: "none",
+            origin: "builder",
+          },
+        ],
+      };
+    }
+    if (url === "/api/missions") {
+      const status = options.missionsStatus ?? 200;
+      if (status !== 200) {
+        return {
+          ok: false,
+          status,
+          json: async () => ({ error: "Missions not configured" }),
+        };
+      }
+      return {
+        ok: true,
+        status,
+        json: async () => options.missions ?? [],
+      };
+    }
+    return { ok: false, status: 404, json: async () => ({}) };
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
+}
+
 describe("ChatShell — mobile viewport contract", () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+    vi.useRealTimers();
     chatProps.length = 0;
+    window.history.replaceState(null, "", "/app");
   });
 
   it("locks the shell to the dynamic viewport and keeps the chat root shrinkable", async () => {
@@ -101,5 +258,90 @@ describe("ChatShell — mobile viewport contract", () => {
     // #621: the composer's Enter handling is customized through the input
     // slot; losing this prop silently restores Enter-to-send on phones.
     expect(chatProps.at(-1)?.input?.textArea).toBe(MobileAwareTextArea);
+  });
+
+  it("selects a mission deep link and strips the query param", async () => {
+    window.history.pushState(null, "", "/app?agent=agent-1&mission=m1");
+    stubShellFetch({ missions: [missionFixture()] });
+
+    render(<ChatShell />);
+
+    expect(await screen.findByTestId("mission-view")).toBeTruthy();
+    expect(screen.getByTestId("mission-view").textContent).toBe("m1");
+    expect(window.location.search).not.toContain("mission");
+    expect(window.location.search).not.toContain("agent");
+    // The mission view replaces the chat surface entirely.
+    expect(screen.queryByTestId("copilot-chat")).toBeNull();
+  });
+
+  it.each(["select-agent", "select-thread", "new-chat"])(
+    "leaves the mission when %s is selected",
+    async (testId) => {
+      window.history.pushState(null, "", "/app?mission=m1");
+      stubShellFetch({ missions: [missionFixture()] });
+      render(<ChatShell />);
+
+      await screen.findByTestId("mission-view");
+      fireEvent.click(screen.getByTestId(testId));
+
+      await waitFor(() =>
+        expect(screen.queryByTestId("mission-view")).toBeNull(),
+      );
+      expect(screen.getByTestId("copilot-chat")).toBeTruthy();
+    },
+  );
+
+  it("selects a mission from the sidebar", async () => {
+    stubShellFetch({ missions: [missionFixture()] });
+    render(<ChatShell />);
+    await screen.findByText("Test Agent");
+
+    fireEvent.click(screen.getByTestId("select-mission"));
+
+    expect(await screen.findByTestId("mission-view")).toBeTruthy();
+    expect(screen.getByTestId("mission-view").textContent).toBe("m1");
+  });
+
+  it("selects a newly created mission and closes the dialog", async () => {
+    stubShellFetch();
+    render(<ChatShell />);
+    await screen.findByText("Test Agent");
+
+    fireEvent.click(screen.getByTestId("new-mission"));
+    expect(screen.getByTestId("new-mission-dialog")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Mock create" }));
+
+    expect(await screen.findByTestId("mission-view")).toBeTruthy();
+    expect(screen.getByTestId("mission-view").textContent).toBe("m-created");
+    expect(screen.queryByTestId("new-mission-dialog")).toBeNull();
+  });
+
+  it("hides the missions section when the API is not configured", async () => {
+    stubShellFetch({ missionsStatus: 503 });
+    render(<ChatShell />);
+    await screen.findByText("Test Agent");
+
+    await waitFor(() =>
+      expect(screen.getByTestId("missions-enabled").textContent).toBe("false"),
+    );
+  });
+
+  it("refreshes the mission list every 15 seconds while visible", () => {
+    vi.useFakeTimers();
+    const fetchMock = stubShellFetch({ missions: [missionFixture()] });
+    render(<ChatShell />);
+
+    const missionCalls = () =>
+      fetchMock.mock.calls.filter(([url]) => String(url) === "/api/missions")
+        .length;
+    expect(missionCalls()).toBe(1);
+
+    // The timer fires the list refetch synchronously (the fetch call is
+    // recorded before its first await); only the state update lands later.
+    act(() => {
+      vi.advanceTimersByTime(15_000);
+    });
+    expect(missionCalls()).toBe(2);
+    vi.useRealTimers();
   });
 });

@@ -31,6 +31,18 @@ All notable changes to this project will be documented in this file. The format 
   until `MISSION_CALLBACK_SECRET` is configured. No user-facing behavior
   changes yet.
 
+- **Added: the missions UI shell.** The app sidebar now lists a user's
+  missions (needs-attention first) with status, activity, next wake, agent,
+  and cycle budget, and hides the section when missions are not configured.
+  A new-mission dialog launches builder agents with goal, criteria,
+  constraints, approval mode, budget, timeout, quiet hours, and email
+  opt-in. The mission view shows the live header, latest report, and the
+  curated chat thread; the composer steers (with an interrupt option),
+  reopens a completed mission, and retries a failed one. Mission threads no
+  longer appear as ordinary conversations. One combined poll keeps the
+  header and chat fresh without re-reading history. The Plan, Artifacts,
+  and Timeline tabs and the blocker cards follow in later changes.
+
 - **Fixed: the agent builder's Connect key form scrolls into view when it
   opens (#629).** The card renders below the builder's actions, so on a
   long form clicking Connect could look like it did nothing. The form now

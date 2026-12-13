@@ -1,0 +1,522 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import type { PublicAgent } from "@/lib/agents/agents.config";
+import type { PublicMission } from "@/lib/missions/public";
+import { ModalShell } from "@/components/modal-shell";
+import { useDialogFocus } from "@/components/use-dialog-focus";
+
+const MAX_CYCLE_CHOICES = ["25", "50", "100", "200"] as const;
+
+const BUILDER_ONLY_HINT =
+  "Missions run agents built with the agent builder. Build one first, then launch a mission.";
+
+const TRANSPORT_ERROR = "Couldn't reach the server — please try again.";
+
+function serverError(body: unknown, fallback: string): string {
+  if (body && typeof body === "object" && "error" in body) {
+    const message = String((body as { error: unknown }).error);
+    if (message) return message;
+  }
+  return fallback;
+}
+
+function browserTimeZone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  } catch {
+    return "UTC";
+  }
+}
+
+/**
+ * New mission dialog. Builder agents only — a manual agent has no AgentOS
+ * mission tools, so offering it would fail at the run gate instead of at
+ * launch. All limits mirror `missionCreateSchema`; the server validates
+ * again, this just keeps the obvious mistakes out of the round trip.
+ */
+export function NewMissionDialog({
+  open,
+  agents,
+  onClose,
+  onCreated,
+}: {
+  open: boolean;
+  agents: PublicAgent[];
+  onClose: () => void;
+  onCreated: (mission: PublicMission) => void;
+}) {
+  if (!open) return null;
+  return (
+    <NewMissionDialogBody agents={agents} onClose={onClose} onCreated={onCreated} />
+  );
+}
+
+function NewMissionDialogBody({
+  agents,
+  onClose,
+  onCreated,
+}: {
+  agents: PublicAgent[];
+  onClose: () => void;
+  onCreated: (mission: PublicMission) => void;
+}) {
+  const builderAgents = agents.filter((agent) => agent.origin === "builder");
+  const [agentId, setAgentId] = useState(builderAgents[0]?.id ?? "");
+  const [goal, setGoal] = useState("");
+  const [successCriteria, setSuccessCriteria] = useState("");
+  const [constraints, setConstraints] = useState("");
+  const [approvalMode, setApprovalMode] = useState<"auto" | "ask_before_risky">(
+    "ask_before_risky",
+  );
+  const [cycleChoice, setCycleChoice] = useState<string>("100");
+  const [customCycles, setCustomCycles] = useState("100");
+  const [cycleTimeout, setCycleTimeout] = useState("60");
+  const [minWake, setMinWake] = useState("5");
+  const [quietEnabled, setQuietEnabled] = useState(false);
+  const [quietStart, setQuietStart] = useState("22:00");
+  const [quietEnd, setQuietEnd] = useState("07:00");
+  const [quietTz, setQuietTz] = useState("UTC");
+  const [emailNotifications, setEmailNotifications] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const panelRef = useRef<HTMLDivElement>(null);
+  const goalRef = useRef<HTMLTextAreaElement>(null);
+  useDialogFocus(panelRef, {
+    initialFocus: () => (builderAgents.length > 0 ? goalRef.current : null),
+  });
+
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  const busy = submitting;
+  useEffect(() => {
+    if (busy) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [busy, onClose]);
+
+  const maxCycles =
+    cycleChoice === "custom" ? Number(customCycles) : Number(cycleChoice);
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    if (submitting) return;
+    if (!agentId) {
+      setError("Choose an agent first.");
+      return;
+    }
+    const trimmedGoal = goal.trim();
+    if (!trimmedGoal) {
+      setError("Give the mission a goal.");
+      return;
+    }
+    if (
+      !Number.isInteger(maxCycles) ||
+      maxCycles < 25 ||
+      maxCycles > 1000
+    ) {
+      setError("Cycle budget must be a whole number between 25 and 1000.");
+      return;
+    }
+    const timeout = Number(cycleTimeout);
+    if (!Number.isInteger(timeout) || timeout < 15 || timeout > 120) {
+      setError("Cycle timeout must be a whole number between 15 and 120 minutes.");
+      return;
+    }
+    const wake = Number(minWake);
+    if (!Number.isInteger(wake) || wake < 1 || wake > 1440) {
+      setError("Minimum wake must be a whole number between 1 and 1440 minutes.");
+      return;
+    }
+    if (quietEnabled) {
+      if (!quietStart || !quietEnd || quietStart === quietEnd) {
+        setError("Quiet hours need a start and end that differ.");
+        return;
+      }
+      if (!quietTz.trim()) {
+        setError("Quiet hours need a timezone.");
+        return;
+      }
+    }
+
+    setSubmitting(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/missions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          agentId,
+          goal: trimmedGoal,
+          successCriteria: successCriteria.trim() || null,
+          constraints: constraints.trim() || null,
+          approvalMode,
+          maxCycles,
+          cycleTimeoutMinutes: timeout,
+          minWakeMinutes: wake,
+          quietHours: quietEnabled
+            ? { start: quietStart, end: quietEnd, tz: quietTz.trim() }
+            : null,
+          emailNotifications,
+        }),
+      });
+      const body: unknown = await res.json().catch(() => null);
+      if (!res.ok) {
+        setError(
+          serverError(
+            body,
+            res.status === 429
+              ? "Too many mission launches. Wait a minute and try again."
+              : "Couldn't start the mission.",
+          ),
+        );
+        return;
+      }
+      const mission =
+        body && typeof body === "object" && "mission" in body
+          ? ((body as { mission: PublicMission }).mission ?? null)
+          : null;
+      if (!mission) {
+        setError("Couldn't start the mission — the server returned no mission.");
+        return;
+      }
+      if (!mounted.current) return;
+      onCreated(mission);
+    } catch {
+      setError(TRANSPORT_ERROR);
+    } finally {
+      if (mounted.current) setSubmitting(false);
+    }
+  }
+
+  return (
+    <ModalShell
+      label="New mission"
+      panelRef={panelRef}
+      panelClassName="w-full max-w-lg max-h-[90vh] overflow-y-auto"
+      onDismiss={busy ? undefined : onClose}
+    >
+      <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50">
+        New mission
+      </h2>
+      <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
+        Missions run in the background. You can close this tab; you&apos;ll see
+        updates when you return.
+      </p>
+
+      {builderAgents.length === 0 ? (
+        <div className="mt-5 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
+          <p>{BUILDER_ONLY_HINT}</p>
+          <Link
+            href="/agents?add=1"
+            className="mt-2 inline-block font-medium underline underline-offset-2"
+          >
+            Build an agent →
+          </Link>
+        </div>
+      ) : (
+        <form onSubmit={submit} className="mt-4 space-y-4">
+          <div>
+            <label
+              htmlFor="mission-agent"
+              className="block text-xs font-medium text-zinc-600 dark:text-zinc-300"
+            >
+              Agent
+            </label>
+            <select
+              id="mission-agent"
+              value={agentId}
+              onChange={(e) => setAgentId(e.target.value)}
+              className="mt-1 w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+            >
+              {builderAgents.map((agent) => (
+                <option key={agent.id} value={agent.id}>
+                  {agent.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label
+              htmlFor="mission-goal"
+              className="block text-xs font-medium text-zinc-600 dark:text-zinc-300"
+            >
+              Goal <span className="text-red-500">*</span>
+            </label>
+            <textarea
+              id="mission-goal"
+              ref={goalRef}
+              required
+              rows={3}
+              maxLength={4000}
+              value={goal}
+              onChange={(e) => setGoal(e.target.value)}
+              placeholder="Create five draft listings for my shop, with titles and images."
+              className="mt-1 w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="mission-success"
+              className="block text-xs font-medium text-zinc-600 dark:text-zinc-300"
+            >
+              Success criteria
+            </label>
+            <textarea
+              id="mission-success"
+              rows={2}
+              maxLength={8000}
+              value={successCriteria}
+              onChange={(e) => setSuccessCriteria(e.target.value)}
+              placeholder="What does done look like? (optional)"
+              className="mt-1 w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="mission-constraints"
+              className="block text-xs font-medium text-zinc-600 dark:text-zinc-300"
+            >
+              Constraints
+            </label>
+            <textarea
+              id="mission-constraints"
+              rows={2}
+              maxLength={8000}
+              value={constraints}
+              onChange={(e) => setConstraints(e.target.value)}
+              placeholder="Rules the agent must never break (optional)"
+              className="mt-1 w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+            />
+          </div>
+
+          <fieldset>
+            <legend className="block text-xs font-medium text-zinc-600 dark:text-zinc-300">
+              Approval mode
+            </legend>
+            <div className="mt-1 space-y-1.5">
+              <label className="flex items-start gap-2 text-sm text-zinc-700 dark:text-zinc-200">
+                <input
+                  type="radio"
+                  name="mission-approval"
+                  value="ask_before_risky"
+                  checked={approvalMode === "ask_before_risky"}
+                  onChange={() => setApprovalMode("ask_before_risky")}
+                  className="mt-0.5"
+                />
+                <span>
+                  Ask before risky actions
+                  <span className="block text-xs text-zinc-400">
+                    Pauses for approval before publishing or spending.
+                  </span>
+                </span>
+              </label>
+              <label className="flex items-start gap-2 text-sm text-zinc-700 dark:text-zinc-200">
+                <input
+                  type="radio"
+                  name="mission-approval"
+                  value="auto"
+                  checked={approvalMode === "auto"}
+                  onChange={() => setApprovalMode("auto")}
+                  className="mt-0.5"
+                />
+                <span>
+                  Auto
+                  <span className="block text-xs text-zinc-400">
+                    The agent proceeds on its own within the constraints.
+                  </span>
+                </span>
+              </label>
+            </div>
+          </fieldset>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label
+                htmlFor="mission-cycles"
+                className="block text-xs font-medium text-zinc-600 dark:text-zinc-300"
+              >
+                Cycle budget
+              </label>
+              <select
+                id="mission-cycles"
+                value={cycleChoice}
+                onChange={(e) => setCycleChoice(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+              >
+                {MAX_CYCLE_CHOICES.map((choice) => (
+                  <option key={choice} value={choice}>
+                    {choice} cycles
+                  </option>
+                ))}
+                <option value="custom">Custom…</option>
+              </select>
+              {cycleChoice === "custom" && (
+                <input
+                  type="number"
+                  min={25}
+                  max={1000}
+                  step={1}
+                  value={customCycles}
+                  onChange={(e) => setCustomCycles(e.target.value)}
+                  aria-label="Custom cycle budget"
+                  className="mt-2 w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                />
+              )}
+            </div>
+            <div>
+              <label
+                htmlFor="mission-timeout"
+                className="block text-xs font-medium text-zinc-600 dark:text-zinc-300"
+              >
+                Cycle timeout (min)
+              </label>
+              <input
+                id="mission-timeout"
+                type="number"
+                min={15}
+                max={120}
+                step={1}
+                value={cycleTimeout}
+                onChange={(e) => setCycleTimeout(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="mission-min-wake"
+                className="block text-xs font-medium text-zinc-600 dark:text-zinc-300"
+              >
+                Minimum wake (min)
+              </label>
+              <input
+                id="mission-min-wake"
+                type="number"
+                min={1}
+                max={1440}
+                step={1}
+                value={minWake}
+                onChange={(e) => setMinWake(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+              />
+            </div>
+            <div className="flex items-end pb-2">
+              <label className="flex items-center gap-2 text-sm text-zinc-700 dark:text-zinc-200">
+                <input
+                  type="checkbox"
+                  checked={emailNotifications}
+                  onChange={(e) => setEmailNotifications(e.target.checked)}
+                />
+                Email updates
+              </label>
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+            <label className="flex items-center gap-2 text-sm font-medium text-zinc-700 dark:text-zinc-200">
+              <input
+                type="checkbox"
+                checked={quietEnabled}
+                onChange={(e) => {
+                  // The browser's zone is only a starting point — the field
+                  // stays editable and the server validates it. Filling it
+                  // here (rather than in an effect) avoids a hydration-time
+                  // setState.
+                  if (e.target.checked) setQuietTz(browserTimeZone());
+                  setQuietEnabled(e.target.checked);
+                }}
+              />
+              Quiet hours
+            </label>
+            {quietEnabled && (
+              <div className="mt-2 grid grid-cols-2 gap-2">
+                <div>
+                  <label
+                    htmlFor="mission-quiet-start"
+                    className="block text-xs text-zinc-500"
+                  >
+                    Start
+                  </label>
+                  <input
+                    id="mission-quiet-start"
+                    type="time"
+                    value={quietStart}
+                    onChange={(e) => setQuietStart(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-zinc-300 px-2 py-1.5 text-sm dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="mission-quiet-end"
+                    className="block text-xs text-zinc-500"
+                  >
+                    End
+                  </label>
+                  <input
+                    id="mission-quiet-end"
+                    type="time"
+                    value={quietEnd}
+                    onChange={(e) => setQuietEnd(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-zinc-300 px-2 py-1.5 text-sm dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                  />
+                </div>
+                <div className="col-span-2">
+                  <label
+                    htmlFor="mission-quiet-tz"
+                    className="block text-xs text-zinc-500"
+                  >
+                    Timezone
+                  </label>
+                  <input
+                    id="mission-quiet-tz"
+                    type="text"
+                    value={quietTz}
+                    onChange={(e) => setQuietTz(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-zinc-300 px-2 py-1.5 text-sm dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+
+          {error && (
+            <p role="alert" className="text-xs text-red-600 dark:text-red-400">
+              {error}
+            </p>
+          )}
+
+          <div className="flex gap-2 pt-1">
+            <button
+              type="submit"
+              disabled={busy || !goal.trim()}
+              className="flex-1 rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
+            >
+              {submitting ? "Starting…" : "Start mission"}
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg border border-zinc-300 px-3 py-2 text-sm font-medium text-zinc-700 dark:border-zinc-700 dark:text-zinc-300"
+            >
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
+    </ModalShell>
+  );
+}

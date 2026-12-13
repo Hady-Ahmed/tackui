@@ -169,3 +169,18 @@ export function toPublicEvent(event: MissionEvent): PublicMissionEvent {
     createdAt: event.createdAt.toISOString(),
   };
 }
+
+/**
+ * `GET /api/missions/:id` — the combined detail and polling response. The
+ * optional `timeline`/`messages` fields are present only when requested via
+ * `include`; `messagesCursor` is the message `seq` to send back as
+ * `messagesAfter` on the next poll.
+ */
+export interface MissionDetailResponse {
+  mission: PublicMissionDetail;
+  latestCycle: PublicMissionCycle | null;
+  latestReport: PublicMissionCycle | null;
+  timeline?: PublicMissionEvent[];
+  messages?: PublicMissionMessage[];
+  messagesCursor?: number;
+}
