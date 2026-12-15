@@ -76,6 +76,40 @@ function stubFetch(response: ReturnType<typeof jsonResponse>) {
   return fetchMock;
 }
 
+/** The public connection payload the card reads for provider metadata. */
+function connectionProvider(body: Record<string, unknown> = {}) {
+  return {
+    provider: "etsy",
+    label: "Etsy",
+    appLabel: "Seller App",
+    accountNoun: "shop",
+    appFieldsSummary: "keystring and shared secret",
+    authorizePath: "/api/connections/etsy/authorize",
+    ui: {
+      fields: [
+        {
+          key: "keystring",
+          label: "Keystring",
+          kind: "text",
+          placeholder: "Your Seller App keystring",
+          replacePlaceholder: "Saved — enter a new keystring to replace",
+        },
+        {
+          key: "sharedSecret",
+          label: "Shared secret",
+          kind: "secret",
+          placeholder: "Your Seller App shared secret",
+          replacePlaceholder: "Saved — enter a new secret to replace",
+        },
+      ],
+      appRequiredHint: "Save your Seller App credentials first.",
+      connectCopy: "Connect your Etsy shop to let agents create drafts for it.",
+    },
+    connection: { appConfigured: false },
+    ...body,
+  };
+}
+
 function renderCard(current: PublicMissionBlocker, onResolved = vi.fn()) {
   const result = render(
     <MissionBlockerCard
@@ -439,7 +473,9 @@ describe("MissionBlockerCard", () => {
     // The card's payload froze `hasAppCredentials: false`; the user then
     // connected from /app/connections. Offering the app form here would
     // silently replace the live app and drop its grant.
-    stubFetch(jsonResponse({ connection: { appConfigured: true } }));
+    stubFetch(
+      jsonResponse(connectionProvider({ connection: { appConfigured: true } })),
+    );
     renderCard(
       blocker({
         kind: "connection",
@@ -461,8 +497,61 @@ describe("MissionBlockerCard", () => {
     expect(screen.queryByRole("button", { name: "Save app credentials" })).toBeNull();
   });
 
+  it("keeps the connect action when provider metadata is unavailable", async () => {
+    // The blocker payload already says the app is saved; a failed metadata
+    // fetch must not fall back to the "save your app credentials" copy and
+    // hide the one action the mission needs.
+    stubFetch(jsonResponse({ error: "unavailable" }, 503));
+    renderCard(
+      blocker({
+        kind: "connection",
+        title: "Connect Etsy",
+        detail: "Authorize the shop.",
+        payload: {
+          provider: "etsy",
+          stage: "oauth",
+          scopes: ["listings_r"],
+          hasAppCredentials: true,
+          authUrl: "/api/connections/etsy/authorize",
+        },
+      }),
+    );
+
+    expect(
+      await screen.findByRole("button", { name: "Connect account" }),
+    ).toBeTruthy();
+    expect(
+      await screen.findByRole("button", { name: "Retry setup details" }),
+    ).toBeTruthy();
+    expect(screen.queryByLabelText("Keystring")).toBeNull();
+  });
+
+  it("does not spin forever when the app status is unknown", async () => {
+    // A payload without `hasAppCredentials` and an unreachable status route
+    // must settle on a usable next step, not "Checking…" forever.
+    stubFetch(jsonResponse({ error: "unavailable" }, 503));
+    renderCard(
+      blocker({
+        kind: "connection",
+        title: "Connect Etsy",
+        detail: "Authorize the shop.",
+        payload: {
+          provider: "etsy",
+          stage: "app_credentials",
+          scopes: ["listings_r"],
+        },
+      }),
+    );
+
+    expect(await screen.findByText(/Open the/)).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Retry setup details" }),
+    ).toBeTruthy();
+    expect(screen.queryByText("Checking the saved connection…")).toBeNull();
+  });
+
   it("renders the Etsy app-credential step and the OAuth connect step", async () => {
-    stubFetch(jsonResponse({}));
+    stubFetch(jsonResponse(connectionProvider()));
     const { rerender } = renderCard(
       blocker({
         kind: "connection",

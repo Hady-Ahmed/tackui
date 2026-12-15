@@ -63,7 +63,7 @@ describe("PUT /api/connections/:provider/app", () => {
     expect(JSON.stringify(body)).not.toContain("131415");
 
     const row = await getConnection(USER.id, "etsy");
-    expect(row?.keystringEncrypted).not.toBe("101112");
+    expect(row?.appKeyEncrypted).not.toBe("101112");
   });
 
   it("rejects a missing field, blank values, and an invalid body", async () => {
@@ -113,7 +113,7 @@ describe("PUT /api/connections/:provider/app", () => {
     await query(
       `UPDATE oauth_connections SET status = 'connected',
          refresh_token_encrypted = 'r', access_token_encrypted = 'a',
-         shop_id = 'shop'
+         account_id = 'shop'
        WHERE user_id = $1`,
       [USER.id],
     );
@@ -123,6 +123,6 @@ describe("PUT /api/connections/:provider/app", () => {
     const row = await getConnection(USER.id, "etsy");
     expect(row?.status).toBe("disconnected");
     expect(row?.refreshTokenEncrypted).toBeNull();
-    expect(row?.shopId).toBeNull();
+    expect(row?.accountId).toBeNull();
   });
 });

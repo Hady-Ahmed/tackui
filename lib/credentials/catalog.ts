@@ -138,8 +138,8 @@ export function deriveCredentialsCatalog(
   }
   for (const t of tools) {
     // Connection-backed toolkits have no per-run credential form — their
-    // app credentials, token, and shop id are managed by the OAuth flow at
-    // /connections. Showing a duplicate Etsy key form here would imply the
+    // app credentials, token, and account id are managed by the OAuth flow at
+    // /connections. Showing a duplicate provider key form here would imply the
     // generic store can satisfy the run gate, which it cannot.
     if (t.connection) continue;
     if (!t.requires_key || t.credentials.length === 0) continue;

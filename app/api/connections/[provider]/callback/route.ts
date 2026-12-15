@@ -1,30 +1,28 @@
 /**
- * GET /api/connections/:provider/callback — finish the PKCE OAuth flow.
+ * GET /api/connections/:provider/callback — finish the provider's OAuth
+ * flow.
  *
- * Etsy's cross-site redirect may not carry a session cookie, so this route
- * authenticates by the single-use `oauth_states` row (consumed atomically
- * before the token exchange). If a session IS present it must match the
- * state's user. The state row also carries the PKCE verifier and the
- * validated return path.
+ * A provider's cross-site redirect may not carry a session cookie, so this
+ * route authenticates by the single-use `oauth_states` row (consumed
+ * atomically before the token exchange). If a session IS present it must
+ * match the state's user. The state row also carries the PKCE verifier and
+ * the validated return path.
+ *
+ * Everything provider-specific (code exchange, account lookup, error
+ * classification) comes from the adapter registry.
  */
 import { NextRequest, NextResponse } from "next/server";
 import { getRequestUser } from "@/lib/auth/context";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import { logError } from "@/lib/log/error";
 import {
-  CONNECTION_PROVIDERS,
   connectionAppSecrets,
   consumeOAuthState,
   getConnection,
   isConnectionProvider,
   storeConnectionTokens,
-  updateConnectionShop,
 } from "@/lib/integrations/connections";
-import {
-  EtsyOAuthError,
-  exchangeEtsyCode,
-  fetchEtsyShopByOwner,
-} from "@/lib/integrations/etsy/oauth";
+import { connectionProvider } from "@/lib/integrations/providers";
 import {
   appBaseUrl,
   connectionRedirectUri,
@@ -68,13 +66,20 @@ export async function GET(
   const limited = checkUserLimit(state.userId, "connectionMutate");
   if (limited) return limited;
 
-  if (state.provider !== pathProvider || !isConnectionProvider(state.provider)) {
+  if (state.provider !== pathProvider) {
     return NextResponse.json(
       { error: "The connection state does not match this provider.", code: "CONNECTION_STATE_INVALID" },
       { status: 403, headers: { "Cache-Control": "no-store" } },
     );
   }
   const provider = state.provider;
+  if (!isConnectionProvider(provider)) {
+    return NextResponse.json(
+      { error: "This connection provider is no longer supported.", code: "CONNECTION_PROVIDER_UNKNOWN" },
+      { status: 404, headers: { "Cache-Control": "no-store" } },
+    );
+  }
+  const adapter = connectionProvider(provider);
 
   // A session may still ride through the redirect; when it does, it must be
   // the same person who started the flow. No session is expected and fine.
@@ -91,6 +96,7 @@ export async function GET(
     return redirectWith(base, returnTo, {
       connection: "error",
       reason: "denied",
+      provider,
     });
   }
   const code = request.nextUrl.searchParams.get("code");
@@ -98,6 +104,7 @@ export async function GET(
     return redirectWith(base, returnTo, {
       connection: "error",
       reason: "oauth",
+      provider,
     });
   }
 
@@ -107,21 +114,22 @@ export async function GET(
     return redirectWith(base, returnTo, {
       connection: "error",
       reason: "app_credentials",
+      provider,
     });
   }
 
   try {
-    const grant = await exchangeEtsyCode({
-      keystring: app.keystring,
-      sharedSecret: app.sharedSecret,
+    const grant = await adapter.exchangeCode({
+      appKey: app.appKey,
+      appSecret: app.appSecret,
       code,
       codeVerifier: state.codeVerifier,
       redirectUri: connectionRedirectUri(base, provider),
-      requestedScopes: CONNECTION_PROVIDERS[provider].requiredScopes,
+      requestedScopes: adapter.meta.requiredScopes,
     });
-    const shop = await fetchEtsyShopByOwner({
-      keystring: app.keystring,
-      sharedSecret: app.sharedSecret,
+    const account = await adapter.fetchAccount({
+      appKey: app.appKey,
+      appSecret: app.appSecret,
       accessToken: grant.accessToken,
     });
     await storeConnectionTokens({
@@ -131,14 +139,9 @@ export async function GET(
       refreshToken: grant.refreshToken,
       accessExpiresAt: grant.expiresAt,
       scopes: grant.scopes,
-      shopId: shop.shopId,
-      shopName: shop.shopName,
+      accountId: account.accountId,
+      accountName: account.accountName,
     });
-    // The callback normally resolved the shop; keep the display name fresh
-    // even if a future exchange response omits it.
-    if (shop.shopName) {
-      await updateConnectionShop(state.userId, provider, shop.shopId, shop.shopName);
-    }
     try {
       await resolveConnectionBlockers(state.userId, provider);
     } catch (err) {
@@ -147,13 +150,19 @@ export async function GET(
         provider,
       });
     }
-    return redirectWith(base, returnTo, { connection: "connected" });
+    return redirectWith(base, returnTo, {
+      connection: "connected",
+      provider,
+    });
   } catch (err) {
-    logError("[connections] Etsy OAuth exchange failed", err, { provider });
-    const reason = err instanceof EtsyOAuthError ? "oauth" : "transport";
+    logError(`[connections] ${provider} OAuth exchange failed`, err, {
+      provider,
+    });
+    const reason = adapter.isOAuthError(err) ? "oauth" : "transport";
     return redirectWith(base, returnTo, {
       connection: "error",
       reason,
+      provider,
     });
   }
 }

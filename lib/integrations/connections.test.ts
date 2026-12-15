@@ -20,7 +20,7 @@ import {
   resolveConnectionDeps,
   saveConnectionApp,
   storeConnectionTokens,
-  updateConnectionShop,
+  updateConnectionAccount,
   type ConnectionProvider,
 } from "./connections";
 
@@ -42,13 +42,13 @@ async function seedApp(
     orgId: "org-1",
     provider,
     appName: "My app",
-    keystring: "key-123",
-    sharedSecret: "secret-456",
+    appKey: "key-123",
+    appSecret: "secret-456",
   });
 }
 
 async function seedGrant(userId = USER_ID) {
-  await updateConnectionShop(userId, "etsy", "shop-9", "Shop Nine");
+  await updateConnectionAccount(userId, "etsy", "shop-9", "Shop Nine");
   return storeConnectionTokens({
     userId,
     provider: "etsy",
@@ -56,8 +56,8 @@ async function seedGrant(userId = USER_ID) {
     refreshToken: "refresh-9",
     accessExpiresAt: expiry(60 * 60 * 1000),
     scopes: ["listings_r", "listings_w", "shops_r"],
-    shopId: "shop-9",
-    shopName: "Shop Nine",
+    accountId: "shop-9",
+    accountName: "Shop Nine",
   });
 }
 
@@ -80,13 +80,13 @@ afterEach(() => {
 describe("saveConnectionApp", () => {
   it("stores the app pair encrypted and never returns plaintext", async () => {
     const row = await seedApp();
-    expect(row.keystringEncrypted).not.toBe("key-123");
+    expect(row.appKeyEncrypted).not.toBe("key-123");
     expect(row.appSecretEncrypted).not.toBe("secret-456");
     expect(row.appSource).toBe("byo");
     expect(row.status).toBe("disconnected");
     expect(connectionAppSecrets(row)).toEqual({
-      keystring: "key-123",
-      sharedSecret: "secret-456",
+      appKey: "key-123",
+      appSecret: "secret-456",
     });
 
     const pub = publicConnection(row);
@@ -112,15 +112,16 @@ describe("saveConnectionApp", () => {
       orgId: "org-1",
       provider: "etsy",
       appName: null,
-      keystring: "key-new",
-      sharedSecret: "secret-new",
+      appKey: "key-new",
+      appSecret: "secret-new",
     });
     expect(rotated.status).toBe("disconnected");
     expect(rotated.refreshTokenEncrypted).toBeNull();
     expect(rotated.accessTokenEncrypted).toBeNull();
-    expect(rotated.shopId).toBeNull();
+    expect(rotated.accountId).toBeNull();
     expect(rotated.scopes).toEqual([]);
-    expect(connectionAppSecrets(rotated)?.keystring).toBe("key-new");
+    expect(rotated.appName).toBe("My app");
+    expect(connectionAppSecrets(rotated)?.appKey).toBe("key-new");
   });
 
   it("is per user — another user's connection is untouched", async () => {
@@ -131,12 +132,12 @@ describe("saveConnectionApp", () => {
       orgId: "org-2",
       provider: "etsy",
       appName: null,
-      keystring: "other-key",
-      sharedSecret: "other-secret",
+      appKey: "other-key",
+      appSecret: "other-secret",
     });
     const row = await getConnection(USER_ID, "etsy");
     expect(row).not.toBeNull();
-    expect(connectionAppSecrets(row!)).toMatchObject({ keystring: "key-123" });
+    expect(connectionAppSecrets(row!)).toMatchObject({ appKey: "key-123" });
   });
 
   it("rejects an invalid provider slug", async () => {
@@ -146,8 +147,8 @@ describe("saveConnectionApp", () => {
         orgId: "org-1",
         provider: "bad provider" as ConnectionProvider,
         appName: null,
-        keystring: "k",
-        sharedSecret: "s",
+        appKey: "k",
+        appSecret: "s",
       }),
     ).rejects.toThrow(/slug/i);
   });
@@ -174,7 +175,7 @@ describe("connectionReadiness", () => {
 
   it("then demands every required scope", async () => {
     await seedApp();
-    await updateConnectionShop(USER_ID, "etsy", "shop-9", "Shop Nine");
+    await updateConnectionAccount(USER_ID, "etsy", "shop-9", "Shop Nine");
     await storeConnectionTokens({
       userId: USER_ID,
       provider: "etsy",
@@ -182,8 +183,8 @@ describe("connectionReadiness", () => {
       refreshToken: "r",
       accessExpiresAt: expiry(60_000),
       scopes: ["listings_r", "listings_w"],
-      shopId: "shop-9",
-      shopName: null,
+      accountId: "shop-9",
+      accountName: null,
     });
     const row = await getConnection(USER_ID, "etsy");
     expect(connectionReadiness(row, "etsy")).toMatchObject({
@@ -199,7 +200,7 @@ describe("connectionReadiness", () => {
     const readiness = connectionReadiness(row, "etsy");
     expect(readiness.ready).toBe(true);
     if (readiness.ready) {
-      expect(readiness.row.shopId).toBe("shop-9");
+      expect(readiness.row.accountId).toBe("shop-9");
       expect(readiness.scopes).toEqual([
         "listings_r",
         "listings_w",
@@ -245,7 +246,7 @@ describe("resolveConnectionDeps", () => {
       blocker: { code: "CONNECTION_OAUTH_MISSING", stage: "oauth" },
     });
 
-    await updateConnectionShop(USER_ID, "etsy", "shop-9", null);
+    await updateConnectionAccount(USER_ID, "etsy", "shop-9", null);
     await storeConnectionTokens({
       userId: USER_ID,
       provider: "etsy",
@@ -253,8 +254,8 @@ describe("resolveConnectionDeps", () => {
       refreshToken: "r",
       accessExpiresAt: expiry(60_000),
       scopes: ["listings_r", "listings_w"],
-      shopId: "shop-9",
-      shopName: null,
+      accountId: "shop-9",
+      accountName: null,
     });
     expect(await resolveConnectionDeps(USER_ID, "etsy")).toMatchObject({
       ok: false,
@@ -272,7 +273,7 @@ describe("resolveConnectionDeps", () => {
     const resolution = await resolveConnectionDeps(USER_ID, "etsy");
     expect(resolution.ok).toBe(true);
     if (!resolution.ok) return;
-    expect(resolution.row.shopId).toBe("shop-9");
+    expect(resolution.row.accountId).toBe("shop-9");
     expect(resolution.deps.contextItems).toEqual([
       { description: "etsy_keystring", value: "key-123" },
       { description: "etsy_shared_secret", value: "secret-456" },
@@ -332,8 +333,8 @@ describe("storeConnectionTokens", () => {
         refreshToken: "r",
         accessExpiresAt: NOW,
         scopes: [],
-        shopId: "shop",
-        shopName: null,
+        accountId: "shop",
+        accountName: null,
       }),
     ).rejects.toThrow(/app credentials disappeared/);
   });
@@ -347,12 +348,12 @@ describe("storeConnectionTokens", () => {
       refreshToken: "r",
       accessExpiresAt: NOW,
       scopes: [" listings_r ", "listings_r", "shops_r", ""],
-      shopId: "s".repeat(200),
-      shopName: "n".repeat(400),
+      accountId: "s".repeat(200),
+      accountName: "n".repeat(400),
     });
     expect(row.scopes).toEqual(["listings_r", "shops_r"]);
-    expect(row.shopId).toHaveLength(100);
-    expect(row.shopName).toHaveLength(200);
+    expect(row.accountId).toHaveLength(100);
+    expect(row.accountName).toHaveLength(200);
   });
 });
 

@@ -20,6 +20,7 @@ import {
   createOAuthState,
   getConnection,
   saveConnectionApp,
+  type ConnectionProvider,
 } from "@/lib/integrations/connections";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 
@@ -50,8 +51,8 @@ async function seedAppAndState(options: { returnTo?: string | null; state?: stri
     orgId: USER.orgId,
     provider: "etsy",
     appName: null,
-    keystring: "key-1",
-    sharedSecret: "secret-1",
+    appKey: "key-1",
+    appSecret: "secret-1",
   });
   const state = options.state ?? "state-value-123";
   await createOAuthState({
@@ -126,13 +127,13 @@ describe("GET /api/connections/:provider/callback", () => {
 
     expect(res.status).toBe(303);
     expect(res.headers.get("Location")).toBe(
-      "http://localhost:3000/app/connections?connection=connected",
+      "http://localhost:3000/app/connections?connection=connected&provider=etsy",
     );
     const row = await getConnection(USER.id, "etsy");
     expect(row).toMatchObject({
       status: "connected",
-      shopId: "42",
-      shopName: "Art Prints",
+      accountId: "42",
+      accountName: "Art Prints",
       scopes: ["listings_r", "listings_w", "shops_r"],
     });
     expect(row?.refreshTokenEncrypted).not.toBe("refresh-1");
@@ -148,7 +149,7 @@ describe("GET /api/connections/:provider/callback", () => {
     stubEtsy();
     const res = await callback(`?state=${state}&code=auth-code`);
     expect(res.headers.get("Location")).toBe(
-      "http://localhost:3000/app/missions?id=m1&connection=connected",
+      "http://localhost:3000/app/missions?id=m1&connection=connected&provider=etsy",
     );
   });
 
@@ -172,7 +173,7 @@ describe("GET /api/connections/:provider/callback", () => {
     const fetchMock = stubEtsy();
     const res = await callback(`?state=${state}&error=access_denied`);
     expect(res.headers.get("Location")).toBe(
-      "http://localhost:3000/app/connections?connection=error&reason=denied",
+      "http://localhost:3000/app/connections?connection=error&reason=denied&provider=etsy",
     );
     expect(fetchMock).not.toHaveBeenCalled();
   });
@@ -184,6 +185,21 @@ describe("GET /api/connections/:provider/callback", () => {
     expect(
       await query(`SELECT 1 FROM oauth_states WHERE user_id = $1`, [USER.id]),
     ).toMatchObject({ rowCount: 0 });
+  });
+
+  it("rejects a state whose provider is no longer registered", async () => {
+    await createOAuthState({
+      userId: USER.id,
+      provider: "shopify" as unknown as ConnectionProvider,
+      state: "state-gone",
+      codeVerifier: "verifier-1",
+      returnTo: "/app/connections",
+    });
+    const res = await callback("?state=state-gone&code=code", "shopify");
+    expect(res.status).toBe(404);
+    expect(await res.json()).toMatchObject({
+      code: "CONNECTION_PROVIDER_UNKNOWN",
+    });
   });
 
   it("rejects a session that belongs to another user", async () => {
@@ -206,7 +222,7 @@ describe("GET /api/connections/:provider/callback", () => {
     const res = await callback(`?state=${state}&code=code`);
 
     expect(res.headers.get("Location")).toBe(
-      "http://localhost:3000/app/connections?connection=error&reason=oauth",
+      "http://localhost:3000/app/connections?connection=error&reason=oauth&provider=etsy",
     );
     expect((await getConnection(USER.id, "etsy"))?.status).toBe("disconnected");
     expect(mockResolveConnectionBlockers).not.toHaveBeenCalled();
@@ -217,13 +233,13 @@ describe("GET /api/connections/:provider/callback", () => {
     await query(`DELETE FROM oauth_connections WHERE user_id = $1`, [USER.id]);
     const missing = await callback(`?state=${state}&code=code`);
     expect(missing.headers.get("Location")).toBe(
-      "http://localhost:3000/app/connections?connection=error&reason=app_credentials",
+      "http://localhost:3000/app/connections?connection=error&reason=app_credentials&provider=etsy",
     );
 
     await query(`DELETE FROM oauth_states WHERE user_id = $1`, [USER.id]);
     const state2 = await seedAppAndState();
     await query(
-      `UPDATE oauth_connections SET keystring_encrypted = 'enc:v1:broken'
+      `UPDATE oauth_connections SET app_key_encrypted = 'enc:v1:broken'
        WHERE user_id = $1`,
       [USER.id],
     );

@@ -1,28 +1,30 @@
 /**
- * Etsy access-token broker.
+ * Access-token broker for every connection provider.
  *
- * ONLY this module refreshes Etsy tokens. The toolkit always receives a
- * fresh `etsy_access_token` dep from the run gate. The row lock serializes
- * concurrent refreshes across web and worker processes; the second waiter
- * sees the first one's fresh token.
+ * ONLY this module refreshes connection tokens. A toolkit always receives a
+ * fresh `<provider>_access_token` dep from the run gate. The row lock
+ * serializes concurrent refreshes across web and worker processes; the
+ * second waiter sees the first one's fresh token.
  *
- * A refresh happens while the row lock is held: Etsy rotates the refresh
- * token, so the read-refresh-write must be atomic. A failure to persist the
- * rotated token would strand the connection.
+ * A refresh happens while the row lock is held: providers may rotate the
+ * refresh token (Etsy does), so the read-refresh-write must be atomic. A
+ * failure to persist the rotated token would strand the connection.
+ *
+ * Provider specifics come from the adapter: which refresh call to make, how
+ * to classify a dead grant, and the copy naming the app/account.
  */
 
 import { withTransaction } from "@/lib/db/pg";
 import { decryptSecret, encryptSecret } from "@/lib/crypto/encrypt";
 import { logError } from "@/lib/log/error";
 import {
-  CONNECTION_PROVIDERS,
   connectionAppSecrets,
   getConnectionForUpdate,
   type ConnectionRow,
 } from "@/lib/integrations/connections";
-import { EtsyOAuthError, refreshEtsyToken } from "./oauth";
+import { getConnectionProvider } from "@/lib/integrations/providers";
 
-/** The connection cannot run until the user reconnects the shop. */
+/** The connection cannot run until the user reconnects the account. */
 export class ConnectionNeedsReauthError extends Error {
   constructor(message: string) {
     super(message);
@@ -57,60 +59,75 @@ function decryptOrNull(
   try {
     return decryptSecret(value);
   } catch (err) {
-    logError("[etsy-tokens] failed to decrypt a stored token", err, context);
+    logError("[connections] failed to decrypt a stored token", err, context);
     return null;
   }
 }
 
-/**
- * Return a usable Etsy access token for `userId`, refreshing it if it is
- * about to expire. Throws `ConnectionNeedsReauthError` when the grant is
- * gone and `ConnectionRefreshFailedError` when Etsy is transiently
- * unreachable.
- */
 type BrokerResult = { token: string } | { reauth: string };
 
-export async function getEtsyAccessToken(userId: string): Promise<string> {
-  const requestedScopes = [...CONNECTION_PROVIDERS.etsy.requiredScopes];
+/**
+ * Return a usable access token for `userId`/`provider`, refreshing it if it
+ * is about to expire. Throws `ConnectionNeedsReauthError` when the grant is
+ * gone and `ConnectionRefreshFailedError` when the provider is transiently
+ * unreachable.
+ */
+export async function getConnectionAccessToken(
+  userId: string,
+  provider: string,
+): Promise<string> {
+  const adapter = getConnectionProvider(provider);
+  if (!adapter) {
+    throw new ConnectionNeedsReauthError(
+      `The ${provider} connection is not supported.`,
+    );
+  }
+  const { label, appLabel, accountNoun, requiredScopes } = adapter.meta;
+  const requestedScopes = [...requiredScopes];
+
   const result = await withTransaction<BrokerResult>(async (client) => {
-    const row = await getConnectionForUpdate(client, userId, "etsy");
+    const row = await getConnectionForUpdate(userId, provider, client);
     if (!row) {
       throw new ConnectionNeedsReauthError(
-        "Connect your Etsy shop before this agent can run.",
+        `Connect your ${label} ${accountNoun} before this agent can run.`,
       );
     }
     const app = connectionAppSecrets(row);
     if (!app) {
       throw new ConnectionNeedsReauthError(
-        "Add your Etsy Seller App credentials before this agent can run.",
+        `Add your ${label} ${appLabel} credentials before this agent can run.`,
       );
     }
     if (row.status === "needs_reauth" || row.status === "disconnected") {
       throw new ConnectionNeedsReauthError(
-        "Reconnect your Etsy shop before this agent can run.",
+        `Reconnect your ${label} ${accountNoun} before this agent can run.`,
       );
     }
     if (isFresh(row, Date.now())) {
-      const token = decryptOrNull(row.accessTokenEncrypted, { provider: "etsy" });
+      const token = decryptOrNull(row.accessTokenEncrypted, { provider });
       if (token) return { token };
     }
 
     const refreshToken = decryptOrNull(row.refreshTokenEncrypted, {
-      provider: "etsy",
+      provider,
     });
     if (!refreshToken) {
-      await setNeedsReauthTx(client, userId);
+      await setNeedsReauthTx(
+        client,
+        userId,
+        provider,
+        `${label} rejected the saved grant — reconnect the ${accountNoun}.`,
+      );
       // Return, do not throw: the throw would roll this status write back.
       return {
-        reauth:
-          "Your Etsy connection has no refresh token — reconnect the shop.",
+        reauth: `Your ${label} connection has no refresh token — reconnect the ${accountNoun}.`,
       };
     }
 
     try {
-      const grant = await refreshEtsyToken({
-        keystring: app.keystring,
-        sharedSecret: app.sharedSecret,
+      const grant = await adapter.refreshToken({
+        appKey: app.appKey,
+        appSecret: app.appSecret,
         refreshToken,
         requestedScopes,
       });
@@ -128,7 +145,7 @@ export async function getEtsyAccessToken(userId: string): Promise<string> {
          WHERE user_id = $1 AND provider = $2`,
         [
           userId,
-          "etsy",
+          provider,
           encryptSecret(grant.accessToken),
           encryptSecret(grant.refreshToken),
           grant.expiresAt,
@@ -137,17 +154,22 @@ export async function getEtsyAccessToken(userId: string): Promise<string> {
       );
       return { token: grant.accessToken };
     } catch (err) {
-      // Only Etsy's `invalid_grant` means the grant is dead. A malformed
+      // Only the provider's dead-grant signal means reconnect. A malformed
       // request (also 400) is our bug/transport shape, not a reconnect.
-      if (err instanceof EtsyOAuthError && err.code === "invalid_grant") {
-        await setNeedsReauthTx(client, userId);
+      if (adapter.isInvalidGrantError(err)) {
+        await setNeedsReauthTx(
+          client,
+          userId,
+          provider,
+          `${label} rejected the saved grant — reconnect the ${accountNoun}.`,
+        );
         return {
-          reauth: "Etsy rejected the saved connection — reconnect your shop.",
+          reauth: `${label} rejected the saved connection — reconnect your ${accountNoun}.`,
         };
       }
-      logError("[etsy-tokens] refresh failed", err, { provider: "etsy" });
+      logError("[connections] token refresh failed", err, { provider });
       throw new ConnectionRefreshFailedError(
-        "Etsy is temporarily unreachable — the mission will retry.",
+        `${label} is temporarily unreachable — the mission will retry.`,
       );
     }
   });
@@ -160,13 +182,15 @@ export async function getEtsyAccessToken(userId: string): Promise<string> {
 async function setNeedsReauthTx(
   client: { query: (sql: string, values?: unknown[]) => Promise<unknown> },
   userId: string,
+  provider: string,
+  message: string,
 ): Promise<void> {
   await client.query(
     `UPDATE oauth_connections SET
        status = 'needs_reauth',
-       last_error = 'Etsy rejected the saved grant — reconnect the shop.',
+       last_error = $3,
        updated_at = now()
-     WHERE user_id = $1 AND provider = 'etsy'`,
-    [userId],
+     WHERE user_id = $1 AND provider = $2`,
+    [userId, provider, message],
   );
 }

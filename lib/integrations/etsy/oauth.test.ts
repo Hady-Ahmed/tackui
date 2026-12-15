@@ -3,7 +3,7 @@ import {
   buildEtsyAuthorizeUrl,
   codeChallengeFor,
   createCodeVerifier,
-  createOAuthState,
+  createStateToken,
   EtsyOAuthError,
   etsyApiBaseUrl,
   etsyUserIdFromAccessToken,
@@ -38,8 +38,8 @@ describe("PKCE helpers", () => {
   });
 
   it("creates independent state values", () => {
-    expect(createOAuthState()).not.toBe(createOAuthState());
-    expect(createOAuthState()).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(createStateToken()).not.toBe(createStateToken());
+    expect(createStateToken()).toMatch(/^[A-Za-z0-9_-]{43}$/);
   });
 });
 

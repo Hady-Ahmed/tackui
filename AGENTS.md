@@ -234,12 +234,17 @@ no Docker required, no cleanup between runs (see `vitest.config.mjs`).
 - **Connection-backed toolkits are gated by `requirements.tools[].connection`,
   and the zod schema strips undeclared fields** — the marker travels
   discovery → `/api/tools` → `buildRequirements` → the agent snapshot → the
-  run gate, all in the same change. The gate resolves each provider ONCE,
-  delivers `etsy_keystring` / `etsy_shared_secret` / `etsy_access_token` /
-  `etsy_shop_id`, and skips those tools in the generic credential loop.
-  Removing the field silently disables the gate; `/credentials` must not
-  offer a form for these toolkits (the OAuth flow owns them). See
-  docs/connections.md.
+  run gate, all in the same change. The gate resolves each provider ONCE and
+  asks that provider's adapter for its reserved dep keys; the Etsy adapter
+  keeps emitting `etsy_keystring` / `etsy_shared_secret` /
+  `etsy_access_token` / `etsy_shop_id` and the gate skips those tools in the
+  generic credential loop. Removing the field silently disables the gate;
+  `/credentials` must not offer a form for these toolkits (the OAuth flow
+  owns them). Provider-specific behavior (consent URL, exchange, refresh,
+  account lookup, app-form mapping, deps, UI copy) lives in
+  `lib/integrations/providers/<provider>.ts` and is registered in
+  `providers/index.ts` — don't add provider branches to the store, routes,
+  broker, or connections page. See docs/connections.md.
 - **AG-UI protocol spec:** https://docs.ag-ui.com — see
   [Events](https://docs.ag-ui.com/concepts/events),
   [Messages](https://docs.ag-ui.com/concepts/messages), and
@@ -254,6 +259,9 @@ no Docker required, no cleanup between runs (see `vitest.config.mjs`).
   factory (`getAgents`, per-request), `PostgresAgentRunner` (thread
   persistence + in-memory cache bridge)
 - `lib/catalog/` — agent template store + install/usage logic
+- `lib/integrations/` — provider-agnostic OAuth connection store, readiness
+  resolver, token broker, and `providers/*` adapters (Etsy's HTTP/OAuth
+  helpers live in `etsy/`)
 - `lib/auth/` — Better Auth instance, request context (ALS), solo org
 - `lib/billing/` — Stripe subscriptions (inert when billing off)
 - `lib/plans/` — plan enforcement gates (short-circuit off SaaS mode)

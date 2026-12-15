@@ -9,11 +9,11 @@ vi.mock("@/lib/ratelimit/middleware", () => ({
   checkUserLimit: vi.fn().mockReturnValue(null),
 }));
 const mockAccessToken = vi.hoisted(() => vi.fn());
-vi.mock("@/lib/integrations/etsy/tokens", async (importOriginal) => {
+vi.mock("@/lib/integrations/tokens", async (importOriginal) => {
   const actual = await importOriginal<
-    typeof import("@/lib/integrations/etsy/tokens")
+    typeof import("@/lib/integrations/tokens")
   >();
-  return { ...actual, getEtsyAccessToken: mockAccessToken };
+  return { ...actual, getConnectionAccessToken: mockAccessToken };
 });
 
 import { POST } from "./route";
@@ -23,9 +23,9 @@ import {
   getConnection,
   saveConnectionApp,
   storeConnectionTokens,
-  updateConnectionShop,
+  updateConnectionAccount,
 } from "@/lib/integrations/connections";
-import { ConnectionNeedsReauthError } from "@/lib/integrations/etsy/tokens";
+import { ConnectionNeedsReauthError } from "@/lib/integrations/tokens";
 
 const USER = { id: "conn-test-user", role: "user", name: null, email: null, orgId: "org-1" };
 const ENCRYPTION_TEST_KEY = "56".repeat(32);
@@ -56,10 +56,10 @@ async function seedReadyConnection() {
     orgId: USER.orgId,
     provider: "etsy",
     appName: null,
-    keystring: "key-1",
-    sharedSecret: "secret-1",
+    appKey: "key-1",
+    appSecret: "secret-1",
   });
-  await updateConnectionShop(USER.id, "etsy", "42", null);
+  await updateConnectionAccount(USER.id, "etsy", "42", null);
   await storeConnectionTokens({
     userId: USER.id,
     provider: "etsy",
@@ -67,8 +67,8 @@ async function seedReadyConnection() {
     refreshToken: "refresh-1",
     accessExpiresAt: new Date(Date.now() + 3_600_000),
     scopes: ["listings_r", "listings_w", "shops_r"],
-    shopId: "42",
-    shopName: null,
+    accountId: "42",
+    accountName: null,
   });
 }
 
@@ -116,10 +116,12 @@ describe("POST /api/connections/:provider/test", () => {
     expect(res.status).toBe(200);
     await expect(res.json()).resolves.toMatchObject({
       ok: true,
-      shop: { id: "42", name: "Art Prints", currency: "USD" },
-      connection: { connected: true, shopName: "Art Prints" },
+      account: { id: "42", name: "Art Prints", currency: "USD" },
+      connection: { connected: true, accountName: "Art Prints" },
     });
-    expect((await getConnection(USER.id, "etsy"))?.shopName).toBe("Art Prints");
+    expect((await getConnection(USER.id, "etsy"))?.accountName).toBe(
+      "Art Prints",
+    );
   });
 
   it("maps an expired grant to a reconnect ask", async () => {

@@ -379,9 +379,9 @@ export function AccountMenu({ collapsed = false }: { collapsed?: boolean } = {})
           >
             API keys
           </button>
-          {/* Connections — per-user OAuth accounts (Etsy Seller App + shop).
-              Secrets are managed by the OAuth flow, not the generic key
-              store, so this is a separate surface. */}
+          {/* Connections — per-user OAuth accounts for provider-backed
+              toolkits. Secrets are managed by the OAuth flow, not the generic
+              key store, so this is a separate surface. */}
           <button
             onClick={() => {
               router.push("/app/connections");

@@ -3,9 +3,12 @@
  * credentials. Write-only: the values are encrypted at rest and never
  * returned. Saving a new app clears the old OAuth grant because the refresh
  * token belongs to the previous app.
+ *
+ * The provider adapter validates and maps its own form fields (Etsy's
+ * keystring/shared secret, another provider's client id/secret) onto the
+ * store's generic app key/secret pair.
  */
 import { NextRequest, NextResponse } from "next/server";
-import { z } from "zod";
 import { getCurrentUser } from "@/lib/auth/context";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import {
@@ -13,13 +16,8 @@ import {
   publicConnection,
   saveConnectionApp,
 } from "@/lib/integrations/connections";
+import { connectionProvider } from "@/lib/integrations/providers";
 import { validationFailedResponse } from "@/lib/api/validation";
-
-const etsyAppSchema = z.object({
-  keystring: z.string().trim().min(1).max(256),
-  sharedSecret: z.string().trim().min(1).max(256),
-  appName: z.string().trim().max(120).optional(),
-});
 
 export async function PUT(
   request: NextRequest,
@@ -37,6 +35,7 @@ export async function PUT(
       { status: 404 },
     );
   }
+  const adapter = connectionProvider(provider);
 
   let body: unknown;
   try {
@@ -47,16 +46,16 @@ export async function PUT(
       { status: 400 },
     );
   }
-  const parsed = etsyAppSchema.safeParse(body);
+  const parsed = adapter.parseAppCredentials(body);
   if (!parsed.success) return validationFailedResponse(parsed.error);
 
   const row = await saveConnectionApp({
     userId: user.id,
     orgId: user.orgId,
     provider,
-    appName: parsed.data.appName ?? null,
-    keystring: parsed.data.keystring,
-    sharedSecret: parsed.data.sharedSecret,
+    appName: parsed.data.appName,
+    appKey: parsed.data.appKey,
+    appSecret: parsed.data.appSecret,
   });
   return NextResponse.json({ connection: publicConnection(row) });
 }

@@ -1,19 +1,19 @@
 /**
- * GET    /api/connections/:provider — connection status + app presence.
+ * GET    /api/connections/:provider — connection status + public provider
+ *        metadata (setup copy, fields, callback URL).
  * DELETE /api/connections/:provider — remove the app and its grant.
  *
- * Neither response carries a secret: only presence booleans, display fields,
- * scopes, and non-secret errors.
+ * Neither response carries a secret: only presence booleans, display
+ * fields, scopes, and non-secret errors.
  */
 import { NextRequest, NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth/context";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import {
-  CONNECTION_PROVIDERS,
   deleteConnection,
   getConnection,
   isConnectionProvider,
-  publicConnection,
+  publicConnectionProvider,
 } from "@/lib/integrations/connections";
 import {
   appBaseUrl,
@@ -38,32 +38,15 @@ export async function GET(
 
   const { provider } = await params;
   if (!isConnectionProvider(provider)) return unknownProvider();
+
   const row = await getConnection(user.id, provider);
-  const meta = CONNECTION_PROVIDERS[provider];
+  const base = appBaseUrl(request.nextUrl.origin);
   return NextResponse.json(
-    {
+    publicConnectionProvider(
       provider,
-      label: meta.label,
-      // Server-built from the configured origin so the portal registration
-      // URL cannot disagree with what the authorize route actually sends.
-      callbackUrl: connectionRedirectUri(
-        appBaseUrl(request.nextUrl.origin),
-        provider,
-      ),
-      connection: publicConnection(row) ?? {
-        provider,
-        appConfigured: false,
-        appName: null,
-        status: "disconnected",
-        connected: false,
-        shopId: null,
-        shopName: null,
-        scopes: [],
-        requiredScopes: [...meta.requiredScopes],
-        accessExpiresAt: null,
-        lastError: null,
-      },
-    },
+      row,
+      connectionRedirectUri(base, provider),
+    ),
     { headers: { "Cache-Control": "no-store" } },
   );
 }

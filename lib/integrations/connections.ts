@@ -1,13 +1,18 @@
 /**
- * Per-user OAuth connection store (migration 0024).
+ * Per-user OAuth connection store (migration 0024, generalized in 0026).
  *
- * One row per `(user_id, provider)`. Etsy Seller Apps are personal — the
- * lookup is by user, never org — and the `org_id` column records where the
+ * One row per `(user_id, provider)`. Connections are personal — the lookup
+ * is by user, never org — and the `org_id` column records where the
  * connection was created for audit/display only.
+ *
+ * The store is provider-agnostic: the columns hold the provider's app key
+ * and secret pair plus the connected account id/name. Provider-specific
+ * OAuth, account lookup, run-time dep keys, and UI copy live in
+ * `lib/integrations/providers/<provider>.ts`.
  *
  * App credentials and tokens are encrypted at rest. Every response shape in
  * this module is write-only for secrets: it carries presence booleans and
- * display fields, never keystring/secret/token plaintext.
+ * display fields, never the app key/secret or tokens in plaintext.
  */
 
 import { createHash, randomUUID } from "node:crypto";
@@ -16,34 +21,30 @@ import { query, type PgQueryable } from "@/lib/db/pg";
 import { decryptSecret, encryptSecret } from "@/lib/crypto/encrypt";
 import { logError } from "@/lib/log/error";
 import type { RunGateBlocker } from "@/lib/agents/run-gate";
-import type { RunContextItem } from "@/lib/auth/request-context";
+import type {
+  ConnectionDeps,
+  ConnectionStage,
+  ConnectionStatus,
+  PublicConnection,
+  PublicConnectionProvider,
+} from "./providers/types";
+import {
+  CONNECTION_PROVIDERS,
+  connectionProviderMeta,
+  type ConnectionProvider,
+  getConnectionProvider,
+  isConnectionProvider,
+} from "./providers";
 
-export const CONNECTION_PROVIDERS = {
-  etsy: {
-    label: "Etsy",
-    /** Minimum scopes the drafts flow needs; frozen at consent. */
-    requiredScopes: ["listings_r", "listings_w", "shops_r"],
-    authorizePath: "/api/connections/etsy/authorize",
-  },
-} as const;
-
-export type ConnectionProvider = keyof typeof CONNECTION_PROVIDERS;
-
-export function isConnectionProvider(value: string): value is ConnectionProvider {
-  return Object.hasOwn(CONNECTION_PROVIDERS, value);
-}
-
-export function connectionProviderMeta(provider: ConnectionProvider) {
-  return CONNECTION_PROVIDERS[provider];
-}
-
-export type ConnectionStatus =
-  | "disconnected"
-  | "connected"
-  | "needs_reauth"
-  | "error";
-
-export type ConnectionStage = "app_credentials" | "oauth" | "scopes";
+export { CONNECTION_PROVIDERS, isConnectionProvider, connectionProviderMeta };
+export type { ConnectionProvider };
+export type {
+  ConnectionDeps,
+  ConnectionStage,
+  ConnectionStatus,
+  PublicConnection,
+  PublicConnectionProvider,
+};
 
 export interface ConnectionRow {
   id: string;
@@ -52,33 +53,18 @@ export interface ConnectionRow {
   provider: string;
   appSource: "byo" | "platform";
   appName: string | null;
-  keystringEncrypted: string | null;
+  appKeyEncrypted: string | null;
   appSecretEncrypted: string | null;
   refreshTokenEncrypted: string | null;
   accessTokenEncrypted: string | null;
   accessExpiresAt: Date | null;
   scopes: string[];
-  shopId: string | null;
-  shopName: string | null;
+  accountId: string | null;
+  accountName: string | null;
   status: ConnectionStatus;
   lastError: string | null;
   createdAt: Date;
   updatedAt: Date;
-}
-
-/** The public wire shape — no secret, no ciphertext. */
-export interface PublicConnection {
-  provider: string;
-  appConfigured: boolean;
-  appName: string | null;
-  status: ConnectionStatus;
-  connected: boolean;
-  shopId: string | null;
-  shopName: string | null;
-  scopes: string[];
-  requiredScopes: string[];
-  accessExpiresAt: string | null;
-  lastError: string | null;
 }
 
 interface ConnectionDbRow {
@@ -88,14 +74,14 @@ interface ConnectionDbRow {
   provider: string;
   app_source: string;
   app_name: string | null;
-  keystring_encrypted: string | null;
+  app_key_encrypted: string | null;
   app_secret_encrypted: string | null;
   refresh_token_encrypted: string | null;
   access_token_encrypted: string | null;
   access_expires_at: Date | string | null;
   scopes: string[] | null;
-  shop_id: string | null;
-  shop_name: string | null;
+  account_id: string | null;
+  account_name: string | null;
   status: string;
   last_error: string | null;
   created_at: Date | string;
@@ -103,8 +89,8 @@ interface ConnectionDbRow {
 }
 
 const COLUMNS = `id, user_id, org_id, provider, app_source, app_name,
-  keystring_encrypted, app_secret_encrypted, refresh_token_encrypted,
-  access_token_encrypted, access_expires_at, scopes, shop_id, shop_name,
+  app_key_encrypted, app_secret_encrypted, refresh_token_encrypted,
+  access_token_encrypted, access_expires_at, scopes, account_id, account_name,
   status, last_error, created_at, updated_at`;
 
 const providerSchema = z
@@ -124,7 +110,7 @@ function rowToConnection(row: ConnectionDbRow): ConnectionRow {
     provider: row.provider,
     appSource: row.app_source === "platform" ? "platform" : "byo",
     appName: row.app_name,
-    keystringEncrypted: row.keystring_encrypted,
+    appKeyEncrypted: row.app_key_encrypted,
     appSecretEncrypted: row.app_secret_encrypted,
     refreshTokenEncrypted: row.refresh_token_encrypted,
     accessTokenEncrypted: row.access_token_encrypted,
@@ -132,8 +118,8 @@ function rowToConnection(row: ConnectionDbRow): ConnectionRow {
       ? new Date(row.access_expires_at)
       : null,
     scopes: row.scopes ?? [],
-    shopId: row.shop_id,
-    shopName: row.shop_name,
+    accountId: row.account_id,
+    accountName: row.account_name,
     status: row.status as ConnectionStatus,
     lastError: row.last_error,
     createdAt: new Date(row.created_at),
@@ -141,24 +127,61 @@ function rowToConnection(row: ConnectionDbRow): ConnectionRow {
   };
 }
 
-export function publicConnection(row: ConnectionRow | null): PublicConnection | null {
+export function publicConnection(
+  row: ConnectionRow | null,
+): PublicConnection | null {
   if (!row) return null;
   const meta = isConnectionProvider(row.provider)
     ? CONNECTION_PROVIDERS[row.provider]
     : null;
-  const appConfigured = Boolean(row.keystringEncrypted && row.appSecretEncrypted);
+  const appConfigured = Boolean(
+    row.appKeyEncrypted && row.appSecretEncrypted,
+  );
   return {
     provider: row.provider,
     appConfigured,
     appName: row.appName,
     status: row.status,
-    connected: row.status === "connected" && Boolean(row.refreshTokenEncrypted),
-    shopId: row.shopId,
-    shopName: row.shopName,
+    connected:
+      row.status === "connected" && Boolean(row.refreshTokenEncrypted),
+    accountId: row.accountId,
+    accountName: row.accountName,
     scopes: [...row.scopes],
     requiredScopes: meta ? [...meta.requiredScopes] : [],
     accessExpiresAt: row.accessExpiresAt?.toISOString() ?? null,
     lastError: row.lastError,
+  };
+}
+
+export function publicConnectionProvider(
+  provider: ConnectionProvider,
+  row: ConnectionRow | null,
+  callbackUrl: string,
+): PublicConnectionProvider {
+  const meta = CONNECTION_PROVIDERS[provider];
+  return {
+    provider,
+    label: meta.label,
+    appLabel: meta.appLabel,
+    accountNoun: meta.accountNoun,
+    appFieldsSummary: meta.appFieldsSummary,
+    authorizePath: meta.authorizePath,
+    requiredScopes: [...meta.requiredScopes],
+    callbackUrl,
+    ui: meta.ui,
+    connection: publicConnection(row) ?? {
+      provider,
+      appConfigured: false,
+      appName: null,
+      status: "disconnected",
+      connected: false,
+      accountId: null,
+      accountName: null,
+      scopes: [],
+      requiredScopes: [...meta.requiredScopes],
+      accessExpiresAt: null,
+      lastError: null,
+    },
   };
 }
 
@@ -178,9 +201,9 @@ export async function getConnection(
 
 /** Row lock for the token broker — serializes concurrent refreshes. */
 export async function getConnectionForUpdate(
-  tx: PgQueryable,
   userId: string,
   provider: string,
+  tx: PgQueryable,
 ): Promise<ConnectionRow | null> {
   const normalized = providerSchema.parse(provider);
   const result = await tx.query<ConnectionDbRow>(
@@ -196,39 +219,41 @@ export interface SaveConnectionAppInput {
   orgId: string;
   provider: ConnectionProvider;
   appName: string | null;
-  keystring: string;
-  sharedSecret: string;
+  appKey: string;
+  appSecret: string;
 }
 
 /**
  * Save (or rotate) the BYO app credentials. Saving a new app invalidates the
  * old OAuth grant — the refresh token belongs to the old app — so tokens,
- * shop, and scopes are cleared and the status returns to `disconnected`.
+ * account, and scopes are cleared and the status returns to `disconnected`.
  */
 export async function saveConnectionApp(
   input: SaveConnectionAppInput,
 ): Promise<ConnectionRow> {
   const provider = providerSchema.parse(input.provider);
-  const keystring = secretSchema.parse(input.keystring.trim());
-  const sharedSecret = secretSchema.parse(input.sharedSecret.trim());
+  const appKey = secretSchema.parse(input.appKey.trim());
+  const appSecret = secretSchema.parse(input.appSecret.trim());
   const appName = input.appName?.trim().slice(0, 120) || null;
+  // The app form is key/secret only, so a rotation normally omits the
+  // display name. Keep the stored one instead of erasing an API-set value.
   const result = await query<ConnectionDbRow>(
     `INSERT INTO oauth_connections
        (id, user_id, org_id, provider, app_source, app_name,
-        keystring_encrypted, app_secret_encrypted, status)
+        app_key_encrypted, app_secret_encrypted, status)
      VALUES ($1,$2,$3,$4,'byo',$5,$6,$7,'disconnected')
      ON CONFLICT (user_id, provider) DO UPDATE SET
        org_id = EXCLUDED.org_id,
        app_source = 'byo',
-       app_name = EXCLUDED.app_name,
-       keystring_encrypted = EXCLUDED.keystring_encrypted,
+       app_name = COALESCE(EXCLUDED.app_name, oauth_connections.app_name),
+       app_key_encrypted = EXCLUDED.app_key_encrypted,
        app_secret_encrypted = EXCLUDED.app_secret_encrypted,
        refresh_token_encrypted = NULL,
        access_token_encrypted = NULL,
        access_expires_at = NULL,
        scopes = '{}',
-       shop_id = NULL,
-       shop_name = NULL,
+       account_id = NULL,
+       account_name = NULL,
        status = 'disconnected',
        last_error = NULL,
        updated_at = now()
@@ -239,8 +264,8 @@ export async function saveConnectionApp(
       input.orgId,
       provider,
       appName,
-      encryptSecret(keystring),
-      encryptSecret(sharedSecret),
+      encryptSecret(appKey),
+      encryptSecret(appSecret),
     ],
   );
   return rowToConnection(result.rows[0]);
@@ -265,8 +290,8 @@ export interface StoreConnectionTokensInput {
   refreshToken: string;
   accessExpiresAt: Date;
   scopes: string[];
-  shopId: string;
-  shopName: string | null;
+  accountId: string;
+  accountName: string | null;
 }
 
 /** Persist a completed OAuth grant. The app row must already exist. */
@@ -283,8 +308,8 @@ export async function storeConnectionTokens(
        refresh_token_encrypted = $4,
        access_expires_at = $5,
        scopes = $6,
-       shop_id = $7,
-       shop_name = $8,
+       account_id = $7,
+       account_name = $8,
        status = 'connected',
        last_error = NULL,
        updated_at = now()
@@ -297,8 +322,8 @@ export async function storeConnectionTokens(
       encryptSecret(input.refreshToken),
       input.accessExpiresAt,
       scopes,
-      input.shopId.slice(0, 100),
-      input.shopName?.slice(0, 200) ?? null,
+      input.accountId.slice(0, 100),
+      input.accountName?.slice(0, 200) ?? null,
     ],
   );
   const row = result.rows[0];
@@ -308,39 +333,41 @@ export async function storeConnectionTokens(
   return rowToConnection(row);
 }
 
-export async function updateConnectionShop(
+export async function updateConnectionAccount(
   userId: string,
   provider: ConnectionProvider,
-  shopId: string,
-  shopName: string | null,
+  accountId: string,
+  accountName: string | null,
 ): Promise<ConnectionRow | null> {
   const result = await query<ConnectionDbRow>(
     `UPDATE oauth_connections SET
-       shop_id = $3, shop_name = $4, updated_at = now()
+       account_id = $3, account_name = $4, updated_at = now()
      WHERE user_id = $1 AND provider = $2
      RETURNING ${COLUMNS}`,
     [
       userId,
       provider,
-      shopId.slice(0, 100),
-      shopName?.slice(0, 200) ?? null,
+      accountId.slice(0, 100),
+      accountName?.slice(0, 200) ?? null,
     ],
   );
   return result.rows[0] ? rowToConnection(result.rows[0]) : null;
 }
 
 export interface ConnectionAppSecrets {
-  keystring: string;
-  sharedSecret: string;
+  appKey: string;
+  appSecret: string;
 }
 
 /** Decrypt the app pair for a request. Callers never echo these values. */
-export function connectionAppSecrets(row: ConnectionRow): ConnectionAppSecrets | null {
-  if (!row.keystringEncrypted || !row.appSecretEncrypted) return null;
+export function connectionAppSecrets(
+  row: ConnectionRow,
+): ConnectionAppSecrets | null {
+  if (!row.appKeyEncrypted || !row.appSecretEncrypted) return null;
   try {
     return {
-      keystring: decryptSecret(row.keystringEncrypted),
-      sharedSecret: decryptSecret(row.appSecretEncrypted),
+      appKey: decryptSecret(row.appKeyEncrypted),
+      appSecret: decryptSecret(row.appSecretEncrypted),
     };
   } catch (err) {
     logError(
@@ -370,27 +397,39 @@ export function connectionReadiness(
   provider: ConnectionProvider,
 ): ConnectionReadiness {
   const required = [...CONNECTION_PROVIDERS[provider].requiredScopes];
-  const hasAppCredentials = Boolean(row?.keystringEncrypted && row?.appSecretEncrypted);
+  const hasAppCredentials = Boolean(
+    row?.appKeyEncrypted && row?.appSecretEncrypted,
+  );
   if (!row || !hasAppCredentials) {
-    return { ready: false, stage: "app_credentials", scopes: required, hasAppCredentials: false };
+    return {
+      ready: false,
+      stage: "app_credentials",
+      scopes: required,
+      hasAppCredentials: false,
+    };
   }
   if (
     row.status !== "connected" ||
     !row.refreshTokenEncrypted ||
     !row.accessTokenEncrypted ||
-    !row.shopId
+    !row.accountId
   ) {
-    return { ready: false, stage: "oauth", scopes: required, hasAppCredentials: true };
+    return {
+      ready: false,
+      stage: "oauth",
+      scopes: required,
+      hasAppCredentials: true,
+    };
   }
   if (required.some((scope) => !row.scopes.includes(scope))) {
-    return { ready: false, stage: "scopes", scopes: required, hasAppCredentials: true };
+    return {
+      ready: false,
+      stage: "scopes",
+      scopes: required,
+      hasAppCredentials: true,
+    };
   }
   return { ready: true, row, scopes: required };
-}
-
-export interface ConnectionDeps {
-  contextItems: RunContextItem[];
-  reservedDepKeys: string[];
 }
 
 export type ConnectionResolution =
@@ -439,7 +478,8 @@ export async function resolveConnectionDeps(
   userId: string,
   provider: string,
 ): Promise<ConnectionResolution> {
-  if (!isConnectionProvider(provider)) {
+  const adapter = getConnectionProvider(provider);
+  if (!adapter || !isConnectionProvider(provider)) {
     return {
       ok: false,
       blocker: {
@@ -448,20 +488,27 @@ export async function resolveConnectionDeps(
         message: `This agent needs a ${provider} connection, but the platform doesn't support that provider yet.`,
         provider,
         stage: "oauth",
-        meta: { provider, stage: "oauth", scopes: [], hasAppCredentials: false },
+        meta: {
+          provider,
+          stage: "oauth",
+          scopes: [],
+          hasAppCredentials: false,
+        },
       },
     };
   }
+  const meta = adapter.meta;
   const row = await getConnection(userId, provider);
   const readiness = connectionReadiness(row, provider);
-  const label = CONNECTION_PROVIDERS[provider].label;
+  const label = meta.label;
+  const accountNoun = meta.accountNoun;
   if (!readiness.ready) {
     const message =
       readiness.stage === "app_credentials"
-        ? `This agent uses the ${label} toolkit — add your own ${label} Seller App keystring and shared secret to connect your shop.`
+        ? `This agent uses the ${label} toolkit — add your own ${label} ${meta.appLabel} ${meta.appFieldsSummary} to connect your ${accountNoun}.`
         : readiness.stage === "scopes"
-          ? `This agent's ${label} connection is missing permissions — reconnect your shop and approve ${readiness.scopes.join(", ")}.`
-          : `This agent uses the ${label} toolkit — connect your ${label} shop to run it.`;
+          ? `This agent's ${label} connection is missing permissions — reconnect your ${accountNoun} and approve ${readiness.scopes.join(", ")}.`
+          : `This agent uses the ${label} toolkit — connect your ${label} ${accountNoun} to run it.`;
     return {
       ok: false,
       blocker: connectionBlocker(
@@ -483,7 +530,7 @@ export async function resolveConnectionDeps(
         "app_credentials",
         readiness.scopes,
         false,
-        `This agent uses the ${label} toolkit — re-enter your ${label} Seller App credentials to run it.`,
+        `This agent uses the ${label} toolkit — re-enter your ${label} ${meta.appLabel} credentials to run it.`,
       ),
     };
   }
@@ -491,10 +538,12 @@ export async function resolveConnectionDeps(
   try {
     // Lazy import avoids a runtime cycle: the token broker imports this
     // module's row helpers, and this module is imported by the run gate.
-    const { getEtsyAccessToken } = await import("@/lib/integrations/etsy/tokens");
-    const accessToken = await getEtsyAccessToken(userId);
-    const shopId = readiness.row.shopId;
-    if (!shopId) {
+    const { getConnectionAccessToken } = await import(
+      "@/lib/integrations/tokens"
+    );
+    const accessToken = await getConnectionAccessToken(userId, provider);
+    const accountId = readiness.row.accountId;
+    if (!accountId) {
       return {
         ok: false,
         blocker: connectionBlocker(
@@ -502,25 +551,21 @@ export async function resolveConnectionDeps(
           "oauth",
           readiness.scopes,
           true,
-          `This agent's ${label} connection has no shop — reconnect the shop.`,
+          `This agent's ${label} connection has no ${accountNoun} — reconnect the ${accountNoun}.`,
         ),
       };
     }
-    const deps: ConnectionDeps = {
-      contextItems: [
-        { description: `${provider}_keystring`, value: app.keystring },
-        { description: `${provider}_shared_secret`, value: app.sharedSecret },
-        { description: `${provider}_access_token`, value: accessToken },
-        { description: `${provider}_shop_id`, value: shopId },
-      ],
-      reservedDepKeys: [
-        `${provider}_keystring`,
-        `${provider}_shared_secret`,
-        `${provider}_access_token`,
-        `${provider}_shop_id`,
-      ],
+    return {
+      ok: true,
+      deps: adapter.buildRunDeps({
+        provider,
+        appKey: app.appKey,
+        appSecret: app.appSecret,
+        accessToken,
+        accountId,
+      }),
+      row: readiness.row,
     };
-    return { ok: true, deps, row: readiness.row };
   } catch (err) {
     const message =
       err instanceof Error && err.message
@@ -589,7 +634,9 @@ export async function createOAuthState(input: {
  * Consume a state row atomically. The DELETE is the single-use guarantee: a
  * replayed callback finds no row and is rejected before any token exchange.
  */
-export async function consumeOAuthState(state: string): Promise<OAuthState | null> {
+export async function consumeOAuthState(
+  state: string,
+): Promise<OAuthState | null> {
   if (!state || state.length > 200) return null;
   const result = await query<{
     user_id: string;

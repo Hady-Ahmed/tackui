@@ -35,6 +35,80 @@ const ACTION_LINKS: Partial<
   add_connector: { href: "/agents", label: "Open agents" },
 };
 
+interface ConnectionAppField {
+  key: string;
+  label: string;
+  kind: "text" | "secret";
+}
+
+/** The provider metadata the blocker card needs, read from the same public
+ *  connection payload the Connections page renders. */
+interface ConnectionProviderSetup {
+  label: string;
+  appLabel: string;
+  accountNoun: string;
+  appFieldsSummary: string;
+  fields: ConnectionAppField[];
+  authorizePath: string;
+  appRequiredHint: string;
+  connectCopy: string;
+}
+
+function readConnectionAppFields(value: unknown): ConnectionAppField[] {
+  if (!Array.isArray(value)) return [];
+  const fields: ConnectionAppField[] = [];
+  for (const entry of value) {
+    if (!entry || typeof entry !== "object") continue;
+    const record = entry as Record<string, unknown>;
+    if (
+      typeof record.key !== "string" ||
+      typeof record.label !== "string" ||
+      (record.kind !== "text" && record.kind !== "secret")
+    ) {
+      continue;
+    }
+    fields.push({ key: record.key, label: record.label, kind: record.kind });
+  }
+  return fields;
+}
+
+function readConnectionProviderSetup(
+  body: unknown,
+): ConnectionProviderSetup | null {
+  if (!body || typeof body !== "object") return null;
+  const record = body as Record<string, unknown>;
+  const ui = record.ui;
+  if (!ui || typeof ui !== "object") return null;
+  const uiRecord = ui as Record<string, unknown>;
+  const fields = readConnectionAppFields(uiRecord.fields);
+  if (
+    fields.length === 0 ||
+    typeof record.label !== "string" ||
+    typeof record.appLabel !== "string" ||
+    typeof record.accountNoun !== "string" ||
+    typeof record.appFieldsSummary !== "string" ||
+    typeof record.authorizePath !== "string" ||
+    typeof uiRecord.appRequiredHint !== "string" ||
+    typeof uiRecord.connectCopy !== "string"
+  ) {
+    return null;
+  }
+  return {
+    label: record.label,
+    appLabel: record.appLabel,
+    accountNoun: record.accountNoun,
+    appFieldsSummary: record.appFieldsSummary,
+    fields,
+    authorizePath: record.authorizePath,
+    appRequiredHint: uiRecord.appRequiredHint,
+    connectCopy: uiRecord.connectCopy,
+  };
+}
+
+function providerLabel(value: string): string {
+  return value.charAt(0).toUpperCase() + value.slice(1);
+}
+
 class BlockerRequestError extends Error {
   constructor(
     message: string,
@@ -164,34 +238,48 @@ export function MissionBlockerCard({
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [secrets, setSecrets] = useState<Record<string, string>>({});
   const [approvalNote, setApprovalNote] = useState("");
-  const [connectionKeys, setConnectionKeys] = useState({
-    keystring: "",
-    sharedSecret: "",
-  });
+  const [connectionKeys, setConnectionKeys] = useState<
+    Record<string, string>
+  >({});
+  const [providerSetup, setProviderSetup] =
+    useState<ConnectionProviderSetup | null>(null);
   const [appSaved, setAppSaved] = useState(false);
   // A blocker payload is a snapshot. Saving app credentials clears the
   // grant, so the card must not trust a stale `hasAppCredentials: false` and
   // offer to overwrite a live app+grant. `null` = still checking the server.
   const [appConfigured, setAppConfigured] = useState<boolean | null>(
-    view.hasAppCredentials ? true : null,
+    view.hasAppCredentials === true ? true : null,
   );
+  // The metadata endpoint can fail while the mission API is healthy. Keep
+  // the connect step available from the blocker payload and offer a retry
+  // instead of dead-ending on the app-credentials copy.
+  const [metadataFailed, setMetadataFailed] = useState(false);
+  const [metadataAttempt, setMetadataAttempt] = useState(0);
 
   useEffect(() => {
-    if (blocker.kind !== "connection" || view.hasAppCredentials) return;
+    if (blocker.kind !== "connection") return;
     const provider = view.provider;
     let cancelled = false;
     const check = async () => {
       if (!provider) {
-        if (!cancelled) setAppConfigured(false);
+        if (!cancelled) {
+          setAppConfigured(view.hasAppCredentials === true);
+          setProviderSetup(null);
+          setMetadataFailed(false);
+        }
         return;
       }
       try {
         const res = await fetch(
           `/api/connections/${encodeURIComponent(provider)}`,
-          { cache: "no-store" },
+          { cache: "no-store", signal: requestSignal() },
         );
         if (!res.ok) {
-          if (!cancelled) setAppConfigured(false);
+          if (!cancelled) {
+            setAppConfigured(view.hasAppCredentials === true);
+            setProviderSetup(null);
+            setMetadataFailed(true);
+          }
           return;
         }
         const body: unknown = await res.json().catch(() => null);
@@ -204,17 +292,31 @@ export function MissionBlockerCard({
           "appConfigured" in body.connection
             ? body.connection.appConfigured === true
             : false;
-        if (!cancelled) setAppConfigured(configured);
+        if (!cancelled) {
+          setAppConfigured(configured);
+          setProviderSetup(readConnectionProviderSetup(body));
+          setMetadataFailed(false);
+        }
       } catch {
-        // The blocker snapshot is the fallback when status is unreachable.
-        if (!cancelled) setAppConfigured(view.hasAppCredentials);
+        // The blocker snapshot is the fallback when status is unreachable;
+        // unknown app state must still expose the connect action, not spin.
+        if (!cancelled) {
+          setAppConfigured(view.hasAppCredentials === true);
+          setProviderSetup(null);
+          setMetadataFailed(true);
+        }
       }
     };
     void check();
     return () => {
       cancelled = true;
     };
-  }, [blocker.kind, view.hasAppCredentials, view.provider]);
+  }, [blocker.kind, metadataAttempt, view.hasAppCredentials, view.provider]);
+
+  function retryProviderMetadata() {
+    setMetadataFailed(false);
+    setMetadataAttempt((previous) => previous + 1);
+  }
 
   async function send(path: string, body: unknown) {
     const res = await fetch(`/api/missions/${missionId}/blockers/${blocker.id}/${path}`, {
@@ -336,10 +438,14 @@ export function MissionBlockerCard({
 
   async function submitConnectionApp(event: FormEvent) {
     event.preventDefault();
-    if (busy || !view.provider) return;
-    const { keystring, sharedSecret } = connectionKeys;
-    if (!keystring.trim() || !sharedSecret.trim()) {
-      setError("Enter your Seller App keystring and shared secret.");
+    if (busy || !view.provider || !providerSetup) return;
+    const missing = providerSetup.fields.some(
+      (field) => !(connectionKeys[field.key] ?? "").trim(),
+    );
+    if (missing) {
+      setError(
+        `Enter your ${providerSetup.label} ${providerSetup.appLabel} ${providerSetup.appFieldsSummary}.`,
+      );
       return;
     }
     setBusy("connection");
@@ -351,7 +457,7 @@ export function MissionBlockerCard({
         {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ keystring, sharedSecret }),
+          body: JSON.stringify(connectionKeys),
           signal: requestSignal(),
         },
       );
@@ -364,7 +470,7 @@ export function MissionBlockerCard({
         );
       }
       setAppSaved(true);
-      setConnectionKeys({ keystring: "", sharedSecret: "" });
+      setConnectionKeys({});
     } catch (err) {
       reportError(err);
     } finally {
@@ -418,6 +524,14 @@ export function MissionBlockerCard({
 
   const gap = view.toolGap;
   const gapLink = gap ? ACTION_LINKS[gap.resolution] : undefined;
+
+  const payloadSaysAppSaved = appSaved || view.hasAppCredentials === true;
+  const connectionAppMissing =
+    !payloadSaysAppSaved && appConfigured === false;
+  const connectionAppFormVisible =
+    connectionAppMissing && providerSetup !== null;
+  const connectionChecking = !payloadSaysAppSaved && appConfigured === null;
+  const canConnect = Boolean(view.authUrl || providerSetup?.authorizePath);
 
   const approvalAction =
     typeof blocker.payload.action === "string" && blocker.payload.action.trim()
@@ -534,98 +648,109 @@ export function MissionBlockerCard({
       {blocker.kind === "connection" && (
         <div className="mt-3 space-y-2 text-xs">
           <p>
-            {view.provider
-              ? `${view.provider.charAt(0).toUpperCase()}${view.provider.slice(1)}`
-              : "This provider"}
+            {providerSetup?.label ??
+              (view.provider ? providerLabel(view.provider) : "This provider")}
             {view.stage ? ` — ${view.stage.replaceAll("_", " ")}` : ""}
             {view.scopes.length > 0 ? ` (scopes: ${view.scopes.join(", ")})` : ""}
           </p>
-          {!view.hasAppCredentials && !appSaved && appConfigured === false ? (
+          {connectionAppFormVisible ? (
             <form onSubmit={submitConnectionApp} noValidate className="space-y-2">
               <p>
-                Create your own {view.provider ?? "provider"} app, then paste
-                its credentials here. The callback URL is on the{" "}
+                Create your own {providerSetup.appLabel}, then paste its
+                credentials here. The callback URL is on the{" "}
                 <a href="/app/connections" className="underline">
                   Connections page
                 </a>
                 .
               </p>
-              <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                Keystring
-                <input
-                  aria-label="Keystring"
-                  type="text"
-                  autoComplete="off"
-                  value={connectionKeys.keystring}
-                  onChange={(event) =>
-                    setConnectionKeys((previous) => ({
-                      ...previous,
-                      keystring: event.target.value,
-                    }))
-                  }
-                  className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2 py-1.5 text-sm text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-                />
-              </label>
-              <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                Shared secret
-                <input
-                  aria-label="Shared secret"
-                  type="password"
-                  autoComplete="new-password"
-                  value={connectionKeys.sharedSecret}
-                  onChange={(event) =>
-                    setConnectionKeys((previous) => ({
-                      ...previous,
-                      sharedSecret: event.target.value,
-                    }))
-                  }
-                  className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2 py-1.5 text-sm text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-                />
-              </label>
+              {providerSetup.fields.map((field) => (
+                <label
+                  key={field.key}
+                  className="block text-xs font-medium text-zinc-700 dark:text-zinc-300"
+                >
+                  {field.label}
+                  <input
+                    aria-label={field.label}
+                    type={field.kind === "secret" ? "password" : "text"}
+                    autoComplete={
+                      field.kind === "secret" ? "new-password" : "off"
+                    }
+                    value={connectionKeys[field.key] ?? ""}
+                    onChange={(event) =>
+                      setConnectionKeys((previous) => ({
+                        ...previous,
+                        [field.key]: event.target.value,
+                      }))
+                    }
+                    className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2 py-1.5 text-sm text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                  />
+                </label>
+              ))}
               <button
                 type="submit"
                 disabled={
                   busy !== null ||
-                  !connectionKeys.keystring.trim() ||
-                  !connectionKeys.sharedSecret.trim()
+                  providerSetup.fields.some(
+                    (field) => !(connectionKeys[field.key] ?? "").trim(),
+                  )
                 }
                 className="rounded-lg bg-amber-900 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50 dark:bg-amber-200 dark:text-amber-950"
               >
                 {busy === "connection" ? "Saving…" : "Save app credentials"}
               </button>
             </form>
-          ) : appConfigured === null &&
-            !view.hasAppCredentials &&
-            !appSaved ? (
+          ) : connectionChecking ? (
             <p>Checking the saved connection…</p>
+          ) : connectionAppMissing ? (
+            <div className="space-y-2">
+              <p>
+                {metadataFailed
+                  ? "Couldn't load the provider setup details. "
+                  : null}
+                Open the{" "}
+                <a href="/app/connections" className="underline">
+                  Connections page
+                </a>{" "}
+                to save your app credentials, then come back.
+              </p>
+              {metadataFailed && (
+                <button
+                  type="button"
+                  onClick={retryProviderMetadata}
+                  className="rounded-lg border border-amber-400 px-3 py-1.5 text-xs font-medium"
+                >
+                  Retry setup details
+                </button>
+              )}
+            </div>
           ) : (
             <div className="space-y-2">
               <p>
-                Credentials saved. Connect the account to approve the scopes
-                this agent needs.
+                {providerSetup?.connectCopy ??
+                  "The app is saved. Connect the account to approve the scopes this agent needs."}
               </p>
               <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!view.provider) return;
-                    const returnTo = `${window.location.pathname}${window.location.search}`;
-                    // Absolute URL: an API route, not an app page, so the
-                    // Next router must not intercept it. The OAuth route
-                    // replies with a redirect to the provider.
-                    window.location.assign(
-                      new URL(
-                        `/api/connections/${encodeURIComponent(
-                          view.provider,
-                        )}/authorize?return_to=${encodeURIComponent(returnTo)}`,
-                        window.location.origin,
-                      ).toString(),
-                    );
-                  }}
-                  className="rounded-lg bg-amber-900 px-3 py-1.5 text-xs font-semibold text-white dark:bg-amber-200 dark:text-amber-950"
-                >
-                  Connect account
-                </button>
+                {canConnect && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const path =
+                        view.authUrl || providerSetup?.authorizePath;
+                      if (!path) return;
+                      const returnTo = `${window.location.pathname}${window.location.search}`;
+                      // An API route, not an app page: a full navigation
+                      // avoids the Next router and follows the OAuth
+                      // redirect the route sends back. Absolute so the
+                      // internal-navigation lint rule sees a non-page target.
+                      const destination = new URL(path, window.location.origin);
+                      destination.searchParams.set("return_to", returnTo);
+                      window.location.assign(destination.toString());
+                    }}
+                    className="rounded-lg bg-amber-900 px-3 py-1.5 text-xs font-semibold text-white dark:bg-amber-200 dark:text-amber-950"
+                  >
+                    Connect account
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => void checkAgain()}
@@ -634,6 +759,15 @@ export function MissionBlockerCard({
                 >
                   {busy === "resolve" ? "Checking…" : "Check again"}
                 </button>
+                {metadataFailed && (
+                  <button
+                    type="button"
+                    onClick={retryProviderMetadata}
+                    className="rounded-lg border border-amber-400 px-3 py-1.5 text-xs font-medium"
+                  >
+                    Retry setup details
+                  </button>
+                )}
               </div>
             </div>
           )}

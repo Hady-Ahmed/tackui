@@ -1174,7 +1174,7 @@ describe("lib/agents/run-gate — structured blockers", () => {
     mockGetCredentialSecrets.mockResolvedValue({ openai: { api_key: "sk-runner" } });
     mockResolveConnectionDeps.mockResolvedValue({
       ok: true,
-      row: { provider: "etsy", shopId: "42" },
+      row: { provider: "etsy", accountId: "42" },
       deps: {
         contextItems: [
           { description: "etsy_keystring", value: "ks" },

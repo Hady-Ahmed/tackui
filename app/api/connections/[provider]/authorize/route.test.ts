@@ -38,8 +38,8 @@ async function seedApp() {
     orgId: USER.orgId,
     provider: "etsy",
     appName: null,
-    keystring: "key-1",
-    sharedSecret: "secret-1",
+    appKey: "key-1",
+    appSecret: "secret-1",
   });
 }
 
@@ -118,7 +118,7 @@ describe("GET /api/connections/:provider/authorize", () => {
     const res = await authorize("?return_to=%2Fapp%2Fconnections");
     expect(res.status).toBe(303);
     expect(res.headers.get("Location")).toBe(
-      "http://localhost:3000/app/connections?connection=error&reason=app_credentials",
+      "http://localhost:3000/app/connections?connection=error&reason=app_credentials&provider=etsy",
     );
   });
 
@@ -140,7 +140,7 @@ describe("GET /api/connections/:provider/authorize", () => {
     expect(connectionAppSecrets(row!)).not.toBeNull();
     // Simulate a key rotation: the row has ciphertext the current key can't read.
     await query(
-      `UPDATE oauth_connections SET keystring_encrypted = 'enc:v1:broken'
+      `UPDATE oauth_connections SET app_key_encrypted = 'enc:v1:broken'
        WHERE user_id = $1`,
       [USER.id],
     );

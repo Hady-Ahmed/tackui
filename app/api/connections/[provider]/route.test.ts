@@ -63,8 +63,8 @@ describe("GET /api/connections/:provider", () => {
       orgId: USER.orgId,
       provider: "etsy",
       appName: "My app",
-      keystring: "visible-key",
-      sharedSecret: "never-visible",
+      appKey: "visible-key",
+      appSecret: "never-visible",
     });
     const res = await GET(
       new NextRequest("http://localhost:3000/api/connections/etsy"),
@@ -135,8 +135,8 @@ describe("DELETE /api/connections/:provider", () => {
       orgId: USER.orgId,
       provider: "etsy",
       appName: null,
-      keystring: "k",
-      sharedSecret: "s",
+      appKey: "k",
+      appSecret: "s",
     });
     const res = await DELETE(
       new NextRequest("http://localhost:3000/api/connections/etsy", {

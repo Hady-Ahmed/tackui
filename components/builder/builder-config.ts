@@ -347,7 +347,7 @@ export type ToolKeyState =
   | { status: "connected"; providerLabel: string }
   | { status: "missing"; providerLabel: string; provider: string | null }
   /** OAuth-backed toolkit: the badge links to /app/connections instead of
-   *  the inline BYOK form (there is no place to paste an Etsy token). */
+   *  the inline BYOK form (there is no place to paste a provider token). */
   | { status: "connection"; providerLabel: string };
 
 export function toolKeyState(

@@ -6,7 +6,6 @@
  * No token, code, or verifier is ever logged or included in an error message.
  */
 
-import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 
 export const ETSY_AUTHORIZE_URL = "https://www.etsy.com/oauth/connect";
@@ -44,18 +43,13 @@ function requestSignal(): AbortSignal | undefined {
     : undefined;
 }
 
-/** A 43–128 char base64url verifier (RFC 7636 §4.1). */
-export function createCodeVerifier(): string {
-  return randomBytes(64).toString("base64url");
-}
-
-export function codeChallengeFor(verifier: string): string {
-  return createHash("sha256").update(verifier).digest("base64url");
-}
-
-export function createOAuthState(): string {
-  return randomBytes(32).toString("base64url");
-}
+// PKCE primitives are provider-agnostic; re-exported here so the Etsy
+// helpers stay a single import site for the toolkit's OAuth tests.
+export {
+  codeChallengeFor,
+  createCodeVerifier,
+  createStateToken,
+} from "../oauth";
 
 export interface AuthorizeUrlInput {
   keystring: string;

@@ -4,6 +4,25 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: the connection layer is provider-agnostic.** Third-party OAuth
+  connections now run through a provider adapter registry instead of Etsy
+  branches spread across the store, routes, token broker, mission blockers,
+  and UI. Each adapter owns its consent URL, code exchange, refresh call,
+  account lookup, app-form mapping, run-time dep keys, and setup copy; the
+  platform owns the encrypted store, single-use OAuth state, readiness
+  gates, and the row-locked token broker. `GET /api/connections` returns
+  every registered provider's public metadata plus the user's live
+  connection, and `/app/connections` renders one card per provider from
+  that payload. Existing Etsy behavior is unchanged: the same Seller App
+  form, scopes, OAuth flow, `etsy_*` toolkit deps, and callback URL. The
+  extension point is pinned by tests for registry dispatch, the Etsy form
+  mapping, and a second provider rendered entirely from server metadata.
+  Migration `0026` renames the store's Etsy-named columns
+  (`keystring_encrypted`/`shop_id`/`shop_name` →
+  `app_key_encrypted`/`account_id`/`account_name`) with data preserved.
+  The callback's return URL now also carries `provider=<slug>` so the page
+  can render provider-aware notices.
+
 - **Added: the missions data foundation (internal; the worker, API, and UI
   follow in later changes).** Missions are long-lived background threads.
   This change adds their schema, state machine, wake/quiet-hours arithmetic,

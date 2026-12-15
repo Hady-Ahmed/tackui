@@ -1289,10 +1289,10 @@ describe("mission blocker routes", () => {
     });
     await query(
       `INSERT INTO oauth_connections
-         (id, user_id, org_id, provider, keystring_encrypted,
+         (id, user_id, org_id, provider, app_key_encrypted,
           app_secret_encrypted, refresh_token_encrypted,
-          access_token_encrypted, access_expires_at, scopes, shop_id,
-          shop_name, status)
+          access_token_encrypted, access_expires_at, scopes, account_id,
+          account_name, status)
        VALUES ($1,$2,$3,'etsy','key','secret','refresh','access',
                now() + interval '1 hour',
                ARRAY['listings_r','listings_w','shops_r'],'shop-1','Shop','connected')`,
@@ -1731,10 +1731,10 @@ describe("connection blocker auto-resolve", () => {
   async function seedReadyEtsyConnection(): Promise<void> {
     await query(
       `INSERT INTO oauth_connections
-         (id, user_id, org_id, provider, keystring_encrypted,
+         (id, user_id, org_id, provider, app_key_encrypted,
           app_secret_encrypted, refresh_token_encrypted,
-          access_token_encrypted, access_expires_at, scopes, shop_id,
-          shop_name, status)
+          access_token_encrypted, access_expires_at, scopes, account_id,
+          account_name, status)
        VALUES ($1,$2,$3,'etsy','key','secret','refresh','access',
                now() + interval '1 hour',
                ARRAY['listings_r','listings_w','shops_r'],'shop-1','Shop','connected')`,
@@ -1791,9 +1791,9 @@ describe("connection blocker auto-resolve", () => {
     // App credentials present but the grant is gone.
     await query(
       `INSERT INTO oauth_connections
-         (id, user_id, org_id, provider, keystring_encrypted,
+         (id, user_id, org_id, provider, app_key_encrypted,
           app_secret_encrypted, refresh_token_encrypted,
-          access_token_encrypted, access_expires_at, scopes, shop_id, status)
+          access_token_encrypted, access_expires_at, scopes, account_id, status)
        VALUES ($1,$2,$3,'etsy','key','secret',NULL,NULL,NULL,
                ARRAY['listings_r','listings_w','shops_r'],NULL,'connected')`,
       [randomUUID(), USER.id, USER.orgId],

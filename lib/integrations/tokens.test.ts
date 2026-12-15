@@ -3,18 +3,18 @@ import { runMigrations } from "@/lib/db/migrate";
 import { query } from "@/lib/db/pg";
 import { useRealPostgres } from "@/lib/db/test-postgres";
 import { encryptSecret, decryptSecret } from "@/lib/crypto/encrypt";
-import { EtsyOAuthError } from "./oauth";
+import { EtsyOAuthError } from "./etsy/oauth";
 
 const refreshEtsyToken = vi.hoisted(() => vi.fn());
-vi.mock("./oauth", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./oauth")>();
+vi.mock("./etsy/oauth", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./etsy/oauth")>();
   return { ...actual, refreshEtsyToken };
 });
 
 import {
   ConnectionNeedsReauthError,
   ConnectionRefreshFailedError,
-  getEtsyAccessToken,
+  getConnectionAccessToken,
 } from "./tokens";
 
 const ENCRYPTION_TEST_KEY = "ef".repeat(32);
@@ -52,12 +52,12 @@ async function seedRow(overrides: {
     overrides.refreshToken === undefined ? "stored-refresh" : overrides.refreshToken;
   await query(
     `INSERT INTO oauth_connections
-       (id, user_id, org_id, provider, app_source, keystring_encrypted,
+       (id, user_id, org_id, provider, app_source, app_key_encrypted,
         app_secret_encrypted, refresh_token_encrypted, access_token_encrypted,
-        access_expires_at, scopes, shop_id, status)
+        access_expires_at, scopes, account_id, status)
      VALUES ($1,$2,$3,'etsy','byo',$4,$5,$6,$7,$8,$9,'shop-1',$10)
      ON CONFLICT (user_id, provider) DO UPDATE SET
-       keystring_encrypted = EXCLUDED.keystring_encrypted,
+       app_key_encrypted = EXCLUDED.app_key_encrypted,
        app_secret_encrypted = EXCLUDED.app_secret_encrypted,
        refresh_token_encrypted = EXCLUDED.refresh_token_encrypted,
        access_token_encrypted = EXCLUDED.access_token_encrypted,
@@ -107,10 +107,10 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-describe("getEtsyAccessToken", () => {
+describe("getConnectionAccessToken", () => {
   it("returns a fresh stored token without refreshing", async () => {
     await seedRow({ accessToken: "still-fresh" });
-    await expect(getEtsyAccessToken(USER_ID)).resolves.toBe("still-fresh");
+    await expect(getConnectionAccessToken(USER_ID, "etsy")).resolves.toBe("still-fresh");
     expect(refreshEtsyToken).not.toHaveBeenCalled();
   });
 
@@ -122,7 +122,7 @@ describe("getEtsyAccessToken", () => {
     });
     refreshEtsyToken.mockResolvedValue(grant());
 
-    await expect(getEtsyAccessToken(USER_ID)).resolves.toBe("fresh-access");
+    await expect(getConnectionAccessToken(USER_ID, "etsy")).resolves.toBe("fresh-access");
 
     expect(refreshEtsyToken).toHaveBeenCalledWith({
       keystring: "key-1",
@@ -143,7 +143,7 @@ describe("getEtsyAccessToken", () => {
   it("keeps the stored scopes when the refresh response omits them", async () => {
     await seedRow({ accessExpiresAt: future(1) });
     refreshEtsyToken.mockResolvedValue(grant({ scopes: [] }));
-    await getEtsyAccessToken(USER_ID);
+    await getConnectionAccessToken(USER_ID, "etsy");
     expect((await readRow()).scopes).toEqual([
       "listings_r",
       "listings_w",
@@ -151,22 +151,28 @@ describe("getEtsyAccessToken", () => {
     ]);
   });
 
+  it("refuses an unregistered provider", async () => {
+    await expect(
+      getConnectionAccessToken(USER_ID, "shopify"),
+    ).rejects.toBeInstanceOf(ConnectionNeedsReauthError);
+  });
+
   it("refuses a missing row, a missing app, and a disconnected status", async () => {
-    await expect(getEtsyAccessToken(USER_ID)).rejects.toBeInstanceOf(
+    await expect(getConnectionAccessToken(USER_ID, "etsy")).rejects.toBeInstanceOf(
       ConnectionNeedsReauthError,
     );
 
     await seedRow();
     await query(
-      `UPDATE oauth_connections SET keystring_encrypted = NULL WHERE user_id = $1`,
+      `UPDATE oauth_connections SET app_key_encrypted = NULL WHERE user_id = $1`,
       [USER_ID],
     );
-    await expect(getEtsyAccessToken(USER_ID)).rejects.toBeInstanceOf(
+    await expect(getConnectionAccessToken(USER_ID, "etsy")).rejects.toBeInstanceOf(
       ConnectionNeedsReauthError,
     );
 
     await seedRow({ status: "disconnected" });
-    await expect(getEtsyAccessToken(USER_ID)).rejects.toBeInstanceOf(
+    await expect(getConnectionAccessToken(USER_ID, "etsy")).rejects.toBeInstanceOf(
       ConnectionNeedsReauthError,
     );
   });
@@ -183,7 +189,7 @@ describe("getEtsyAccessToken", () => {
     try {
       await query(`DELETE FROM oauth_connections WHERE user_id = $1`, [USER_ID]);
       await seedRow({ accessExpiresAt: future(1), refreshToken: null });
-      await expect(getEtsyAccessToken(USER_ID)).rejects.toBeInstanceOf(
+      await expect(getConnectionAccessToken(USER_ID, "etsy")).rejects.toBeInstanceOf(
         ConnectionNeedsReauthError,
       );
       const row = await readRow();
@@ -206,7 +212,7 @@ describe("getEtsyAccessToken", () => {
       refreshEtsyToken.mockRejectedValue(
         new EtsyOAuthError("Etsy rejected the OAuth grant", 400, "invalid_grant"),
       );
-      await expect(getEtsyAccessToken(USER_ID)).rejects.toBeInstanceOf(
+      await expect(getConnectionAccessToken(USER_ID, "etsy")).rejects.toBeInstanceOf(
         ConnectionNeedsReauthError,
       );
       const row = await readRow();
@@ -224,7 +230,7 @@ describe("getEtsyAccessToken", () => {
     refreshEtsyToken.mockRejectedValue(
       new EtsyOAuthError("Malformed token request", 400, "invalid_request"),
     );
-    await expect(getEtsyAccessToken(USER_ID)).rejects.toBeInstanceOf(
+    await expect(getConnectionAccessToken(USER_ID, "etsy")).rejects.toBeInstanceOf(
       ConnectionRefreshFailedError,
     );
     const row = await readRow();
@@ -237,7 +243,7 @@ describe("getEtsyAccessToken", () => {
     refreshEtsyToken.mockRejectedValue(
       new EtsyOAuthError("Etsy answered 503", 503, null),
     );
-    await expect(getEtsyAccessToken(USER_ID)).rejects.toBeInstanceOf(
+    await expect(getConnectionAccessToken(USER_ID, "etsy")).rejects.toBeInstanceOf(
       ConnectionRefreshFailedError,
     );
     expect((await readRow()).status).toBe("connected");
@@ -248,10 +254,10 @@ describe("getEtsyAccessToken", () => {
     refreshEtsyToken
       .mockRejectedValueOnce(new EtsyOAuthError("down", 502, null))
       .mockResolvedValueOnce(grant());
-    await expect(getEtsyAccessToken(USER_ID)).rejects.toBeInstanceOf(
+    await expect(getConnectionAccessToken(USER_ID, "etsy")).rejects.toBeInstanceOf(
       ConnectionRefreshFailedError,
     );
-    await expect(getEtsyAccessToken(USER_ID)).resolves.toBe("fresh-access");
+    await expect(getConnectionAccessToken(USER_ID, "etsy")).resolves.toBe("fresh-access");
   });
 
   it("serializes concurrent refreshes behind the row lock (real Postgres)", async (ctx) => {
@@ -266,8 +272,8 @@ describe("getEtsyAccessToken", () => {
       refreshEtsyToken.mockResolvedValue(grant());
 
       const [first, second] = await Promise.all([
-        getEtsyAccessToken(USER_ID),
-        getEtsyAccessToken(USER_ID),
+        getConnectionAccessToken(USER_ID, "etsy"),
+        getConnectionAccessToken(USER_ID, "etsy"),
       ]);
       expect(first).toBe("fresh-access");
       expect(second).toBe("fresh-access");

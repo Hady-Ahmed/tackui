@@ -526,6 +526,17 @@ function blockerNotFound(): never {
  * cycle receives them. Inserting it in the resolve transaction means a crash
  * cannot leave the mission queued without the answer.
  */
+/**
+ * Display name for a blocker's provider. A connection provider uses its
+ * public label; any other provider slug (secret blockers are not limited to
+ * the connection registry) is shown as-is.
+ */
+function providerLabel(provider: string): string {
+  return isConnectionProvider(provider)
+    ? connectionProviderMeta(provider).label
+    : provider;
+}
+
 function blockerResolutionMessage(
   kind: MissionBlocker["kind"],
   normalized: ReturnType<typeof normalizeMissionBlocker>,
@@ -548,10 +559,10 @@ function blockerResolutionMessage(
       : null;
   }
   if (kind === "secret" && normalized.provider) {
-    return `I saved the ${normalized.provider} credential.`;
+    return `I saved the ${providerLabel(normalized.provider)} credential.`;
   }
   if (kind === "connection" && normalized.provider) {
-    return `I connected my ${normalized.provider} account.`;
+    return `I connected my ${providerLabel(normalized.provider)} account.`;
   }
   return null;
 }
@@ -727,13 +738,13 @@ export async function resolveBlocker(
       const row = await getConnection(actor.userId, provider);
       const readiness = connectionReadiness(row, provider);
       if (!readiness.ready) {
-        const label = connectionProviderMeta(provider).label;
+        const meta = connectionProviderMeta(provider);
         const message =
           readiness.stage === "app_credentials"
-            ? `Save your ${label} Seller App credentials first.`
+            ? `Save your ${meta.label} ${meta.appLabel} credentials first.`
             : readiness.stage === "scopes"
-              ? `Reconnect your ${label} shop and approve the required permissions first.`
-              : `Connect your ${label} shop first.`;
+              ? `Reconnect your ${meta.label} ${meta.accountNoun} and approve the required permissions first.`
+              : `Connect your ${meta.label} ${meta.accountNoun} first.`;
         throw new MissionActionError(
           409,
           "MISSION_BLOCKER_UNRESOLVED",

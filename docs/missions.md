@@ -267,9 +267,10 @@ re-reads every field defensively instead of trusting either.
   absent evidence.
 - **Connection.** The card shows provider, stage (app credentials / OAuth /
   scopes), required scopes, and the authorize URL. When the app pair is
-  missing it embeds the same write-only keystring/shared-secret form as
-  `/app/connections`; "Connect account" starts the PKCE flow and "Check
-  again" re-runs the run gate's live readiness check. A connection resolve
+  missing it embeds the provider's app form (fields and copy come from the
+  connection provider metadata) and saves write-only; "Connect account"
+  starts the PKCE flow and "Check again" re-runs the run gate's live
+  readiness check. A connection resolve
   is accepted only when `connectionReadiness` passes (app → grant → scopes);
   otherwise it returns 409 `MISSION_BLOCKER_UNRESOLVED` with the
   stage-specific remedy instead of queueing a cycle the gate would

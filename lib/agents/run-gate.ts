@@ -323,7 +323,7 @@ export async function checkBuilderRunGate(
   // re-derived from the dep key and the single dep as the contract.
   //
   // Connection-backed tools are excluded from the generic credential loop:
-  // their provider row supplies app credentials, access token, and shop id
+  // their provider row supplies app credentials, access token, and account id
   // (the OAuth flow owns them; the /credentials page never shows them). One
   // toolkit can contribute many functions — resolve its connection once.
   const connectionResolutions = new Map<

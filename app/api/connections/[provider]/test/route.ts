@@ -1,7 +1,10 @@
 /**
  * POST /api/connections/:provider/test — verify the saved connection by
- * resolving the owner's shop through Etsy. Used by the setup card's
- * "Check again" and after the OAuth callback.
+ * asking the provider adapter to resolve the connected account. Used by the
+ * setup card's "Check again" and after the OAuth callback.
+ *
+ * Provider-specific copy and lookup live in the adapter; the route only
+ * orchestrates readiness, the token broker, and the account update.
  */
 import { NextRequest, NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth/context";
@@ -10,20 +13,16 @@ import { logError } from "@/lib/log/error";
 import {
   connectionAppSecrets,
   connectionReadiness,
-  connectionProviderMeta,
   getConnection,
   isConnectionProvider,
   publicConnection,
-  updateConnectionShop,
+  updateConnectionAccount,
 } from "@/lib/integrations/connections";
+import { connectionProvider } from "@/lib/integrations/providers";
 import {
   ConnectionNeedsReauthError,
-  getEtsyAccessToken,
-} from "@/lib/integrations/etsy/tokens";
-import {
-  EtsyOAuthError,
-  fetchEtsyShopByOwner,
-} from "@/lib/integrations/etsy/oauth";
+  getConnectionAccessToken,
+} from "@/lib/integrations/tokens";
 
 export async function POST(
   _request: NextRequest,
@@ -41,6 +40,8 @@ export async function POST(
       { status: 404 },
     );
   }
+  const adapter = connectionProvider(provider);
+  const { label, accountNoun, appLabel } = adapter.meta;
 
   const row = await getConnection(user.id, provider);
   const readiness = connectionReadiness(row, provider);
@@ -49,8 +50,8 @@ export async function POST(
       {
         error:
           readiness.stage === "app_credentials"
-            ? `Save your ${connectionProviderMeta(provider).label} Seller App credentials first.`
-            : `Connect your ${connectionProviderMeta(provider).label} shop first.`,
+            ? `Save your ${label} ${appLabel} credentials first.`
+            : `Connect your ${label} ${accountNoun} first.`,
         code: "CONNECTION_NOT_READY",
         stage: readiness.stage,
       },
@@ -60,7 +61,7 @@ export async function POST(
   if (!row) {
     return NextResponse.json(
       {
-        error: `Connect your ${connectionProviderMeta(provider).label} shop first.`,
+        error: `Connect your ${label} ${accountNoun} first.`,
         code: "CONNECTION_NOT_READY",
         stage: "oauth",
       },
@@ -71,7 +72,7 @@ export async function POST(
   if (!app) {
     return NextResponse.json(
       {
-        error: `Re-enter your ${connectionProviderMeta(provider).label} Seller App credentials.`,
+        error: `Re-enter your ${label} ${appLabel} credentials.`,
         code: "CONNECTION_NOT_READY",
         stage: "app_credentials",
       },
@@ -80,21 +81,25 @@ export async function POST(
   }
 
   try {
-    const accessToken = await getEtsyAccessToken(user.id);
-    const shop = await fetchEtsyShopByOwner({
-      keystring: app.keystring,
-      sharedSecret: app.sharedSecret,
+    const accessToken = await getConnectionAccessToken(user.id, provider);
+    const account = await adapter.fetchAccount({
+      appKey: app.appKey,
+      appSecret: app.appSecret,
       accessToken,
     });
-    const updated = await updateConnectionShop(
+    const updated = await updateConnectionAccount(
       user.id,
       provider,
-      shop.shopId,
-      shop.shopName,
+      account.accountId,
+      account.accountName,
     );
     return NextResponse.json({
       ok: true,
-      shop: { id: shop.shopId, name: shop.shopName, currency: shop.currencyCode },
+      account: {
+        ...(account.metadata ?? {}),
+        id: account.accountId,
+        name: account.accountName,
+      },
       connection: publicConnection(updated),
     });
   } catch (err) {
@@ -104,13 +109,16 @@ export async function POST(
         { status: 409 },
       );
     }
-    logError("[connections] Etsy connection test failed", err, { provider });
+    logError(`[connections] ${provider} connection test failed`, err, {
+      provider,
+    });
     return NextResponse.json(
       {
-        error:
-          err instanceof EtsyOAuthError
+        error: adapter.isOAuthError(err)
+          ? err instanceof Error
             ? err.message
-            : "Etsy is temporarily unreachable — try again shortly.",
+            : `${label} rejected the connection.`
+          : `${label} is temporarily unreachable — try again shortly.`,
         code: "CONNECTION_TEST_FAILED",
       },
       { status: 502 },

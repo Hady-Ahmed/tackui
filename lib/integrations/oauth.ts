@@ -1,9 +1,25 @@
 /**
- * Shared OAuth redirect helpers. The callback URI must match the one
- * registered in the provider's developer portal byte-for-byte, so it is
+ * Shared OAuth redirect and PKCE helpers. The callback URI must match the
+ * one registered in the provider's developer portal byte-for-byte, so it is
  * built from one configured origin (BETTER_AUTH_URL) rather than the
  * request's Host header.
  */
+
+import { createHash, randomBytes } from "node:crypto";
+
+/** A 43–128 char base64url verifier (RFC 7636 §4.1). */
+export function createCodeVerifier(): string {
+  return randomBytes(64).toString("base64url");
+}
+
+export function codeChallengeFor(verifier: string): string {
+  return createHash("sha256").update(verifier).digest("base64url");
+}
+
+/** A high-entropy CSRF state token; only its hash is stored. */
+export function createStateToken(): string {
+  return randomBytes(32).toString("base64url");
+}
 
 /** The public origin the app is reachable at, with no trailing slash. */
 export function appBaseUrl(requestOrigin: string): string {

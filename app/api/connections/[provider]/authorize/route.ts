@@ -1,30 +1,31 @@
 /**
- * GET /api/connections/:provider/authorize — start the PKCE OAuth flow.
+ * GET /api/connections/:provider/authorize — start the provider's OAuth
+ * flow.
  *
  * A single-use state row (hashed at rest, verifier encrypted) carries the
  * user across the provider's cross-site redirect. `return_to` is validated
  * to a same-origin path before it is stored; an absolute off-site URL would
  * be an open redirect after the callback.
+ *
+ * The provider adapter builds the consent URL from its own app key and
+ * scopes; this route never names a provider.
  */
 import { NextRequest, NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth/context";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import {
-  CONNECTION_PROVIDERS,
   connectionAppSecrets,
   createOAuthState,
   getConnection,
   isConnectionProvider,
 } from "@/lib/integrations/connections";
-import {
-  buildEtsyAuthorizeUrl,
-  codeChallengeFor,
-  createCodeVerifier,
-  createOAuthState as createStateToken,
-} from "@/lib/integrations/etsy/oauth";
+import { connectionProvider } from "@/lib/integrations/providers";
 import {
   appBaseUrl,
+  codeChallengeFor,
   connectionRedirectUri,
+  createCodeVerifier,
+  createStateToken,
   safeReturnTo,
   withQuery,
 } from "@/lib/integrations/oauth";
@@ -51,6 +52,7 @@ export async function GET(
       { status: 404 },
     );
   }
+  const adapter = connectionProvider(provider);
 
   const base = appBaseUrl(origin);
   const row = await getConnection(user.id, provider);
@@ -60,6 +62,7 @@ export async function GET(
       `${base}${withQuery(returnTo, {
         connection: "error",
         reason: "app_credentials",
+        provider,
       })}`,
       303,
     );
@@ -75,12 +78,12 @@ export async function GET(
     returnTo,
   });
 
-  const authorizeUrl = buildEtsyAuthorizeUrl({
-    keystring: app.keystring,
+  const authorizeUrl = adapter.buildAuthorizeUrl({
+    appKey: app.appKey,
     redirectUri: connectionRedirectUri(base, provider),
     state,
     codeChallenge: codeChallengeFor(verifier),
-    scopes: CONNECTION_PROVIDERS[provider].requiredScopes,
+    scopes: adapter.meta.requiredScopes,
   });
   const response = NextResponse.redirect(authorizeUrl, 303);
   response.headers.set("Cache-Control", "no-store");
