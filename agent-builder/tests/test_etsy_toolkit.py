@@ -369,6 +369,36 @@ def test_get_shop_uses_the_stored_shop_id(install_transport, run_deps):
     assert seen[0].url.path == "/v3/application/shops/321"
 
 
+def test_get_shop_accepts_a_json_decoded_numeric_shop_id(install_transport, caplog):
+    """The platform delivers etsy_shop_id as a string, but agno's AG-UI
+    context json-decode turns all-digit strings into ints. The stored id must
+    still be used directly — no fallback /users lookup and no type warning."""
+    token = set_run_credentials(
+        {"etsy_access_token": ACCESS_TOKEN, "etsy_shop_id": 321}
+    )
+    try:
+        seen = install_transport(
+            lambda request: httpx.Response(
+                200,
+                json={
+                    "shop_id": 321,
+                    "shop_name": "Print Shop",
+                    "currency_code": "USD",
+                    "url": "https://www.etsy.com/shop/PrintShop",
+                },
+            )
+        )
+        tools = make_tools()
+
+        assert tools.get_shop()["shop_id"] == 321
+        assert [request.url.path for request in seen] == [
+            "/v3/application/shops/321"
+        ]
+        assert not any("etsy_shop_id" in record.message for record in caplog.records)
+    finally:
+        reset_run_credentials(token)
+
+
 def test_get_shop_resolves_direct_single_object_from_the_access_token(
     install_transport,
 ):

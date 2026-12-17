@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: Etsy runs now use the stored shop id even after AG-UI JSON
+  decoding.** Numeric-only credential strings are decoded to ints by the
+  agent-builder's AG-UI context handler, so the delivered `etsy_shop_id` was
+  dropped with a warning on every run (the toolkit only worked by falling
+  back to an extra `/users/{user_id}/shops` lookup). `credentials.py` gained
+  an opt-in integer coercion for identifier-shaped credentials, used by the
+  Etsy toolkit's shop-id resolution.
+
 - **Fixed: Etsy OAuth shop lookup with the current API response shape.**
   `GET /users/{user_id}/shops` now returns the shop object directly, and the
   callback's parser (plus the Etsy toolkit's fallback shop lookup) only

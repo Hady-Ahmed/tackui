@@ -60,7 +60,11 @@ def reset_run_credentials(token: Token) -> None:
 
 
 def resolve_from_deps(
-    deps: Optional[Dict[str, Any]], name: str, fallback_env: Optional[str] = None
+    deps: Optional[Dict[str, Any]],
+    name: str,
+    fallback_env: Optional[str] = None,
+    *,
+    coerce_int: bool = False,
 ) -> Optional[str]:
     """Resolve one credential from an explicit deps dict — the single funnel
     shared by the ContextVar path (:func:`resolve_credential`) and pre-context
@@ -73,8 +77,15 @@ def resolve_from_deps(
     be silently dropped with no trace of why. "Sent but not a string" is
     operator-actionable (the runner delivered a wrong-typed value); "no key"
     is the normal pre-run-gate state and stays silent.
+
+    ``coerce_int=True`` is for identifier-shaped credentials (e.g. a numeric
+    shop id): a JSON integer round-trips to its exact decimal string, so an
+    int (never a bool) is accepted instead of dropped. Stored secrets keep the
+    strict string-only path, where an unexpected type signals a runner bug.
     """
     value = (deps or {}).get(name)
+    if coerce_int and isinstance(value, int) and not isinstance(value, bool):
+        return str(value)
     if value is not None and not isinstance(value, str):
         log_warning(
             f"credentials: '{name}' was sent but is not a string "
@@ -88,6 +99,13 @@ def resolve_from_deps(
     return None
 
 
-def resolve_credential(name: str, fallback_env: Optional[str] = None) -> Optional[str]:
+def resolve_credential(
+    name: str,
+    fallback_env: Optional[str] = None,
+    *,
+    coerce_int: bool = False,
+) -> Optional[str]:
     """Resolve one credential: the runner's key wins, the platform env key is the fallback."""
-    return resolve_from_deps(_run_credentials.get(), name, fallback_env)
+    return resolve_from_deps(
+        _run_credentials.get(), name, fallback_env, coerce_int=coerce_int
+    )

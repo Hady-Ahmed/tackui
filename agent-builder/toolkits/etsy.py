@@ -519,7 +519,9 @@ class EtsyTools(Toolkit):
                 not ``<user-id>.<secret>``.
             EtsyApiError: The account has no shop.
         """
-        raw = resolve_credential("etsy_shop_id")
+        # The shop id is numeric; agno's AG-UI context json-decode turns the
+        # delivered string into an int, so recover it (see credentials.py).
+        raw = resolve_credential("etsy_shop_id", coerce_int=True)
         if raw and raw.strip():
             value = raw.strip()
             if value.isdigit():
