@@ -141,7 +141,16 @@ function stubMissionFetch(options: {
   heartbeatAt?: string | null;
   blocker?: PublicMissionBlocker | null;
   artifacts?: PublicArtifact[];
-  onAction?: (action: string, body: unknown) => ActionResult;
+  onAction?: (
+    action: string,
+    body: unknown,
+    state: {
+      mission: PublicMission;
+      messages: PublicMissionMessage[];
+      events: PublicMissionEvent[];
+      blocker: PublicMissionBlocker | null;
+    },
+  ) => ActionResult;
 }) {
   const state = {
     mission: options.initial,
@@ -226,7 +235,7 @@ function stubMissionFetch(options: {
           updatedAt: new Date(Date.now() + 1000).toISOString(),
         };
       }
-      const result = options.onAction?.(action, body) ?? {
+      const result = options.onAction?.(action, body, state) ?? {
         mission: state.mission,
       };
       if (result.error) {
@@ -372,6 +381,47 @@ describe("MissionView — header and chat", () => {
     );
     // The first message is still rendered exactly once after the merge.
     expect(screen.getAllByText("First update.")).toHaveLength(1);
+  });
+
+  it("shows a steer sent to a blocked mission immediately and keeps polling", async () => {
+    const first = message({ id: "msg-1", seq: 1, content: "Needs the tool." });
+    const { fetchMock } = stubMissionFetch({
+      initial: mission({ status: "blocked" }),
+      messages: [first],
+      onAction: (action, body, state) => {
+        if (action === "steer") {
+          const content = (body as { message?: string }).message ?? "";
+          state.messages.push(
+            message({
+              id: "msg-user",
+              seq: 2,
+              role: "user",
+              kind: "steer",
+              content,
+            }),
+          );
+        }
+        return { mission: state.mission };
+      },
+    });
+    render(
+      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+    );
+    await waitFor(() => expect(screen.getByText("Needs the tool.")).toBeTruthy());
+
+    fireEvent.change(screen.getByLabelText("Message the mission"), {
+      target: { value: "ive added the tool" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    // The post-send refresh must include messages; otherwise a blocked
+    // mission's stopped poll left the message invisible until remount.
+    await waitFor(() =>
+      expect(screen.getByText("ive added the tool")).toBeTruthy(),
+    );
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/missions/m1?include=messages&messagesAfter=1",
+    );
   });
 
   it("ignores a poll response older than the state on screen", async () => {

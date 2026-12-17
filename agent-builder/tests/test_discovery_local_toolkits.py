@@ -44,6 +44,32 @@ def test_local_etsy_toolkit_is_discovered_with_provider_slug():
     assert not any("etsy" in line.lower() for line in disc.skipped)
 
 
+def test_local_dalle_toolkit_replaces_stale_agno_toolkit_under_same_slug():
+    """Local toolkits win a duplicate function set under the same provider slug.
+
+    agno's stock DalleTools targets the retired dall-e-3/dall-e-2 API; the
+    local toolkits.dalle.DalleTools keeps the same ``dalle`` slug and
+    ``dalle_api_key`` credential contract so existing agent requirements and
+    saved credentials keep working against current GPT Image models.
+    """
+    disc = discover()
+    dalle = disc.tool("dalle")
+    assert dalle is not None
+    assert dalle.class_name == "DalleTools"
+    assert dalle.module == "dalle"
+    assert dalle.cls.__module__ == "toolkits.dalle"
+    assert [fn["name"] for fn in dalle.functions] == ["create_image"]
+    assert [(c.env, c.arg, c.dep_key) for c in dalle.credentials] == [
+        ("OPENAI_API_KEY", "api_key", "dalle_api_key"),
+    ]
+    assert "toolkits.dalle" in disc.tool("dalle").cls.__module__
+    assert any(
+        "duplicates an already-scanned function set" in line
+        and "dalle" in line
+        for line in disc.skipped
+    )
+
+
 def test_credential_env_re_learns_keystring():
     """The credential regex must treat KEYSTRING as a credential family."""
     assert _CRED_ENV_RE.search("ETSY_KEYSTRING")

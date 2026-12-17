@@ -4,6 +4,32 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: live image generation works with current OpenAI image models.**
+  agno's stock `DalleTools` pins the retired `dall-e-3`/`dall-e-2` models and
+  expects URL responses, so a live mission attaching `create_image` failed
+  with HTTP 400. Local `agent-builder/toolkits/dalle.py` is scanned before
+  agno's toolkits under the same `dalle` slug and `dalle_api_key` contract,
+  calls GPT Image models, and returns a short-lived `agentos-asset://` URL
+  that the mission `save_artifact` tool resolves in-process to base64. The
+  model never handles the base64 body.
+
+- **Fixed: mission chat updates appear immediately while blocked.** Sending a
+  message to a blocked mission refreshed only the header, so the saved steer
+  stayed invisible until leaving and reopening the mission; the blocked view
+  also stopped polling, hiding external blocker resolutions. Refreshes now
+  include new messages after the cursor and blocked missions keep polling.
+
+- **Fixed: tool-gap resolver honors a function named in the capability.**
+  A mission blocker asking for `create_image` was matched by the generic
+  product word "image", so the resolver treated an attached Etsy toolkit's
+  `upload_listing_image` as the requested tool, and after `DalleTools` was
+  attached it reported "Several toolkits can provide this" instead of
+  resolving. The resolver now matches exact snake_case function names in the
+  capability text for both the agent snapshot and the catalog, falling back
+  to fuzzy service/product matching only when no function is named. The
+  blocked chat composer also says a message is saved until the blocker above
+  is resolved.
+
 - **Fixed: Etsy runs now use the stored shop id even after AG-UI JSON
   decoding.** Numeric-only credential strings are decoded to ints by the
   agent-builder's AG-UI context handler, so the delivered `etsy_shop_id` was

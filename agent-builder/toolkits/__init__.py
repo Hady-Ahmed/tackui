@@ -1,8 +1,9 @@
 """Local, non-agno toolkits (the platform's own integrations).
 
 Each module in this package subclasses ``agno.tools.Toolkit`` exactly like the
-toolkits agno ships. ``discovery.py`` scans this package RIGHT AFTER
-``agno.tools`` and derives the same credential contract from the source — so
+toolkits agno ships. ``discovery.py`` scans this package BEFORE ``agno.tools``
+(so a local toolkit can own a stale stock toolkit's function set under the
+same slug) and derives the same credential contract from the source — so
 keep the agno idiom:
 
     self.<arg> = <arg> or getenv("SOMETHING_KEY")

@@ -555,13 +555,16 @@ def discover_tools() -> Tuple[Dict[str, ToolEntry], List[str]]:
 
     skipped: List[str] = []
     candidates: List[Tuple[str, ToolEntry]] = []
-    # Two roots, one scan: agno's toolkits, then this service's own
-    # ``toolkits`` package (the platform's integrations, e.g. Etsy). Module
-    # leaves are the provider slugs for both, so a local toolkit's dep keys
-    # look exactly like an agno toolkit's.
+    # Two roots, one scan: this service's own ``toolkits`` package FIRST, then
+    # agno's toolkits. Module leaves are the provider slugs for both, so a
+    # local toolkit's dep keys look exactly like an agno toolkit's. Local
+    # first lets the platform own a stock toolkit's function set when the
+    # vendor toolkit is stale (e.g. ``toolkits/dalle.py`` replaces agno's
+    # retired-model DalleTools under the same ``dalle`` slug), while
+    # identical local/agno pairs still dedupe to one offering.
     for package, import_prefix in (
-        (agno_tools, "agno.tools"),
         (local_toolkits, "toolkits"),
+        (agno_tools, "agno.tools"),
     ):
         for mi in sorted(pkgutil.iter_modules(package.__path__), key=lambda x: x.name):
             if mi.name.startswith("_") or mi.ispkg or mi.name in _TOOL_SKIP:

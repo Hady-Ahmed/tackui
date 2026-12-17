@@ -198,7 +198,9 @@ export function MissionView({
 
   const refreshDetail = useCallback(async () => {
     try {
-      const res = await fetch(`/api/missions/${missionId}`);
+      const res = await fetch(
+        `/api/missions/${missionId}?include=messages&messagesAfter=${messageCursor.current}`,
+      );
       if (!res.ok) return;
       const body = (await res.json()) as MissionDetailResponse;
       applyPoll(body);
@@ -321,8 +323,15 @@ export function MissionView({
   }, [applyPoll, missionId, onMissionChanged]);
 
   const status = detail?.mission.status ?? null;
+  // Keep polling while blocked too: a blocker can be resolved outside this
+  // view (OAuth callback auto-resolve, another tab, an inbound grant), and a
+  // steer sent while blocked is stored for the next cycle. Stopping the timer
+  // made those updates appear only after leaving and reopening the mission.
   const polling =
-    status === "queued" || status === "running" || status === "waiting";
+    status === "queued" ||
+    status === "running" ||
+    status === "waiting" ||
+    status === "blocked";
 
   // One poll for the whole screen. `document.hidden` pauses the timer (a
   // background tab is not a reader); becoming visible polls immediately so
@@ -890,7 +899,9 @@ export function MissionView({
                       ? "Queued for the next cycle. Interrupt to apply it now."
                       : mission.status === "completed"
                         ? "Sending a reply reopens the mission and queues it for a new cycle."
-                        : "Messages are picked up at the next cycle."}
+                        : mission.status === "blocked"
+                          ? "Resolve the blocker above to continue — this message is saved for the next cycle."
+                          : "Messages are picked up at the next cycle."}
                   </span>
                   {mission.status === "running" && (
                     <label className="flex items-center gap-1.5 text-zinc-500 dark:text-zinc-400">

@@ -324,6 +324,18 @@ enabled subset to the browser via `GET /api/tools`. Adding a tool = an
 agno import on the AgentOS + one checkbox — zero tackui code, not even
 env.
 
+The scan walks the local `agent-builder/toolkits/` package before
+`agno.tools`, so the platform can own a stock toolkit's function set under
+the same provider slug when the vendor toolkit is stale. `toolkits/dalle.py`
+does this for `DalleTools`: agno's stock class pins the retired
+`dall-e-3`/`dall-e-2` models, while the local class keeps the `dalle` slug,
+the `dalle_api_key` credential contract, and the single `create_image`
+function but calls current OpenAI GPT Image models, stores the returned
+base64 bytes in the process-local asset store, and returns an
+`agentos-asset://` URL for `save_artifact` to resolve. The stock agno class
+(and `nano_banana`, which exposes the same function set) dedupe away as
+skipped duplicates.
+
 The toolkit count the discovery scan logs at boot (`discovery: N model
 providers, N toolkits available on this deployment`) differs by
 environment: dev advertises one more toolkit than production. The dev

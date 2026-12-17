@@ -405,6 +405,71 @@ describe("resolveToolGap", () => {
     expect(gap.reason).toContain("Several toolkits");
   });
 
+  it("matches a function named verbatim in the capability across an unrelated toolkit word collision", () => {
+    const etsyImageTool = {
+      name: "upload_listing_image",
+      label: "Upload listing image",
+      provider: "etsy",
+      platformFallback: false,
+    };
+    const dalleTool = {
+      name: "create_image",
+      label: "Create image",
+      provider: "dalle",
+      platformFallback: false,
+    };
+    const imageCatalog = catalog([
+      toolkit({
+        slug: "etsy",
+        label: "Etsy",
+        functions: ["upload_listing_image"],
+      }),
+      toolkit({
+        slug: "dalle",
+        class_name: "DalleTools",
+        label: "Dalle",
+        functions: ["create_image"],
+      }),
+    ]);
+    const request = {
+      service: "image-generation",
+      capability: "create_image (square PNG product image)",
+      connectors: [],
+      saasMode: true,
+    };
+
+    // Before the agent attaches the real image generator, the attached Etsy
+    // upload tool must not be mistaken for the requested capability and the
+    // catalog must not report competing toolkits.
+    const missing = resolveToolGap({
+      ...request,
+      agent: {
+        requirements: requirements({ tools: [etsyImageTool] }),
+      },
+      catalog: imageCatalog,
+    });
+    expect(missing.attached).toBe(false);
+    expect(missing.resolution).toBe("add_to_agent");
+    expect(missing.reason).toContain("Dalle");
+    expect(missing.reason).not.toContain("Several toolkits");
+    expect(missing.reason).not.toContain("already attached");
+
+    // Once create_image is attached, the exact function match wins over the
+    // fuzzy "image" word that also matches upload_listing_image.
+    const attached = resolveToolGap({
+      ...request,
+      agent: {
+        requirements: requirements({ tools: [etsyImageTool, dalleTool] }),
+      },
+      catalog: imageCatalog,
+    });
+    expect(attached.attached).toBe(true);
+    expect(attached.resolution).toBe("add_to_agent");
+    expect(attached.reason).toContain("Create image");
+    expect(attached.reason).toContain("already attached");
+    expect(attached.reason).not.toContain("Several toolkits");
+  });
+
   it("marks an unavailable catalog as not checked instead of claiming no toolkit exists", () => {
     const gap = resolveToolGap({
       ...BASE,

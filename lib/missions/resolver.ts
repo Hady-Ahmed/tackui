@@ -317,6 +317,40 @@ function findAttachedTool(
   return { tools: matches };
 }
 
+/**
+ * Function names written verbatim in a capability string, e.g.
+ * ``"create_image (square PNG product image)"`` → ``["create_image"]``.
+ * The model names the exact tool it wanted; matching that beats a fuzzy
+ * product-word overlap, because "image" also matches an unrelated toolkit's
+ * ``upload_listing_image`` and makes an attached Etsy toolkit look like the
+ * image generator (or makes two toolkits look like competing candidates).
+ */
+function capabilityFunctionNames(
+  capability: string | null | undefined,
+): string[] {
+  const names = new Set<string>();
+  for (const match of (capability ?? "")
+    .toLowerCase()
+    .matchAll(/\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/g)) {
+    names.add(match[0]);
+  }
+  return [...names];
+}
+
+function findAttachedFunction(
+  agent: Pick<AgentEntry, "requirements"> | null,
+  names: string[],
+): AttachedToolMatch | null {
+  if (names.length === 0) return null;
+  const matches = (agent?.requirements?.tools ?? []).filter((tool) =>
+    names.includes(tool.name.toLowerCase()),
+  );
+  if (matches.length === 0) return null;
+  const toolkits = new Set(matches.map((tool) => toolkitKey(tool)));
+  if (toolkits.size !== 1) return null;
+  return { tools: matches };
+}
+
 function attachedToolLabel(match: AttachedToolMatch): string {
   const first = match.tools[0]!;
   return match.tools.length === 1
@@ -339,7 +373,14 @@ export function resolveToolGap(input: ResolveToolGapInput): ToolBlockerOutcome {
     );
   }
 
-  const attached = findAttachedTool(input.agent, serviceKey, tokens, vendors);
+  // A capability that names a function verbatim ("create_image (...)") is
+  // matched by that exact function name, never by fuzzy product words: the
+  // same "image" word also appears in unrelated toolkits.
+  const namedFunctions = capabilityFunctionNames(input.capability);
+  const attached =
+    namedFunctions.length > 0
+      ? findAttachedFunction(input.agent, namedFunctions)
+      : findAttachedTool(input.agent, serviceKey, tokens, vendors);
   if (attached) {
     return outcome(
       "add_to_agent",
@@ -352,14 +393,25 @@ export function resolveToolGap(input: ResolveToolGapInput): ToolBlockerOutcome {
   }
 
   const catalogTools = input.catalog?.tools ?? [];
-  const catalogHits = catalogTools.filter(
-    (tool) =>
-      matchesService(tool.slug, serviceKey, tokens, vendors) ||
-      matchesService(tool.label, serviceKey, tokens, vendors) ||
-      (tool.functions ?? []).some((fn) =>
-        matchesService(fn, serviceKey, tokens, vendors),
-      ),
-  );
+  const exactFunctionHits =
+    namedFunctions.length > 0
+      ? catalogTools.filter((tool) =>
+          (tool.functions ?? []).some((fn) =>
+            namedFunctions.includes(fn.toLowerCase()),
+          ),
+        )
+      : [];
+  const catalogHits =
+    namedFunctions.length > 0
+      ? exactFunctionHits
+      : catalogTools.filter(
+          (tool) =>
+            matchesService(tool.slug, serviceKey, tokens, vendors) ||
+            matchesService(tool.label, serviceKey, tokens, vendors) ||
+            (tool.functions ?? []).some((fn) =>
+              matchesService(fn, serviceKey, tokens, vendors),
+            ),
+        );
   const healthyHit = catalogHits.find(
     (tool) => tool.enabled && tool.available && tool.deliverable,
   );

@@ -33,6 +33,7 @@ Two invariants shape the implementation:
    that cannot report would burn a cycle and leave the mission waiting on a
    report that can never arrive.
 """
+import base64
 import copy
 import json
 import os
@@ -44,6 +45,8 @@ import httpx
 from agno.run.base import RunContext
 from agno.tools import Toolkit
 from agno.tools.function import Function
+
+from local_assets import is_local_asset_url, resolve_local_asset
 
 # The two reserved dependency keys tackui's worker supplies on a mission run.
 # They are added to the per-run reservedDepKeys set in lib/agents/registry.ts
@@ -243,8 +246,10 @@ image, a PDF, a CSV export. The bytes are stored privately; the user downloads
 them from the mission's Artifacts tab, and later cycles can reference the id.
 
 RULES
-- Provide exactly one of url or base64. Prefer url: base64 is only for small
-  generated files (the decoded limit is 25 MB).
+- Provide exactly one of url or base64. Prefer url: the HTTPS URL of the
+  file, or the agentos-asset:// URL returned by a generation toolkit (the
+  backend resolves that local asset to bytes for you). base64 is only for
+  small generated files (the decoded limit is 25 MB).
 - mime must match the bytes: image/png, image/jpeg, image/webp, image/gif,
   application/pdf, text/csv, text/plain, or application/zip. SVG and HTML are
   refused.
@@ -281,7 +286,10 @@ SAVE_ARTIFACT_PARAMETERS: Dict[str, Any] = {
         "url": {
             "type": "string",
             "maxLength": 2048,
-            "description": "HTTPS URL to fetch the bytes from. Use this OR base64.",
+            "description": (
+                "HTTPS URL to fetch the bytes from, or an agentos-asset:// URL "
+                "returned by a generation toolkit. Use this OR base64."
+            ),
         },
         "base64": {
             "type": "string",
@@ -798,6 +806,21 @@ async def _save_artifact(run_context: RunContext, **artifact: Any) -> Dict[str, 
         for key, value in artifact.items()
         if key in ("name", "mime", "url", "base64", "metadata")
     }
+    if has_url and isinstance(url_arg, str) and is_local_asset_url(url_arg.strip()):
+        asset = resolve_local_asset(url_arg.strip())
+        if asset is None:
+            raise MissionArtifactError(
+                "save_artifact could not resolve that agentos-asset:// URL — it "
+                "expired or the generator process restarted. Generate the asset "
+                "again in this cycle and save it immediately."
+            )
+        encoded = base64.b64encode(asset.data).decode("ascii")
+        if len(encoded) > MAX_ARTIFACT_BASE64_CHARS:
+            raise MissionArtifactError(
+                "save_artifact asset is too large (decoded limit 25 MB)."
+            )
+        payload.pop("url", None)
+        payload["base64"] = encoded
     mission_id = context["mission_id"].strip()
     url = f"{base_url}/api/internal/missions/{quote(mission_id, safe='')}/artifacts"
     try:

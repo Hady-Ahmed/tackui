@@ -204,6 +204,13 @@ signed link.
   streams and capped at 25 MB decoded / 35 MB request; base64 is decoded
   directly. The declared MIME is never trusted: the bytes are sniffed and a
   mismatch is a 400.
+- **Generated assets.** A toolkit that produces bytes in-process (the local
+  `dalle` GPT Image toolkit) returns a short-lived `agentos-asset://…` URL
+  instead of making the model copy multi-megabyte base64. The agent-builder's
+  `save_artifact` resolves that reference to base64 before POSTing to the
+  https-only route; unknown or expired references fail with a readable tool
+  error so the agent can regenerate within the same cycle. Assets are
+  process-local and bounded (32 files / 256 MB / 1 hour).
 - **MIME allowlist.** PNG, JPEG, WebP, GIF, PDF, CSV, plain text, and zip.
   SVG and HTML are deliberately excluded — an inline response from the app
   origin would be a stored-XSS primitive.
@@ -308,6 +315,11 @@ decides the product, so neither an attached Google Calendar toolkit nor an
 Excel sheet tool satisfies a Google Sheets gap. A very short key ("git") must
 match a whole word, not a substring of "digitalocean", and a bare vendor gap
 that matches several toolkits stays ambiguous instead of claiming a match.
+When the capability text names a function verbatim (e.g. `"create_image (square
+PNG product image)"`), that exact function name decides the match for both the
+agent snapshot and the catalog — generic product words can collide across
+unrelated toolkits (`"image"` matches both `create_image` and
+`upload_listing_image`), so they never override an explicit function name.
 The actor follows the resolution — agent author,
 org admin, platform admin (self-host names the operator), or developer — and
 an unknown capability never escalates to a generic "contact an admin". The
