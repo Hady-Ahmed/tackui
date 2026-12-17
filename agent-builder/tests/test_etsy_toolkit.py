@@ -369,6 +369,37 @@ def test_get_shop_uses_the_stored_shop_id(install_transport, run_deps):
     assert seen[0].url.path == "/v3/application/shops/321"
 
 
+def test_get_shop_resolves_direct_single_object_from_the_access_token(
+    install_transport,
+):
+    token = set_run_credentials({"etsy_access_token": "777.some-secret"})
+    try:
+        seen = install_transport(
+            lambda request: httpx.Response(
+                200,
+                json={
+                    "shop_id": 88,
+                    "user_id": 777,
+                    "shop_name": "Direct Shop",
+                    "currency_code": "EUR",
+                    "url": "https://www.etsy.com/shop/DirectShop",
+                },
+            )
+        )
+        tools = make_tools()
+
+        assert tools.get_shop() == {
+            "shop_id": 88,
+            "shop_name": "Direct Shop",
+            "currency_code": "EUR",
+            "url": "https://www.etsy.com/shop/DirectShop",
+        }
+        assert len(seen) == 1
+        assert seen[0].url.path == "/v3/application/users/777/shops"
+    finally:
+        reset_run_credentials(token)
+
+
 def test_get_shop_resolves_from_the_access_token(install_transport):
     token = set_run_credentials({"etsy_access_token": "777.some-secret"})
     try:

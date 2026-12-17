@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: Etsy OAuth shop lookup with the current API response shape.**
+  `GET /users/{user_id}/shops` now returns the shop object directly, and the
+  callback's parser (plus the Etsy toolkit's fallback shop lookup) only
+  accepted the older `{count, results:[...]}` wrapper, so connecting a live
+  shop failed with "Etsy returned an unexpected shop response". Both shapes
+  are accepted now, and an empty shop list produces a clear "no Etsy shop"
+  error instead of the generic parse failure.
+
 - **Changed: the connection layer is provider-agnostic.** Third-party OAuth
   connections now run through a provider adapter registry instead of Etsy
   branches spread across the store, routes, token broker, mission blockers,

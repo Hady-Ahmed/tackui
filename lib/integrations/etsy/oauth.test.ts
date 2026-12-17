@@ -311,6 +311,35 @@ describe("fetchEtsyShopByOwner", () => {
     });
   });
 
+  it("reads the single shop object Etsy returns directly", async () => {
+    vi.stubEnv("ETSY_API_BASE_URL", "https://mock.etsy.test/v3/application");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        jsonResponse({
+          shop_id: 55,
+          user_id: 777,
+          shop_name: "Direct Shop",
+          currency_code: "EUR",
+          status: "open",
+          listing_active_count: 0,
+        }),
+      ),
+    );
+
+    await expect(
+      fetchEtsyShopByOwner({
+        keystring: "key-1",
+        sharedSecret: "secret-1",
+        accessToken: "777.access",
+      }),
+    ).resolves.toEqual({
+      shopId: "55",
+      shopName: "Direct Shop",
+      currencyCode: "EUR",
+    });
+  });
+
   it("rejects a token without a numeric owner", async () => {
     await expect(
       fetchEtsyShopByOwner({
@@ -338,6 +367,18 @@ describe("fetchEtsyShopByOwner", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn().mockResolvedValue(jsonResponse({ count: 0, results: [] })),
+    );
+    await expect(
+      fetchEtsyShopByOwner({
+        keystring: "k",
+        sharedSecret: "s",
+        accessToken: "7.a",
+      }),
+    ).rejects.toThrow(/No Etsy shop was found/);
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(jsonResponse({ something: "else" })),
     );
     await expect(
       fetchEtsyShopByOwner({

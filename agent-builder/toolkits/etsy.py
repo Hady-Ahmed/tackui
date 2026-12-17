@@ -487,7 +487,12 @@ class EtsyTools(Toolkit):
     # -- shop resolution ----------------------------------------------------
 
     def _user_shops(self) -> List[Dict[str, Any]]:
-        """GET /users/{user_id}/shops — the owner lookup behind a granted token."""
+        """GET /users/{user_id}/shops — the owner lookup behind a granted token.
+
+        Etsy currently returns the shop object directly; older responses
+        wrapped it in ``{count, results: [...]}``. Accept both shapes so the
+        tool works across API changes without guessing.
+        """
         access_token = self._access_token()
         user_id = _user_id_from_token(access_token)
         action = "resolve the connected shop"
@@ -495,9 +500,11 @@ class EtsyTools(Toolkit):
             self._request("GET", f"/users/{user_id}/shops", action=action), action
         )
         results = payload.get("results")
-        if not isinstance(results, list):
-            return []
-        return [shop for shop in results if isinstance(shop, dict)]
+        if isinstance(results, list):
+            return [shop for shop in results if isinstance(shop, dict)]
+        if isinstance(payload.get("shop_id"), int):
+            return [payload]
+        return []
 
     def _resolve_shop(self) -> Tuple[int, Optional[Dict[str, Any]]]:
         """Resolve the shop id: stored ``etsy_shop_id`` first, then the token.

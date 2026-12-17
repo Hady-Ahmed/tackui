@@ -214,24 +214,33 @@ export function etsyUserIdFromAccessToken(accessToken: string): string | null {
   return /^\d{1,20}$/.test(prefix) ? prefix : null;
 }
 
-const shopResponseSchema = z.object({
+const shopSchema = z.object({
+  shop_id: z.number().int().positive(),
+  shop_name: z.string().nullish(),
+  currency_code: z.string().nullish(),
+  status: z.string().nullish(),
+});
+
+// Etsy currently returns the shop object directly from
+// GET /users/{user_id}/shops. Older responses wrapped it in
+// `{count, results: [...]}`; keep accepting that shape as a fallback.
+const shopListResponseSchema = z.object({
   count: z.number().optional(),
-  results: z
-    .array(
-      z.object({
-        shop_id: z.number().int().positive(),
-        shop_name: z.string().optional(),
-        currency_code: z.string().optional(),
-        status: z.string().optional(),
-      }),
-    )
-    .min(1),
+  results: z.array(shopSchema),
 });
 
 export interface EtsyShop {
   shopId: string;
   shopName: string | null;
   currencyCode: string | null;
+}
+
+function toEtsyShop(shop: z.infer<typeof shopSchema>): EtsyShop {
+  return {
+    shopId: String(shop.shop_id),
+    shopName: shop.shop_name ?? null,
+    currencyCode: shop.currency_code ?? null,
+  };
 }
 
 export async function fetchEtsyShopByOwner(input: {
@@ -257,18 +266,26 @@ export async function fetchEtsyShopByOwner(input: {
     cache: "no-store",
   });
   if (!res.ok) throw await readError(res);
-  const parsed = shopResponseSchema.safeParse(await res.json().catch(() => null));
-  if (!parsed.success) {
-    throw new EtsyOAuthError(
-      "Etsy returned an unexpected shop response — try connecting again.",
-      502,
-      null,
-    );
+  const body: unknown = await res.json().catch(() => null);
+  const direct = shopSchema.safeParse(body);
+  if (direct.success) return toEtsyShop(direct.data);
+
+  const listed = shopListResponseSchema.safeParse(body);
+  if (listed.success) {
+    const shop = listed.data.results[0];
+    if (!shop) {
+      throw new EtsyOAuthError(
+        "No Etsy shop was found for this account — create or activate your shop, then try connecting again.",
+        404,
+        "no_shop",
+      );
+    }
+    return toEtsyShop(shop);
   }
-  const shop = parsed.data.results[0];
-  return {
-    shopId: String(shop.shop_id),
-    shopName: shop.shop_name ?? null,
-    currencyCode: shop.currency_code ?? null,
-  };
+
+  throw new EtsyOAuthError(
+    "Etsy returned an unexpected shop response — try connecting again.",
+    502,
+    null,
+  );
 }

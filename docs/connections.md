@@ -176,7 +176,8 @@ A provider's cross-site redirect may not carry the session cookie, so the
    and stores the grant, expiry, scopes, and account. For Etsy the account
    lookup is `GET /users/{user_id}/shops` from the access-token prefix
    (`shop_id` is not known yet, so `GET /shops/{shop_id}` would be
-   circular).
+   circular). Etsy currently returns the shop object directly; the
+   adapter also accepts the older `{count, results:[...]}` wrapper.
 6. Auto-resolves open `needs_connection` blockers for this user/provider.
    A failure there is logged but does not undo the stored grant; the
    card's "Check again" re-runs the resolve.
