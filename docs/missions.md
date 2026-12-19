@@ -48,7 +48,10 @@ carries its expected current status, so a transition that lost a race returns
   owner always has an expiry.
 - **`mission_cycles`** — one row per cycle attempt (`seq`, `run_id`, status,
   wake reason, the authoritative report JSONB, platform-key spend,
-  `uncertain`). The worker reads the report here, never from model text.
+  `uncertain`, `report_discarded`). The worker reads the report here, never
+  from model text. `report_discarded` marks a cycle the user explicitly
+  stopped or interrupted; its report is cleared and ignored even if a late
+  callback arrives.
 - **`mission_events`** — the UI's append-only timeline. The store keeps the
   newest 2,000 rows per mission and truncates payloads at 8 KB.
 - **`mission_messages`** — the curated chat stream (goal, steers, cycle
@@ -172,6 +175,15 @@ oversized body is rejected with 413 before zod parses it. `GET /api/missions/:id
 also derives `leaseStaleAfterMs` from `MISSION_HEARTBEAT_MS` and
 `MISSION_LEASE_TTL_MS` (falling back to the defaults when unset/invalid) so
 the UI's liveness warning follows the worker's configured timing.
+
+**Internal report callback.** `POST /api/internal/missions/:id/report`
+(mission bearer token, 64 KiB body cap) is a first-write-wins mailbox: it
+stores only the first report for a cycle, never mutates mission or cycle
+status, and returns `{ok: true, cycle_id, stored: false}` for a duplicate or
+later write (the first stored report stays authoritative). A later callback
+for a cycle marked `report_discarded` is likewise ignored. This is why a
+model that calls `mission_report` twice in one cycle cannot rewrite the
+outcome — the first report wins.
 
 Two planes keep control deadlock-free (plan §6.3). A mission with no worker
 lease is transitioned synchronously by the route — pause/stop cancel an open
