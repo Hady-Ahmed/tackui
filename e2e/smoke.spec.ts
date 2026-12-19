@@ -117,7 +117,17 @@ test.describe("smoke — surfaces render", () => {
     await login(page);
     await page.goto("/admin");
     // The admin page is gated to platform admins — the seed admin is one.
-    await expect(page.getByText(/models & tools/i)).toBeVisible();
+    // The tab bar is the stable render canary: Catalog & users is the
+    // default tab, and Models/Tools are its in-page peers (#634/#635).
+    await expect(
+      page.getByRole("link", { name: "Catalog & users", exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("link", { name: "Models", exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("link", { name: "Tools", exact: true }),
+    ).toBeVisible();
     expect(errors).toEqual([]);
   });
 });
