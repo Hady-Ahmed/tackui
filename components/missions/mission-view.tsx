@@ -24,6 +24,11 @@ import {
   type TimelineLoadState,
 } from "./mission-timeline-tab";
 import {
+  missionEventLabel,
+  missionEventSummary,
+  missionEventToneClass,
+} from "./mission-event-display";
+import {
   formatNextWake,
   formatRelativeTime,
   missionActivity,
@@ -32,6 +37,7 @@ import {
   missionStatusDotClass,
   missionStatusLabel,
   missionStatusPillClass,
+  nextWakeLabel,
   pausedBannerText,
   shouldOfferBudgetTopUp,
 } from "./mission-display";
@@ -442,9 +448,14 @@ export function MissionView({
   const selectTab = useCallback(
     (next: MissionTab) => {
       setTab(next);
-      if (next === "timeline" && !timelineSeeded) void loadTimeline();
+      // An active mission seeds the timeline up front for the Chat live
+      // activity card, so only an untouched idle tab needs a fetch. A failed
+      // seed shows Retry instead of silently re-requesting on every click.
+      if (next === "timeline" && !timelineSeeded && timelineState === "idle") {
+        void loadTimeline();
+      }
     },
-    [loadTimeline, timelineSeeded],
+    [loadTimeline, timelineSeeded, timelineState],
   );
 
   const handleBlockerResolved = useCallback(
@@ -509,6 +520,24 @@ export function MissionView({
     status === "running" ||
     status === "waiting" ||
     status === "blocked";
+
+  // Seed the newest timeline page as soon as a mission becomes active so the
+  // Chat tab can show live tool activity alongside the messages, not only
+  // once the user opens the Timeline tab. Failures stay in the Timeline tab
+  // with an explicit Retry rather than retrying in a loop here.
+  useEffect(() => {
+    if (!polling) return;
+    if (timelineSeeded || timelineState !== "idle") return;
+    // Defer one microtask so the seed does not synchronously setState inside
+    // the effect body (loadTimeline flips to "loading" before fetching).
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (!cancelled) void loadTimeline();
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [loadTimeline, polling, timelineSeeded, timelineState]);
 
   // One poll for the whole screen. `document.hidden` pauses the timer (a
   // background tab is not a reader); becoming visible polls immediately so
@@ -844,8 +873,14 @@ export function MissionView({
   // row is still available; otherwise the banner points to a new mission.
   const failedAgentMissing = mission.status === "failed" && !agent;
   const canRetry = mission.status === "failed" && !failedAgentMissing;
+  const blockingBlocker =
+    mission.status === "blocked" ? (detail.blocker ?? null) : null;
+  const blockedByBlocker = blockingBlocker !== null;
   const composerDisabled =
-    sending || mission.status === "failed" || mission.status === "cancelled";
+    sending ||
+    mission.status === "failed" ||
+    mission.status === "cancelled" ||
+    blockedByBlocker;
   const sendDisabled =
     composerDisabled ||
     (mission.status === "completed" ? false : draft.trim().length === 0);
@@ -972,11 +1007,16 @@ export function MissionView({
             </div>
             <p
               aria-live="polite"
-              className="mt-0.5 truncate text-sm text-zinc-500 dark:text-zinc-400"
+              className="mt-0.5 flex min-w-0 items-center gap-1.5 text-sm text-zinc-500 dark:text-zinc-400"
             >
-              {agent ? agent.name : "Unknown agent"}
-              <span className="mx-1.5 text-zinc-300 dark:text-zinc-600">·</span>
-              {missionActivity(mission)}
+              {mission.status === "running" && (
+                <ChatSpinner className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
+              )}
+              <span className="truncate">
+                {agent ? agent.name : "Unknown agent"}
+                <span className="mx-1.5 text-zinc-300 dark:text-zinc-600">·</span>
+                {missionActivity(mission)}
+              </span>
             </p>
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-1.5">
@@ -1107,8 +1147,8 @@ export function MissionView({
         {mission.status === "blocked" && (
           <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
             <p>
-              This mission is waiting on you. The agent&apos;s question is in
-              the Chat tab.
+              This mission is waiting on you. Open Chat to review and resolve
+              the blocker.
             </p>
             {tab !== "chat" && (
               <button
@@ -1191,13 +1231,15 @@ export function MissionView({
       >
           {detail?.blocker && (
             <div className="max-h-[45dvh] shrink-0 overflow-y-auto border-b border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-black">
-              <MissionBlockerCard
-                key={detail.blocker.id}
-                missionId={missionId}
-                blocker={detail.blocker}
-                onResolved={handleBlockerResolved}
-                onRefresh={() => void refreshDetail()}
-              />
+              <div className="mx-auto w-full max-w-3xl">
+                <MissionBlockerCard
+                  key={detail.blocker.id}
+                  missionId={missionId}
+                  blocker={detail.blocker}
+                  onResolved={handleBlockerResolved}
+                  onRefresh={() => void refreshDetail()}
+                />
+              </div>
             </div>
           )}
           <div
@@ -1236,6 +1278,11 @@ export function MissionView({
                   <MissionMessageBubble key={message.id} message={message} />
                 ))
               )}
+              <MissionChatActivity
+                mission={mission}
+                events={timeline}
+                now={pollClock || Date.parse(mission.updatedAt)}
+              />
               <div ref={bottomRef} />
             </div>
           </div>
@@ -1249,6 +1296,26 @@ export function MissionView({
                     : "Start a new mission with an available agent to keep working."
                   : "This mission was stopped. Start a new one to keep working."}
               </p>
+            ) : blockedByBlocker ? (
+              <div
+                role="status"
+                className="mx-auto flex w-full max-w-3xl items-start gap-2.5 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-100"
+              >
+                <span
+                  aria-hidden="true"
+                  className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-amber-500 text-[10px] font-bold text-white"
+                >
+                  !
+                </span>
+                <div className="min-w-0">
+                  <p className="font-semibold">This mission is waiting for you.</p>
+                  <p className="mt-0.5 leading-relaxed text-amber-900/80 dark:text-amber-100/80">
+                    {BLOCKER_COMPOSER_HINTS[blockingBlocker.kind]} Messages typed
+                    here won&apos;t resolve the blocker, so the chat composer is
+                    paused until you do.
+                  </p>
+                </div>
+              </div>
             ) : (
               <form
                 onSubmit={(event) => {
@@ -1501,5 +1568,202 @@ function MissionMessageBubble({ message }: { message: PublicMissionMessage }) {
         </div>
       </div>
     </div>
+  );
+}
+
+const BLOCKER_COMPOSER_HINTS: Record<PublicMissionBlocker["kind"], string> = {
+  input: "Answer the questions in the card above to start the next cycle.",
+  secret: "Save the credential in the card above to continue.",
+  connection: "Connect the account in the card above to continue.",
+  tool: "Retry or fix the tool in the card above to continue.",
+  approval: "Approve or deny the action in the card above to continue.",
+};
+
+const CHAT_ACTIVITY_EVENT_TYPES = new Set([
+  "tool_call",
+  "tool_result",
+  "artifact_saved",
+  "report_received",
+  "approval_requested",
+  "blocker_opened",
+]);
+
+function chatActivityEvents(events: PublicMissionEvent[]): PublicMissionEvent[] {
+  return [...events]
+    .filter((event) => CHAT_ACTIVITY_EVENT_TYPES.has(event.type))
+    .sort((a, b) => a.id - b.id)
+    .slice(-4);
+}
+
+/**
+ * Streaming-style live state at the bottom of the Chat thread: the worker's
+ * current activity while a cycle runs, the scheduled wait when queued, and the
+ * latest tool/artifact events from the journal. It reuses the timeline's
+ * redacted summaries so Chat can never expose a raw credential payload.
+ */
+function MissionChatActivity({
+  mission,
+  events,
+  now,
+}: {
+  mission: PublicMission;
+  events: PublicMissionEvent[];
+  now: number;
+}) {
+  const status = mission.status;
+  const running = status === "running";
+  const waiting = status === "queued" || status === "waiting";
+  const blocked = status === "blocked";
+  if (!running && !waiting && !blocked) return null;
+
+  const recent = chatActivityEvents(events);
+  const dueAt = Date.parse(mission.nextWakeAt);
+  const wakeDue = !Number.isNaN(dueAt) && dueAt <= now;
+  const wake = Number.isNaN(dueAt) ? "soon" : nextWakeLabel(mission.nextWakeAt, now);
+
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      aria-label="Mission activity"
+      className="flex justify-start"
+    >
+      <div className="w-full max-w-[85%] rounded-2xl rounded-bl-sm border border-zinc-200 bg-white px-3 py-2 text-sm text-zinc-800 shadow-sm dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100">
+        {running && (
+          <div className="flex items-center gap-2">
+            <ChatSpinner className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+            <span className="min-w-0 flex-1 font-medium">
+              {mission.currentActivity?.trim() || "Working…"}
+            </span>
+            {mission.currentActivityAt && (
+              <span className="shrink-0 text-[10px] text-zinc-400">
+                {formatRelativeTime(mission.currentActivityAt)}
+              </span>
+            )}
+          </div>
+        )}
+        {waiting && (
+          <div className="flex items-start gap-2">
+            {wakeDue ? (
+              <ChatSpinner className="mt-0.5 h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+            ) : (
+              <ClockIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
+            )}
+            <div className="min-w-0">
+              <p className="font-medium">
+                {wakeDue
+                  ? "Queued — starting as soon as a worker is free"
+                  : `Next cycle ${wake}`}
+              </p>
+              <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
+                {wakeDue
+                  ? "The worker picks this up automatically. No action needed."
+                  : "The mission wakes on its own — you can close this tab."}
+              </p>
+            </div>
+          </div>
+        )}
+        {blocked && (
+          <div className="flex items-start gap-2">
+            <span
+              aria-hidden="true"
+              className="mt-1 h-2 w-2 shrink-0 rounded-full bg-amber-500"
+            />
+            <div className="min-w-0">
+              <p className="font-medium">
+                Waiting for you — use the card above to continue.
+              </p>
+              <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
+                The agent resumes as soon as you answer.
+              </p>
+            </div>
+          </div>
+        )}
+        {recent.length > 0 && (
+          <div
+            className={`${
+              running || waiting || blocked
+                ? "mt-2 border-t border-zinc-100 pt-2 dark:border-zinc-800"
+                : ""
+            } space-y-1`}
+          >
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+              {running ? "Recent activity" : "Last activity"}
+            </p>
+            <ul className="space-y-1">
+              {recent.map((event) => {
+                const summary = missionEventSummary(event);
+                return (
+                  <li key={event.id} className="flex items-start gap-2 text-xs">
+                    <span
+                      aria-hidden="true"
+                      className={`mt-1 h-1.5 w-1.5 shrink-0 rounded-full ${missionEventToneClass(event.type)}`}
+                    />
+                    <span className="min-w-0 flex-1 break-words">
+                      <span className="font-medium text-zinc-700 dark:text-zinc-200">
+                        {missionEventLabel(event.type, event.payload)}
+                      </span>
+                      {summary && (
+                        <span className="text-zinc-500 dark:text-zinc-400">
+                          {" "}
+                          — {summary}
+                        </span>
+                      )}
+                    </span>
+                    <span className="shrink-0 text-[10px] text-zinc-400">
+                      {formatRelativeTime(event.createdAt)}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ChatSpinner({ className = "" }: { className?: string }) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 24 24"
+      fill="none"
+      aria-hidden="true"
+      className={`shrink-0 animate-spin ${className}`}
+    >
+      <circle
+        cx="12"
+        cy="12"
+        r="9"
+        stroke="currentColor"
+        strokeOpacity="0.25"
+        strokeWidth="3"
+      />
+      <path
+        d="M21 12a9 9 0 0 0-9-9"
+        stroke="currentColor"
+        strokeWidth="3"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+function ClockIcon({ className = "" }: { className?: string }) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      aria-hidden="true"
+      className={`shrink-0 ${className}`}
+    >
+      <circle cx="8" cy="8" r="6" />
+      <path d="M8 4.5V8l2.25 1.5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
   );
 }

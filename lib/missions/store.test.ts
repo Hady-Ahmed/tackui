@@ -48,6 +48,7 @@ import {
   topUpMissionBudget,
   transitionMission,
   updateCycleRunId,
+  updateMissionActivity,
   type CreateMissionInput,
 } from "./store";
 import { InvalidMissionTransitionError } from "./state-machine";
@@ -411,6 +412,50 @@ describe("status transitions", () => {
     expect(owned?.leaseOwner).toBeNull();
     expect((await listMissionEvents(created.id)).map((e) => e.type)).toContain(
       "cycle_interrupted",
+    );
+  });
+
+  it("writes live activity only while the caller still owns the running lease", async () => {
+    const created = await createMission(input());
+    await query(
+      `UPDATE missions SET status='running', lease_owner=$2,
+         lease_expires_at=now() + interval '5 minutes',
+         lease_heartbeat_at=now() WHERE id=$1`,
+      [created.id, WORKER],
+    );
+    await updateMissionActivity(
+      created.id,
+      {
+        currentActivity: "Using etsy…",
+        currentActivityAt: new Date(),
+        lastActivityAt: new Date(),
+      },
+      { leaseOwner: WORKER },
+    );
+    expect((await getMission(created.id))?.currentActivity).toBe(
+      "Using etsy…",
+    );
+
+    // A stale worker and an unguarded write to a settled mission are no-ops.
+    await updateMissionActivity(
+      created.id,
+      { currentActivity: "Wrong owner" },
+      { leaseOwner: "other-worker" },
+    );
+    expect((await getMission(created.id))?.currentActivity).toBe(
+      "Using etsy…",
+    );
+    await query(
+      `UPDATE missions SET status='blocked', lease_owner=NULL WHERE id=$1`,
+      [created.id],
+    );
+    await updateMissionActivity(
+      created.id,
+      { currentActivity: "Late write" },
+      { leaseOwner: WORKER },
+    );
+    expect((await getMission(created.id))?.currentActivity).toBe(
+      "Using etsy…",
     );
   });
 

@@ -658,6 +658,16 @@ export async function resolveBlocker(
 
   switch (blocker.kind) {
     case "input": {
+      // A declared question list that could not be normalized (unknown shape)
+      // must never collapse into "no questions" and let an empty resolution
+      // through: the agent would wake without the answer it asked for.
+      if (normalized.hasDeclaredQuestions && normalized.questions.length === 0) {
+        throw new MissionActionError(
+          400,
+          "MISSION_BLOCKER_RESOLUTION_INVALID",
+          "This blocker's questions couldn't be read. Reload the mission and try again.",
+        );
+      }
       if (normalized.questions.length > 0) {
         const raw = resolution.values;
         const values =

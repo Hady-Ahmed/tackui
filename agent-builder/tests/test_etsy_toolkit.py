@@ -150,7 +150,7 @@ def test_create_draft_listing_is_form_encoded_with_type_download(
         taxonomy_id=1234,
         quantity=3,
         tags=["ai art", "sunset"],
-        materials=["paper"],
+        materials=["paper", "ink"],
         should_auto_renew=True,
     )
 
@@ -174,8 +174,12 @@ def test_create_draft_listing_is_form_encoded_with_type_download(
     assert form["who_made"] == ["i_did"]
     assert form["when_made"] == ["made_to_order"]
     assert form["taxonomy_id"] == ["1234"]
-    assert form["tags"] == ["ai art", "sunset"]
-    assert form["materials"] == ["paper"]
+    # Etsy serializes form array params as comma-separated strings; repeated
+    # keys collapse to the last value (the live draft lost 12 of 13 tags).
+    assert form["tags"] == ["ai art,sunset"]
+    assert form["materials"] == ["paper,ink"]
+    assert request.content.decode().count("tags=") == 1
+    assert request.content.decode().count("materials=") == 1
     assert form["is_supply"] == ["false"]
     assert form["should_auto_renew"] == ["true"]
 
@@ -200,12 +204,13 @@ def test_update_listing_is_form_encoded(install_transport, run_deps):
     assert result == {"listing_id": 55, "state": "draft", "title": "New title"}
     request = seen[0]
     assert request.method == "PATCH"
-    assert request.url.path == "/v3/application/listings/55"
+    assert request.url.path == "/v3/application/shops/321/listings/55"
     assert request.headers["content-type"] == "application/x-www-form-urlencoded"
     form = parse_qs(request.content.decode())
     assert form["title"] == ["New title"]
     assert form["description"] == ["Updated copy."]
-    assert form["tags"] == ["one", "two"]
+    assert form["tags"] == ["one,two"]
+    assert request.content.decode().count("tags=") == 1
     assert form["price"] == ["9.99"]
 
 

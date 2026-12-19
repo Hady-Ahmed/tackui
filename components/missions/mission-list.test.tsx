@@ -95,6 +95,29 @@ describe("MissionList", () => {
     expect(blocked.textContent).toContain("7/100");
   });
 
+  it("keeps the needs-you indicator on an open blocked mission after seen clears attention", () => {
+    renderList({
+      missions: [
+        mission({
+          id: "blocked-open",
+          title: "Mission: blocked and open",
+          status: "blocked",
+          needsAttention: false,
+        }),
+      ],
+      activeMissionId: "blocked-open",
+    });
+
+    expect(
+      screen.getByLabelText("1 mission needs attention"),
+    ).toBeTruthy();
+    const row = screen.getByRole("button", {
+      name: /Mission: blocked and open/,
+    });
+    expect(row.className).toContain("amber");
+    expect(row.textContent).toContain("Needs you");
+  });
+
   it("calls onSelectMission and onNewMission", () => {
     const onSelectMission = vi.fn();
     const onNewMission = vi.fn();

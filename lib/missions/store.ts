@@ -915,7 +915,13 @@ export async function transitionMissionTx(
   return rowToMission(updated);
 }
 
-/** Column-scoped non-status write for worker bookkeeping. */
+/**
+ * Column-scoped non-status write for worker bookkeeping.
+ *
+ * Passing `leaseOwner` narrows the update to a live `running` mission owned by
+ * that worker: a late per-tool activity write can then never overwrite the
+ * settled activity/status after the cycle blocked, paused, or finished.
+ */
 export async function updateMissionActivity(
   id: string,
   fields: {
@@ -923,6 +929,7 @@ export async function updateMissionActivity(
     currentActivityAt?: Date | null;
     lastActivityAt?: Date | null;
   },
+  options: { leaseOwner?: string } = {},
 ): Promise<void> {
   const setClauses: string[] = [];
   const values: unknown[] = [id];
@@ -940,8 +947,13 @@ export async function updateMissionActivity(
     values.push(fields.lastActivityAt);
   }
   if (setClauses.length === 0) return;
+  let where = `id = $1`;
+  if (options.leaseOwner !== undefined) {
+    values.push(options.leaseOwner);
+    where += ` AND status = 'running' AND lease_owner = $${param++}`;
+  }
   await query(
-    `UPDATE missions SET ${setClauses.join(", ")}, updated_at = now() WHERE id = $1`,
+    `UPDATE missions SET ${setClauses.join(", ")}, updated_at = now() WHERE ${where}`,
     values,
   );
 }

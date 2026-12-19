@@ -6,6 +6,7 @@ import {
   missionActivity,
   missionInitial,
   missionMessageLabel,
+  missionNeedsYou,
   missionStatusLabel,
   missionSubtitle,
   nextWakeLabel,
@@ -74,6 +75,24 @@ describe("mission display helpers", () => {
       "completed",
       "cancelled",
     ]);
+  });
+
+  it("treats a blocked mission as needing the user even after seen clears attention", () => {
+    expect(
+      missionNeedsYou(
+        mission({ status: "blocked", needsAttention: false }),
+      ),
+    ).toBe(true);
+    expect(
+      missionNeedsYou(
+        mission({ status: "completed", needsAttention: true }),
+      ),
+    ).toBe(true);
+    expect(
+      missionNeedsYou(
+        mission({ status: "running", needsAttention: false }),
+      ),
+    ).toBe(false);
   });
 
   it("breaks ties by most recently updated", () => {

@@ -1086,6 +1086,61 @@ describe("mission blocker routes", () => {
     expect(detailBody.mission.leaseHeartbeatAt).toBeNull();
   });
 
+  itPg("normalizes legacy input question aliases when resolving", async () => {
+    const { mission, blockerId } = await seedBlockedMission({
+      kind: "input",
+      payload: {
+        request: {
+          questions: [
+            {
+              id: "art_direction",
+              question: "Which art direction should I use?",
+              type: "single_choice",
+              options: ["Warm sunset", "Cool ocean"],
+              required: true,
+            },
+          ],
+        },
+      },
+    });
+    const res = await resolvePOST(
+      resolveRequest(mission.id, blockerId, {
+        resolution: { values: { art_direction: "Warm sunset" } },
+      }),
+      blockerParams(mission.id, blockerId),
+    );
+    expect(res.status).toBe(200);
+    const pending = await query<{ content: string }>(
+      `SELECT content FROM mission_messages
+       WHERE mission_id = $1 AND role = 'user' AND consumed_at IS NULL`,
+      [mission.id],
+    );
+    expect(pending.rows[0]?.content).toContain(
+      "Which art direction should I use?: Warm sunset",
+    );
+  });
+
+  itPg("rejects an input blocker whose declared questions are unreadable", async () => {
+    const { mission, blockerId } = await seedBlockedMission({
+      kind: "input",
+      payload: {
+        request: {
+          questions: [{ question: "Missing key", type: "single_choice" }],
+        },
+      },
+    });
+    const res = await resolvePOST(
+      resolveRequest(mission.id, blockerId, { resolution: {} }),
+      blockerParams(mission.id, blockerId),
+    );
+    expect(res.status).toBe(400);
+    await expect(res.json()).resolves.toMatchObject({
+      code: "MISSION_BLOCKER_RESOLUTION_INVALID",
+    });
+    expect(await getOpenMissionBlocker(mission.id)).not.toBeNull();
+    expect((await getMission(mission.id))?.status).toBe("blocked");
+  });
+
   itPg("requires every input question before resolving", async () => {
     const { mission, blockerId } = await seedBlockedMission({
       kind: "input",

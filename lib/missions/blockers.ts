@@ -88,6 +88,10 @@ export interface NormalizedMissionBlocker {
   message: string | null;
   reason: string | null;
   questions: MissionBlockerQuestion[];
+  /** True when the payload declared a non-empty `questions` list, even if no
+   *  entry could be normalized. Callers must not resolve such an input
+   *  blocker as if it had no questions. */
+  hasDeclaredQuestions: boolean;
   fields: MissionBlockerField[];
   stage: string | null;
   scopes: string[];
@@ -166,6 +170,49 @@ function readFields(value: unknown): MissionBlockerField[] {
   return fields;
 }
 
+const SELECT_TYPES = new Set([
+  "select",
+  "single_choice",
+  "single-choice",
+  "single choice",
+  "multi_choice",
+  "multi-choice",
+  "multi choice",
+  "multiple_choice",
+  "choice",
+  "dropdown",
+  "radio",
+]);
+
+function readQuestionType(value: unknown): "text" | "select" {
+  if (typeof value !== "string") return "text";
+  return SELECT_TYPES.has(value.trim().toLowerCase()) ? "select" : "text";
+}
+
+/** Choice options may be plain strings or `{label, value}` objects. */
+function readQuestionOptions(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const options: string[] = [];
+  for (const item of value.slice(0, 50)) {
+    if (typeof item === "string" && item.trim()) {
+      options.push(item.trim());
+      continue;
+    }
+    const entry = record(item);
+    if (!entry) continue;
+    const label =
+      text(entry.label) ?? text(entry.value) ?? text(entry.text) ?? text(entry.name);
+    if (label) options.push(label);
+  }
+  return options;
+}
+
+/**
+ * Read an input blocker's questions. The canonical shape is
+ * `{key, label, type: "text"|"select", options, placeholder}`, but agents
+ * have reported legacy aliases (`{id, question, type: "single_choice"}`),
+ * so both are accepted and normalized into the canonical view.
+ */
 function readQuestions(value: unknown): MissionBlockerQuestion[] {
   if (!Array.isArray(value)) return [];
   const questions: MissionBlockerQuestion[] = [];
@@ -174,15 +221,19 @@ function readQuestions(value: unknown): MissionBlockerQuestion[] {
   // never renders.
   for (const item of value.slice(0, 50)) {
     const entry = record(item);
-    const key = text(entry?.key);
+    const key = text(entry?.key) ?? text(entry?.id) ?? text(entry?.name);
     if (!key) continue;
-    const type = entry?.type === "select" ? "select" : "text";
     questions.push({
       key,
-      label: text(entry?.label) ?? key,
-      type,
-      options: stringList(entry?.options),
-      placeholder: text(entry?.placeholder),
+      label:
+        text(entry?.label) ??
+        text(entry?.question) ??
+        text(entry?.title) ??
+        text(entry?.prompt) ??
+        key,
+      type: readQuestionType(entry?.type ?? entry?.kind),
+      options: readQuestionOptions(entry?.options ?? entry?.choices),
+      placeholder: text(entry?.placeholder) ?? text(entry?.hint),
     });
   }
   return questions;
@@ -304,6 +355,8 @@ export function normalizeMissionBlocker(
     message: text(source.message),
     reason: text(source.reason),
     questions: readQuestions(source.questions),
+    hasDeclaredQuestions:
+      Array.isArray(source.questions) && source.questions.length > 0,
     fields: readFields(source.fields),
     stage: text(source.stage),
     scopes: stringList(source.scopes),

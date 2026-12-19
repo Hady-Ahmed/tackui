@@ -398,8 +398,9 @@ class EtsyTools(Toolkit):
             action: Human-readable action for error messages (never includes
                 credentials or headers).
             params: Query parameters.
-            data: Form fields. A list value is sent as the repeated form name
-                Etsy expects for array fields (``tags``/``materials``).
+            data: Form fields. Array fields (``tags``/``materials``) are
+                serialized by Etsy as a single comma-separated string, not
+                repeated keys — callers pass the pre-joined value here.
             files: Multipart files.
 
         Returns:
@@ -755,9 +756,9 @@ class EtsyTools(Toolkit):
             "should_auto_renew": _bool_field(should_auto_renew),
         }
         if cleaned_tags:
-            form["tags"] = cleaned_tags
+            form["tags"] = ",".join(cleaned_tags)
         if cleaned_materials:
-            form["materials"] = cleaned_materials
+            form["materials"] = ",".join(cleaned_materials)
 
         shop_id = self._require_shop_id()
         action = "create a draft listing"
@@ -820,7 +821,7 @@ class EtsyTools(Toolkit):
         if tags is not None:
             cleaned_tags = _clean_tags(tags)
             if cleaned_tags:
-                form["tags"] = cleaned_tags
+                form["tags"] = ",".join(cleaned_tags)
         if price is not None:
             try:
                 price_value = float(price)
@@ -836,11 +837,12 @@ class EtsyTools(Toolkit):
             )
 
         listing_value = _numeric_int(listing_id, "listing_id")
+        shop_id = self._require_shop_id()
         action = f"update listing {listing_value}"
         payload = self._json(
             self._request(
                 "PATCH",
-                f"/listings/{listing_value}",
+                f"/shops/{shop_id}/listings/{listing_value}",
                 action=action,
                 data=form,
             ),

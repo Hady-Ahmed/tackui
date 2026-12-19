@@ -134,6 +134,8 @@ MISSION RULES
 REPORT RULES
 - status and summary are required.
 - status "blocked" requires blocker {kind, title, detail, request}; kind is one of input, secret, connection, tool, approval.
+- input blocker request MUST be {"questions": [{"key": "snake_case", "label": "Human question", "type": "text" | "select", "options": ["..."], "placeholder": "..."}]}. type is "text" or "select"; include options for select. Use exactly these field names — never "id", "question", or "single_choice".
+- Only use a "tool" blocker when a needed tool or connection is not attached or available. A failed call or a 4xx/5xx API response from a tool that is already attached is NOT a missing tool: fix the arguments/approach, or report "continue"/"wait" with next_step describing the error.
 - status "done" needs result (or a substantive summary).
 - artifacts are IDs owned by this mission; unknown IDs are ignored.
 - state is a JSON object for durable, non-secret state (max 8 KB)."""
@@ -207,9 +209,15 @@ MISSION_REPORT_PARAMETERS: Dict[str, Any] = {
                 "request": {
                     "type": "object",
                     "description": (
-                        "Kind-specific payload: input -> questions[]; secret -> "
-                        "provider + fields[]; connection -> provider + stage; "
-                        "tool -> service + capability; approval -> action + risk."
+                        "Kind-specific payload. input -> {questions: [{key, "
+                        "label, type: 'text'|'select', options?: string[], "
+                        "placeholder?: string}]} (use these exact field names, "
+                        "not id/question/single_choice). secret -> {provider, "
+                        "fields: [{key, label}]}. connection -> {provider, "
+                        "stage, scopes?}. tool -> {service, capability} only "
+                        "when the tool is not attached; an API error from an "
+                        "attached tool is not a tool blocker. approval -> "
+                        "{action, risk}."
                     ),
                 },
             },

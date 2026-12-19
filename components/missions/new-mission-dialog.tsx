@@ -8,6 +8,8 @@ import { ModalShell } from "@/components/modal-shell";
 import { useDialogFocus } from "@/components/use-dialog-focus";
 
 const MAX_CYCLE_CHOICES = ["25", "50", "100", "200"] as const;
+/** Internal anti-loop spacing between cycles; not a user decision. */
+const DEFAULT_MIN_WAKE_MINUTES = 5;
 
 const BUILDER_ONLY_HINT =
   "Missions run agents built with the agent builder. Build one first, then launch a mission.";
@@ -99,7 +101,6 @@ function NewMissionDialogBody({
   const [cycleChoice, setCycleChoice] = useState<string>("100");
   const [customCycles, setCustomCycles] = useState("100");
   const [cycleTimeout, setCycleTimeout] = useState("60");
-  const [minWake, setMinWake] = useState("5");
   const [quietEnabled, setQuietEnabled] = useState(false);
   const [quietStart, setQuietStart] = useState("22:00");
   const [quietEnd, setQuietEnd] = useState("07:00");
@@ -176,13 +177,6 @@ function NewMissionDialogBody({
       );
       return;
     }
-    const wake = Number(minWake);
-    if (!Number.isInteger(wake) || wake < 1 || wake > 1440) {
-      setError(
-        "Shortest wait between cycles must be a whole number between 1 and 1440 minutes.",
-      );
-      return;
-    }
     if (quietEnabled) {
       if (!quietStart || !quietEnd || quietStart === quietEnd) {
         setError("Quiet hours need a start and end that differ.");
@@ -209,7 +203,7 @@ function NewMissionDialogBody({
           approvalMode,
           maxCycles,
           cycleTimeoutMinutes: timeout,
-          minWakeMinutes: wake,
+          minWakeMinutes: DEFAULT_MIN_WAKE_MINUTES,
           quietHours: quietEnabled
             ? { start: quietStart, end: quietEnd, tz: quietTz.trim() }
             : null,
@@ -410,77 +404,23 @@ function NewMissionDialogBody({
             </div>
           </fieldset>
 
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label
-                htmlFor="mission-cycles"
-                className="block text-xs font-medium text-zinc-600 dark:text-zinc-300"
-              >
-                Cycle budget
-              </label>
-              <select
-                id="mission-cycles"
-                value={cycleChoice}
-                onChange={(e) => setCycleChoice(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-              >
-                {MAX_CYCLE_CHOICES.map((choice) => (
-                  <option key={choice} value={choice}>
-                    {choice} cycles
-                  </option>
-                ))}
-                <option value="custom">Custom…</option>
-              </select>
-              {cycleChoice === "custom" && (
+          <div className="rounded-xl border border-zinc-200 dark:border-zinc-800">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 p-3">
+              <label className="flex items-center gap-2 text-sm font-medium text-zinc-700 dark:text-zinc-200">
                 <input
-                  type="number"
-                  min={25}
-                  max={1000}
-                  step={1}
-                  value={customCycles}
-                  onChange={(e) => setCustomCycles(e.target.value)}
-                  aria-label="Custom cycle budget"
-                  className="mt-2 w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                  type="checkbox"
+                  checked={quietEnabled}
+                  onChange={(e) => {
+                    // The browser's zone is only a starting point — the field
+                    // stays editable and the server validates it. Filling it
+                    // here (rather than in an effect) avoids a hydration-time
+                    // setState.
+                    if (e.target.checked) setQuietTz(browserTimeZone());
+                    setQuietEnabled(e.target.checked);
+                  }}
                 />
-              )}
-            </div>
-            <div>
-              <label
-                htmlFor="mission-timeout"
-                className="block text-xs font-medium text-zinc-600 dark:text-zinc-300"
-              >
-                Max time per cycle (min)
+                Quiet hours
               </label>
-              <input
-                id="mission-timeout"
-                type="number"
-                min={15}
-                max={120}
-                step={1}
-                value={cycleTimeout}
-                onChange={(e) => setCycleTimeout(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-              />
-            </div>
-            <div>
-              <label
-                htmlFor="mission-min-wake"
-                className="block text-xs font-medium text-zinc-600 dark:text-zinc-300"
-              >
-                Shortest wait between cycles (min)
-              </label>
-              <input
-                id="mission-min-wake"
-                type="number"
-                min={1}
-                max={1440}
-                step={1}
-                value={minWake}
-                onChange={(e) => setMinWake(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-              />
-            </div>
-            <div className="flex items-end pb-2">
               <label className="flex items-center gap-2 text-sm text-zinc-700 dark:text-zinc-200">
                 <input
                   type="checkbox"
@@ -490,31 +430,8 @@ function NewMissionDialogBody({
                 Email updates
               </label>
             </div>
-          </div>
-
-          <p className="-mt-1 text-[11px] text-zinc-400">
-            A cycle is one agent run. The budget caps how many runs the
-            mission may take; the shortest wait spaces them out.
-          </p>
-
-          <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
-            <label className="flex items-center gap-2 text-sm font-medium text-zinc-700 dark:text-zinc-200">
-              <input
-                type="checkbox"
-                checked={quietEnabled}
-                onChange={(e) => {
-                  // The browser's zone is only a starting point — the field
-                  // stays editable and the server validates it. Filling it
-                  // here (rather than in an effect) avoids a hydration-time
-                  // setState.
-                  if (e.target.checked) setQuietTz(browserTimeZone());
-                  setQuietEnabled(e.target.checked);
-                }}
-              />
-              Quiet hours
-            </label>
             {quietEnabled && (
-              <div className="mt-2 grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 gap-2 border-t border-zinc-100 p-3 dark:border-zinc-800">
                 <div>
                   <label
                     htmlFor="mission-quiet-start"
@@ -563,6 +480,74 @@ function NewMissionDialogBody({
               </div>
             )}
           </div>
+
+          <details className="rounded-xl border border-zinc-200 dark:border-zinc-800">
+            <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-3 py-2.5 text-sm font-medium text-zinc-700 dark:text-zinc-200">
+              <span>Advanced settings</span>
+              <span className="text-xs font-normal text-zinc-400">
+                Cycle limits
+              </span>
+            </summary>
+            <div className="border-t border-zinc-100 px-3 py-3 dark:border-zinc-800">
+              <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                The defaults work for most missions. A cycle is one agent run;
+                the budget caps total runs and the timeout stops a stuck run.
+              </p>
+              <div className="mt-3 grid grid-cols-2 gap-3">
+                <div>
+                  <label
+                    htmlFor="mission-cycles"
+                    className="block text-xs font-medium text-zinc-600 dark:text-zinc-300"
+                  >
+                    Cycle budget
+                  </label>
+                  <select
+                    id="mission-cycles"
+                    value={cycleChoice}
+                    onChange={(e) => setCycleChoice(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                  >
+                    {MAX_CYCLE_CHOICES.map((choice) => (
+                      <option key={choice} value={choice}>
+                        {choice} cycles
+                      </option>
+                    ))}
+                    <option value="custom">Custom…</option>
+                  </select>
+                  {cycleChoice === "custom" && (
+                    <input
+                      type="number"
+                      min={25}
+                      max={1000}
+                      step={1}
+                      value={customCycles}
+                      onChange={(e) => setCustomCycles(e.target.value)}
+                      aria-label="Custom cycle budget"
+                      className="mt-2 w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                    />
+                  )}
+                </div>
+                <div>
+                  <label
+                    htmlFor="mission-timeout"
+                    className="block text-xs font-medium text-zinc-600 dark:text-zinc-300"
+                  >
+                    Max time per cycle (min)
+                  </label>
+                  <input
+                    id="mission-timeout"
+                    type="number"
+                    min={15}
+                    max={120}
+                    step={1}
+                    value={cycleTimeout}
+                    onChange={(e) => setCycleTimeout(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                  />
+                </div>
+              </div>
+            </div>
+          </details>
 
           {error && (
             <p role="alert" className="text-xs text-red-600 dark:text-red-400">

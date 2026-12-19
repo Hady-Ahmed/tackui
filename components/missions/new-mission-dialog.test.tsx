@@ -119,6 +119,14 @@ describe("NewMissionDialog", () => {
     });
   });
 
+  it("keeps cycle limits under Advanced and hides the internal min-wake guard", () => {
+    renderDialog();
+    const summary = screen.getByText("Advanced settings");
+    const details = summary.closest("details");
+    expect(details?.open).toBe(false);
+    expect(screen.queryByLabelText(/Shortest wait/)).toBeNull();
+  });
+
   it("passes a custom cycle budget and quiet hours", async () => {
     const fetchMock = vi
       .fn()
@@ -129,6 +137,7 @@ describe("NewMissionDialog", () => {
     fireEvent.change(screen.getByLabelText(/Goal/), {
       target: { value: "Create five drafts." },
     });
+    fireEvent.click(screen.getByText("Advanced settings"));
     fireEvent.change(screen.getByLabelText("Cycle budget"), {
       target: { value: "custom" },
     });

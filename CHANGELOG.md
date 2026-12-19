@@ -4,6 +4,37 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Added: live mission activity in Chat.** Active missions seed the newest
+  timeline page and show a spinner with the worker's current activity
+  (updated per thinking/tool/response step) plus recent tool and artifact
+  events at the bottom of the Chat thread. Queued/waiting missions show their
+  next scheduled cycle (or that they are starting as soon as a worker is
+  free), and resolving a blocker immediately flips the Chat into that queued
+  state. The header spinner follows the status while running.
+
+- **Fixed: mission input blockers, sidebar attention, Plan tab, and launch
+  parameters.** Input blockers accept both the canonical question fields
+  (`key`/`label`/`type`/`options`) and the legacy model aliases
+  (`id`/`question`/`single_choice`) when reading and resolving; select
+  choices render as a radio list; an unreadable question list shows a reload
+  notice instead of a misleading "Check again"; and the server refuses to
+  resolve an input blocker with unreadable declared questions. Attached-tool
+  blockers now read as a tool error with a Retry action, and the mission
+  prompt/report schema documents the canonical question shape and says API
+  failures on attached tools are not missing-tool blockers. The sidebar keeps
+  its "Needs you" count and amber row/tile state for a blocked mission even
+  after opening clears `needs_attention`, the composer is replaced by a
+  blocker notice while a blocker is open so chat replies cannot silently sit
+  queued, the Plan tab shows a goal/plan/decisions overview with plan
+  progress, and the New Mission dialog moves cycle budget/timeout under
+  Advanced settings and hides the internal minimum-wake guard.
+
+- **Fixed: Etsy draft toolkit update endpoint and array form fields.**
+  `update_listing` now calls
+  `PATCH /v3/application/shops/{shop_id}/listings/{listing_id}`, and
+  `tags`/`materials` are sent as comma-separated form values instead of
+  repeated form keys, so all 13 tags persist on the Etsy draft.
+
 - **Added: mission rename and delete from the header.** The mission title can
   be edited in place (the PATCH mirrors it to the mission thread), and Delete
   asks for confirmation before calling `DELETE /api/missions/:id`; deleting

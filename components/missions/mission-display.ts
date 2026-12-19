@@ -148,9 +148,21 @@ export function pausedBannerText(
   }
 }
 
+/**
+ * Whether the sidebar should mark a mission as needing the user. Opening a
+ * mission clears `needsAttention`, but an open `blocked` mission still has an
+ * unanswered question — keep its badge/row state until it is actually
+ * resolved rather than letting the indicator vanish on click.
+ */
+export function missionNeedsYou(
+  mission: Pick<PublicMission, "status" | "needsAttention">,
+): boolean {
+  return mission.needsAttention || mission.status === "blocked";
+}
+
 /** Sort rank: needs-attention first, then the plan's status order. */
 export function missionSortRank(mission: PublicMission): number {
-  if (mission.needsAttention) return 0;
+  if (missionNeedsYou(mission)) return 0;
   switch (mission.status) {
     case "running":
       return 1;

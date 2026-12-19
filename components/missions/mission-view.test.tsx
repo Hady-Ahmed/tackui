@@ -322,18 +322,19 @@ describe("MissionView — header and chat", () => {
     );
 
     expect(await screen.findByText("Mission: five drafts")).toBeTruthy();
-    // The mount request asks for messages only; timeline events are PR 5's
-    // Timeline tab, and re-adding them here would re-introduce the 200-event
-    // page churn this poll deliberately avoids.
+    // The mount request asks for messages only; the newest timeline page is
+    // seeded separately (descending) for live Chat activity — never the
+    // oldest 200-event page.
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/missions/m1?include=messages",
       expect.objectContaining({ signal: expect.anything() }),
     );
-    expect(
-      fetchMock.mock.calls.some(([url]) => String(url).includes("timeline")),
-    ).toBe(false);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/missions/m1/timeline?order=desc",
+      expect.objectContaining({ signal: expect.anything() }),
+    );
     expect(screen.getByText("Running")).toBeTruthy();
-    expect(screen.getByText(/Using Etsy/)).toBeTruthy();
+    expect(screen.getAllByText(/Using Etsy/).length).toBeGreaterThan(0);
     expect(screen.getByText(/Etsy Builder/)).toBeTruthy();
     expect(screen.getByText("3 / 100")).toBeTruthy();
     // The report lands in the chat thread as the worker's settlement message;
@@ -451,6 +452,125 @@ describe("MissionView — header and chat", () => {
     );
   });
 
+  it("shows live activity and recent tool calls in Chat while running", async () => {
+    const { state } = stubMissionFetch({
+      initial: mission({
+        status: "running",
+        currentActivity: "Using etsy…",
+      }),
+      events: [
+        event({
+          id: 1,
+          cycleId: "c1",
+          type: "tool_call",
+          payload: {
+            name: "create_draft_listing",
+            args: '{"title":"Sunset print"}',
+            toolCallId: "call-1",
+          },
+        }),
+        event({
+          id: 2,
+          cycleId: "c1",
+          type: "artifact_saved",
+          payload: { artifactId: "art-1", name: "sunset.png" },
+        }),
+      ],
+    });
+    render(
+      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+    );
+
+    const activity = await screen.findByRole("status", {
+      name: "Mission activity",
+    });
+    expect(within(activity).getByText("Using etsy…")).toBeTruthy();
+    expect(
+      await within(activity).findByText("Tool call — create_draft_listing"),
+    ).toBeTruthy();
+    expect(within(activity).getByText(/Sunset print/)).toBeTruthy();
+    expect(within(activity).getByText("Artifact saved")).toBeTruthy();
+
+    state.mission = mission({
+      status: "running",
+      currentActivity: "Thinking…",
+      updatedAt: new Date(Date.now() + 1000).toISOString(),
+    });
+    await waitFor(
+      () =>
+        expect(
+          within(
+            screen.getByRole("status", { name: "Mission activity" }),
+          ).getByText("Thinking…"),
+        ).toBeTruthy(),
+      { timeout: 5_000 },
+    );
+  }, 10_000);
+
+  it("shows a queued mission's scheduled next cycle in Chat", async () => {
+    stubMissionFetch({
+      initial: mission({
+        status: "queued",
+        currentActivity: null,
+        nextWakeAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+      }),
+    });
+    render(
+      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+    );
+
+    const activity = await screen.findByRole("status", {
+      name: "Mission activity",
+    });
+    expect(within(activity).getByText(/Next cycle in/)).toBeTruthy();
+    expect(
+      within(activity).getByText(/wakes on its own/),
+    ).toBeTruthy();
+  });
+
+  it("pauses the composer while a blocker is open and shows the queued state on resolve", async () => {
+    const { fetchMock } = stubMissionFetch({
+      initial: mission({ status: "blocked", needsAttention: true }),
+      blocker: blocker(),
+      onAction: (action, _body, state) =>
+        action === "resolve"
+          ? {
+              mission: {
+                ...state.mission,
+                status: "queued",
+                nextWakeAt: new Date(Date.now() - 1000).toISOString(),
+              },
+            }
+          : { mission: state.mission },
+    });
+    render(
+      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+    );
+
+    const notice = await screen.findByText("This mission is waiting for you.");
+    const noticeBox = notice.closest('[role="status"]');
+    expect(noticeBox?.textContent).toContain(
+      "Answer the questions in the card above",
+    );
+    expect(screen.queryByLabelText("Message the mission")).toBeNull();
+
+    fireEvent.change(screen.getByLabelText("Shop name"), {
+      target: { value: "Copper & Pine" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send answers" }));
+
+    await waitFor(() =>
+      expect(
+        screen.getByText("Queued — starting as soon as a worker is free"),
+      ).toBeTruthy(),
+    );
+    expect(
+      fetchMock.mock.calls.some(([url]) =>
+        String(url).includes("/blockers/b1/resolve"),
+      ),
+    ).toBe(true);
+  });
+
   it("polls with both cursors and merges only new messages", async () => {
     const first = message({ id: "msg-1", seq: 1, content: "First update." });
     const { fetchMock, state } = stubMissionFetch({
@@ -472,7 +592,7 @@ describe("MissionView — header and chat", () => {
     await waitFor(() => expect(screen.getByText("Second update.")).toBeTruthy());
     expect(fetchMock.mock.calls.length).toBeGreaterThan(initialCalls);
     expect(fetchMock).toHaveBeenCalledWith(
-      "/api/missions/m1?include=messages&messagesAfter=1",
+      "/api/missions/m1?include=timeline,messages&after=0&messagesAfter=1",
       expect.objectContaining({ signal: expect.anything() }),
     );
     // The first message is still rendered exactly once after the merge.
@@ -1053,12 +1173,15 @@ describe("MissionView — supervision tabs", () => {
     await screen.findByText("Mission: five drafts");
 
     fireEvent.click(screen.getByRole("tab", { name: "Timeline" }));
-    expect(await screen.findByText("Tool call — mission_report")).toBeTruthy();
+    const timelinePanel = screen.getByRole("tabpanel", { name: "Timeline" });
+    expect(
+      await within(timelinePanel).findByText("Tool call — mission_report"),
+    ).toBeTruthy();
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/missions/m1/timeline?order=desc",
       expect.objectContaining({ signal: expect.anything() }),
     );
-    const labels = screen
+    const labels = within(timelinePanel)
       .getAllByText(/Tool call — mission_report|Mission created/)
       .map((node) => node.textContent);
     expect(labels).toEqual(["Tool call — mission_report", "Mission created"]);
@@ -1077,7 +1200,11 @@ describe("MissionView — supervision tabs", () => {
         ),
       { timeout: 4_000 },
     );
-    expect(await screen.findByText("Report received")).toBeTruthy();
+    expect(
+      await within(
+        screen.getByRole("tabpanel", { name: "Timeline" }),
+      ).findByText("Report received"),
+    ).toBeTruthy();
   }, 10_000);
 
   it("loads older timeline events with the before cursor", async () => {

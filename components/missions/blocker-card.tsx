@@ -13,11 +13,19 @@ import {
 } from "@/lib/missions/blockers";
 
 const KIND_LABELS: Record<PublicMissionBlocker["kind"], string> = {
-  input: "Input needed",
+  input: "Your answer needed",
   secret: "Credential needed",
   connection: "Connection needed",
   tool: "Tool needed",
   approval: "Approval needed",
+};
+
+const KIND_GLYPHS: Record<PublicMissionBlocker["kind"], string> = {
+  input: "?",
+  secret: "🔒",
+  connection: "🔗",
+  tool: "!",
+  approval: "✓",
 };
 
 const ACTION_LABELS: Record<ToolBlockerResolutionKind, string> = {
@@ -169,7 +177,7 @@ function actorLine(outcome: ToolBlockerOutcome | null): string | null {
 }
 
 
-function QuestionField({
+function ChoiceField({
   question,
   value,
   onChange,
@@ -179,32 +187,62 @@ function QuestionField({
   onChange: (value: string) => void;
 }) {
   return (
+    <div role="radiogroup" aria-label={question.label}>
+      <p className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+        {question.label}
+      </p>
+      <div className="mt-1.5 grid gap-2 sm:grid-cols-2">
+        {question.options.map((option) => {
+          const selected = value === option;
+          return (
+            <label
+              key={option}
+              className={`flex cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-2.5 text-sm transition-colors ${
+                selected
+                  ? "border-amber-400 bg-amber-50 text-amber-950 shadow-sm dark:border-amber-600 dark:bg-amber-950/50 dark:text-amber-50"
+                  : "border-zinc-200 bg-white text-zinc-700 hover:border-zinc-300 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:border-zinc-600 dark:hover:bg-zinc-800"
+              }`}
+            >
+              <input
+                type="radio"
+                name={`mission-blocker-${question.key}`}
+                value={option}
+                checked={selected}
+                onChange={() => onChange(option)}
+                className="h-4 w-4 shrink-0 accent-amber-600"
+              />
+              <span className="min-w-0 break-words">{option}</span>
+            </label>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function QuestionField({
+  question,
+  value,
+  onChange,
+}: {
+  question: MissionBlockerQuestion;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  if (question.type === "select" && question.options.length > 0) {
+    return <ChoiceField question={question} value={value} onChange={onChange} />;
+  }
+  return (
     <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300">
       {question.label}
-      {question.type === "select" ? (
-        <select
-          aria-label={question.label}
-          value={value}
-          onChange={(event) => onChange(event.target.value)}
-          className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2 py-1.5 text-sm text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-        >
-          <option value="">Choose…</option>
-          {question.options.map((option) => (
-            <option key={option} value={option}>
-              {option}
-            </option>
-          ))}
-        </select>
-      ) : (
-        <input
-          aria-label={question.label}
-          type="text"
-          value={value}
-          placeholder={question.placeholder ?? undefined}
-          onChange={(event) => onChange(event.target.value)}
-          className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2 py-1.5 text-sm text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-        />
-      )}
+      <input
+        aria-label={question.label}
+        type="text"
+        value={value}
+        placeholder={question.placeholder ?? undefined}
+        onChange={(event) => onChange(event.target.value)}
+        className="mt-1.5 w-full rounded-xl border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900 outline-none transition-colors focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+      />
     </label>
   );
 }
@@ -532,6 +570,9 @@ export function MissionBlockerCard({
 
   const gap = view.toolGap;
   const gapLink = gap ? ACTION_LINKS[gap.resolution] : undefined;
+  const toolAttached = blocker.kind === "tool" && gap?.attached === true;
+  const kindLabel =
+    toolAttached ? "Tool error" : KIND_LABELS[blocker.kind];
 
   const payloadSaysAppSaved = appSaved || view.hasAppCredentials === true;
   const connectionAppMissing =
@@ -554,21 +595,34 @@ export function MissionBlockerCard({
   return (
     <section
       aria-label={`Mission blocker: ${blocker.title}`}
-      className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100"
+      className="rounded-2xl border border-amber-200/80 bg-white p-4 text-zinc-900 shadow-sm ring-1 ring-amber-100/70 dark:border-amber-900/60 dark:bg-zinc-900 dark:text-zinc-100 dark:ring-amber-950/50"
     >
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="rounded-full bg-amber-200 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-900 dark:bg-amber-900 dark:text-amber-100">
-          {KIND_LABELS[blocker.kind]}
+      <div className="flex items-start gap-3">
+        <span
+          aria-hidden="true"
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-amber-100 text-sm font-semibold text-amber-700 dark:bg-amber-900/50 dark:text-amber-300"
+        >
+          {KIND_GLYPHS[blocker.kind]}
         </span>
-        <h3 className="text-sm font-semibold">{blocker.title}</h3>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-800 dark:bg-amber-900/60 dark:text-amber-200">
+              {kindLabel}
+            </span>
+            <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-50">
+              {blocker.title}
+            </h3>
+          </div>
+          <p className="mt-1 whitespace-pre-wrap text-xs leading-relaxed text-zinc-600 dark:text-zinc-300">
+            {blocker.detail}
+          </p>
+        </div>
       </div>
-      <p className="mt-1 whitespace-pre-wrap text-xs text-amber-900/80 dark:text-amber-100/80">
-        {blocker.detail}
-      </p>
 
+      <div className="mt-3 sm:pl-11">
       {blocker.kind === "input" &&
         (view.questions.length > 0 ? (
-          <form onSubmit={submitInput} noValidate className="mt-3 space-y-2">
+          <form onSubmit={submitInput} noValidate className="space-y-3">
             {view.questions.map((question) => (
               <QuestionField
                 key={question.key}
@@ -579,32 +633,51 @@ export function MissionBlockerCard({
                 }
               />
             ))}
-            <p className="text-[11px] text-amber-900/70 dark:text-amber-100/70">
-              Answers are kept in the mission&apos;s history. Don&apos;t enter
-              passwords or API keys here — the agent must ask for those with a
-              credential card.
-            </p>
-            <button
-              type="submit"
-              disabled={busy !== null}
-              className="rounded-lg bg-amber-900 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50 dark:bg-amber-200 dark:text-amber-950"
-            >
-              {busy === "resolve" ? "Sending…" : "Send answers"}
-            </button>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+              <button
+                type="submit"
+                disabled={busy !== null}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-700 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-amber-800 disabled:opacity-50 dark:bg-amber-500 dark:text-amber-950 dark:hover:bg-amber-400"
+              >
+                {busy === "resolve" ? (
+                  <>
+                    <Spinner />
+                    Sending…
+                  </>
+                ) : (
+                  "Send answers"
+                )}
+              </button>
+              <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                Answers are added to the mission&apos;s history. Don&apos;t enter
+                passwords or API keys here.
+              </p>
+            </div>
           </form>
         ) : (
-          <button
-            type="button"
-            onClick={() => void checkAgain()}
-            disabled={busy !== null}
-            className="mt-3 rounded-lg border border-amber-400 px-3 py-1.5 text-xs font-medium disabled:opacity-50"
-          >
-            {busy === "resolve" ? "Checking…" : "Check again"}
-          </button>
+          <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-100">
+            <p className="font-medium">
+              The agent asked for your input, but its question couldn&apos;t be
+              displayed.
+            </p>
+            <p className="mt-1 text-amber-900/75 dark:text-amber-100/75">
+              Reload the mission to try again. If it persists, the agent will
+              need to ask again in a new cycle.
+            </p>
+            {onRefresh && (
+              <button
+                type="button"
+                onClick={onRefresh}
+                className="mt-2 rounded-lg border border-amber-300 px-3 py-1.5 text-xs font-medium transition-colors hover:bg-amber-100 dark:border-amber-800 dark:hover:bg-amber-900/40"
+              >
+                Reload mission
+              </button>
+            )}
+          </div>
         ))}
 
       {blocker.kind === "secret" && (
-        <form onSubmit={submitSecret} noValidate className="mt-3 space-y-2">
+        <form onSubmit={submitSecret} noValidate className="space-y-3">
           {view.fields.map((field) => (
             <label
               key={field.key}
@@ -622,11 +695,11 @@ export function MissionBlockerCard({
                     [field.key]: event.target.value,
                   }))
                 }
-                className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2 py-1.5 text-sm text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                className="mt-1.5 w-full rounded-xl border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900 outline-none transition-colors focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
               />
             </label>
           ))}
-          <p className="text-[11px] text-amber-900/70 dark:text-amber-100/70">
+          <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
             Stored encrypted. The value is never shown again; leave a field
             blank to keep what is already saved.{" "}
             <a href="/app/credentials" className="underline">
@@ -637,7 +710,7 @@ export function MissionBlockerCard({
             <button
               type="submit"
               disabled={busy !== null}
-              className="rounded-lg bg-amber-900 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50 dark:bg-amber-200 dark:text-amber-950"
+              className="rounded-lg bg-amber-700 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-amber-800 disabled:opacity-50 dark:bg-amber-500 dark:text-amber-950 dark:hover:bg-amber-400"
             >
               {busy === "secret" ? "Saving…" : "Save and continue"}
             </button>
@@ -645,7 +718,7 @@ export function MissionBlockerCard({
               type="button"
               onClick={() => void checkAgain()}
               disabled={busy !== null}
-              className="rounded-lg border border-amber-400 px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+              className="rounded-lg border border-zinc-200 px-3.5 py-2 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
             >
               {busy === "resolve" ? "Checking…" : "Check again"}
             </button>
@@ -654,23 +727,27 @@ export function MissionBlockerCard({
       )}
 
       {blocker.kind === "connection" && (
-        <div className="mt-3 space-y-2 text-xs">
-          <p>
-            {providerSetup?.label ??
-              (view.provider ? providerLabel(view.provider) : "This provider")}
-            {view.stage
-              ? ` — ${CONNECTION_STAGE_LABELS[view.stage] ?? view.stage.replaceAll("_", " ")}`
-              : ""}
-          </p>
-          {view.scopes.length > 0 && (
-            <p>
-              Permissions needed:{" "}
-              <span className="font-mono">{view.scopes.join(", ")}</span>
+        <div className="space-y-3 text-xs">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <p className="font-medium text-zinc-800 dark:text-zinc-100">
+              {providerSetup?.label ??
+                (view.provider ? providerLabel(view.provider) : "This provider")}
+              {view.stage
+                ? ` — ${CONNECTION_STAGE_LABELS[view.stage] ?? view.stage.replaceAll("_", " ")}`
+                : ""}
             </p>
-          )}
+            {view.scopes.length > 0 && (
+              <p className="text-zinc-500 dark:text-zinc-400">
+                Permissions needed:{" "}
+                <span className="font-mono text-zinc-700 dark:text-zinc-300">
+                  {view.scopes.join(", ")}
+                </span>
+              </p>
+            )}
+          </div>
           {connectionAppFormVisible ? (
-            <form onSubmit={submitConnectionApp} noValidate className="space-y-2">
-              <p>
+            <form onSubmit={submitConnectionApp} noValidate className="space-y-3">
+              <p className="leading-relaxed text-zinc-600 dark:text-zinc-300">
                 Create your own {providerSetup.appLabel}, then paste its
                 credentials here. The callback URL is on the{" "}
                 <a href="/app/connections" className="underline">
@@ -697,7 +774,7 @@ export function MissionBlockerCard({
                         [field.key]: event.target.value,
                       }))
                     }
-                    className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2 py-1.5 text-sm text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                    className="mt-1.5 w-full rounded-xl border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900 outline-none transition-colors focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
                   />
                 </label>
               ))}
@@ -709,16 +786,19 @@ export function MissionBlockerCard({
                     (field) => !(connectionKeys[field.key] ?? "").trim(),
                   )
                 }
-                className="rounded-lg bg-amber-900 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50 dark:bg-amber-200 dark:text-amber-950"
+                className="rounded-lg bg-amber-700 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-amber-800 disabled:opacity-50 dark:bg-amber-500 dark:text-amber-950 dark:hover:bg-amber-400"
               >
                 {busy === "connection" ? "Saving…" : "Save app credentials"}
               </button>
             </form>
           ) : connectionChecking ? (
-            <p>Checking the saved connection…</p>
+            <p className="flex items-center gap-2 text-zinc-500 dark:text-zinc-400">
+              <Spinner />
+              Checking the saved connection…
+            </p>
           ) : connectionAppMissing ? (
             <div className="space-y-2">
-              <p>
+              <p className="leading-relaxed text-zinc-600 dark:text-zinc-300">
                 {metadataFailed
                   ? "Couldn't load the provider setup details. "
                   : null}
@@ -732,15 +812,15 @@ export function MissionBlockerCard({
                 <button
                   type="button"
                   onClick={retryProviderMetadata}
-                  className="rounded-lg border border-amber-400 px-3 py-1.5 text-xs font-medium"
+                  className="rounded-lg border border-zinc-200 px-3.5 py-2 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
                 >
                   Retry setup details
                 </button>
               )}
             </div>
           ) : (
-            <div className="space-y-2">
-              <p>
+            <div className="space-y-3">
+              <p className="leading-relaxed text-zinc-600 dark:text-zinc-300">
                 {providerSetup?.connectCopy ??
                   "The app is saved. Connect the account to approve the scopes this agent needs."}
               </p>
@@ -761,7 +841,7 @@ export function MissionBlockerCard({
                       destination.searchParams.set("return_to", returnTo);
                       window.location.assign(destination.toString());
                     }}
-                    className="rounded-lg bg-amber-900 px-3 py-1.5 text-xs font-semibold text-white dark:bg-amber-200 dark:text-amber-950"
+                    className="rounded-lg bg-amber-700 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-amber-800 dark:bg-amber-500 dark:text-amber-950 dark:hover:bg-amber-400"
                   >
                     Connect account
                   </button>
@@ -770,7 +850,7 @@ export function MissionBlockerCard({
                   type="button"
                   onClick={() => void checkAgain()}
                   disabled={busy !== null}
-                  className="rounded-lg border border-amber-400 px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+                  className="rounded-lg border border-zinc-200 px-3.5 py-2 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
                 >
                   {busy === "resolve" ? "Checking…" : "Check again"}
                 </button>
@@ -778,7 +858,7 @@ export function MissionBlockerCard({
                   <button
                     type="button"
                     onClick={retryProviderMetadata}
-                    className="rounded-lg border border-amber-400 px-3 py-1.5 text-xs font-medium"
+                    className="rounded-lg border border-zinc-200 px-3.5 py-2 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
                   >
                     Retry setup details
                   </button>
@@ -787,7 +867,10 @@ export function MissionBlockerCard({
             </div>
           )}
           <p>
-            <a href="/app/connections" className="underline">
+            <a
+              href="/app/connections"
+              className="text-zinc-500 underline underline-offset-2 hover:text-zinc-700 dark:text-zinc-400 dark:hover:text-zinc-200"
+            >
               Manage connections
             </a>
           </p>
@@ -795,17 +878,46 @@ export function MissionBlockerCard({
       )}
 
       {blocker.kind === "tool" && (
-        <div className="mt-3 space-y-2 text-xs">
-          {gap ? (
+        <div className="space-y-3 text-xs">
+          {gap?.attached ? (
+            <div className="space-y-2 rounded-xl border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-700/70 dark:bg-zinc-950/50">
+              <p className="font-medium text-zinc-800 dark:text-zinc-100">
+                The tool is already attached — the agent hit an error while
+                using it
+                {view.capability ? ` (${view.capability})` : ""}.
+              </p>
+              <p className="leading-relaxed text-zinc-600 dark:text-zinc-300">
+                {gap.reason}
+              </p>
+              <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                Retrying starts a new cycle so the agent can try the call again.
+              </p>
+              <button
+                type="button"
+                onClick={() => void checkAgain()}
+                disabled={busy !== null}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-700 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-amber-800 disabled:opacity-50 dark:bg-amber-500 dark:text-amber-950 dark:hover:bg-amber-400"
+              >
+                {busy === "resolve" ? (
+                  <>
+                    <Spinner />
+                    Retrying…
+                  </>
+                ) : (
+                  "Retry mission"
+                )}
+              </button>
+            </div>
+          ) : gap ? (
             <>
-              <p>{gap.reason}</p>
-              {!gap.attached && (
-                <p className="text-[11px] text-amber-900/70 dark:text-amber-100/70">
-                  {actorLine(gap)} Resolution: {ACTION_LABELS[gap.resolution]}.
-                </p>
-              )}
+              <p className="leading-relaxed text-zinc-600 dark:text-zinc-300">
+                {gap.reason}
+              </p>
+              <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                {actorLine(gap)} Resolution: {ACTION_LABELS[gap.resolution]}.
+              </p>
               {gap.candidates.length > 1 && (
-                <ul className="list-inside list-disc text-[11px]">
+                <ul className="list-inside list-disc text-[11px] text-zinc-500 dark:text-zinc-400">
                   {gap.candidates.map((candidate) => (
                     <li key={`${candidate.action}:${candidate.label}`}>
                       {candidate.label} — {ACTION_LABELS[candidate.action]}
@@ -813,43 +925,63 @@ export function MissionBlockerCard({
                   ))}
                 </ul>
               )}
-              {!gap.attached && gapLink && (
-                <a
-                  href={gapLink.href}
-                  className="inline-block rounded-lg border border-amber-400 px-3 py-1.5 font-medium underline-offset-2 hover:underline"
+              <div className="flex flex-wrap items-center gap-2">
+                {gapLink && (
+                  <a
+                    href={gapLink.href}
+                    className="inline-block rounded-lg bg-amber-700 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-amber-800 dark:bg-amber-500 dark:text-amber-950 dark:hover:bg-amber-400"
+                  >
+                    {gapLink.label}
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void checkAgain()}
+                  disabled={busy !== null}
+                  className="rounded-lg border border-zinc-200 px-3.5 py-2 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
                 >
-                  {gapLink.label}
-                </a>
-              )}
+                  {busy === "resolve" ? "Checking…" : "Check again"}
+                </button>
+              </div>
             </>
           ) : (
-            <p>{view.reason ?? view.message ?? "This capability isn't available yet."}</p>
+            <div className="space-y-3">
+              <p className="leading-relaxed text-zinc-600 dark:text-zinc-300">
+                {view.reason ?? view.message ?? "This capability isn't available yet."}
+              </p>
+              <button
+                type="button"
+                onClick={() => void checkAgain()}
+                disabled={busy !== null}
+                className="rounded-lg border border-zinc-200 px-3.5 py-2 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              >
+                {busy === "resolve" ? "Checking…" : "Check again"}
+              </button>
+            </div>
           )}
-          <button
-            type="button"
-            onClick={() => void checkAgain()}
-            disabled={busy !== null}
-            className="rounded-lg border border-amber-400 px-3 py-1.5 font-medium disabled:opacity-50"
-          >
-            {busy === "resolve" ? "Checking…" : "Check again"}
-          </button>
         </div>
       )}
 
       {blocker.kind === "approval" && (
-        <div className="mt-3 space-y-2 text-xs">
-          <p>
-            The agent wants to run <strong>{approvalAction}</strong>.
+        <div className="space-y-3 text-xs">
+          <p className="text-zinc-700 dark:text-zinc-200">
+            The agent wants to run{" "}
+            <strong className="font-semibold text-zinc-900 dark:text-zinc-50">
+              {approvalAction}
+            </strong>
+            .
           </p>
           {approvalRisk && (
-            <p className="text-amber-900/80 dark:text-amber-100/80">
+            <p className="rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 leading-relaxed text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-100">
               {approvalRisk}
             </p>
           )}
           {approvalArgs !== undefined && approvalArgs !== null && (
-            <details className="rounded border border-amber-300/70 px-2 py-1.5 dark:border-amber-800/70">
-              <summary className="cursor-pointer font-medium">Arguments</summary>
-              <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px]">
+            <details className="rounded-xl border border-zinc-200 bg-zinc-50/70 px-3 py-2 dark:border-zinc-700/70 dark:bg-zinc-950/50">
+              <summary className="cursor-pointer font-medium text-zinc-700 dark:text-zinc-200">
+                Arguments
+              </summary>
+              <pre className="mt-1.5 max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] text-zinc-600 dark:text-zinc-300">
                 {JSON.stringify(approvalArgs, null, 2).slice(0, 4000)}
               </pre>
             </details>
@@ -861,7 +993,7 @@ export function MissionBlockerCard({
               type="text"
               value={approvalNote}
               onChange={(event) => setApprovalNote(event.target.value)}
-              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2 py-1.5 text-sm text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+              className="mt-1.5 w-full rounded-xl border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900 outline-none transition-colors focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
             />
           </label>
           <div className="flex flex-wrap items-center gap-2">
@@ -869,20 +1001,27 @@ export function MissionBlockerCard({
               type="button"
               onClick={() => void submitApproval(true)}
               disabled={busy !== null}
-              className="rounded-lg bg-amber-900 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50 dark:bg-amber-200 dark:text-amber-950"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-700 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-amber-800 disabled:opacity-50 dark:bg-amber-500 dark:text-amber-950 dark:hover:bg-amber-400"
             >
-              {busy === "approval" ? "Recording…" : "Approve and continue"}
+              {busy === "approval" ? (
+                <>
+                  <Spinner />
+                  Recording…
+                </>
+              ) : (
+                "Approve and continue"
+              )}
             </button>
             <button
               type="button"
               onClick={() => void submitApproval(false)}
               disabled={busy !== null}
-              className="rounded-lg border border-amber-400 px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+              className="rounded-lg border border-zinc-200 px-3.5 py-2 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
             >
               Deny
             </button>
           </div>
-          <p className="text-[11px] text-amber-900/70 dark:text-amber-100/70">
+          <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
             A denied action is not retried; the agent must propose an
             alternative. Approving resumes the paused tool call if the
             integration paused mid-run. A note on approve is delivered to the
@@ -892,15 +1031,49 @@ export function MissionBlockerCard({
       )}
 
       {error && (
-        <p role="alert" className="mt-2 text-xs font-medium text-red-700 dark:text-red-400">
+        <p
+          role="alert"
+          className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-xs font-medium text-red-700 dark:bg-red-950/60 dark:text-red-300"
+        >
           {error}
         </p>
       )}
       {warning && (
-        <p className="mt-2 text-xs font-medium text-amber-800 dark:text-amber-200">
+        <p
+          role="status"
+          className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800 dark:bg-amber-950/40 dark:text-amber-200"
+        >
           {warning}
         </p>
       )}
+      </div>
     </section>
+  );
+}
+
+function Spinner() {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 24 24"
+      fill="none"
+      aria-hidden="true"
+      className="h-3 w-3 shrink-0 animate-spin"
+    >
+      <circle
+        cx="12"
+        cy="12"
+        r="9"
+        stroke="currentColor"
+        strokeOpacity="0.25"
+        strokeWidth="3"
+      />
+      <path
+        d="M21 12a9 9 0 0 0-9-9"
+        stroke="currentColor"
+        strokeWidth="3"
+        strokeLinecap="round"
+      />
+    </svg>
   );
 }

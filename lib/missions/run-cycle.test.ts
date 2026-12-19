@@ -39,6 +39,7 @@ import { SYNTHETIC_ID } from "@/lib/auth/synthetic-id";
 import {
   MISSION_RISK_TOOLS,
   runMission,
+  toolActivityLabel,
   type MissionRunner,
   type RunMissionDeps,
   type RunMissionOptions,
@@ -1056,6 +1057,61 @@ describe("runMission — tool approval pause", () => {
     // The resumed model run is charged once, on top of the paused run.
     expect((await getMission(created.id))?.cyclesUsed).toBe(2);
     expect((await getMission(created.id))?.status).toBe("completed");
+  });
+
+  it("labels live tool activity for the chat indicator", () => {
+    expect(toolActivityLabel("mission_report")).toBe(
+      "Writing the cycle report…",
+    );
+    expect(toolActivityLabel("save_artifact")).toBe("Saving an artifact…");
+    expect(toolActivityLabel("update_listing")).toBe("Using update listing…");
+    expect(toolActivityLabel("")).toBe("Using a tool…");
+  });
+
+  it("publishes live tool activity while a cycle runs", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission: created, claimed } = await seed();
+    let markStarted!: () => void;
+    let releaseRun!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      releaseRun = resolve;
+    });
+    const runner = fakeRunner([
+      async ({ emit, finish }) => {
+        emit(
+          event(EventType.TOOL_CALL_START, {
+            toolCallId: "call-live",
+            toolCallName: "update_listing",
+          }),
+        );
+        markStarted();
+        await gate;
+        await storeReport(created.id, {
+          status: "done",
+          summary: "Updated the draft listing.",
+          result: "Draft updated.",
+        });
+        emit(event(EventType.RUN_FINISHED));
+        finish();
+      },
+    ]);
+
+    const running = runMission(claimed!, options(), deps(runner));
+    await started;
+    let mission = await getMission(created.id);
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      if (mission?.currentActivity === "Using update listing…") break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      mission = await getMission(created.id);
+    }
+    expect(mission?.currentActivity).toBe("Using update listing…");
+    expect(mission?.currentActivityAt).not.toBeNull();
+
+    releaseRun();
+    expect((await running).outcome).toBe("completed");
   });
 
   it("resumes a denied tool call with the note and lets the run continue", async (ctx) => {

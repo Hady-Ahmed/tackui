@@ -7,6 +7,7 @@ import { TERMINAL_MISSION_STATUSES } from "@/lib/missions/types";
 import {
   missionAgent,
   missionInitial,
+  missionNeedsYou,
   missionStatusDotClass,
   missionStatusLabel,
   missionSubtitle,
@@ -49,7 +50,7 @@ export function MissionList({
 }) {
   const [showAllPast, setShowAllPast] = useState(false);
   const sorted = sortMissions(missions);
-  const needsYou = sorted.filter((mission) => mission.needsAttention).length;
+  const needsYou = sorted.filter(missionNeedsYou).length;
   const past = sorted.filter(isPastMission);
   const hiddenPastCount = Math.max(0, past.length - VISIBLE_PAST_MISSIONS);
   const visibleIds =
@@ -84,6 +85,7 @@ export function MissionList({
         </p>
         {collapsedMissions.map((mission) => {
           const active = activeMissionId === mission.id;
+          const needsYou = missionNeedsYou(mission);
           return (
             <button
               key={mission.id}
@@ -93,8 +95,10 @@ export function MissionList({
               aria-label={`Open mission ${mission.title} (${missionStatusLabel(mission.status)})`}
               className={`relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-sm font-medium transition-colors ${
                 active
-                  ? "bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300"
-                  : mission.needsAttention
+                  ? needsYou
+                    ? "bg-amber-100 text-amber-800 ring-2 ring-amber-400 dark:bg-amber-950 dark:text-amber-200"
+                    : "bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300"
+                  : needsYou
                     ? "bg-amber-50 text-amber-700 ring-2 ring-amber-400 dark:bg-amber-950 dark:text-amber-300"
                     : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
               }`}
@@ -130,7 +134,7 @@ export function MissionList({
         {needsYou > 0 && (
           <span
             className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:bg-amber-950 dark:text-amber-300"
-            aria-label={`${needsYou} mission${needsYou === 1 ? "" : "s"} need attention`}
+            aria-label={`${needsYou} mission${needsYou === 1 ? " needs" : "s need"} attention`}
           >
             {needsYou}
           </span>
@@ -171,6 +175,7 @@ export function MissionList({
         <ul className="space-y-0.5">
           {visible.map((mission) => {
             const active = activeMissionId === mission.id;
+            const needsYou = missionNeedsYou(mission);
             const agent = missionAgent(agents, mission.agentId);
             return (
               <li key={mission.id}>
@@ -180,8 +185,10 @@ export function MissionList({
                   title={mission.title}
                   className={`flex w-full items-start gap-2 rounded-lg px-3 py-2 text-left transition-colors ${
                     active
-                      ? "bg-blue-50 text-blue-700 dark:bg-blue-950 dark:text-blue-300"
-                      : mission.needsAttention
+                      ? needsYou
+                        ? "bg-amber-50 text-amber-900 ring-1 ring-inset ring-amber-200 dark:bg-amber-950/50 dark:text-amber-100 dark:ring-amber-900"
+                        : "bg-blue-50 text-blue-700 dark:bg-blue-950 dark:text-blue-300"
+                      : needsYou
                         ? "bg-amber-50/70 text-zinc-700 hover:bg-amber-100/70 dark:bg-amber-950/40 dark:text-zinc-200 dark:hover:bg-amber-950/60"
                         : "text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
                   }`}
@@ -215,7 +222,13 @@ export function MissionList({
                         {mission.cyclesUsed}/{mission.maxCycles}
                       </span>
                     </span>
-                    <span className="mt-0.5 block truncate text-xs text-zinc-400">
+                    <span
+                      className={`mt-0.5 block truncate text-xs ${
+                        needsYou
+                          ? "font-medium text-amber-700 dark:text-amber-300"
+                          : "text-zinc-400"
+                      }`}
+                    >
                       {agent ? `${agent.name} · ` : ""}
                       {missionSubtitle(mission)}
                     </span>

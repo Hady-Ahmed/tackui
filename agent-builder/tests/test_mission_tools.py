@@ -264,6 +264,18 @@ def test_schema_requires_status_and_summary_and_leaks_nothing(monkeypatch):
     assert "https://" not in model_facing
     assert "MISSION RULES" in fn.description
     assert "blocked" in fn.description
+    # The model-facing contract names the canonical input question fields and
+    # tells the agent that attached-tool API failures are not missing tools.
+    assert '"key"' in fn.description
+    assert '"label"' in fn.description
+    assert '"select"' in fn.description
+    assert "never \"id\"" in fn.description
+    assert "already attached" in fn.description
+    request_description = params["properties"]["blocker"]["properties"]["request"][
+        "description"
+    ]
+    assert "key" in request_description
+    assert "not attached" in request_description
 
 
 async def test_report_posts_the_exact_callback_request(monkeypatch):

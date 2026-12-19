@@ -153,9 +153,10 @@ describe("MissionBlockerCard", () => {
     fireEvent.change(screen.getByLabelText("Shop name"), {
       target: { value: "Copper & Pine" },
     });
-    fireEvent.change(screen.getByLabelText("Visual style"), {
-      target: { value: "minimal" },
-    });
+    expect(
+      screen.getByRole("radiogroup", { name: "Visual style" }),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("radio", { name: "minimal" }));
     fireEvent.click(screen.getByRole("button", { name: "Send answers" }));
 
     await waitFor(() => expect(onResolved).toHaveBeenCalledTimes(1));
@@ -318,7 +319,7 @@ describe("MissionBlockerCard", () => {
     render(
       <MissionBlockerCard
         missionId="m1"
-        blocker={blocker({ kind: "input", payload: {} })}
+        blocker={blocker({ kind: "tool", payload: {} })}
         onResolved={vi.fn()}
         onRefresh={onRefresh}
       />,
@@ -326,6 +327,72 @@ describe("MissionBlockerCard", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Check again" }));
     expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders legacy model question aliases as a usable choice form", async () => {
+    const fetchMock = stubFetch(
+      jsonResponse({ mission: mission({ status: "queued" }), blocker: null }),
+    );
+    const { onResolved } = renderCard(
+      blocker({
+        kind: "input",
+        payload: {
+          request: {
+            questions: [
+              {
+                id: "art_direction",
+                question: "Which art direction should I use?",
+                type: "single_choice",
+                options: ["Warm sunset", "Cool ocean"],
+              },
+            ],
+          },
+        },
+      }),
+    );
+
+    expect(
+      screen.getByRole("radiogroup", {
+        name: "Which art direction should I use?",
+      }),
+    ).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole("radio", { name: "Warm sunset" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Send answers" }));
+
+    await waitFor(() => expect(onResolved).toHaveBeenCalledTimes(1));
+    const body = JSON.parse(
+      String(fetchMock.mock.calls[0]?.[1]?.body),
+    ) as Record<string, unknown>;
+    expect(body).toEqual({
+      resolution: { values: { art_direction: "Warm sunset" } },
+    });
+  });
+
+  it("does not offer Check again when an input blocker's questions are unreadable", () => {
+    const fetchMock = stubFetch(jsonResponse({}));
+    const onRefresh = vi.fn();
+    render(
+      <MissionBlockerCard
+        missionId="m1"
+        blocker={blocker({
+          kind: "input",
+          payload: {
+            request: { questions: [{ question: "Missing key" }] },
+          },
+        })}
+        onResolved={vi.fn()}
+        onRefresh={onRefresh}
+      />,
+    );
+
+    expect(screen.getByText(/question couldn't be displayed/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Send answers" })).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Reload mission" }));
     expect(onRefresh).toHaveBeenCalledTimes(1);
   });
 
@@ -391,10 +458,13 @@ describe("MissionBlockerCard", () => {
       }),
     );
 
-    expect(screen.getByText(/already attached/)).toBeTruthy();
+    expect(screen.getAllByText(/already attached/).length).toBeGreaterThan(0);
+    expect(screen.getByText("Tool error")).toBeTruthy();
     expect(screen.queryByText(/Resolution:/)).toBeNull();
     expect(screen.queryByRole("link", { name: "Open agents" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Check again" })).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Retry mission" }),
+    ).toBeTruthy();
   });
 
   it("records an approval decision with the optional note", async () => {

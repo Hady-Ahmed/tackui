@@ -265,13 +265,22 @@ builder run gate stores fields at the top level, an agent report stores them
 under `request` — so `normalizeMissionBlocker` merges both shapes and
 re-reads every field defensively instead of trusting either.
 
-- **Input.** The card renders the agent's questions (`text`/`select`) and
-  refuses to submit until every question is answered. The route repeats that
-  check, stores the answers in the blocker's resolution, and inserts them as
-  a pending user message in the same transaction — the next cycle's prompt
-  receives them through the dossier's queued-message section. Answers are
-  mission history, not encrypted storage; the card warns against entering
-  passwords or API keys there.
+- **Input.** The canonical question shape is
+  `{key, label, type: "text"|"select", options?, placeholder?}`; the
+  normalizer also accepts the legacy aliases agents have reported
+  (`{id, question, type: "single_choice"}` and string or `{label,value}`
+  options) and maps them into that shape. Select questions render as a
+  radio choice list; text questions as a text input. The card refuses to
+  submit until every question is answered, and the route repeats that check
+  (including rejecting an input blocker whose declared questions could not be
+  read, rather than resolving it with no answers). An unreadable question list
+  shows a reload notice instead of a "Check again" button. Stored answers go
+  into the blocker's resolution and become a pending user message in the same
+  transaction — the next cycle's prompt receives them through the dossier's
+  queued-message section. Answers are mission history, not encrypted storage;
+  the card warns against entering passwords or API keys there. The
+  `mission_report` tool description and cycle prompt both document the exact
+  canonical shape so new blockers stay on-contract.
 - **Secret.** The card is write-only: field keys are pinned to the blocker's
   declared fields, values are encrypted through the credential store under
   the per-user keyed lock (merged over the fields already stored, never
@@ -284,7 +293,12 @@ re-reads every field defensively instead of trusting either.
   resolver outcome when it opens the card; resolving re-runs the resolver
   against live state. Still missing → 409 with the current reason; catalog
   unavailable → 503, and the mission stays blocked rather than resolving on
-  absent evidence.
+  absent evidence. When the resolver reports `attached: true`, the card reads
+  as a tool error with a "Retry mission" action rather than a missing
+  capability/attach prompt. The cycle prompt and report tool also instruct
+  the agent not to open a `tool` blocker for an API error from an already
+  attached tool — fix the call or report `continue`/`wait` with the error in
+  `next_step`.
 - **Connection.** The card shows provider, stage (app credentials / OAuth /
   scopes), required scopes, and the authorize URL. When the app pair is
   missing it embeds the provider's app form (fields and copy come from the
@@ -397,7 +411,10 @@ existing sidebar and a view in the main pane, not a new route tree.
   needs-attention first, then running, queued/waiting, paused, completed,
   and failed/cancelled. A row carries the agent avatar with a status dot,
   the title, a live subtitle ("Needs you", the current activity, the next
-  wake, or a pause reason), and `cycles_used / max_cycles`. Up to five
+  wake, or a pause reason), and `cycles_used / max_cycles`. A `blocked`
+  mission stays in the needs-you count and keeps its amber row/tile state
+  even after opening it clears `needs_attention`, so the sidebar does not
+  disagree with the header's "Needs you" while the blocker is open. Up to five
   finished missions stay visible behind a "Show older" toggle; active rows
   and the active mission are never hidden. The collapsed rail shows a few
   mission tiles (first letter after stripping the auto-generated `Mission: `
@@ -412,14 +429,15 @@ existing sidebar and a view in the main pane, not a new route tree.
   layer. The runtime's thread APIs still work for replay, while the
   server-side guards above remain the authority.
 - **New mission dialog.** Agent picker (builder agents only), goal,
-  success criteria, constraints, approval mode, cycle budget
-  (25/50/100/200/custom), cycle timeout (15–120 min), minimum wake, optional
-  quiet hours with a browser-timezone default, and per-mission email opt-in.
-  `POST /api/missions` starts the mission and selects it. With no builder
-  agent the dialog explains why and links to the builder, with a Cancel
-  control to close the empty picker. Labels and helper copy spell out that
-  cycle budget is the maximum time per cycle and the wake interval is the
-  shortest wait between cycles. Creation requests time out after 15 s.
+  success criteria, constraints, approval mode, optional quiet hours with a
+  browser-timezone default, and per-mission email opt-in. The cycle budget
+  (25/50/100/200/custom) and cycle timeout (15–120 min) live under a
+  collapsed **Advanced settings** disclosure; defaults are 100 cycles and
+  60 minutes. The minimum wake interval is an internal anti-loop guard
+  (5 minutes) and is not user-configurable. `POST /api/missions` starts the
+  mission and selects it. With no builder agent the dialog explains why and
+  links to the builder, with a Cancel control to close the empty picker.
+  Creation requests time out after 15 s.
   When the selected agent has an Etsy-connected tool, a "Use Etsy drafts
   template" action prefills the goal, criteria, and constraints for the
   first Etsy mission (five drafted, illustrated listings; drafts only,
@@ -491,9 +509,21 @@ existing sidebar and a view in the main pane, not a new route tree.
 - **Composer.** Sending steers the mission (`POST /steer`); while a cycle
   is running an **Interrupt now** checkbox sends `{interrupt: true}`. On a
   completed mission the send action is Reopen (with the message queued for
-  the new cycle). Failed and cancelled missions show Retry/stop copy instead
+  the new cycle). While a blocker is open, the composer is replaced by a
+  notice naming what the blocker card needs — messages typed into chat do
+  not resolve a blocker, and the agent's next cycle only starts after the
+  card submits. Failed and cancelled missions show Retry/stop copy instead
   of a composer. Enter-to-send follows the same pointer contract as the
   chat composer: coarse pointer inserts a newline, fine pointer sends.
+- **Live activity in Chat.** While a cycle runs, the bottom of the Chat
+  thread shows a spinner with the worker's current activity (`currentActivity`
+  updates per model/tool step: thinking, using a tool, writing a response),
+  and a compact list of the latest tool/artifact/blocker journal events using
+  the timeline's redacted summaries. Queued and waiting missions show their
+  next scheduled cycle (or "starting as soon as a worker is free" when the
+  wake is due); blocked missions point back to the card. Resolving an input
+  blocker immediately moves the Chat into the queued state while the worker
+  picks the mission up.
 - **Polling.** One combined request —
   `GET /api/missions/:id?include=messages&messagesAfter=<message seq>` —
   every 2 s while the mission is `queued`, `running`, `waiting`, or
@@ -503,9 +533,11 @@ existing sidebar and a view in the main pane, not a new route tree.
   the one on screen (by `updatedAt`) is ignored. Messages merge by id and
   the cursor only moves forward; terminal missions stop polling, and a
   404/401/503 stops the timer and shows the reason instead of polling a
-  mission that no longer exists. Once the Timeline tab has seeded, the same
-  request adds `include=timeline&after=<event id>` so events and messages
+  mission that no longer exists. An active mission seeds the newest timeline
+  page (descending) on open for the Chat live activity card, then adds
+  `include=timeline&after=<event id>` to the same poll so events and messages
   arrive in one round trip; both cursors are forward-only and merged by id.
+  A terminal mission still seeds the timeline only when its tab is opened.
   Worker liveness comes from the detail's `leaseHeartbeatAt`: while a
   mission is `running`, a heartbeat older than the server-provided
   `leaseStaleAfterMs` (3× the configured heartbeat, capped at the lease TTL)
@@ -652,7 +684,9 @@ when a poll brings in attention-worthy state while open, and when a hidden
 tab becomes visible). Clearing only flips `needs_attention` and does not bump
 `updated_at`, so reviewing a completed mission never reorders the sidebar. A
 user pause does not set it. The sidebar sorts needs-attention first and shows
-the badge.
+the badge; a mission that is still `blocked` keeps the sidebar's "Needs you"
+count and amber row/tile treatment after `needs_attention` is cleared,
+because its blocker is still unanswered.
 
 Email is per-mission opt-in (the creation checkbox and the header toggle both
 PATCH `emailNotifications`). When enabled, `notifyMissionTransition`

@@ -95,6 +95,12 @@ describe("MissionPlanTab empty states", () => {
     expect(screen.getByText("In progress")).toBeTruthy();
     expect(screen.getByText("Blocked")).toBeTruthy();
     expect(screen.getByText("To do")).toBeTruthy();
+    expect(screen.getByText("1 of 4 done")).toBeTruthy();
+    expect(
+      screen.getByRole("progressbar", { name: "Plan progress" }).getAttribute(
+        "aria-valuenow",
+      ),
+    ).toBe("25");
     expect(screen.queryByText("doing")).toBeNull();
   });
 

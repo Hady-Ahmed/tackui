@@ -58,6 +58,59 @@ describe("mission blocker normalization", () => {
     ]);
   });
 
+  it("normalizes legacy input question aliases from a model payload", () => {
+    const view = normalizeMissionBlocker({
+      kind: "input",
+      payload: {
+        request: {
+          questions: [
+            {
+              id: "art_direction",
+              question: "Which art direction should I use for the wall-art print?",
+              type: "single_choice",
+              options: ["Warm sunset", "Cool ocean"],
+              required: true,
+            },
+            {
+              id: "palette",
+              question: "Pick a palette",
+              type: "choice",
+              options: [{ label: "Pastel", value: "pastel" }, "Neon"],
+            },
+          ],
+        },
+      },
+    });
+    expect(view.hasDeclaredQuestions).toBe(true);
+    expect(view.questions).toEqual([
+      {
+        key: "art_direction",
+        label: "Which art direction should I use for the wall-art print?",
+        type: "select",
+        options: ["Warm sunset", "Cool ocean"],
+        placeholder: null,
+      },
+      {
+        key: "palette",
+        label: "Pick a palette",
+        type: "select",
+        options: ["Pastel", "Neon"],
+        placeholder: null,
+      },
+    ]);
+  });
+
+  it("flags declared questions whose entries cannot be read", () => {
+    const view = normalizeMissionBlocker({
+      kind: "input",
+      payload: {
+        request: { questions: [{ question: "No key here" }] },
+      },
+    });
+    expect(view.hasDeclaredQuestions).toBe(true);
+    expect(view.questions).toEqual([]);
+  });
+
   it("reads the resolver's stored tool outcome", () => {
     const view = normalizeMissionBlocker({
       kind: "tool",

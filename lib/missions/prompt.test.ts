@@ -78,6 +78,9 @@ describe("renderCyclePrompt", () => {
       'You are running the mission "Mission: five drafts" as a persistent background agent.',
     );
     expect(prompt).toContain("End every cycle by calling `mission_report`.");
+    expect(prompt).toContain("Input blocker contract:");
+    expect(prompt).toContain("never `id`");
+    expect(prompt).toContain("already attached is not a missing tool");
     expect(prompt).toContain("Approval mode: ask_before_risky.");
     expect(prompt).toContain("GOAL\nCreate five draft listings.");
     expect(prompt).toContain("SUCCESS CRITERIA\nFive drafts exist.");

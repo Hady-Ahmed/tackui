@@ -73,6 +73,7 @@ import {
   transitionMission,
   type AddMissionMessageInput,
   updateCycleRunId,
+  updateMissionActivity,
   MissionBudgetExhaustedError,
   MissionCycleInFlightError,
   MissionLeaseLostError,
@@ -419,11 +420,21 @@ interface AttemptParams {
   riskTools: readonly string[];
   redactValues: readonly string[];
   journal: MissionEventJournal;
+  /** Report a short, user-visible live activity for the Chat/header spinner. */
+  onActivity?: (activity: string) => void;
   /** Worker shutdown signal: checked before a run starts so a pre-aborted
    *  worker never launches a model call. */
   signal?: AbortSignal;
   /** Register the current attempt's abort hook with the heartbeat/shutdown. */
   onAbortReady: (abort: ((reason: AttemptStopReason) => void) | null) => void;
+}
+
+/** Human-readable live activity for the tool the agent is currently using. */
+export function toolActivityLabel(toolName: string): string {
+  if (toolName === "mission_report") return "Writing the cycle report…";
+  if (toolName === "save_artifact") return "Saving an artifact…";
+  const readable = toolName.replace(/[_-]+/g, " ").trim();
+  return readable ? `Using ${readable}…` : "Using a tool…";
 }
 
 function scrubText(
@@ -654,9 +665,13 @@ function runAttempt(params: AttemptParams): Promise<AttemptResult> {
               args: "",
               answered: false,
             });
+            params.onActivity?.(toolActivityLabel(toolCallName));
           }
           break;
         }
+        case EventType.TEXT_MESSAGE_START:
+          params.onActivity?.("Writing a response…");
+          break;
         case EventType.TOOL_CALL_ARGS: {
           const { toolCallId, delta } = event as {
             toolCallId?: unknown;
@@ -696,6 +711,7 @@ function runAttempt(params: AttemptParams): Promise<AttemptResult> {
             toolCallId,
             content,
           });
+          params.onActivity?.("Thinking…");
           break;
         }
         case EventType.RUN_ERROR: {
@@ -2210,10 +2226,37 @@ async function runMissionInner(
   };
 
   const journal = new MissionEventJournal(mission.id, cycle.id);
+  // Live activity is a best-effort, ordered side channel for the Chat/header
+  // spinner. The lease guard in updateMissionActivity makes a late write a
+  // no-op after the cycle settles, so it can never overwrite the final state.
   // A stable, non-null reference for closures: `mission` is reassigned as the
   // cycle advances, and TypeScript does not preserve a `let`'s narrowing
   // inside a captured callback.
   const cycleMission: Mission = mission;
+  const activityMissionId = cycleMission.id;
+  let activityChain: Promise<void> = Promise.resolve();
+  let lastReportedActivity: string | null = null;
+  const setActivity = (activity: string): void => {
+    if (activity === lastReportedActivity) return;
+    lastReportedActivity = activity;
+    activityChain = activityChain
+      .then(() =>
+        updateMissionActivity(
+          activityMissionId,
+          {
+            currentActivity: activity,
+            currentActivityAt: new Date(),
+            lastActivityAt: new Date(),
+          },
+          { leaseOwner: options.workerId },
+        ),
+      )
+      .catch((err: unknown) => {
+        logWarn("[missions] mission activity update failed", err, {
+          missionId: activityMissionId.slice(0, 64),
+        });
+      });
+  };
   let leaseLost = false;
   let holdLease = false;
   let abortCurrent: ((reason: AttemptStopReason) => void) | null = null;
@@ -2239,6 +2282,7 @@ async function runMissionInner(
   options.signal?.addEventListener("abort", onShutdown, { once: true });
   if (options.signal?.aborted) onShutdown();
 
+  setActivity("Thinking…");
   try {
     const attempt = await runWithRunnerContext(
       owner.user,
@@ -2258,6 +2302,7 @@ async function runMissionInner(
           riskTools,
           redactValues: secretValues,
           journal,
+          onActivity: setActivity,
           signal: options.signal,
           onAbortReady: (abort) => {
             abortCurrent = abort;
@@ -2366,6 +2411,7 @@ async function runMissionInner(
           },
         ],
       };
+      setActivity("Finishing the cycle…");
       const retry = await runWithRunnerContext(
         owner.user,
         contextItems,
@@ -2384,6 +2430,7 @@ async function runMissionInner(
             riskTools,
             redactValues: secretValues,
             journal,
+            onActivity: setActivity,
             signal: options.signal,
             onAbortReady: (abort) => {
               abortCurrent = abort;
