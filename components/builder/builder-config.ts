@@ -184,8 +184,8 @@ export function catalogEmptyCopy(
 ): string | null {
   if (error !== null || catalog === null || catalog.length > 0) return null;
   return kind === "models"
-    ? "The agent builder has no models yet — a platform admin can enable them in Models & tools."
-    : "The agent builder has no tools yet — a platform admin can enable them in Models & tools.";
+    ? "The agent builder has no models yet — a platform admin can enable them on the Models tab."
+    : "The agent builder has no tools yet — a platform admin can enable them on the Tools tab.";
 }
 
 /**
@@ -401,7 +401,7 @@ export interface ToolkitGroup {
 
 /**
  * The palette's toolkit structure — the display-layer view of what the
- * admin side already shapes (/admin/platform toggles whole toolkits).
+ * admin side already shapes (the Tools tab toggles whole toolkits).
  * Groups the catalog by `toolkit` slug, orders toolkits alphabetically
  * and functions alphabetically within each — the same deterministic
  * (toolkit, label) intent as the page-level sortTools, applied here so
@@ -767,7 +767,7 @@ export function knowledgeHiddenCopy(
 ): string {
   return reason === "unsupported"
     ? "This deployment's agent builder predates knowledge — the knowledge section is unavailable here."
-    : "Knowledge isn't offered on this deployment — a platform admin can enable it in Models & tools.";
+    : "Knowledge isn't offered on this deployment — a platform admin can enable it on the Tools tab.";
 }
 
 /**

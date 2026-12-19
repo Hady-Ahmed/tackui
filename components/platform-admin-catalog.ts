@@ -1,5 +1,5 @@
 /**
- * Client-safe platform-catalog helpers — the Models & tools page's pure
+ * Client-safe platform-catalog helpers — the Models / Tools tabs' pure
  * logic (components/platform-admin.tsx is "use client", so the derivation
  * it renders lives here where vitest can exercise it, mirroring the
  * builder-config.ts pattern).

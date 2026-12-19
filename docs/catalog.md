@@ -595,6 +595,18 @@ agents table.
   platform-only by contract — builder rows answer `BUILDER_MANAGED`
   there); the #416 interim list fence now lives only on the store's
   default (`listTemplates` unchanged — pinned by its own test).
+- **The admin list is responsive (#633).** The Catalog section's
+  templates list renders the desktop table from `lg` up and one card per
+  template below it — the same `hidden lg:block` / `lg:hidden` pair as
+  the `/agents` list, moved up from `md` because the six-column table
+  needs the room (the admin page's content caps at `max-w-4xl`). Both
+  renderings share one actions cluster (`TemplateActions`) and one
+  `gateLabel` helper, so the publish toggle's every-row in-flight lock,
+  the "Working…" label, the test badge and the Gate text can't drift
+  between surfaces. In the table, slug, name, gate, status and actions
+  are `whitespace-nowrap` — a long slug no longer forces the name, gate
+  and action cluster onto extra lines — while the endpoint column
+  truncates (full URL in its `title`).
 - **The author's surfaces** — the /agents table renders the publish
   affordance on author-owned builder rows (`canEditBuilderRow`, the
   exact gate the routes enforce): "Publish…" on a never/un-published
