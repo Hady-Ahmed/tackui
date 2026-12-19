@@ -99,11 +99,13 @@ def test_create_image_stores_base64_bytes_and_returns_asset_url(monkeypatch):
             "n": 1,
             "size": "1024x1024",
             "quality": "low",
-            "output_format": "png",
+            "output_format": "jpeg",
         }
     ]
     assert "Image generated with model gpt-image-2.5-sunburst" in result.content
     assert "agentos-asset://" in result.content
+    # The fake bytes are PNG by magic; _sniff_mime overrides the requested
+    # format. The default request format itself is JPEG for small listings.
     assert "image/png" in result.content
     assert "save_artifact" in result.content
     assert PNG_B64 not in result.content

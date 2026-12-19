@@ -23,7 +23,7 @@ import {
   getMissionCycle,
   setCycleReportIfAbsent,
 } from "@/lib/missions/store";
-import { missionReportSchema } from "@/lib/missions/schemas";
+import { missionReportSubmissionSchema } from "@/lib/missions/schemas";
 import {
   MissionTokenInvalidError,
   MissionTokenNotConfiguredError,
@@ -240,7 +240,7 @@ export async function POST(
       400,
     );
   }
-  const parsed = missionReportSchema.safeParse(body);
+  const parsed = missionReportSubmissionSchema.safeParse(body);
   if (!parsed.success) {
     const invalid = validationFailedResponse(parsed.error);
     invalid.headers.set("Cache-Control", "no-store");

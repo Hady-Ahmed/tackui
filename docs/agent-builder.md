@@ -332,7 +332,10 @@ does this for `DalleTools`: agno's stock class pins the retired
 the `dalle_api_key` credential contract, and the single `create_image`
 function but calls current OpenAI GPT Image models, stores the returned
 base64 bytes in the process-local asset store, and returns an
-`agentos-asset://` URL for `save_artifact` to resolve. The stock agno class
+`agentos-asset://` URL for `save_artifact` to resolve. It defaults to
+1024×1024 JPEG output so generated art usually stays under common
+listing-image upload budgets (Etsy rejects images over 1 MB) instead of
+blocking a mission on oversized PNGs. The stock agno class
 (and `nano_banana`, which exposes the same function set) dedupe away as
 skipped duplicates.
 

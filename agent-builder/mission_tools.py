@@ -125,20 +125,22 @@ MISSION_REPORT_DESCRIPTION = """Call this exactly once at the end of every missi
 MISSION RULES
 - Work in one bounded cycle. Do not try to run forever.
 - End every cycle by calling mission_report. Do not end without it.
-- Keep durable state in mission_report.state / plan; do not rely on chat history alone.
+- Every mission_report call MUST include plan (the complete current plan with each step's latest status; use [] if none) and state (an object; use {} if none). The plan replaces the stored plan, so update step statuses before reporting — mark completed work done and never resend stale statuses. State is merged into durable mission state.
+- Do not rely on chat history alone; the plan and state are the mission's durable memory.
 - If you need a credential, connection, tool, or human decision, report "blocked" with a specific blocker. Do not guess or ask in plain text.
 - If you must wait for an external job, report "wait" with an ISO 8601 wake_at (including a timezone offset) or a next_step explaining the wait.
 - If the goal is achieved, report "done" with a result summary and any artifact IDs.
 - Never publish, spend, delete, or send anything without approval when the mission's approval mode requires it.
 
 REPORT RULES
-- status and summary are required.
+- status, summary, plan, and state are required on every report.
 - status "blocked" requires blocker {kind, title, detail, request}; kind is one of input, secret, connection, tool, approval.
 - input blocker request MUST be {"questions": [{"key": "snake_case", "label": "Human question", "type": "text" | "select", "options": ["..."], "placeholder": "..."}]}. type is "text" or "select"; include options for select. Use exactly these field names — never "id", "question", or "single_choice".
 - Only use a "tool" blocker when a needed tool or connection is not attached or available. A failed call or a 4xx/5xx API response from a tool that is already attached is NOT a missing tool: fix the arguments/approach, or report "continue"/"wait" with next_step describing the error.
 - status "done" needs result (or a substantive summary).
 - artifacts are IDs owned by this mission; unknown IDs are ignored.
-- state is a JSON object for durable, non-secret state (max 8 KB)."""
+- plan is the complete current plan with updated statuses (todo, doing, done, blocked); send [] when there is no plan.
+- state is a JSON object for durable, non-secret state (max 8 KB); send {} when there is no state."""
 
 MISSION_REPORT_PARAMETERS: Dict[str, Any] = {
     "type": "object",
@@ -179,7 +181,11 @@ MISSION_REPORT_PARAMETERS: Dict[str, Any] = {
         "plan": {
             "type": "array",
             "maxItems": 50,
-            "description": "The current durable plan (replaces the stored plan).",
+            "description": (
+                "The complete current plan with each step's latest status. "
+                "Required on every report; replaces the stored plan. Use [] "
+                "when there is no plan, and mark completed steps done."
+            ),
             "items": {
                 "type": "object",
                 "properties": {
@@ -233,8 +239,9 @@ MISSION_REPORT_PARAMETERS: Dict[str, Any] = {
         "state": {
             "type": "object",
             "description": (
-                "Durable, non-secret mission state to carry into later cycles "
-                "(max 8 KB after JSON serialization)."
+                "Durable, non-secret mission state to carry into later cycles. "
+                "Required on every report (use {} if none); merged into prior "
+                "state (max 8 KB after JSON serialization)."
             ),
         },
         "result": {
@@ -243,7 +250,7 @@ MISSION_REPORT_PARAMETERS: Dict[str, Any] = {
             "description": "For done: the final result summary.",
         },
     },
-    "required": ["status", "summary"],
+    "required": ["status", "summary", "plan", "state"],
     "additionalProperties": False,
 }
 

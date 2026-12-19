@@ -628,20 +628,24 @@ carries it out.
 - **Settlement.** A report is read from the cycle row, never from model text,
   and processed once — the `report_processed` journal row is the
   idempotency marker, looked up by type/cycle rather than scanning the
-  retained event window. Continues/wakes update the dossier and schedule the
-  next claim; `blocked` opens the one mission card; `done` completes;
-  `failed` counts toward the three-strike pause. A missing report gets one
-  corrective retry inside the same cycle. A late report found on a settled
-  cycle is reconciled at the next claim without spending budget; the
-  reconciler uses the most recent cycle that has a report, not merely the
-  highest sequence number. Gate-delivered secret values are scrubbed from
-  every report-derived field (chat messages, title, plan, dossier, blocker
-  payload, and the stored cycle report) before persistence. A blocked
-  transition, blocker row, message, and event commit atomically; a pause/stop
-  that wins over a blocked report discards the blocker rather than leaving an
-  orphan card. A custom approval event never erases an earlier valid one, and
-  resolved-approval lookup queries the mission's blocker rows by cycle rather
-  than a recent-list cap.
+  retained event window. Every incoming report must include the complete
+  current `plan` and `state` (empty array/object when there is nothing to
+  record): the callback route rejects a submission missing either, and the
+  prompt/tool schema require step statuses to be updated before reporting so
+  the Plan tab and the next cycle's dossier cannot silently drift. Continues/
+  wakes update the dossier and schedule the next claim; `blocked` opens the
+  one mission card; `done` completes; `failed` counts toward the three-strike
+  pause. A missing report gets one corrective retry inside the same cycle. A
+  late report found on a settled cycle is reconciled at the next claim
+  without spending budget; the reconciler uses the most recent cycle that has
+  a report, not merely the highest sequence number. Gate-delivered secret
+  values are scrubbed from every report-derived field (chat messages, title,
+  plan, dossier, blocker payload, and the stored cycle report) before
+  persistence. A blocked transition, blocker row, message, and event commit
+  atomically; a pause/stop that wins over a blocked report discards the
+  blocker rather than leaving an orphan card. A custom approval event never
+  erases an earlier valid one, and resolved-approval lookup queries the
+  mission's blocker rows by cycle rather than a recent-list cap.
 - **Timeout and interruption.** A run past the cycle timeout is stopped and
   gets a bounded grace window. If it settles, the cycle is `timed_out` and
   counts a failure; if it ignores the stop, the cycle is `interrupted` +

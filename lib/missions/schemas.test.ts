@@ -9,6 +9,7 @@ import {
   missionDossierSchema,
   missionReopenSchema,
   missionReportSchema,
+  missionReportSubmissionSchema,
   missionSteerSchema,
   missionUpdateSchema,
   quietHoursSchema,
@@ -134,6 +135,51 @@ describe("missionReportSchema", () => {
       artifacts: Array.from({ length: 51 }, (_, i) => `a${i}`),
     });
     expect(result.success).toBe(false);
+  });
+});
+
+describe("missionReportSubmissionSchema", () => {
+  it("requires plan and state on every new report", () => {
+    const missingPlan = missionReportSubmissionSchema.safeParse({
+      status: "continue",
+      summary: "Made progress.",
+      state: {},
+    });
+    expect(missingPlan.success).toBe(false);
+    if (!missingPlan.success) {
+      expect(missingPlan.error.issues.some((i) => i.path[0] === "plan")).toBe(true);
+    }
+
+    const missingState = missionReportSubmissionSchema.safeParse({
+      status: "continue",
+      summary: "Made progress.",
+      plan: [],
+    });
+    expect(missingState.success).toBe(false);
+    if (!missingState.success) {
+      expect(missingState.error.issues.some((i) => i.path[0] === "state")).toBe(true);
+    }
+  });
+
+  it("accepts empty plan/state placeholders", () => {
+    const result = missionReportSubmissionSchema.safeParse({
+      status: "continue",
+      summary: "Made progress.",
+      plan: [],
+      state: {},
+    });
+    expect(result.success).toBe(true);
+  });
+
+  it("accepts an updated done plan", () => {
+    const result = missionReportSubmissionSchema.safeParse({
+      status: "done",
+      summary: "Finished.",
+      result: "Draft created.",
+      plan: [{ step: "Create draft", status: "done" }],
+      state: { draftId: "123" },
+    });
+    expect(result.success).toBe(true);
   });
 });
 

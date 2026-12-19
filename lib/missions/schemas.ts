@@ -218,6 +218,24 @@ export const missionReportSchema = z
 
 export type MissionReport = z.infer<typeof missionReportSchema>;
 
+/**
+ * Incoming callback reports must refresh the mission's durable memory on
+ * every cycle. The base schema keeps `plan`/`state` optional so stored
+ * legacy reports still parse on read; new submissions must include both
+ * (empty array/object when there is nothing to record) so the Plan tab and
+ * the next cycle's prompt cannot silently drift.
+ */
+export const missionReportSubmissionSchema = missionReportSchema
+  .refine((report) => report.plan !== undefined, {
+    error:
+      "Every report must include plan (the complete current plan; use [] if none).",
+    path: ["plan"],
+  })
+  .refine((report) => report.state !== undefined, {
+    error: "Every report must include state (use {} if none).",
+    path: ["state"],
+  });
+
 /** UTF-8 byte length of a JSON-serializable value, or Infinity when it
  *  cannot be serialized (a BigInt/cycle would otherwise throw here, outside
  *  a zod issue — treat unrepresentable input as oversized). */

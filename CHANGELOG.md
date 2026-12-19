@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: generated mission images could exceed Etsy's 1 MB upload
+  budget.** The local `dalle` GPT Image toolkit now defaults to 1024×1024
+  JPEG output instead of PNG, so a freshly generated square listing image is
+  normally small enough to save and upload without the agent stalling on an
+  "image is too large" blocker and asking the user to retry.
+
+- **Fixed: mission Plan tab could stay stale after later cycles.** Every
+  `mission_report` now requires the complete current `plan` and `state`
+  (the callback route rejects a report missing either), and the cycle prompt
+  plus tool schema instruct the agent to send updated step statuses — marking
+  completed work done — instead of omitting the plan on later cycles. A done
+  mission no longer keeps displaying its first-cycle "Blocked / To do" plan.
+
 - **Added: live mission activity in Chat.** Active missions seed the newest
   timeline page and show a spinner with the worker's current activity
   (updated per thinking/tool/response step) plus recent tool and artifact

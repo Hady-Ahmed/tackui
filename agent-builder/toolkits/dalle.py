@@ -63,7 +63,7 @@ class DalleTools(Toolkit):
         model: str = DEFAULT_IMAGE_MODEL,
         size: str = "1024x1024",
         quality: str = "low",
-        output_format: str = "png",
+        output_format: str = "jpeg",
         n: int = 1,
         api_key: Optional[str] = None,
         enable_create_image: bool = True,
@@ -75,7 +75,10 @@ class DalleTools(Toolkit):
             model: OpenAI image model id (defaults to a current GPT Image model).
             size: Image dimensions, e.g. ``1024x1024``.
             quality: Generation quality (``low`` / ``medium`` / ``high``).
-            output_format: Output format (``png`` / ``jpeg`` / ``webp``).
+            output_format: Output format (``jpeg`` / ``png`` / ``webp``).
+                Defaults to JPEG so a 1024px generation usually fits common
+                listing-image upload budgets (Etsy caps at 1 MB) without
+                retrying at a different size.
             n: Number of images to request per call.
             api_key: OpenAI API key; falls back to ``OPENAI_API_KEY``.
             enable_create_image: Expose ``create_image`` (default true).

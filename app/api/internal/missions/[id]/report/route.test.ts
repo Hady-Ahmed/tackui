@@ -226,7 +226,7 @@ describe("POST /api/internal/missions/[id]/report — method + configuration", (
     delete process.env.MISSION_CALLBACK_SECRET;
     const res = await callPost("mission-x", reportRequest("mission-x", {
       authorization: "Bearer whatever",
-      body: { status: "continue", summary: "hi" },
+      body: { status: "continue", summary: "hi", plan: [], state: {} },
     }));
     expect(res.status).toBe(503);
     expect(res.headers.get("cache-control")).toBe("no-store");
@@ -246,7 +246,7 @@ describe("POST /api/internal/missions/[id]/report — authentication", () => {
 
   it("rejects a missing Authorization header", async () => {
     const res = await callPost(missionId, reportRequest(missionId, {
-      body: { status: "continue", summary: "hi" },
+      body: { status: "continue", summary: "hi", plan: [], state: {} },
     }));
     expect(res.status).toBe(401);
     expect(res.headers.get("cache-control")).toBe("no-store");
@@ -262,7 +262,7 @@ describe("POST /api/internal/missions/[id]/report — authentication", () => {
     ]) {
       const res = await callPost(missionId, reportRequest(missionId, {
         authorization,
-        body: { status: "continue", summary: "hi" },
+        body: { status: "continue", summary: "hi", plan: [], state: {} },
       }));
       expect(res.status).toBe(401);
     }
@@ -272,7 +272,7 @@ describe("POST /api/internal/missions/[id]/report — authentication", () => {
     const token = tokenFor(missionId, cycleId);
     const res = await callPost(missionId, reportRequest(missionId, {
       query: `?token=${encodeURIComponent(token)}`,
-      body: { status: "continue", summary: "hi" },
+      body: { status: "continue", summary: "hi", plan: [], state: {} },
     }));
     expect(res.status).toBe(401);
   });
@@ -290,7 +290,7 @@ describe("POST /api/internal/missions/[id]/report — authentication", () => {
     );
     const res = await callPost(missionId, reportRequest(missionId, {
       token,
-      body: { status: "continue", summary: "hi" },
+      body: { status: "continue", summary: "hi", plan: [], state: {} },
     }));
     expect(res.status).toBe(401);
     expect(await res.json()).toMatchObject({ code: "MISSION_TOKEN_INVALID" });
@@ -303,7 +303,7 @@ describe("POST /api/internal/missions/[id]/report — authentication", () => {
     );
     const res = await callPost(missionId, reportRequest(missionId, {
       token,
-      body: { status: "continue", summary: "hi" },
+      body: { status: "continue", summary: "hi", plan: [], state: {} },
     }));
     expect(res.status).toBe(401);
   });
@@ -315,7 +315,7 @@ describe("POST /api/internal/missions/[id]/report — authentication", () => {
     );
     const res = await callPost(missionId, reportRequest(missionId, {
       token,
-      body: { status: "continue", summary: "hi" },
+      body: { status: "continue", summary: "hi", plan: [], state: {} },
     }));
     expect(res.status).toBe(401);
   });
@@ -327,7 +327,7 @@ describe("POST /api/internal/missions/[id]/report — authentication", () => {
     );
     const res = await callPost(missionId, reportRequest(missionId, {
       token,
-      body: { status: "continue", summary: "hi" },
+      body: { status: "continue", summary: "hi", plan: [], state: {} },
     }));
     expect(res.status).toBe(401);
   });
@@ -338,7 +338,7 @@ describe("POST /api/internal/missions/[id]/report — authentication", () => {
     );
     const res = await callPost(missionId, reportRequest(missionId, {
       token: tokenFor(missionId, cycleId),
-      body: { status: "continue", summary: "hi" },
+      body: { status: "continue", summary: "hi", plan: [], state: {} },
     }));
     expect(res.status).toBe(429);
     expect(res.headers.get("cache-control")).toBe("no-store");
@@ -352,7 +352,7 @@ describe("POST /api/internal/missions/[id]/report — token/row binding", () => 
     const cycle = await startCycle(mission.id);
     const res = await callPost(mission.id, reportRequest(mission.id, {
       token: tokenFor("mission-other", cycle.id),
-      body: { status: "continue", summary: "hi" },
+      body: { status: "continue", summary: "hi", plan: [], state: {} },
     }));
     expect(res.status).toBe(403);
     expect(await res.json()).toMatchObject({ code: "MISSION_TOKEN_MISMATCH" });
@@ -363,7 +363,7 @@ describe("POST /api/internal/missions/[id]/report — token/row binding", () => 
     const cycle = await startCycle(mission.id);
     const res = await callPost(mission.id, reportRequest(mission.id, {
       token: tokenFor(mission.id, cycle.id, { userId: "someone-else" }),
-      body: { status: "continue", summary: "hi" },
+      body: { status: "continue", summary: "hi", plan: [], state: {} },
     }));
     expect(res.status).toBe(403);
   });
@@ -373,7 +373,7 @@ describe("POST /api/internal/missions/[id]/report — token/row binding", () => 
     const cycle = await startCycle(mission.id);
     const res = await callPost(mission.id, reportRequest(mission.id, {
       token: tokenFor(mission.id, cycle.id, { orgId: "other-org" }),
-      body: { status: "continue", summary: "hi" },
+      body: { status: "continue", summary: "hi", plan: [], state: {} },
     }));
     expect(res.status).toBe(403);
   });
@@ -383,7 +383,7 @@ describe("POST /api/internal/missions/[id]/report — token/row binding", () => 
     await startCycle(mission.id);
     const res = await callPost(mission.id, reportRequest(mission.id, {
       token: tokenFor(mission.id, "cycle-missing"),
-      body: { status: "continue", summary: "hi" },
+      body: { status: "continue", summary: "hi", plan: [], state: {} },
     }));
     expect(res.status).toBe(404);
     expect(await res.json()).toMatchObject({ code: "MISSION_CYCLE_NOT_FOUND" });
@@ -396,7 +396,7 @@ describe("POST /api/internal/missions/[id]/report — token/row binding", () => 
     const otherCycle = await startCycle(other.id, "run-other");
     const res = await callPost(mission.id, reportRequest(mission.id, {
       token: tokenFor(mission.id, otherCycle.id),
-      body: { status: "continue", summary: "hi" },
+      body: { status: "continue", summary: "hi", plan: [], state: {} },
     }));
     expect(res.status).toBe(403);
     expect(await res.json()).toMatchObject({ code: "MISSION_TOKEN_MISMATCH" });
@@ -405,7 +405,7 @@ describe("POST /api/internal/missions/[id]/report — token/row binding", () => 
   it("rejects a report for a missing (deleted) mission", async () => {
     const res = await callPost("mission-gone", reportRequest("mission-gone", {
       token: tokenFor("mission-gone", "cycle-1"),
-      body: { status: "continue", summary: "hi" },
+      body: { status: "continue", summary: "hi", plan: [], state: {} },
     }));
     expect(res.status).toBe(404);
     expect(await res.json()).toMatchObject({ code: "MISSION_NOT_FOUND" });
@@ -417,7 +417,7 @@ describe("POST /api/internal/missions/[id]/report — token/row binding", () => 
     await transitionMission({ id: mission.id, expected: "running", to: "cancelled" });
     const res = await callPost(mission.id, reportRequest(mission.id, {
       token: tokenFor(mission.id, cycle.id),
-      body: { status: "continue", summary: "hi" },
+      body: { status: "continue", summary: "hi", plan: [], state: {} },
     }));
     expect(res.status).toBe(409);
     expect(await res.json()).toMatchObject({ code: "MISSION_CANCELLED" });
@@ -474,7 +474,12 @@ describe("POST /api/internal/missions/[id]/report — body validation", () => {
       streamedReportRequest(missionId, {
         token: tokenFor(missionId, cycleId),
         chunks: utf8Chunks(
-          JSON.stringify({ status: "continue", summary: "streamed report" }),
+          JSON.stringify({
+            status: "continue",
+            summary: "streamed report",
+            plan: [],
+            state: {},
+          }),
           16,
         ),
       }),
@@ -496,7 +501,12 @@ describe("POST /api/internal/missions/[id]/report — body validation", () => {
   it("rejects an invalid report with zod issues", async () => {
     const res = await callPost(missionId, reportRequest(missionId, {
       token: tokenFor(missionId, cycleId),
-      body: { status: "blocked", summary: "Needs the shop name" },
+      body: {
+        status: "blocked",
+        summary: "Needs the shop name",
+        plan: [],
+        state: {},
+      },
     }));
     expect(res.status).toBe(400);
     expect(res.headers.get("cache-control")).toBe("no-store");
@@ -505,6 +515,28 @@ describe("POST /api/internal/missions/[id]/report — body validation", () => {
     expect(body.details.fieldErrors.blocker).toBeTruthy();
     expect(body.details.fieldErrors.blocker[0]).toMatch(/blocker/i);
     // Nothing was written.
+    expect((await getMissionCycle(cycleId))?.report).toBeNull();
+  });
+
+  it("rejects a report without plan or state so the durable plan cannot go stale", async () => {
+    for (const missing of ["plan", "state"] as const) {
+      const body: Record<string, unknown> = {
+        status: "continue",
+        summary: "Made progress.",
+        plan: [],
+        state: {},
+      };
+      delete body[missing];
+      const res = await callPost(missionId, reportRequest(missionId, {
+        token: tokenFor(missionId, cycleId),
+        body,
+      }));
+      expect(res.status).toBe(400);
+      const json = await res.json();
+      expect(json.error).toBe("Validation failed");
+      expect(json.details.fieldErrors[missing]).toBeTruthy();
+      expect(json.details.fieldErrors[missing][0]).toContain("Every report must include");
+    }
     expect((await getMissionCycle(cycleId))?.report).toBeNull();
   });
 });
@@ -517,6 +549,7 @@ describe("POST /api/internal/missions/[id]/report — storage", () => {
       status: "continue",
       summary: "Created two drafts.",
       next_step: "Create three more.",
+      plan: [{ step: "Create five drafts", status: "doing" }],
       state: { shop: "example" },
     };
 
@@ -562,7 +595,13 @@ describe("POST /api/internal/missions/[id]/report — storage", () => {
 
     const res = await callPost(mission.id, reportRequest(mission.id, {
       token: tokenFor(mission.id, cycle.id),
-      body: { status: "done", summary: "Finished after the worker gave up." },
+      body: {
+        status: "done",
+        summary: "Finished after the worker gave up.",
+        result: "Finished after the worker gave up on the run.",
+        plan: [{ step: "Finish the task", status: "done" }],
+        state: {},
+      },
     }));
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ ok: true, stored: true });
@@ -578,13 +617,19 @@ describe("POST /api/internal/missions/[id]/report — storage", () => {
 
     const first = await callPost(mission.id, reportRequest(mission.id, {
       token: tokenFor(mission.id, cycle.id),
-      body: { status: "continue", summary: "First report." },
+      body: { status: "continue", summary: "First report.", plan: [], state: {} },
     }));
     expect(await first.json()).toMatchObject({ stored: true });
 
     const second = await callPost(mission.id, reportRequest(mission.id, {
       token: tokenFor(mission.id, cycle.id),
-      body: { status: "wait", summary: "Second report.", wake_at: "2099-01-01T00:00:00Z" },
+      body: {
+        status: "wait",
+        summary: "Second report.",
+        wake_at: "2099-01-01T00:00:00Z",
+        plan: [],
+        state: {},
+      },
     }));
     expect(second.status).toBe(200);
     expect(await second.json()).toMatchObject({ ok: true, stored: false });

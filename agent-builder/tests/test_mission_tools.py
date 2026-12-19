@@ -134,7 +134,12 @@ def test_both_mission_keys_get_the_mission_tools(monkeypatch):
     tools = mission_tools.build_mission_tools(_mission_deps())
 
     assert [fn.name for fn in tools] == ["mission_report", "save_artifact"]
-    assert tools[0].parameters["required"] == ["status", "summary"]
+    assert tools[0].parameters["required"] == [
+        "status",
+        "summary",
+        "plan",
+        "state",
+    ]
     assert tools[1].parameters["required"] == ["name", "mime"]
 
 
@@ -238,7 +243,7 @@ def test_schema_requires_status_and_summary_and_leaks_nothing(monkeypatch):
     fn = _report_tool()
     params = fn.parameters
 
-    assert params["required"] == ["status", "summary"]
+    assert params["required"] == ["status", "summary", "plan", "state"]
     assert params["properties"]["status"]["enum"] == [
         "continue",
         "wait",
@@ -271,6 +276,11 @@ def test_schema_requires_status_and_summary_and_leaks_nothing(monkeypatch):
     assert '"select"' in fn.description
     assert "never \"id\"" in fn.description
     assert "already attached" in fn.description
+    assert "MUST include plan" in fn.description
+    assert "mark completed work done" in fn.description
+    assert "status, summary, plan, and state are required" in fn.description
+    assert "complete current plan" in params["properties"]["plan"]["description"]
+    assert "Required on every report" in params["properties"]["state"]["description"]
     request_description = params["properties"]["blocker"]["properties"]["request"][
         "description"
     ]
@@ -294,6 +304,8 @@ async def test_report_posts_the_exact_callback_request(monkeypatch):
         "status": "continue",
         "summary": "Drafted the first three listings.",
         "next_step": "Publish after approval.",
+        "plan": [{"step": "Draft listings", "status": "doing"}],
+        "state": {"created": 3},
     }
 
     result = await fn.entrypoint(run_context=_run_context(_mission_deps()), **report)
@@ -355,13 +367,18 @@ async def test_agno_injects_run_context_into_the_report_call(monkeypatch):
 
     result = await FunctionCall(
         function=fn,
-        arguments={"status": "continue", "summary": "Did the work."},
+        arguments={
+            "status": "continue",
+            "summary": "Did the work.",
+            "plan": [],
+            "state": {},
+        },
     ).aexecute()
 
     assert result.status == "success"
     assert result.result == {"ok": True, "cycle_id": CYCLE_ID}
     assert fn._framework_params == {"run_context"}
-    assert fn.parameters["required"] == ["status", "summary"]
+    assert fn.parameters["required"] == ["status", "summary", "plan", "state"]
     assert "run_context" not in fn.parameters["properties"]
     assert str(seen[0].url).endswith(f"/missions/{MISSION_ID}/report")
 
