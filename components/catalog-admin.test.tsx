@@ -160,6 +160,15 @@ function renderAdmin() {
   return render(<CatalogAdmin />);
 }
 
+/**
+ * The desktop templates table. jsdom applies no CSS, so the `md:hidden`
+ * mobile card list renders alongside it — row-action queries scope to the
+ * table (the agents-page precedent) to keep each affordance singular.
+ */
+function templateTable() {
+  return within(screen.getByRole("table", { name: "Catalog templates" }));
+}
+
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
@@ -376,9 +385,9 @@ describe("CatalogAdmin — the template delete confirm (#518)", () => {
       detail: { installCount: 1 },
     });
     renderAdmin();
-    await screen.findByText("Flight Finder");
+    await screen.findAllByText("Flight Finder");
 
-    const trigger = screen.getByRole("button", { name: "Delete" });
+    const trigger = templateTable().getByRole("button", { name: "Delete" });
     fireEvent.click(trigger);
     // The ask-time count fetch resolved BEFORE the dialog opened — the
     // copy the admin reads can't flip under them.
@@ -421,9 +430,9 @@ describe("CatalogAdmin — the template delete confirm (#518)", () => {
   it("no installs: the ask stays generic — no blast-radius line is invented", async () => {
     const { calls } = stubFetch({ templates: TEMPLATES, reports: [], detail: { installCount: 0 } });
     renderAdmin();
-    await screen.findByText("Flight Finder");
+    await screen.findAllByText("Flight Finder");
 
-    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    fireEvent.click(templateTable().getByRole("button", { name: "Delete" }));
     const ask = await screen.findByRole("dialog", {
       name: 'Delete catalog template "Flight Finder"',
     });
@@ -442,9 +451,9 @@ describe("CatalogAdmin — the template delete confirm (#518)", () => {
       detail: { installCount: 1 },
     });
     renderAdmin();
-    await screen.findByText("Flight Finder");
+    await screen.findAllByText("Flight Finder");
 
-    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    fireEvent.click(templateTable().getByRole("button", { name: "Delete" }));
     fireEvent.click(
       within(
         await screen.findByRole("dialog", {
@@ -462,9 +471,9 @@ describe("CatalogAdmin — the template delete confirm (#518)", () => {
   it("closing the confirm returns focus to the row's Delete trigger", async () => {
     stubFetch({ templates: TEMPLATES, reports: [], detail: { installCount: 0 } });
     renderAdmin();
-    await screen.findByText("Flight Finder");
+    await screen.findAllByText("Flight Finder");
 
-    const trigger = screen.getByRole("button", { name: "Delete" });
+    const trigger = templateTable().getByRole("button", { name: "Delete" });
     trigger.focus();
     fireEvent.click(trigger);
     const ask = await screen.findByRole("dialog", {
@@ -502,9 +511,9 @@ describe("CatalogAdmin — the template delete confirm (#518)", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
     renderAdmin();
-    await screen.findByText("Flight Finder");
+    await screen.findAllByText("Flight Finder");
 
-    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    fireEvent.click(templateTable().getByRole("button", { name: "Delete" }));
     const ask = await screen.findByRole("dialog", {
       name: 'Delete catalog template "Flight Finder"',
     });
@@ -544,9 +553,9 @@ describe("CatalogAdmin — the template delete confirm (#518)", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
     renderAdmin();
-    await screen.findByText("Flight Finder");
+    await screen.findAllByText("Flight Finder");
 
-    const triggers = screen.getAllByRole("button", { name: "Delete" });
+    const triggers = templateTable().getAllByRole("button", { name: "Delete" });
     expect(triggers).toHaveLength(2);
     fireEvent.click(triggers[0]!); // tpl-1's count fetch hangs
     fireEvent.click(triggers[1]!); // in-flight ask → no-op
@@ -610,10 +619,10 @@ describe("CatalogAdmin — the template delete confirm (#518)", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
     renderAdmin();
-    await screen.findByText("Flight Finder");
+    await screen.findAllByText("Flight Finder");
 
     const confirmDialog = async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+      fireEvent.click(templateTable().getByRole("button", { name: "Delete" }));
       fireEvent.click(
         within(
           await screen.findByRole("dialog", {
@@ -749,11 +758,12 @@ describe("CatalogAdmin — template handler transport failures (#549)", () => {
     });
     renderAdmin();
 
-    fireEvent.click(await screen.findByRole("button", { name: "Unpublish" }));
+    await screen.findAllByText("Flight Finder");
+    fireEvent.click(templateTable().getByRole("button", { name: "Unpublish" }));
     await screen.findByText("Couldn't reach the server — please try again.");
     expect(calls.patches).toEqual([{ id: "tpl-1", body: { isActive: false } }]);
 
-    fireEvent.click(screen.getByRole("button", { name: "Unpublish" }));
+    fireEvent.click(templateTable().getByRole("button", { name: "Unpublish" }));
     await waitFor(() => expect(calls.patches).toHaveLength(2));
     // Success refetches the table (the initial mount GET was the first).
     await waitFor(() => expect(calls.templateGets).toBe(2));
@@ -767,7 +777,8 @@ describe("CatalogAdmin — template handler transport failures (#549)", () => {
     });
     renderAdmin();
 
-    fireEvent.click(await screen.findByRole("button", { name: "Unpublish" }));
+    await screen.findAllByText("Flight Finder");
+    fireEvent.click(templateTable().getByRole("button", { name: "Unpublish" }));
     await screen.findByText("Publish state is locked.");
   });
 
@@ -804,7 +815,9 @@ describe("CatalogAdmin — template handler transport failures (#549)", () => {
     vi.stubGlobal("fetch", fetchMock);
     renderAdmin();
 
-    const toggles = await screen.findAllByRole("button", { name: "Unpublish" });
+    await screen.findAllByText("Flight Finder");
+    await screen.findAllByText("Weather Bot");
+    const toggles = templateTable().getAllByRole("button", { name: "Unpublish" });
     expect(toggles).toHaveLength(2);
     fireEvent.click(toggles[0]!);
     await waitFor(() =>
@@ -821,7 +834,7 @@ describe("CatalogAdmin — template handler transport failures (#549)", () => {
 
     release!();
     await waitFor(() => {
-      const settled = screen.getAllByRole("button", { name: "Unpublish" });
+      const settled = templateTable().getAllByRole("button", { name: "Unpublish" });
       expect(settled).toHaveLength(2);
       expect(
         settled.every((b) => !(b as HTMLButtonElement).disabled),
@@ -837,12 +850,13 @@ describe("CatalogAdmin — template handler transport failures (#549)", () => {
     });
     renderAdmin();
 
-    fireEvent.click(await screen.findByRole("button", { name: "Unpublish" }));
+    await screen.findAllByText("Flight Finder");
+    fireEvent.click(templateTable().getByRole("button", { name: "Unpublish" }));
     expect(
       await screen.findByText("Couldn't reach the server — please try again."),
     ).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Unpublish" }));
+    fireEvent.click(templateTable().getByRole("button", { name: "Unpublish" }));
     await waitFor(() => expect(calls.patches).toHaveLength(2));
     // The attempt-start clear plus a clean success leaves no stale band.
     await waitFor(() =>
@@ -917,7 +931,7 @@ describe("CatalogAdmin — template handler transport failures (#549)", () => {
       create: { status: 400, body: { error: "slug: template slugs must be unique" } },
     });
     renderAdmin();
-    await screen.findByText("Flight Finder");
+    await screen.findAllByText("Flight Finder");
 
     fireEvent.click(screen.getByRole("button", { name: "+ New template" }));
     fillNewTemplateForm();
@@ -928,7 +942,7 @@ describe("CatalogAdmin — template handler transport failures (#549)", () => {
 
     // The toggle succeeds and refetches the list. That refetch owns only
     // the list band — the still-open form's rejection reason must stay.
-    fireEvent.click(screen.getByRole("button", { name: "Unpublish" }));
+    fireEvent.click(templateTable().getByRole("button", { name: "Unpublish" }));
     await waitFor(() => expect(calls.templateGets).toBe(2));
     expect(screen.getByText("slug: template slugs must be unique")).toBeTruthy();
     // Still open with the invalid values, and no list-error band.
@@ -953,7 +967,7 @@ describe("CatalogAdmin — template handler transport failures (#549)", () => {
     await waitFor(() =>
       expect(screen.queryByText("Couldn't load the templates.")).toBeNull(),
     );
-    expect(await screen.findByText("Flight Finder")).toBeTruthy();
+    expect(await screen.findAllByText("Flight Finder")).toBeTruthy();
   });
 
   it("a list Retry keeps an open form's validation message and clears only the list band (#582)", async () => {
@@ -983,7 +997,7 @@ describe("CatalogAdmin — template handler transport failures (#549)", () => {
     // Only the list band cleared; the form's rejection reason survives
     // and the newly loaded table renders behind the still-open form.
     expect(screen.getByText("slug: template slugs must be unique")).toBeTruthy();
-    expect(await screen.findByText("Flight Finder")).toBeTruthy();
+    expect(await screen.findAllByText("Flight Finder")).toBeTruthy();
   });
 
   it("a row PATCH that failed while the form was open clears its band on a successful retry (#582)", async () => {
@@ -999,15 +1013,15 @@ describe("CatalogAdmin — template handler transport failures (#549)", () => {
       ],
     });
     renderAdmin();
-    await screen.findByText("Flight Finder");
+    await screen.findAllByText("Flight Finder");
 
     fireEvent.click(screen.getByRole("button", { name: "+ New template" }));
-    fireEvent.click(screen.getByRole("button", { name: "Unpublish" }));
+    fireEvent.click(templateTable().getByRole("button", { name: "Unpublish" }));
     expect(await screen.findByText("Publish state is locked.")).toBeTruthy();
 
     // Retry the same row while the form is still open; the success and
     // refetch must retire the stale failure band.
-    fireEvent.click(screen.getByRole("button", { name: "Unpublish" }));
+    fireEvent.click(templateTable().getByRole("button", { name: "Unpublish" }));
     await waitFor(() => expect(calls.patches).toHaveLength(2));
     await waitFor(() => expect(calls.templateGets).toBe(2));
     await waitFor(() =>
@@ -1024,7 +1038,7 @@ describe("CatalogAdmin — template handler transport failures (#549)", () => {
       templateList: [{ status: 200, body: TEMPLATES }, "reject"],
     });
     renderAdmin();
-    await screen.findByText("Flight Finder");
+    await screen.findAllByText("Flight Finder");
 
     fireEvent.click(screen.getByRole("button", { name: "+ New template" }));
     fillNewTemplateForm();
@@ -1033,7 +1047,7 @@ describe("CatalogAdmin — template handler transport failures (#549)", () => {
       await screen.findByText("slug: template slugs must be unique"),
     ).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Unpublish" }));
+    fireEvent.click(templateTable().getByRole("button", { name: "Unpublish" }));
     expect(
       await screen.findByText("Couldn't reach the server — please try again."),
     ).toBeTruthy();
@@ -1045,5 +1059,51 @@ describe("CatalogAdmin — template handler transport failures (#549)", () => {
     expect(
       retry.compareDocumentPosition(formError) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+  });
+});
+
+describe("CatalogAdmin — templates are cards on mobile, a table on desktop (#633)", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it("renders each template in both surfaces with the same fields and actions", async () => {
+    stubFetch({ templates: TEMPLATES, reports: [] });
+    renderAdmin();
+    await screen.findAllByText("Flight Finder");
+
+    const table = screen.getByRole("table", { name: "Catalog templates" });
+    expect(within(table).getByText("Flight Finder")).toBeTruthy();
+
+    const cards = screen.getByRole("list", { name: "Catalog template cards" });
+    const card = within(cards).getByRole("listitem");
+    for (const text of [
+      "Flight Finder",
+      "flight-finder",
+      "http://backend.example.com/agent",
+      "Gate: —",
+      "published",
+    ]) {
+      expect(within(card).getByText(text)).toBeTruthy();
+    }
+    // The SAME cluster serves both surfaces — every affordance the table
+    // row carries must exist on the card.
+    for (const action of ["Edit", "Unpublish", "Test", "Delete"]) {
+      expect(within(card).getByRole("button", { name: action })).toBeTruthy();
+    }
+  });
+
+  it("a card action drives the same PATCH as the table row", async () => {
+    const { calls } = stubFetch({ templates: TEMPLATES, reports: [] });
+    renderAdmin();
+    await screen.findAllByText("Flight Finder");
+
+    const cards = screen.getByRole("list", { name: "Catalog template cards" });
+    fireEvent.click(within(cards).getByRole("button", { name: "Unpublish" }));
+
+    await waitFor(() =>
+      expect(calls.patches).toEqual([{ id: "tpl-1", body: { isActive: false } }]),
+    );
   });
 });

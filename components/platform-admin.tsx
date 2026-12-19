@@ -1,8 +1,12 @@
 "use client";
 
 /**
- * The Models & tools page's body — the deployment's agent catalog: which
- * model providers/models and which toolkits tackui's builder offers.
+ * The admin page's Models / Tools tab body — the deployment's agent
+ * catalog: which model providers/models and which toolkits tackui's
+ * builder offers. The page mounts ONE instance for both tabs and passes
+ * `section`; the inactive section stays mounted but hidden, so every
+ * draft (and the single Save that writes both catalogs) survives
+ * switching between them.
  *
  * The admin's only actions are typing model ids (a provider's enablement
  * follows its id list) and toggling toolkits — everything else (class
@@ -154,7 +158,7 @@ function Pill({
   );
 }
 
-export function PlatformAdmin() {
+export function PlatformAdmin({ section }: { section: "models" | "tools" }) {
   const [providers, setProviders] = useState<CatalogProvider[] | null>(null);
   const [tools, setTools] = useState<CatalogTool[] | null>(null);
   const [draft, setDraft] = useState<Record<string, ProviderDraft>>({});
@@ -180,6 +184,27 @@ export function PlatformAdmin() {
   // The saved-catalog notice dismisses on the same clock as test results —
   // a success banner that lingers forever is just noise.
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // The save feedback renders at the top of the page, but the Save bar is
+  // sticky at the bottom of the viewport — a save from deep in the catalog
+  // must not strand its outcome above the fold (#631). The wrapper below
+  // is scrolled into view whenever a feedback banner appears.
+  const feedbackRef = useRef<HTMLDivElement | null>(null);
+
+  // `block: "nearest"` keeps a save that lands while the banners are
+  // already on screen from jerking the page; only an off-screen outcome
+  // moves. Focus never moves — the sticky Save button keeps it.
+  useEffect(() => {
+    if (!error && !notice && !saveWarnings) return;
+    const node = feedbackRef.current;
+    if (!node) return;
+    const reducedMotion =
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    node.scrollIntoView?.({
+      block: "nearest",
+      behavior: reducedMotion ? "auto" : "smooth",
+    });
+  }, [error, notice, saveWarnings]);
 
   const scheduleNoticeDismiss = () => {
     if (noticeTimer.current) clearTimeout(noticeTimer.current);
@@ -484,71 +509,76 @@ export function PlatformAdmin() {
 
   return (
     <div>
-      {error && (
-        <div
-          role="alert"
-          className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300"
-        >
-          <p>{error.message}</p>
-          {error.detail && (
-            <p className="mt-1 break-words text-xs text-red-600 dark:text-red-400">
-              {error.detail}
-            </p>
-          )}
-          {providers === null && (
-            <button
-              type="button"
-              onClick={() => {
-                setLoading(true);
-                void load();
-              }}
-              className="mt-2 rounded-md border border-red-300 px-3 py-1 text-xs font-medium text-red-700 transition-colors hover:bg-red-100 dark:border-red-800 dark:text-red-300 dark:hover:bg-red-900"
-            >
-              Retry
-            </button>
-          )}
-        </div>
-      )}
-      {notice && (
-        <div
-          role="status"
-          className="mb-4 rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-700 dark:border-green-900 dark:bg-green-950 dark:text-green-300"
-        >
-          {notice}
-        </div>
-      )}
-      {saveWarnings && (
-        <div
-          role="alert"
-          className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200"
-        >
-          <div className="flex items-start justify-between gap-3">
-            <p className="font-medium">
-              Saved with {saveWarnings.length === 1 ? "1 note" : `${saveWarnings.length} notes`}
-              :
-            </p>
-            <button
-              type="button"
-              aria-label="Dismiss the save notes"
-              onClick={() => setSaveWarnings(null)}
-              className="shrink-0 text-amber-700 hover:text-amber-900 dark:text-amber-300 dark:hover:text-amber-100"
-            >
-              ✕
-            </button>
+      <div ref={feedbackRef} className="scroll-mt-4">
+        {error && (
+          <div
+            role="alert"
+            className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300"
+          >
+            <p>{error.message}</p>
+            {error.detail && (
+              <p className="mt-1 break-words text-xs text-red-600 dark:text-red-400">
+                {error.detail}
+              </p>
+            )}
+            {providers === null && (
+              <button
+                type="button"
+                onClick={() => {
+                  setLoading(true);
+                  void load();
+                }}
+                className="mt-2 rounded-md border border-red-300 px-3 py-1 text-xs font-medium text-red-700 transition-colors hover:bg-red-100 dark:border-red-800 dark:text-red-300 dark:hover:bg-red-900"
+              >
+                Retry
+              </button>
+            )}
           </div>
-          <ul className="mt-1.5 list-disc space-y-0.5 pl-5">
-            {saveWarnings.map((w, i) => (
-              <li key={i} className="break-words">
-                {w}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+        )}
+        {notice && (
+          <div
+            role="status"
+            className="mb-4 rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-700 dark:border-green-900 dark:bg-green-950 dark:text-green-300"
+          >
+            {notice}
+          </div>
+        )}
+        {saveWarnings && (
+          <div
+            role="alert"
+            className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <p className="font-medium">
+                Saved with {saveWarnings.length === 1 ? "1 note" : `${saveWarnings.length} notes`}
+                :
+              </p>
+              <button
+                type="button"
+                aria-label="Dismiss the save notes"
+                onClick={() => setSaveWarnings(null)}
+                className="shrink-0 text-amber-700 hover:text-amber-900 dark:text-amber-300 dark:hover:text-amber-100"
+              >
+                ✕
+              </button>
+            </div>
+            <ul className="mt-1.5 list-disc space-y-0.5 pl-5">
+              {saveWarnings.map((w, i) => (
+                <li key={i} className="break-words">
+                  {w}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </div>
 
-      {/* Model providers — the sections count PROVIDERS/toolkits (the rows
-          the admin toggles), not the models/functions inside them. */}
-      <section>
+      {/* #635: both catalog sections stay mounted (the inactive one is
+          `hidden`) so every draft survives switching between the Models
+          and Tools tabs; the page only changes which section is shown. */}
+      <section hidden={section !== "models"}>
+        {/* Model providers — the sections count PROVIDERS/toolkits (the
+            rows the admin toggles), not the models/functions inside them. */}
         <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
           <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
             Model providers{" "}
@@ -814,9 +844,10 @@ export function PlatformAdmin() {
         </div>
       </section>
 
-      {/* Toolkits — alphabetical bands derived at render time; a maintained
-          category list would mean a code change per re-organization. */}
-      <section className="mt-8">
+      <section hidden={section !== "tools"}>
+        {/* Toolkits — alphabetical bands derived at render time; a
+            maintained category list would mean a code change per
+            re-organization. */}
         <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
           <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
             Toolkits{" "}
@@ -1032,7 +1063,11 @@ function ToolRow({
           {tool.functions.join(", ")}
         </p>
       )}
-      {checked && (
+      {/* Only a PENDING disable warns (#632): the note is the consequence of
+          unticking a saved-on toolkit, so it tracks `tool.enabled &&
+          !checked` — off rows never flash it when ticked, enabled rows stay
+          quiet at rest, and backing out (re-ticking) clears it before Save. */}
+      {tool.enabled && !checked && (
         <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">
           Disabling this toolkit stops agents that use it.
         </p>

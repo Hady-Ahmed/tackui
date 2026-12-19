@@ -411,8 +411,7 @@ export function AccountMenu({ collapsed = false }: { collapsed?: boolean } = {})
               <span className="block px-3 py-1 text-xs font-medium uppercase tracking-wide text-blue-600 dark:text-blue-400">
                 Admin
               </span>
-              {/* /admin — global catalog templates + user management.
-                  Workspace agents live on /agents (sidebar + icon). */}
+              {/* One entry — Models and Tools are tabs on /admin (#638). */}
               <button
                 onClick={() => {
                   router.push("/admin");

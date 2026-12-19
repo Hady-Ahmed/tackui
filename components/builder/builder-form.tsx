@@ -186,8 +186,8 @@ export function BuilderForm({
   const { config } = useAuthConfig();
   const { canManage } = useCanManageAgents();
   const { billing } = useBilling();
-  // Platform admin (or solo synthetic admin) — gates the "Models & tools"
-  // link next to the picker. Deliberately NOT canManage: that gate spans
+  // Platform admin (or solo synthetic admin) — gates the "Models" link
+  // next to the picker. Deliberately NOT canManage: that gate spans
   // org owners/admins, but the catalog is global and only platform admins
   // may edit it.
   const isPlatformAdmin = config?.authDisabled || session?.user?.role === "admin";
@@ -1672,22 +1672,21 @@ export function BuilderForm({
             />
           </div>
           {/* Platform admins manage what this picker offers — the
-              Models & tools page (/admin/platform). Hidden from org
-              admins/members: the catalog is global and they can't edit
-              it. */}
+              Models tab on /admin. Hidden from org admins/members: the
+              catalog is global and they can't edit it. */}
           {isPlatformAdmin && (
             <Link
-              href="/admin/platform"
+              href="/admin?tab=models"
               className="text-xs text-blue-600 hover:underline dark:text-blue-400"
             >
-              Models &amp; tools
+              Models
             </Link>
           )}
         </div>
 
         {/* Tool palette — the platform's tool catalog (GET /api/tools,
             proxied from the AgentOS /platform/tools), grouped by toolkit —
-            the display-layer view of what /admin/platform already shapes.
+            the display-layer view of what the Tools tab already shapes.
             Adding a tool to the platform's allowlist shows up here with
             zero code. Search filters both levels (a toolkit matches on its
             slug/label, a function on label/description); the selection

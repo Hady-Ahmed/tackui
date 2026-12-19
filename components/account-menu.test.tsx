@@ -653,6 +653,41 @@ describe("AccountMenu — keyboard dismissal and trigger state (#606)", () => {
     expect(document.activeElement).toBe(trigger);
   });
 
+  it("shows one Admin settings entry in solo mode, with no Models/Tools entries (#638)", () => {
+    sessionState.session = null;
+    authConfig.authDisabled = true;
+    authConfig.user = { name: "Local Admin", email: "admin@local" };
+
+    render(<AccountMenu collapsed />);
+    fireEvent.click(screen.getByRole("button", { name: "Local Admin" }));
+
+    // Models and Tools are tabs on /admin (#635) — the menu has a single
+    // entry that lands on the page and lets the tabs do the navigating.
+    expect(screen.getByRole("button", { name: "Admin settings" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Models" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Tools" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Admin settings" }));
+    expect(push).toHaveBeenCalledWith("/admin");
+  });
+
+  it("shows one Admin settings entry for a real platform admin too (#638)", () => {
+    sessionState.session = {
+      user: { name: "Ada Lovelace", email: "ada@example.com", role: "admin" },
+    };
+    authConfig.authDisabled = false;
+
+    render(<AccountMenu collapsed />);
+    fireEvent.click(screen.getByRole("button", { name: "Ada Lovelace" }));
+
+    expect(screen.getByRole("button", { name: "Admin settings" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Models" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Tools" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Admin settings" }));
+    expect(push).toHaveBeenCalledWith("/admin");
+  });
+
   it("Escape after a failed action closes the popup and clears the stale inline error", async () => {
     vi.stubGlobal(
       "fetch",

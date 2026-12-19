@@ -8,6 +8,7 @@ import {
   TEST_HELP,
   TestBadge,
   useTestResults,
+  type TestResult,
   type TestStatus,
 } from "@/components/test-connection";
 
@@ -976,99 +977,120 @@ export function CatalogAdmin() {
           </div>
         )
       ) : (
-        <div className="overflow-x-auto rounded-xl border border-zinc-200 dark:border-zinc-800">
-          <table className="w-full text-left text-sm">
-            <thead className="bg-zinc-100 text-xs uppercase tracking-wide text-zinc-500 dark:bg-zinc-900 dark:text-zinc-400">
-              <tr>
-                <th className="px-4 py-2">Slug</th>
-                <th className="px-4 py-2">Name</th>
-                <th className="px-4 py-2">Endpoint</th>
-                <th className="px-4 py-2">Gate</th>
-                <th className="px-4 py-2">Status</th>
-                <th className="px-4 py-2 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800">
-              {templates.map((template) => {
-                const rowTest = rowTests[template.id] ?? { status: "idle" as TestStatus };
-                return (
-                  <tr key={template.id} className="bg-white dark:bg-zinc-950">
-                    <td className="px-4 py-3 font-mono text-xs text-zinc-600 dark:text-zinc-400">
-                      {template.slug}
-                    </td>
-                    <td className="px-4 py-3 font-medium text-zinc-900 dark:text-zinc-50">
-                      {template.icon && <span className="mr-1">{template.icon}</span>}
-                      {template.name}
-                    </td>
-                    <td className="max-w-[220px] truncate px-4 py-3 font-mono text-xs text-zinc-600 dark:text-zinc-400">
-                      {template.endpoint}
-                    </td>
-                    <td className="px-4 py-3 text-xs text-zinc-600 dark:text-zinc-400">
-                      {template.requiredPlan
-                        ? `${template.requiredPlan === "pro" ? "Pro+" : "Team"}${
-                            template.paidDailyQuota != null ? " · capped" : ""
-                          }`
-                        : template.freeDailyQuota != null
-                          ? "Free: daily limit"
-                          : "—"}
-                    </td>
-                    <td className="px-4 py-3 text-xs">
+        <>
+          {/* Desktop table — hidden below `md`, where the card list below
+              takes over. Same breakpoint and same pair as the agents page
+              (#633). The accessible name keeps the row actions scoped: in
+              jsdom both surfaces render, so tests target the table here. */}
+          <div className="hidden overflow-x-auto rounded-xl border border-zinc-200 lg:block dark:border-zinc-800">
+            <table aria-label="Catalog templates" className="w-full text-left text-sm">
+              <thead className="bg-zinc-100 text-xs uppercase tracking-wide text-zinc-500 dark:bg-zinc-900 dark:text-zinc-400">
+                <tr>
+                  <th className="px-3 py-2">Slug</th>
+                  <th className="px-3 py-2">Name</th>
+                  <th className="px-3 py-2">Endpoint</th>
+                  <th className="px-3 py-2">Gate</th>
+                  <th className="px-3 py-2">Status</th>
+                  <th className="px-3 py-2 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800">
+                {templates.map((template) => {
+                  const rowTest = rowTests[template.id] ?? { status: "idle" as TestStatus };
+                  return (
+                    <tr key={template.id} className="bg-white dark:bg-zinc-950">
+                      <td className="whitespace-nowrap px-3 py-3 font-mono text-xs text-zinc-600 dark:text-zinc-400">
+                        {template.slug}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-3 font-medium text-zinc-900 dark:text-zinc-50">
+                        {template.icon && <span className="mr-1">{template.icon}</span>}
+                        {template.name}
+                      </td>
+                      <td
+                        className="max-w-[200px] truncate px-3 py-3 font-mono text-xs text-zinc-600 dark:text-zinc-400"
+                        title={template.endpoint}
+                      >
+                        {template.endpoint}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-3 text-xs text-zinc-600 dark:text-zinc-400">
+                        {gateLabel(template)}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-3 text-xs">
+                        {template.isActive ? (
+                          <span className="text-green-600 dark:text-green-400">published</span>
+                        ) : (
+                          <span className="text-zinc-400">unpublished</span>
+                        )}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-3 text-right">
+                        <TemplateActions
+                          template={template}
+                          rowTest={rowTest}
+                          togglingId={togglingId}
+                          onEdit={() => startEdit(template)}
+                          onToggleActive={() => handleToggleActive(template)}
+                          onTest={() => runRowTest(template.id, template.endpoint)}
+                          onDelete={() => void requestDelete(template)}
+                        />
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Mobile cards — one card per template, mirroring the agents
+              page's list. The action cluster is the SAME component as the
+              table's, so labels and the in-flight locks can't drift. */}
+          <ul aria-label="Catalog template cards" className="space-y-3 lg:hidden">
+            {templates.map((template) => {
+              const rowTest = rowTests[template.id] ?? { status: "idle" as TestStatus };
+              return (
+                <li
+                  key={template.id}
+                  className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-medium text-zinc-900 dark:text-zinc-50">
+                        {template.icon && <span className="mr-1">{template.icon}</span>}
+                        {template.name}
+                      </p>
+                      <p className="mt-0.5 font-mono text-xs text-zinc-600 dark:text-zinc-400">
+                        {template.slug}
+                      </p>
+                    </div>
+                    <span className="shrink-0 text-xs">
                       {template.isActive ? (
                         <span className="text-green-600 dark:text-green-400">published</span>
                       ) : (
                         <span className="text-zinc-400">unpublished</span>
                       )}
-                    </td>
-                    <td className="whitespace-nowrap px-4 py-3 text-right">
-                      <button
-                        onClick={() => startEdit(template)}
-                        className="mr-2 text-xs font-medium text-blue-600 hover:underline dark:text-blue-400"
-                      >
-                        Edit
-                      </button>
-                      <button
-                        onClick={() => handleToggleActive(template)}
-                        // One toggle in flight blocks EVERY row's publish
-                        // button (the handler's `if (togglingId) return`
-                        // guard makes the others no-ops) — the UI never
-                        // offers a click that does nothing (the reports
-                        // queue's posture above).
-                        disabled={togglingId !== null}
-                        className="mr-2 text-xs font-medium text-zinc-600 hover:underline disabled:opacity-50 dark:text-zinc-400"
-                        title={
-                          template.isActive
-                            ? "Unpublish — hides from the catalog and pauses runs for everyone (reversible; past chats stay viewable)"
-                            : "Publish — makes it installable and resumes runs"
-                        }
-                      >
-                        {togglingId === template.id
-                          ? "Working…"
-                          : template.isActive
-                            ? "Unpublish"
-                            : "Publish"}
-                      </button>
-                      <button
-                        onClick={() => runRowTest(template.id, template.endpoint)}
-                        disabled={rowTest.status === "loading"}
-                        className="mr-2 text-xs font-medium text-zinc-600 hover:underline disabled:opacity-50 dark:text-zinc-400"
-                        title={TEST_HELP}
-                      >
-                        {rowTest.status === "loading" ? "Testing..." : "Test"}
-                      </button>
-                      <button
-                        onClick={() => void requestDelete(template)}
-                        className="text-xs font-medium text-red-600 hover:underline dark:text-red-400"
-                      >
-                        Delete
-                      </button>
-                      <TestBadge result={rowTest} inline />
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+                    </span>
+                  </div>
+                  <p className="mt-2 truncate font-mono text-xs text-zinc-600 dark:text-zinc-400">
+                    {template.endpoint}
+                  </p>
+                  <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
+                    Gate: {gateLabel(template)}
+                  </p>
+                  <div className="mt-3 border-t border-zinc-100 pt-3 dark:border-zinc-800">
+                    <TemplateActions
+                      template={template}
+                      rowTest={rowTest}
+                      togglingId={togglingId}
+                      onEdit={() => startEdit(template)}
+                      onToggleActive={() => handleToggleActive(template)}
+                      onTest={() => runRowTest(template.id, template.endpoint)}
+                      onDelete={() => void requestDelete(template)}
+                    />
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </>
       )}
 
       {/* The template delete confirm (#518) — the shared styled dialog
@@ -1110,6 +1132,89 @@ export function CatalogAdmin() {
         />
       )}
     </section>
+  );
+}
+
+/**
+ * The Gate value, single-sourced so the desktop table and the mobile card
+ * can never print different strings (#633).
+ */
+function gateLabel(template: PublicAgentTemplate): string {
+  if (template.requiredPlan) {
+    return `${template.requiredPlan === "pro" ? "Pro+" : "Team"}${
+      template.paidDailyQuota != null ? " · capped" : ""
+    }`;
+  }
+  return template.freeDailyQuota != null ? "Free: daily limit" : "—";
+}
+
+/**
+ * The row-action cluster (#633), shared by the desktop table cell and the
+ * mobile card. Keeping one component means the every-row in-flight lock
+ * on the publish toggle, the "Working…" label and the test badge cannot
+ * drift between the two renderings.
+ */
+function TemplateActions({
+  template,
+  rowTest,
+  togglingId,
+  onEdit,
+  onToggleActive,
+  onTest,
+  onDelete,
+}: {
+  template: PublicAgentTemplate;
+  rowTest: TestResult;
+  togglingId: string | null;
+  onEdit: () => void;
+  onToggleActive: () => void;
+  onTest: () => void;
+  onDelete: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1 lg:flex-nowrap">
+      <button
+        onClick={onEdit}
+        className="text-xs font-medium text-blue-600 hover:underline dark:text-blue-400"
+      >
+        Edit
+      </button>
+      <button
+        onClick={onToggleActive}
+        // One toggle in flight blocks EVERY row's publish button (the
+        // handler's `if (togglingId) return` guard makes the others
+        // no-ops) — the UI never offers a click that does nothing (the
+        // reports queue's posture above).
+        disabled={togglingId !== null}
+        className="text-xs font-medium text-zinc-600 hover:underline disabled:opacity-50 dark:text-zinc-400"
+        title={
+          template.isActive
+            ? "Unpublish — hides from the catalog and pauses runs for everyone (reversible; past chats stay viewable)"
+            : "Publish — makes it installable and resumes runs"
+        }
+      >
+        {togglingId === template.id
+          ? "Working…"
+          : template.isActive
+            ? "Unpublish"
+            : "Publish"}
+      </button>
+      <button
+        onClick={onTest}
+        disabled={rowTest.status === "loading"}
+        className="text-xs font-medium text-zinc-600 hover:underline disabled:opacity-50 dark:text-zinc-400"
+        title={TEST_HELP}
+      >
+        {rowTest.status === "loading" ? "Testing..." : "Test"}
+      </button>
+      <button
+        onClick={onDelete}
+        className="text-xs font-medium text-red-600 hover:underline dark:text-red-400"
+      >
+        Delete
+      </button>
+      <TestBadge result={rowTest} inline />
+    </div>
   );
 }
 

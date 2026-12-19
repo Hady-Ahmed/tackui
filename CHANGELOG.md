@@ -4,6 +4,56 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: the account menu's Admin section is one Admin settings entry
+  again (#638).** Models and Tools are tabs on `/admin` (#635), so listing
+  them as separate avatar-menu entries duplicated the tab bar. The single
+  entry opens `/admin`; the tabs handle the rest.
+
+- **Changed: the admin page's Models & tools tab is now two tabs,
+  Models and Tools (#635).** `/admin?tab=models` renders only the model
+  providers and `/admin?tab=tools` only the toolkits, so neither list is
+  buried under the other. Both tabs are the same mounted component —
+  drafts and the unsaved-changes guard survive switching, and the single
+  Save still writes both catalogs in one full-state replace. The builder's
+  admin-only link opens the Models tab directly, the account menu has one
+  Admin settings entry that opens `/admin`, and the empty-catalog copy
+  names the tab to visit.
+
+- **Fixed: Models & tools is now a real tab on the admin page (#634).**
+  `/admin` is one surface with tabs — "Catalog & users" and the Models &
+  tools surface (`/admin?tab=models`) — sharing the same header, gate and
+  loading branch. The standalone `/admin/platform` page was folded into
+  that tab. The account menu's Admin section and the builder's admin-only
+  link open it directly. Models & tools used to be reachable only through an
+  inline sentence link in the Admin settings header (or the builder
+  form), so admins who didn't already know the page existed had no
+  visible path.
+
+- **Fixed: the admin Catalog's template list now renders as cards on
+  phones, matching the agents list (#633).** Below `lg` the published
+  templates switch from the squeezed six-column table to one card per
+  template, with the same name, slug, endpoint, gate, status and row
+  actions; desktop keeps the table. Both renderings share one action
+  cluster, so the publish toggle's in-flight lock and labels can't drift.
+  In the table, long slugs and endpoints no longer wrap the name, gate
+  and actions onto extra lines: those columns stay on one line and the
+  endpoint truncates (full URL on hover).
+
+- **Fixed: the Models & tools toolkit warning now appears only while a
+  saved-on toolkit is being disabled (#632).** The amber "Disabling this
+  toolkit stops agents that use it" note was keyed on the draft checkbox,
+  so it appeared when you enabled a toolkit and vanished when you
+  disabled one. It now appears when a saved-on toolkit is unticked,
+  stays through the unsaved change, and clears if you back out or save
+  the disable.
+
+- **Fixed: saving the Models & tools catalog now brings its confirmation
+  into view (#631).** The Save bar is sticky at the bottom while the
+  green "Catalog saved" notice (and the amber notes / red error) render
+  at the top, so a save from deep in the catalog looked like it did
+  nothing and the notice's 8s clock could expire before the admin
+  scrolled up. The feedback block now scrolls in when it appears, and
+  stays put when it's already visible.
 - **Fixed: mission artifact metadata could expose secret-shaped keys.**
   Agent-supplied `save_artifact` metadata was returned verbatim by the
   Artifacts API and stored unredacted. Metadata now goes through the dossier
