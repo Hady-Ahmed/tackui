@@ -1331,7 +1331,7 @@ export async function getLatestReportedCycle(
     `SELECT id, mission_id, seq, run_id, status, wake_reason, platform_key_run,
             report, error, uncertain, started_at, ended_at
      FROM mission_cycles
-     WHERE mission_id = $1 AND report IS NOT NULL
+     WHERE mission_id = $1 AND report IS NOT NULL AND report_discarded = FALSE
      ORDER BY seq DESC LIMIT 1`,
     [missionId],
   );
@@ -1364,10 +1364,26 @@ export async function setCycleReportIfAbsent(
   const validated = missionReportSchema.parse(report);
   const result = await query(
     `UPDATE mission_cycles SET report = $2::jsonb
-     WHERE id = $1 AND report IS NULL`,
+     WHERE id = $1 AND report IS NULL AND report_discarded = FALSE`,
     [cycleId, JSON.stringify(validated)],
   );
   return (result.rowCount ?? 0) > 0;
+}
+
+/**
+ * A user stop/interrupt wins over a report that landed before the signal:
+ * clear the stored report and mark the cycle so a late callback cannot write
+ * one back and the next claim does not reconcile it.
+ */
+export async function discardMissionCycleReport(
+  cycleId: string,
+): Promise<void> {
+  await query(
+    `UPDATE mission_cycles
+     SET report = NULL, report_discarded = TRUE
+     WHERE id = $1`,
+    [cycleId],
+  );
 }
 
 /** Replace a stored report with its secret-scrubbed copy (worker-side after

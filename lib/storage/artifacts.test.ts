@@ -214,6 +214,22 @@ describe("saveMissionArtifact", () => {
     expect(events.rows.map((row) => row.type)).toContain("artifact_saved");
   });
 
+  itPg("redacts secret-shaped metadata keys before storing and listing", async () => {
+    const mission = await seedMission();
+    const saved = await saveMissionArtifact(mission, CYCLE, {
+      name: "draft.png",
+      mime: "image/png",
+      base64: PNG.toString("base64"),
+      metadata: { width: 2000, api_key: "sk-test-secret" },
+    });
+
+    const artifact = await getArtifact(saved.artifactId);
+    expect(artifact?.metadata).toEqual({ width: 2000, api_key: "[redacted]" });
+
+    const listed = await listMissionArtifacts(mission.id);
+    expect(listed[0]?.metadata).toEqual({ width: 2000, api_key: "[redacted]" });
+  });
+
   itPg("fetches a URL through the guard and sniffs the bytes", async () => {
     vi.mocked(fetchGuardedRedirects).mockResolvedValue(
       new Response(PDF, {

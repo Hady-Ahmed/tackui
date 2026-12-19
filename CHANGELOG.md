@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: mission artifact metadata could expose secret-shaped keys.**
+  Agent-supplied `save_artifact` metadata was returned verbatim by the
+  Artifacts API and stored unredacted. Metadata now goes through the dossier
+  state sanitizer before insert (redacting keys such as `api_key`, `token`,
+  and `password`), and the public read path applies the same sanitizer so
+  previously stored rows cannot leak them either.
+
+- **Fixed: "Interrupt now" could be swallowed by a report that landed just
+  before the interrupt.** If the agent had already stored a `wait` (or other)
+  report when a steer was sent with Interrupt now, the interrupted cycle's
+  report was reconciled on the next claim, putting the mission back on its
+  original wake schedule and leaving the steer unread until then. A user
+  stop/interrupt now discards that cycle's report and refuses late writes to
+  it, so the mission immediately runs the steer in a new cycle.
+
 - **Fixed: generated mission images could exceed Etsy's 1 MB upload
   budget.** The local `dalle` GPT Image toolkit now defaults to 1024×1024
   JPEG output instead of PNG, so a freshly generated square listing image is

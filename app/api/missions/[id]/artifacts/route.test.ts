@@ -178,6 +178,34 @@ describe("GET /api/missions/:id/artifacts", () => {
     expect(body[0]).not.toHaveProperty("storageKey");
   });
 
+  itPg("redacts secret-shaped metadata keys from stored rows", async () => {
+    const mission = await seedMission();
+    const id = randomUUID();
+    await query(
+      `INSERT INTO artifacts (id, org_id, user_id, mission_id, cycle_id, name,
+         mime, size, storage_key, metadata)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb)`,
+      [
+        id,
+        USER.orgId,
+        USER.id,
+        mission.id,
+        "cycle-1",
+        "legacy.png",
+        "image/png",
+        1234,
+        `missions/${mission.id}/${id}`,
+        JSON.stringify({ width: 2000, token: "legacy-secret" }),
+      ],
+    );
+
+    const res = await GET(getRequest(mission.id), params(mission.id));
+
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as Array<Record<string, unknown>>;
+    expect(body[0]?.metadata).toEqual({ width: 2000, token: "[redacted]" });
+  });
+
   itPg("returns an empty list for a mission with no artifacts", async () => {
     const mission = await seedMission();
 

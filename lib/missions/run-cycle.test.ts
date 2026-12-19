@@ -1499,6 +1499,85 @@ describe("runMission — failures and commands", () => {
     expect(commands.rows.map((row) => row.status)).toEqual(["applied"]);
   });
 
+  it("discards a pre-interrupt report and delivers the steer on the next cycle", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission: created, claimed } = await seed();
+    const reportStored = deferred();
+    const runner = fakeRunner(
+      [
+        async ({ emit }) => {
+          emit(event(EventType.RUN_STARTED));
+          await storeReport(created.id, {
+            status: "wait",
+            summary: "Waiting before the interrupt.",
+            wake_at: new Date(Date.now() + 30 * 60_000).toISOString(),
+            plan: [],
+            state: {},
+          });
+          reportStored.resolve();
+        },
+      ],
+      { finishOnStop: true },
+    );
+
+    const running = runMission(claimed!, options(), deps(runner));
+    await runner.waitForRun();
+    await reportStored.promise;
+    await addMissionMessage({
+      missionId: created.id,
+      role: "user",
+      kind: "steer",
+      content: "Finish now instead.",
+      consumed: false,
+    });
+    await enqueueMissionCommand(created.id, "interrupt");
+    const result = await running;
+
+    expect(result.outcome).toBe("interrupted");
+    expect(runner.stops).toHaveLength(1);
+    const afterInterrupt = await getMission(created.id);
+    expect(afterInterrupt?.status).toBe("queued");
+    expect(afterInterrupt?.wakeReason).toBe("steer");
+    expect(afterInterrupt?.nextWakeAt.getTime()).toBeLessThan(
+      Date.now() + 5_000,
+    );
+    const interrupted = await getLatestMissionCycle(created.id);
+    expect(interrupted?.status).toBe("interrupted");
+    expect(interrupted?.report).toBeNull();
+
+    // The discarded report must not be reconciled on the next claim: that
+    // would put the mission back into a 30-minute wait and strand the steer.
+    const claimedAgain = await reclaim(created.id);
+    const nextRunner = fakeRunner([
+      async ({ emit, finish }) => {
+        await storeReport(created.id, {
+          status: "done",
+          summary: "Steer completed.",
+          result: "Finished from the steer.",
+          plan: [{ step: "Finish", status: "done" }],
+          state: {},
+        });
+        emit(event(EventType.RUN_FINISHED));
+        finish();
+      },
+    ]);
+    const next = await runMission(claimedAgain, options(), deps(nextRunner));
+    expect(next.outcome).toBe("completed");
+    expect(nextRunner.calls).toHaveLength(1);
+    expect(JSON.stringify(nextRunner.calls[0])).toContain(
+      "Finish now instead.",
+    );
+    const final = await getMission(created.id);
+    expect(final?.status).toBe("completed");
+    expect(final?.cyclesUsed).toBe(2);
+    const processed = (await listMissionEvents(created.id)).filter(
+      (e) => e.type === "report_processed",
+    );
+    expect(processed).toHaveLength(1);
+    expect(processed[0].payload.reconciled).toBe(false);
+    expect(processed[0].payload.cycleId).not.toBe(interrupted?.id);
+  });
+
   it("lets a pause command finish the cycle and then pauses", async (ctx) => {
     ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
     const { mission: created, claimed } = await seed({ minWakeMinutes: 1 });

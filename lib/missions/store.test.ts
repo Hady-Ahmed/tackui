@@ -15,6 +15,7 @@ import {
   createMission,
   createMissionCycle,
   deriveMissionTitle,
+  discardMissionCycleReport,
   enqueueMissionCommand,
   finishMissionCycle,
   getLatestMissionCycle,
@@ -939,6 +940,30 @@ describe("cycles", () => {
     ).toBe(false);
     const stored = await getMissionCycle(cycle.id);
     expect(stored?.report).toMatchObject({ status: "continue" });
+  });
+
+  it("discards a stored report and refuses late writes", async () => {
+    const created = await createMission(input());
+    const { cycle } = await createMissionCycle(await startCycle(created.id, "run-1"));
+    expect(
+      await setCycleReportIfAbsent(cycle.id, {
+        status: "wait",
+        summary: "Waiting.",
+        wake_at: "2026-12-14T00:00:00.000Z",
+      }),
+    ).toBe(true);
+    await discardMissionCycleReport(cycle.id);
+    expect((await getMissionCycle(cycle.id))?.report).toBeNull();
+    expect(await getLatestReportedCycle(created.id)).toBeNull();
+    // A late callback on the user-interrupted cycle must not resurrect it.
+    expect(
+      await setCycleReportIfAbsent(cycle.id, {
+        status: "done",
+        summary: "Done.",
+        result: "Finished the task.",
+      }),
+    ).toBe(false);
+    expect((await getMissionCycle(cycle.id))?.report).toBeNull();
   });
 
   it("rejects an invalid report before storing it", async () => {

@@ -18,6 +18,7 @@ import { z } from "zod";
 import { fetchGuardedRedirects, assertSafeUrl, UnsafeUrlError } from "@/lib/net/safe-fetch";
 import { query, withTransaction } from "@/lib/db/pg";
 import { logWarn } from "@/lib/log/error";
+import { sanitizeState } from "@/lib/missions/dossier";
 import { appendMissionEventTx } from "@/lib/missions/store";
 import { serializedBytes } from "@/lib/missions/schemas";
 import type { Mission, MissionArtifactRef } from "@/lib/missions/types";
@@ -161,7 +162,10 @@ export function toPublicArtifact(artifact: Artifact): PublicArtifact {
     mime: artifact.mime,
     size: artifact.size,
     cycleId: artifact.cycleId,
-    metadata: artifact.metadata,
+    // Metadata is agent-authored: redact secret-shaped keys at the read
+    // boundary too, so older rows stored before save-time sanitization can
+    // never reach a client verbatim.
+    metadata: sanitizeState(artifact.metadata) as Record<string, unknown>,
     createdAt: artifact.createdAt.toISOString(),
   };
 }
@@ -410,6 +414,7 @@ export async function saveMissionArtifact(
   const id = randomUUID();
   const storageKey = `missions/${mission.id}/${randomUUID()}`;
   const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const metadata = sanitizeState(input.metadata ?? {}) as Record<string, unknown>;
 
   try {
     await putObject(storageKey, bytes, input.mime);
@@ -463,7 +468,7 @@ export async function saveMissionArtifact(
           bytes.byteLength,
           storageKey,
           sha256,
-          JSON.stringify(input.metadata ?? {}),
+          JSON.stringify(metadata),
         ],
       );
       await appendMissionEventTx(client, mission.id, cycleId, "artifact_saved", {

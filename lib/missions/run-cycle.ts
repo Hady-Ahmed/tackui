@@ -52,6 +52,7 @@ import {
   addMissionMessage,
   appendMissionEvent,
   createMissionCycle,
+  discardMissionCycleReport,
   finishMissionCycle,
   findResolvedApprovalBlocker,
   getLatestMissionCycle,
@@ -1109,6 +1110,12 @@ async function settleInterrupted(
           : "Interrupted by the user",
     uncertain: reason === "shutdown",
   });
+  if (reason === "stop" || reason === "interrupt") {
+    // The user explicitly ended this cycle: a report that landed before the
+    // signal (or arrives late) must not settle the mission on reconciliation.
+    // For interrupt this also keeps the immediate steer wake intact.
+    await discardMissionCycleReport(cycle.id);
+  }
   if (reason !== "stop") {
     // At-least-once: a steer consumed by an interrupted cycle is delivered
     // again on the next prompt rather than silently lost.

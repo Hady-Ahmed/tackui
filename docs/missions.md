@@ -122,7 +122,10 @@ prompt is capped at ~4k tokens.
   pause threshold. If a report did land before the crash — even on a cycle that
   already settled — the cycle is left as-is and its messages are not replayed;
   the next cycle reads the authoritative report with `getLatestReportedCycle`
-  and reconciles it. Repeated interruptions eventually pause the mission.
+  and reconciles it. Repeated interruptions eventually pause the mission. A
+  report on a cycle the user explicitly stopped or interrupted is the one
+  exception: it is discarded rather than reconciled, because the user ended
+  that cycle and (for interrupt) expects the queued steer to run next.
 
 ## HTTP API
 
@@ -230,7 +233,11 @@ signed link.
 - **Caps.** 50 artifacts and 500 MB per mission, enforced in code under the
   mission row lock. Bytes are uploaded before the transaction; if the cap
   loses the race the just-uploaded object is deleted again and the agent gets
-  a readable 409. `metadata` is capped at 4 KB.
+  a readable 409. `metadata` is capped at 4 KB and passed through the dossier
+  state sanitizer before it is stored, so secret-shaped keys (API keys,
+  tokens, passwords, etc.) are redacted. `toPublicArtifact` applies the same
+  sanitizer at read time so legacy rows can never return a credential-shaped
+  field verbatim.
 - **Storage.** `lib/storage/client.ts` talks to any S3-compatible store:
   `STORAGE_ENDPOINT`, `STORAGE_REGION`, `STORAGE_BUCKET`,
   `STORAGE_ACCESS_KEY_ID`, `STORAGE_SECRET_ACCESS_KEY`, and
@@ -609,7 +616,11 @@ carries it out.
 - **Commands.** `pause` applies at the cycle boundary; `stop` stops the
   in-flight run and cancels the mission, while `interrupt` stops it and
   requeues the mission (`wake_reason='steer'`); `steer` only marks the
-  command applied because the route already queued the message. Every
+  command applied because the route already queued the message. A report
+  that already landed (or arrives late) on a user-stopped/interrupted cycle
+  is discarded (`mission_cycles.report_discarded`) and excluded from late
+  reconciliation, so the user's signal wins: an interrupt always starts the
+  queued steer promptly instead of settling back into an old wait. Every
   applied command is stamped. A transition out of the running plane
   (terminal, or `running → paused/blocked`) supersedes remaining pending
   commands in the same transaction, and the worker's transition-causing
