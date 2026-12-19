@@ -201,27 +201,6 @@ export function AccountMenu({ collapsed = false }: { collapsed?: boolean } = {})
             >
               Admin settings
             </button>
-            {/* The other platform-admin surfaces (#634/#635) — direct
-                entries to each tab instead of the sentence link that used
-                to hide them. */}
-            <button
-              onClick={() => {
-                router.push("/admin?tab=models");
-                setOpen(false);
-              }}
-              className="block w-full px-3 py-2 text-left text-sm text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
-            >
-              Models
-            </button>
-            <button
-              onClick={() => {
-                router.push("/admin?tab=tools");
-                setOpen(false);
-              }}
-              className="block w-full px-3 py-2 text-left text-sm text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
-            >
-              Tools
-            </button>
           </div>
         )}
       </div>
@@ -420,8 +399,7 @@ export function AccountMenu({ collapsed = false }: { collapsed?: boolean } = {})
               <span className="block px-3 py-1 text-xs font-medium uppercase tracking-wide text-blue-600 dark:text-blue-400">
                 Admin
               </span>
-              {/* The platform-admin surfaces (#634/#635) — listed as peers
-                  so the catalogs aren't buried inside Admin settings. */}
+              {/* One entry — Models and Tools are tabs on /admin (#638). */}
               <button
                 onClick={() => {
                   router.push("/admin");
@@ -430,24 +408,6 @@ export function AccountMenu({ collapsed = false }: { collapsed?: boolean } = {})
                 className="block w-full px-3 py-2 text-left text-sm text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
               >
                 Admin settings
-              </button>
-              <button
-                onClick={() => {
-                  router.push("/admin?tab=models");
-                  setOpen(false);
-                }}
-                className="block w-full px-3 py-2 text-left text-sm text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
-              >
-                Models
-              </button>
-              <button
-                onClick={() => {
-                  router.push("/admin?tab=tools");
-                  setOpen(false);
-                }}
-                className="block w-full px-3 py-2 text-left text-sm text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
-              >
-                Tools
               </button>
             </>
           )}

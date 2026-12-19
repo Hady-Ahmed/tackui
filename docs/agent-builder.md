@@ -1468,8 +1468,8 @@ The admin UI is the Connectors section on `/agents`
   (`/admin?tab=tools`); the latter two render
   `components/platform-admin.tsx` in place with one shared Save. The
   active tab is URL state and the gate/loading branch is shared. The
-  account menu's Admin section and the builder's admin-only link open
-  the relevant tab directly. See the section below.
+  account menu's single Admin settings entry opens `/admin`; the builder's
+  admin-only link opens the Models tab directly. See the section below.
 
 ## Knowledge — the service half (#233) + the run-time attach (#234)
 

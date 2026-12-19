@@ -4,14 +4,20 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: the account menu's Admin section is one Admin settings entry
+  again (#638).** Models and Tools are tabs on `/admin` (#635), so listing
+  them as separate avatar-menu entries duplicated the tab bar. The single
+  entry opens `/admin`; the tabs handle the rest.
+
 - **Changed: the admin page's Models & tools tab is now two tabs,
   Models and Tools (#635).** `/admin?tab=models` renders only the model
   providers and `/admin?tab=tools` only the toolkits, so neither list is
   buried under the other. Both tabs are the same mounted component —
   drafts and the unsaved-changes guard survive switching, and the single
-  Save still writes both catalogs in one full-state replace. The account
-  menu and the builder's admin-only link open the relevant tab directly,
-  and the empty-catalog copy names the tab to visit.
+  Save still writes both catalogs in one full-state replace. The builder's
+  admin-only link opens the Models tab directly, the account menu has one
+  Admin settings entry that opens `/admin`, and the empty-catalog copy
+  names the tab to visit.
 
 - **Fixed: Models & tools is now a real tab on the admin page (#634).**
   `/admin` is one surface with tabs — "Catalog & users" and the Models &

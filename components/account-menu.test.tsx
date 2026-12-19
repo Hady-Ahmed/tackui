@@ -653,7 +653,7 @@ describe("AccountMenu — keyboard dismissal and trigger state (#606)", () => {
     expect(document.activeElement).toBe(trigger);
   });
 
-  it("lists the platform-admin tabs and routes each directly (#634/#635)", () => {
+  it("shows one Admin settings entry in solo mode, with no Models/Tools entries (#638)", () => {
     sessionState.session = null;
     authConfig.authDisabled = true;
     authConfig.user = { name: "Local Admin", email: "admin@local" };
@@ -661,21 +661,17 @@ describe("AccountMenu — keyboard dismissal and trigger state (#606)", () => {
     render(<AccountMenu collapsed />);
     fireEvent.click(screen.getByRole("button", { name: "Local Admin" }));
 
-    // The catalogs used to be reachable only through the Admin settings
-    // header's sentence — now each tab is a peer menu entry of its own.
+    // Models and Tools are tabs on /admin (#635) — the menu has a single
+    // entry that lands on the page and lets the tabs do the navigating.
     expect(screen.getByRole("button", { name: "Admin settings" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Models" }));
-
-    expect(push).toHaveBeenCalledWith("/admin?tab=models");
     expect(screen.queryByRole("button", { name: "Models" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Tools" })).toBeNull();
 
-    // The menu closed on the first pick; reopen it for the other tab.
-    fireEvent.click(screen.getByRole("button", { name: "Local Admin" }));
-    fireEvent.click(screen.getByRole("button", { name: "Tools" }));
-    expect(push).toHaveBeenCalledWith("/admin?tab=tools");
+    fireEvent.click(screen.getByRole("button", { name: "Admin settings" }));
+    expect(push).toHaveBeenCalledWith("/admin");
   });
 
-  it("lists Models and Tools for a real platform admin too (#635)", () => {
+  it("shows one Admin settings entry for a real platform admin too (#638)", () => {
     sessionState.session = {
       user: { name: "Ada Lovelace", email: "ada@example.com", role: "admin" },
     };
@@ -685,12 +681,11 @@ describe("AccountMenu — keyboard dismissal and trigger state (#606)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Ada Lovelace" }));
 
     expect(screen.getByRole("button", { name: "Admin settings" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Models" }));
-    expect(push).toHaveBeenCalledWith("/admin?tab=models");
+    expect(screen.queryByRole("button", { name: "Models" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Tools" })).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Ada Lovelace" }));
-    fireEvent.click(screen.getByRole("button", { name: "Tools" }));
-    expect(push).toHaveBeenCalledWith("/admin?tab=tools");
+    fireEvent.click(screen.getByRole("button", { name: "Admin settings" }));
+    expect(push).toHaveBeenCalledWith("/admin");
   });
 
   it("Escape after a failed action closes the popup and clears the stale inline error", async () => {
