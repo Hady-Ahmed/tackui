@@ -1,6 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import type { PublicAgent } from "@/lib/agents/agents.config";
 import type {
   MissionDetailResponse,
@@ -46,7 +48,14 @@ const POLL_TIMEOUT_MS = 10_000;
 /** 3× the worker's 30 s lease heartbeat. */
 const HEARTBEAT_STALE_MS = 90_000;
 const TIMELINE_PAGE_SIZE = 200;
+const MESSAGES_PAGE_SIZE = 50;
+const REQUEST_TIMEOUT_MS = 15_000;
 const TRANSPORT_ERROR = "Couldn't reach the server — please try again.";
+
+const MESSAGE_MARKDOWN_CLASS =
+  "break-words [&_a]:underline [&_code]:rounded [&_code]:bg-black/10 [&_code]:px-1 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-[0.85em] [&_h1]:mb-1 [&_h1]:mt-2 [&_h1]:text-base [&_h1]:font-semibold [&_h2]:mb-1 [&_h2]:mt-2 [&_h2]:text-sm [&_h2]:font-semibold [&_h3]:mb-1 [&_h3]:mt-1.5 [&_h3]:text-sm [&_h3]:font-medium [&_li]:my-0.5 [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:my-1 first:[&_p]:mt-0 last:[&_p]:mb-0 [&_pre]:overflow-x-auto [&_pre]:rounded [&_pre]:bg-black/5 [&_pre]:p-2 [&_pre]:font-mono [&_pre]:text-xs [&_table]:w-full [&_table]:border-collapse [&_table]:text-left [&_table]:text-xs [&_td]:border-b [&_td]:border-zinc-200 [&_td]:px-2 [&_td]:py-1 [&_th]:border-b [&_th]:border-zinc-300 [&_th]:px-2 [&_th]:py-1 [&_th]:text-left [&_th]:font-semibold [&_ul]:list-disc [&_ul]:pl-5";
+const MESSAGE_MARKDOWN_CLASS_DARK =
+  "dark:[&_code]:bg-white/15 dark:[&_pre]:bg-white/10 dark:[&_td]:border-zinc-700 dark:[&_th]:border-zinc-600";
 
 type MissionTab = "chat" | "plan" | "artifacts" | "timeline";
 
@@ -61,6 +70,13 @@ function pollTimeoutSignal(): AbortSignal | undefined {
   return typeof AbortSignal !== "undefined" &&
     typeof AbortSignal.timeout === "function"
     ? AbortSignal.timeout(POLL_TIMEOUT_MS)
+    : undefined;
+}
+
+function requestTimeoutSignal(): AbortSignal | undefined {
+  return typeof AbortSignal !== "undefined" &&
+    typeof AbortSignal.timeout === "function"
+    ? AbortSignal.timeout(REQUEST_TIMEOUT_MS)
     : undefined;
 }
 
@@ -79,22 +95,6 @@ function detailError(status: number): string {
   return "Couldn't load the mission.";
 }
 
-function reportSummary(
-  cycle: MissionDetailResponse["latestReport"],
-): { summary: string; nextStep: string | null } | null {
-  const report = cycle?.report;
-  if (!report || typeof report !== "object") return null;
-  const value = report as Record<string, unknown>;
-  if (typeof value.summary !== "string" || !value.summary.trim()) return null;
-  return {
-    summary: value.summary,
-    nextStep:
-      typeof value.next_step === "string" && value.next_step.trim()
-        ? value.next_step
-        : null,
-  };
-}
-
 /** Artifact ids the latest report linked to its cycle (display only). */
 function reportArtifactIds(
   cycle: MissionDetailResponse["latestReport"],
@@ -111,18 +111,20 @@ function reportArtifactIds(
  * tab: `GET /api/missions/:id?include=messages&messagesAfter=<seq>` every
  * two seconds while the mission is active. Messages are merged by id and the
  * cursor only moves forward, so a slow response can never duplicate or
- * rewind the thread; the worker's report is reflected in the header's
- * latest-report card without opening the message list. Timeline events join
- * this poll when the Timeline tab lands (PR 5).
+ * rewind the thread; the worker's settlement message carries the report
+ * summary into the chat thread. Timeline events join this poll when the
+ * Timeline tab is open.
  */
 export function MissionView({
   missionId,
   agents,
   onMissionChanged,
+  onMissionDeleted,
 }: {
   missionId: string;
   agents: PublicAgent[];
   onMissionChanged: (mission: PublicMission) => void;
+  onMissionDeleted?: (missionId: string) => void;
 }) {
   const [detail, setDetail] = useState<MissionDetailResponse | null>(null);
   const [messages, setMessages] = useState<PublicMissionMessage[]>([]);
@@ -131,16 +133,32 @@ export function MissionView({
     useState<TimelineLoadState>("idle");
   const [timelineSeeded, setTimelineSeeded] = useState(false);
   const [timelineHasOlder, setTimelineHasOlder] = useState(false);
+  const [timelineLoadingOlder, setTimelineLoadingOlder] = useState(false);
+  const [timelineOlderError, setTimelineOlderError] = useState(false);
+  const [messagesHasMore, setMessagesHasMore] = useState(false);
+  const [loadingOlderMessages, setLoadingOlderMessages] = useState(false);
+  const [olderMessagesError, setOlderMessagesError] = useState(false);
   const [tab, setTab] = useState<MissionTab>("chat");
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  // A running mission's pause/stop is a queued command, not an immediate
+  // transition. Keep the control in a pending label until the worker applies
+  // it (or the mission leaves running) so repeat clicks can't enqueue
+  // duplicate commands.
+  const [pendingControl, setPendingControl] = useState<"pause" | "stop" | null>(
+    null,
+  );
   const [sending, setSending] = useState(false);
   const [draft, setDraft] = useState("");
   const [interrupt, setInterrupt] = useState(false);
   const [confirmStop, setConfirmStop] = useState(false);
   const [budgetOpen, setBudgetOpen] = useState(false);
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState("");
+  const [deleteOpen, setDeleteOpen] = useState(false);
   // Clock sampled when a poll/action lands (never during render — the
   // heartbeat comparison must stay pure). Only used for worker liveness.
   const [pollClock, setPollClock] = useState(0);
@@ -149,66 +167,172 @@ export function MissionView({
   const eventCursor = useRef(0);
   const pollInFlight = useRef(false);
   const timelineInFlight = useRef(false);
+  const seenInFlight = useRef(false);
+  const mountedRef = useRef(true);
+  const lastSyncedMissionRef = useRef<{
+    id: string;
+    updatedAt: number;
+  } | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const messagesScrollRef = useRef<HTMLDivElement>(null);
+  const nearBottomRef = useRef(true);
 
-  const applyPoll = useCallback((payload: MissionDetailResponse) => {
-    setPollClock(Date.now());
-    setDetail((previous) => {
-      if (!previous) return payload;
-      // A response that started before a control action can land after the
-      // action's newer state. `updatedAt` is the server's ordering key, so a
-      // stale poll must never rewind the header (e.g. completed → running).
-      const previousAt = Date.parse(previous.mission.updatedAt);
-      const incomingAt = Date.parse(payload.mission.updatedAt);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  /** Forward a mission change to the sidebar, ignoring out-of-order
+   *  responses (stale polls can arrive after a control action). */
+  const syncMission = useCallback(
+    (mission: PublicMission) => {
+      const next = Date.parse(mission.updatedAt);
+      const previous = lastSyncedMissionRef.current;
       if (
-        !Number.isNaN(previousAt) &&
-        !Number.isNaN(incomingAt) &&
-        incomingAt < previousAt
+        previous &&
+        previous.id === mission.id &&
+        !Number.isNaN(next) &&
+        next < previous.updatedAt
       ) {
-        return previous;
+        return;
       }
-      return {
-        ...previous,
-        ...payload,
-        // A poll without `include` intentionally omits these; never let it
-        // erase the history the tab already has.
-        messages: payload.messages ?? previous.messages,
-        messagesCursor: payload.messagesCursor ?? previous.messagesCursor,
+      lastSyncedMissionRef.current = {
+        id: mission.id,
+        updatedAt: Number.isNaN(next) ? Date.now() : next,
       };
-    });
-    if (payload.messages) {
-      setMessages((previous) => mergeMessages(previous, payload.messages ?? []));
-      if (payload.messagesCursor !== undefined) {
-        messageCursor.current = Math.max(
-          messageCursor.current,
-          payload.messagesCursor,
-        );
-      }
+      onMissionChanged(mission);
+    },
+    [onMissionChanged],
+  );
+
+  /**
+   * Opening the mission is the "seen" action; use the explicit call (not the
+   * detail GET) so polling can never clear the badge for a mission the user
+   * isn't looking at. Called on initial load AND when a poll delivers a new
+   * needs-attention state while the mission is already open — a mission can
+   * block or finish while the user is watching it.
+   */
+  const markSeen = useCallback(async () => {
+    if (seenInFlight.current) return;
+    if (typeof document !== "undefined" && document.hidden) return;
+    seenInFlight.current = true;
+    try {
+      const res = await fetch(`/api/missions/${missionId}/seen`, {
+        method: "POST",
+        signal: requestTimeoutSignal(),
+      });
+      if (!res.ok) return;
+      const body = (await res.json()) as { mission?: PublicMission };
+      if (!body.mission || !mountedRef.current) return;
+      if (body.mission.id !== missionId) return;
+      setDetail((previous) => {
+        if (!previous) return previous;
+        const previousAt = Date.parse(previous.mission.updatedAt);
+        const incomingAt = Date.parse(body.mission!.updatedAt);
+        if (
+          !Number.isNaN(previousAt) &&
+          !Number.isNaN(incomingAt) &&
+          incomingAt < previousAt
+        ) {
+          return previous;
+        }
+        return {
+          ...previous,
+          mission: { ...previous.mission, ...body.mission },
+        };
+      });
+      syncMission(body.mission);
+    } catch {
+      // Clearing attention is best-effort; the next poll retries.
+    } finally {
+      seenInFlight.current = false;
     }
-    if (payload.timeline) {
-      if (payload.timeline.length > 0) {
-        setTimeline((previous) => mergeEvents(previous, payload.timeline ?? []));
-        for (const event of payload.timeline) {
-          if (event.id > eventCursor.current) eventCursor.current = event.id;
+  }, [missionId, syncMission]);
+
+  // A background tab opened directly on an attention-worthy mission skips
+  // the initial /seen call (markSeen refuses while hidden). Clear it as soon
+  // as the user actually views the tab.
+  useEffect(() => {
+    if (!detail?.mission.needsAttention) return;
+    const onVisibility = () => {
+      if (!document.hidden) void markSeen();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, [detail?.mission.needsAttention, markSeen]);
+
+  const applyPoll = useCallback(
+    (payload: MissionDetailResponse) => {
+      setPollClock(Date.now());
+      setDetail((previous) => {
+        if (!previous) return payload;
+        // A response that started before a control action can land after the
+        // action's newer state. `updatedAt` is the server's ordering key, so a
+        // stale poll must never rewind the header (e.g. completed → running).
+        const previousAt = Date.parse(previous.mission.updatedAt);
+        const incomingAt = Date.parse(payload.mission.updatedAt);
+        if (
+          !Number.isNaN(previousAt) &&
+          !Number.isNaN(incomingAt) &&
+          incomingAt < previousAt
+        ) {
+          return previous;
+        }
+        return {
+          ...previous,
+          ...payload,
+          // A poll without `include` intentionally omits these; never let it
+          // erase the history the tab already has.
+          messages: payload.messages ?? previous.messages,
+          messagesCursor: payload.messagesCursor ?? previous.messagesCursor,
+        };
+      });
+      if (payload.mission.status !== "running") setPendingControl(null);
+      syncMission(payload.mission);
+      if (payload.messages) {
+        setMessages((previous) =>
+          mergeMessages(previous, payload.messages ?? []),
+        );
+        if (payload.messagesCursor !== undefined) {
+          messageCursor.current = Math.max(
+            messageCursor.current,
+            payload.messagesCursor,
+          );
+        }
+        if (payload.messagesHasMore !== undefined) {
+          setMessagesHasMore(payload.messagesHasMore);
         }
       }
-      setTimelineState("ready");
-    }
-  }, []);
+      if (payload.timeline) {
+        if (payload.timeline.length > 0) {
+          setTimeline((previous) =>
+            mergeEvents(previous, payload.timeline ?? []),
+          );
+          for (const event of payload.timeline) {
+            if (event.id > eventCursor.current) eventCursor.current = event.id;
+          }
+        }
+        setTimelineState("ready");
+      }
+    },
+    [syncMission],
+  );
 
   const refreshDetail = useCallback(async () => {
     try {
       const res = await fetch(
         `/api/missions/${missionId}?include=messages&messagesAfter=${messageCursor.current}`,
+        { signal: requestTimeoutSignal() },
       );
       if (!res.ok) return;
       const body = (await res.json()) as MissionDetailResponse;
       applyPoll(body);
-      onMissionChanged(body.mission);
     } catch {
       // A refresh failure is transient — the poll retries.
     }
-  }, [applyPoll, missionId, onMissionChanged]);
+  }, [applyPoll, missionId]);
 
   // Seed the Timeline tab with the newest page (descending) so opening it
   // never replays the oldest 200 events. Live updates then continue forward
@@ -244,6 +368,77 @@ export function MissionView({
     }
   }, [missionId]);
 
+  const loadOlderTimeline = useCallback(async () => {
+    if (timelineInFlight.current) return;
+    const oldest = timeline[0]?.id;
+    if (oldest === undefined) return;
+    timelineInFlight.current = true;
+    setTimelineLoadingOlder(true);
+    setTimelineOlderError(false);
+    try {
+      const res = await fetch(
+        `/api/missions/${missionId}/timeline?order=desc&before=${oldest}`,
+        { signal: pollTimeoutSignal() },
+      );
+      if (!res.ok) {
+        setTimelineOlderError(true);
+        return;
+      }
+      const body = (await res.json()) as { events?: PublicMissionEvent[] };
+      const events = body.events ?? [];
+      setTimelineHasOlder(events.length >= TIMELINE_PAGE_SIZE);
+      if (events.length > 0) {
+        setTimeline((previous) => mergeEvents(previous, events));
+      }
+    } catch {
+      setTimelineOlderError(true);
+    } finally {
+      timelineInFlight.current = false;
+      setTimelineLoadingOlder(false);
+    }
+  }, [missionId, timeline]);
+
+  const loadOlderMessages = useCallback(async () => {
+    if (loadingOlderMessages) return;
+    const oldest = messages[0]?.id;
+    if (!oldest) return;
+    setLoadingOlderMessages(true);
+    setOlderMessagesError(false);
+    const scroll = messagesScrollRef.current;
+    const previousHeight = scroll?.scrollHeight ?? 0;
+    const previousTop = scroll?.scrollTop ?? 0;
+    try {
+      const res = await fetch(
+        `/api/missions/${missionId}/messages?before=${encodeURIComponent(oldest)}&limit=${MESSAGES_PAGE_SIZE}`,
+        { signal: requestTimeoutSignal() },
+      );
+      if (!res.ok) {
+        setOlderMessagesError(true);
+        return;
+      }
+      const body = (await res.json()) as {
+        messages?: PublicMissionMessage[];
+        hasMore?: boolean;
+      };
+      const older = body.messages ?? [];
+      setMessagesHasMore(body.hasMore === true);
+      if (older.length > 0) {
+        setMessages((previous) => mergeMessages(previous, older));
+        // Keep the reader's place: the prepended rows must not scroll the
+        // message they were reading out from under them.
+        requestAnimationFrame(() => {
+          const el = messagesScrollRef.current;
+          if (!el) return;
+          el.scrollTop = el.scrollHeight - previousHeight + previousTop;
+        });
+      }
+    } catch {
+      setOlderMessagesError(true);
+    } finally {
+      setLoadingOlderMessages(false);
+    }
+  }, [loadingOlderMessages, messages, missionId]);
+
   const selectTab = useCallback(
     (next: MissionTab) => {
       setTab(next);
@@ -264,9 +459,10 @@ export function MissionView({
           : previous,
       );
       setPollClock(Date.now());
-      onMissionChanged(resolved);
+      if (resolved.status !== "running") setPendingControl(null);
+      syncMission(resolved);
     },
-    [onMissionChanged],
+    [syncMission],
   );
 
   // Initial load. The combined response carries the newest page of messages,
@@ -277,7 +473,9 @@ export function MissionView({
       setLoading(true);
       setLoadError(null);
       try {
-        const res = await fetch(`/api/missions/${missionId}?include=messages`);
+        const res = await fetch(`/api/missions/${missionId}?include=messages`, {
+          signal: requestTimeoutSignal(),
+        });
         const body: unknown = await res.json().catch(() => null);
         if (!res.ok) {
           if (cancelled) return;
@@ -288,28 +486,7 @@ export function MissionView({
         const payload = body as MissionDetailResponse;
         messageCursor.current = 0;
         applyPoll(payload);
-        if (payload.mission.needsAttention) {
-          // Opening the mission is the "seen" action; use the explicit call
-          // (not the detail GET) so polling can never clear the badge.
-          void fetch(`/api/missions/${missionId}/seen`, { method: "POST" })
-            .then(async (seen) => {
-              if (!seen.ok) return null;
-              return (await seen.json()) as { mission?: PublicMission };
-            })
-            .then((seen) => {
-              if (cancelled || !seen?.mission) return;
-              setDetail((previous) =>
-                previous
-                  ? {
-                      ...previous,
-                      mission: { ...previous.mission, ...seen.mission },
-                    }
-                  : previous,
-              );
-              onMissionChanged(seen.mission);
-            })
-            .catch(() => {});
-        }
+        if (payload.mission.needsAttention) void markSeen();
       } catch {
         if (!cancelled) setLoadError(TRANSPORT_ERROR);
       } finally {
@@ -320,7 +497,7 @@ export function MissionView({
     return () => {
       cancelled = true;
     };
-  }, [applyPoll, missionId, onMissionChanged]);
+  }, [applyPoll, markSeen, missionId, reloadKey]);
 
   const status = detail?.mission.status ?? null;
   // Keep polling while blocked too: a blocker can be resolved outside this
@@ -366,7 +543,10 @@ export function MissionView({
           return;
         }
         const body = (await res.json()) as MissionDetailResponse;
-        if (!cancelled) applyPoll(body);
+        if (!cancelled) {
+          applyPoll(body);
+          if (body.mission.needsAttention) void markSeen();
+        }
       } catch {
         // Transient network failure: the next tick retries.
       } finally {
@@ -384,22 +564,27 @@ export function MissionView({
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [applyPoll, missionId, polling, timelineSeeded]);
+  }, [applyPoll, markSeen, missionId, polling, timelineSeeded]);
 
+  // Only follow the bottom when the reader is already there. Loading older
+  // history or scrolling up to read must not yank the viewport on the next
+  // poll.
   useEffect(() => {
+    if (tab !== "chat" || !nearBottomRef.current) return;
     if (typeof bottomRef.current?.scrollIntoView === "function") {
       bottomRef.current.scrollIntoView({ block: "end" });
     }
-  }, [messages.length]);
+  }, [messages.length, tab]);
 
   const control = useCallback(
-    async (action: string) => {
-      if (busy) return;
+    async (action: string): Promise<boolean> => {
+      if (busy) return false;
       setBusy(action);
       setActionError(null);
       try {
         const res = await fetch(`/api/missions/${missionId}/${action}`, {
           method: "POST",
+          signal: requestTimeoutSignal(),
         });
         const body: unknown = await res.json().catch(() => null);
         if (!res.ok) {
@@ -411,21 +596,30 @@ export function MissionView({
                 : "Couldn't update the mission.",
             ),
           );
-          return;
+          return false;
         }
         const mission =
           body && typeof body === "object" && "mission" in body
             ? (body as { mission?: PublicMission }).mission
             : undefined;
-        if (mission) onMissionChanged(mission);
+        if (mission) {
+          if (action === "pause" || action === "stop") {
+            setPendingControl(mission.status === "running" ? action : null);
+          } else {
+            setPendingControl(null);
+          }
+          syncMission(mission);
+        }
         await refreshDetail();
+        return true;
       } catch {
         setActionError(TRANSPORT_ERROR);
+        return false;
       } finally {
         setBusy(null);
       }
     },
-    [busy, missionId, onMissionChanged, refreshDetail],
+    [busy, missionId, refreshDetail, syncMission],
   );
 
   const toggleEmail = useCallback(async () => {
@@ -439,6 +633,7 @@ export function MissionView({
         body: JSON.stringify({
           emailNotifications: !detail.mission.emailNotifications,
         }),
+        signal: requestTimeoutSignal(),
       });
       const body: unknown = await res.json().catch(() => null);
       if (!res.ok) {
@@ -456,14 +651,94 @@ export function MissionView({
         body && typeof body === "object" && "mission" in body
           ? (body as { mission?: PublicMission }).mission
           : undefined;
-      if (mission) onMissionChanged(mission);
+      if (mission) syncMission(mission);
       await refreshDetail();
     } catch {
       setActionError(TRANSPORT_ERROR);
     } finally {
       setBusy(null);
     }
-  }, [busy, detail, missionId, onMissionChanged, refreshDetail]);
+  }, [busy, detail, missionId, refreshDetail, syncMission]);
+
+  const renameMission = useCallback(async () => {
+    if (busy || !detail) return;
+    const title = titleDraft.trim();
+    if (!title) return;
+    setBusy("rename");
+    setActionError(null);
+    try {
+      const res = await fetch(`/api/missions/${missionId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title }),
+        signal: requestTimeoutSignal(),
+      });
+      const body: unknown = await res.json().catch(() => null);
+      if (!res.ok) {
+        setActionError(
+          serverError(
+            body,
+            res.status === 429
+              ? "Too many changes — wait a moment and try again."
+              : "Couldn't rename the mission.",
+          ),
+        );
+        return;
+      }
+      const updated =
+        body && typeof body === "object" && "mission" in body
+          ? (body as { mission?: PublicMission }).mission
+          : undefined;
+      if (updated) {
+        syncMission(updated);
+        setDetail((previous) =>
+          previous
+            ? { ...previous, mission: { ...previous.mission, ...updated } }
+            : previous,
+        );
+        setEditingTitle(false);
+        setTitleDraft("");
+      }
+    } catch {
+      setActionError(TRANSPORT_ERROR);
+    } finally {
+      setBusy(null);
+    }
+  }, [busy, detail, missionId, syncMission, titleDraft]);
+
+  const deleteMissionAction = useCallback(async () => {
+    if (busy) return;
+    setBusy("delete");
+    setActionError(null);
+    try {
+      const res = await fetch(`/api/missions/${missionId}`, {
+        method: "DELETE",
+        signal: requestTimeoutSignal(),
+      });
+      if (!res.ok) {
+        const body: unknown = await res.json().catch(() => null);
+        setActionError(
+          serverError(
+            body,
+            res.status === 429
+              ? "Too many changes — wait a moment and try again."
+              : res.status === 409
+                ? "Stop the mission first — a worker is still running it."
+                : "Couldn't delete the mission.",
+          ),
+        );
+        setDeleteOpen(false);
+        return;
+      }
+      setDeleteOpen(false);
+      onMissionDeleted?.(missionId);
+    } catch {
+      setActionError(TRANSPORT_ERROR);
+      setDeleteOpen(false);
+    } finally {
+      setBusy(null);
+    }
+  }, [busy, missionId, onMissionDeleted]);
 
   const send = useCallback(async () => {
     if (sending || !detail) return;
@@ -488,6 +763,7 @@ export function MissionView({
                 : {}
               : { message, interrupt },
           ),
+          signal: requestTimeoutSignal(),
         },
       );
       const body: unknown = await res.json().catch(() => null);
@@ -508,14 +784,14 @@ export function MissionView({
           : undefined;
       setDraft("");
       setInterrupt(false);
-      if (mission) onMissionChanged(mission);
+      if (mission) syncMission(mission);
       await refreshDetail();
     } catch {
       setActionError(TRANSPORT_ERROR);
     } finally {
       setSending(false);
     }
-  }, [detail, draft, interrupt, missionId, onMissionChanged, refreshDetail, sending]);
+  }, [detail, draft, interrupt, missionId, refreshDetail, sending, syncMission]);
 
   if (loading) {
     return (
@@ -533,10 +809,10 @@ export function MissionView({
         </p>
         <button
           type="button"
-          onClick={() => window.location.reload()}
+          onClick={() => setReloadKey((key) => key + 1)}
           className="rounded-lg border border-zinc-300 px-4 py-1.5 text-sm font-medium text-zinc-700 dark:border-zinc-700 dark:text-zinc-200"
         >
-          Reload
+          Try again
         </button>
       </div>
     );
@@ -544,7 +820,6 @@ export function MissionView({
 
   const mission = detail.mission;
   const agent = missionAgent(agents, mission.agentId);
-  const report = reportSummary(detail.latestReport);
   const artifactIds = reportArtifactIds(detail.latestReport);
   const active = !TERMINAL_MISSION_STATUSES.includes(mission.status);
   const canPause =
@@ -564,7 +839,11 @@ export function MissionView({
   const offerTopUp = shouldOfferBudgetTopUp(mission);
   const canStop = active;
   const canReopen = mission.status === "completed";
-  const canRetry = mission.status === "failed";
+  // A failed mission whose agent no longer exists cannot succeed on retry —
+  // the preflight would fail identically. Only offer Retry when the agent
+  // row is still available; otherwise the banner points to a new mission.
+  const failedAgentMissing = mission.status === "failed" && !agent;
+  const canRetry = mission.status === "failed" && !failedAgentMissing;
   const composerDisabled =
     sending || mission.status === "failed" || mission.status === "cancelled";
   const sendDisabled =
@@ -573,11 +852,13 @@ export function MissionView({
   const heartbeatAt = mission.leaseHeartbeatAt
     ? Date.parse(mission.leaseHeartbeatAt)
     : Number.NaN;
+  const heartbeatStaleAfterMs =
+    detail.leaseStaleAfterMs ?? HEARTBEAT_STALE_MS;
   const workerStalled =
     mission.status === "running" &&
     pollClock > 0 &&
     Number.isFinite(heartbeatAt) &&
-    pollClock - heartbeatAt > HEARTBEAT_STALE_MS;
+    pollClock - heartbeatAt > heartbeatStaleAfterMs;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -585,9 +866,100 @@ export function MissionView({
         <div className="flex flex-wrap items-start gap-x-3 gap-y-2">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
-              <h1 className="truncate text-base font-semibold text-zinc-900 dark:text-zinc-50">
-                {mission.title}
-              </h1>
+              {editingTitle ? (
+                <form
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void renameMission();
+                  }}
+                  className="flex min-w-0 flex-wrap items-center gap-1.5"
+                >
+                  <input
+                    value={titleDraft}
+                    onChange={(event) => setTitleDraft(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key !== "Escape") return;
+                      event.preventDefault();
+                      if (busy !== "rename") {
+                        setEditingTitle(false);
+                        setTitleDraft("");
+                      }
+                    }}
+                    maxLength={120}
+                    aria-label="Mission title"
+                    autoFocus
+                    disabled={busy === "rename"}
+                    className="min-w-0 flex-1 rounded-md border border-zinc-300 bg-white px-2 py-1 text-sm font-semibold text-zinc-900 outline-none focus:border-blue-500 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-50"
+                  />
+                  <button
+                    type="submit"
+                    disabled={busy === "rename" || !titleDraft.trim()}
+                    className="rounded-md bg-blue-600 px-2 py-1 text-xs font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
+                  >
+                    {busy === "rename" ? "Saving…" : "Save"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingTitle(false);
+                      setTitleDraft("");
+                    }}
+                    disabled={busy === "rename"}
+                    className="rounded-md border border-zinc-300 px-2 py-1 text-xs font-medium text-zinc-600 transition-colors hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
+                  >
+                    Cancel
+                  </button>
+                </form>
+              ) : (
+                <>
+                  <h1 className="truncate text-base font-semibold text-zinc-900 dark:text-zinc-50">
+                    {mission.title}
+                  </h1>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTitleDraft(mission.title);
+                      setEditingTitle(true);
+                    }}
+                    disabled={busy !== null}
+                    title="Rename mission"
+                    aria-label={`Rename mission ${mission.title}`}
+                    className="rounded p-1 text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-700 disabled:opacity-50 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+                  >
+                    <svg
+                      xmlns="http://www.w3.org/2000/svg"
+                      viewBox="0 0 16 16"
+                      fill="currentColor"
+                      className="h-3.5 w-3.5"
+                      aria-hidden="true"
+                    >
+                      <path d="M11.06.94a1.5 1.5 0 0 0-2.12 0l-7.5 7.5a1.5 1.5 0 0 0-.44 1.06v2.5a.75.75 0 0 0 .75.75h2.5a1.5 1.5 0 0 0 1.06-.44l7.5-7.5a1.5 1.5 0 0 0 0-2.12l-1.75-1.75ZM3.75 12L9 6.75 10.25 8 5 13.25H3.75V12Z" />
+                    </svg>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDeleteOpen(true)}
+                    disabled={busy !== null}
+                    title="Delete mission"
+                    aria-label={`Delete mission ${mission.title}`}
+                    className="rounded p-1 text-zinc-400 transition-colors hover:bg-red-50 hover:text-red-600 disabled:opacity-50 dark:hover:bg-red-950 dark:hover:text-red-400"
+                  >
+                    <svg
+                      xmlns="http://www.w3.org/2000/svg"
+                      viewBox="0 0 16 16"
+                      fill="currentColor"
+                      className="h-3.5 w-3.5"
+                      aria-hidden="true"
+                    >
+                      <path
+                        fillRule="evenodd"
+                        d="M5 2.5A.5.5 0 0 1 5.5 2H10.5a.5.5 0 0 1 .5.5V4h2.5a.5.5 0 0 1 0 1H13v8a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5h-.5a.5.5 0 0 1 0-1H5V2.5Zm1 1V4h4V3.5H6ZM5 6.5a.5.5 0 0 1 1 0v5a.5.5 0 0 1-1 0v-5Zm3 0a.5.5 0 0 1 1 0v5a.5.5 0 0 1-1 0v-5Zm3 0a.5.5 0 0 1 1 0v5a.5.5 0 0 1-1 0v-5Z"
+                        clipRule="evenodd"
+                      />
+                    </svg>
+                  </button>
+                </>
+              )}
               <span
                 className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset ${missionStatusPillClass(mission.status)}`}
               >
@@ -598,7 +970,10 @@ export function MissionView({
                 {missionStatusLabel(mission.status)}
               </span>
             </div>
-            <p className="mt-0.5 truncate text-sm text-zinc-500 dark:text-zinc-400">
+            <p
+              aria-live="polite"
+              className="mt-0.5 truncate text-sm text-zinc-500 dark:text-zinc-400"
+            >
               {agent ? agent.name : "Unknown agent"}
               <span className="mx-1.5 text-zinc-300 dark:text-zinc-600">·</span>
               {missionActivity(mission)}
@@ -609,10 +984,12 @@ export function MissionView({
               <button
                 type="button"
                 onClick={() => void control("pause")}
-                disabled={busy !== null}
+                disabled={busy !== null || pendingControl !== null}
                 className="rounded-lg border border-zinc-300 px-2.5 py-1 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-900"
               >
-                {busy === "pause" ? "Pausing…" : "Pause"}
+                {busy === "pause" || pendingControl === "pause"
+                  ? "Pausing…"
+                  : "Pause"}
               </button>
             )}
             {canResume && (
@@ -649,10 +1026,12 @@ export function MissionView({
               <button
                 type="button"
                 onClick={() => setConfirmStop(true)}
-                disabled={busy !== null}
+                disabled={busy !== null || pendingControl === "stop"}
                 className="rounded-lg border border-red-200 px-2.5 py-1 text-xs font-medium text-red-600 transition-colors hover:bg-red-50 disabled:opacity-50 dark:border-red-900 dark:text-red-400 dark:hover:bg-red-950"
               >
-                {busy === "stop" ? "Stopping…" : "Stop"}
+                {busy === "stop" || pendingControl === "stop"
+                  ? "Stopping…"
+                  : "Stop"}
               </button>
             )}
           </div>
@@ -708,31 +1087,22 @@ export function MissionView({
               <dd>{formatRelativeTime(mission.lastReportAt)}</dd>
             </div>
           )}
+          {artifactIds.length > 0 && (
+            <div className="flex items-center gap-1">
+              <dt className="sr-only">Artifacts</dt>
+              <dd>
+                <button
+                  type="button"
+                  onClick={() => selectTab("artifacts")}
+                  className="rounded border border-zinc-300 px-1.5 py-0.5 text-[10px] font-medium text-zinc-600 transition-colors hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
+                >
+                  View {artifactIds.length} artifact
+                  {artifactIds.length === 1 ? "" : "s"}
+                </button>
+              </dd>
+            </div>
+          )}
         </dl>
-
-        {report && (
-          <div className="mt-2 rounded-lg bg-zinc-50 px-3 py-2 text-xs text-zinc-600 dark:bg-zinc-900 dark:text-zinc-300">
-            <p className="font-medium text-zinc-700 dark:text-zinc-200">
-              Latest report
-            </p>
-            <p className="mt-0.5 whitespace-pre-wrap">{report.summary}</p>
-            {report.nextStep && (
-              <p className="mt-0.5 text-zinc-500 dark:text-zinc-400">
-                Next: {report.nextStep}
-              </p>
-            )}
-            {artifactIds.length > 0 && (
-              <button
-                type="button"
-                onClick={() => selectTab("artifacts")}
-                className="mt-1.5 rounded border border-zinc-300 px-2 py-0.5 text-[11px] font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
-              >
-                View {artifactIds.length} artifact
-                {artifactIds.length === 1 ? "" : "s"}
-              </button>
-            )}
-          </div>
-        )}
 
         {mission.status === "blocked" && (
           <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
@@ -762,14 +1132,15 @@ export function MissionView({
         )}
         {mission.status === "failed" && (
           <div className="mt-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
-            The mission&apos;s agent was deleted. Recreate it, then retry when
-            ready.
+            {failedAgentMissing
+              ? "The mission's agent was deleted. Start a new mission with an available agent to keep working."
+              : "The mission stopped after an error. Retry when ready."}
           </div>
         )}
         {workerStalled && (
           <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
-            Worker unavailable — retrying. The cycle is still claimed; no action
-            is needed.
+            The worker is temporarily unavailable. We&apos;ll retry
+            automatically — no action is needed.
           </div>
         )}
         {actionError && (
@@ -784,6 +1155,7 @@ export function MissionView({
 
       <nav
         aria-label="Mission views"
+        role="tablist"
         className="flex shrink-0 gap-1 overflow-x-auto border-b border-zinc-200 bg-white px-2 dark:border-zinc-800 dark:bg-zinc-950"
       >
         {TABS.map((item) => {
@@ -791,9 +1163,12 @@ export function MissionView({
           return (
             <button
               key={item.id}
+              id={`mission-tab-${item.id}`}
               type="button"
+              role="tab"
+              aria-selected={selected}
+              aria-controls={`mission-panel-${item.id}`}
               onClick={() => selectTab(item.id)}
-              aria-pressed={selected}
               className={`shrink-0 border-b-2 px-3 py-2 text-sm font-medium transition-colors ${
                 selected
                   ? "border-blue-600 text-blue-700 dark:border-blue-400 dark:text-blue-300"
@@ -806,10 +1181,16 @@ export function MissionView({
         })}
       </nav>
 
-      {tab === "chat" ? (
-        <>
+      <div className="flex min-h-0 flex-1 flex-col">
+      <div
+        id="mission-panel-chat"
+        role="tabpanel"
+        aria-labelledby="mission-tab-chat"
+        hidden={tab !== "chat"}
+        className={tab === "chat" ? "flex min-h-0 flex-1 flex-col" : "hidden"}
+      >
           {detail?.blocker && (
-            <div className="shrink-0 border-b border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-black">
+            <div className="max-h-[45dvh] shrink-0 overflow-y-auto border-b border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-black">
               <MissionBlockerCard
                 key={detail.blocker.id}
                 missionId={missionId}
@@ -819,25 +1200,53 @@ export function MissionView({
               />
             </div>
           )}
-          <div className="min-h-0 flex-1 space-y-2 overflow-y-auto bg-zinc-50 px-4 py-3 dark:bg-black">
-            {messages.length === 0 ? (
-              <p className="py-8 text-center text-sm text-zinc-400">
-                No messages yet. The agent will write here when its first cycle
-                runs.
-              </p>
-            ) : (
-              messages.map((message) => (
-                <MissionMessageBubble key={message.id} message={message} />
-              ))
-            )}
-            <div ref={bottomRef} />
+          <div
+            ref={messagesScrollRef}
+            onScroll={(event) => {
+              const el = event.currentTarget;
+              nearBottomRef.current =
+                el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+            }}
+            className="min-h-0 flex-1 overflow-y-auto bg-zinc-50 px-4 py-3 dark:bg-black"
+          >
+            <div className="mx-auto w-full max-w-3xl space-y-2">
+              {(messagesHasMore || loadingOlderMessages || olderMessagesError) && (
+                <div className="flex justify-center pb-1">
+                  <button
+                    type="button"
+                    onClick={() => void loadOlderMessages()}
+                    disabled={loadingOlderMessages}
+                    className="rounded-lg border border-zinc-300 px-3 py-1 text-xs font-medium text-zinc-600 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
+                  >
+                    {loadingOlderMessages
+                      ? "Loading earlier messages…"
+                      : olderMessagesError
+                        ? "Couldn't load earlier messages. Try again"
+                        : "Load earlier messages"}
+                  </button>
+                </div>
+              )}
+              {messages.length === 0 ? (
+                <p className="py-8 text-center text-sm text-zinc-400">
+                  No messages yet. The agent will write here when its first
+                  cycle runs.
+                </p>
+              ) : (
+                messages.map((message) => (
+                  <MissionMessageBubble key={message.id} message={message} />
+                ))
+              )}
+              <div ref={bottomRef} />
+            </div>
           </div>
 
-          <div className="shrink-0 border-t border-zinc-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-950">
+          <div className="shrink-0 border-t border-zinc-200 bg-white px-4 py-3 dark:border-zinc-800 dark:bg-zinc-950">
             {mission.status === "failed" || mission.status === "cancelled" ? (
-              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+              <p className="mx-auto w-full max-w-3xl text-xs text-zinc-500 dark:text-zinc-400">
                 {mission.status === "failed"
-                  ? "Retry from the header to continue."
+                  ? canRetry
+                    ? "Retry from the header to continue."
+                    : "Start a new mission with an available agent to keep working."
                   : "This mission was stopped. Start a new one to keep working."}
               </p>
             ) : (
@@ -846,8 +1255,9 @@ export function MissionView({
                   event.preventDefault();
                   void send();
                 }}
+                className="mx-auto w-full max-w-3xl"
               >
-                <div className="flex items-end gap-2">
+                <div className="flex items-center gap-2 rounded-[28px] bg-white px-2 py-1 shadow-[0_4px_4px_0_#0000000a,0_0_1px_0_#0000009e] dark:bg-[#303030]">
                   <textarea
                     value={draft}
                     onChange={(event) => setDraft(event.target.value)}
@@ -877,23 +1287,54 @@ export function MissionView({
                           : "Steer the mission — sent with its next cycle…"
                     }
                     aria-label="Message the mission"
-                    className="max-h-40 min-h-[38px] flex-1 resize-y rounded-lg border border-zinc-300 px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                    className="max-h-40 min-h-[48px] flex-1 resize-none bg-transparent px-3 py-3 text-[16px] leading-6 text-zinc-900 outline-none placeholder:text-zinc-500 dark:text-zinc-100 dark:placeholder:text-white/60"
                   />
                   <button
                     type="submit"
                     disabled={sendDisabled}
-                    className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
+                    aria-label={
+                      sending
+                        ? "Sending…"
+                        : mission.status === "completed"
+                          ? draft.trim()
+                            ? "Send & reopen"
+                            : "Reopen"
+                          : "Send"
+                    }
+                    title={
+                      sending
+                        ? "Sending…"
+                        : mission.status === "completed"
+                          ? draft.trim()
+                            ? "Send & reopen"
+                            : "Reopen"
+                          : "Send"
+                    }
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-black text-white transition-colors hover:opacity-70 disabled:cursor-not-allowed disabled:bg-black/10 disabled:text-zinc-900 dark:bg-white dark:text-black dark:disabled:bg-[#454545] dark:disabled:text-white"
                   >
-                    {sending
-                      ? "Sending…"
-                      : mission.status === "completed"
-                        ? draft.trim()
-                          ? "Send & reopen"
-                          : "Reopen"
-                        : "Send"}
+                    {sending ? (
+                      <span className="text-xs" aria-hidden="true">
+                        …
+                      </span>
+                    ) : (
+                      <svg
+                        xmlns="http://www.w3.org/2000/svg"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        className="h-[18px] w-[18px]"
+                        aria-hidden="true"
+                      >
+                        <path d="M12 19V5" />
+                        <path d="m5 12 7-7 7 7" />
+                      </svg>
+                    )}
                   </button>
                 </div>
-                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-400">
+                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 px-2 text-[11px] text-zinc-400">
                   <span>
                     {mission.status === "running"
                       ? "Queued for the next cycle. Interrupt to apply it now."
@@ -917,36 +1358,85 @@ export function MissionView({
               </form>
             )}
           </div>
-        </>
-      ) : tab === "plan" ? (
-        <div className="flex min-h-0 flex-1 flex-col bg-zinc-50 dark:bg-black">
+      </div>
+      {tab === "plan" && (
+        <div
+          id="mission-panel-plan"
+          role="tabpanel"
+          aria-labelledby="mission-tab-plan"
+          className="flex min-h-0 flex-1 flex-col bg-zinc-50 dark:bg-black"
+        >
           <MissionPlanTab mission={mission} />
         </div>
-      ) : tab === "artifacts" ? (
-        <div className="flex min-h-0 flex-1 flex-col bg-zinc-50 dark:bg-black">
+      )}
+      {tab === "artifacts" && (
+        <div
+          id="mission-panel-artifacts"
+          role="tabpanel"
+          aria-labelledby="mission-tab-artifacts"
+          className="flex min-h-0 flex-1 flex-col bg-zinc-50 dark:bg-black"
+        >
           <MissionArtifactsTab mission={mission} />
         </div>
-      ) : (
-        <div className="flex min-h-0 flex-1 flex-col bg-zinc-50 dark:bg-black">
+      )}
+      {tab === "timeline" && (
+        <div
+          id="mission-panel-timeline"
+          role="tabpanel"
+          aria-labelledby="mission-tab-timeline"
+          className="flex min-h-0 flex-1 flex-col bg-zinc-50 dark:bg-black"
+        >
           <MissionTimelineTab
             events={timeline}
             state={timelineState}
             hasOlder={timelineHasOlder}
+            loadingOlder={timelineLoadingOlder}
+            olderError={timelineOlderError}
+            onLoadOlder={() => void loadOlderTimeline()}
             onRetry={() => void loadTimeline()}
           />
         </div>
+      )}
+      {(["plan", "artifacts", "timeline"] as const)
+        .filter((panel) => panel !== tab)
+        .map((panel) => (
+          <div
+            key={panel}
+            id={`mission-panel-${panel}`}
+            role="tabpanel"
+            aria-labelledby={`mission-tab-${panel}`}
+            hidden
+          />
+        ))}
+      </div>
+
+      {deleteOpen && (
+        <ConfirmDialog
+          label={`Delete mission "${mission.title}"`}
+          message="Delete this mission? This removes its chat history, artifacts, and timeline. This cannot be undone."
+          confirmLabel="Delete mission"
+          confirmingLabel="Deleting…"
+          busy={busy === "delete"}
+          onConfirm={() => void deleteMissionAction()}
+          onCancel={() => {
+            if (busy !== "delete") setDeleteOpen(false);
+          }}
+        />
       )}
 
       {confirmStop && (
         <ConfirmDialog
           label={`Stop mission "${mission.title}"`}
-          message="Stop this mission? The agent stops working immediately and the mission cannot be resumed. This cannot be undone."
+          message={
+            mission.status === "running"
+              ? "Stop this mission? The agent is asked to stop at the next safe point and the mission cannot be resumed. This cannot be undone."
+              : "Stop this mission? It cannot be resumed. This cannot be undone."
+          }
           confirmLabel="Stop mission"
           confirmingLabel="Stopping…"
           busy={busy === "stop"}
           onConfirm={() => {
-            setConfirmStop(false);
-            void control("stop");
+            void control("stop").finally(() => setConfirmStop(false));
           }}
           onCancel={() => setConfirmStop(false)}
         />
@@ -957,7 +1447,7 @@ export function MissionView({
         mission={mission}
         onClose={() => setBudgetOpen(false)}
         onUpdated={(updated) => {
-          onMissionChanged(updated);
+          syncMission(updated);
           setDetail((previous) =>
             previous
               ? { ...previous, mission: { ...previous.mission, ...updated } }
@@ -975,7 +1465,10 @@ function MissionMessageBubble({ message }: { message: PublicMissionMessage }) {
   if (message.role === "system") {
     return (
       <div className="flex justify-center">
-        <p className="max-w-[90%] rounded-full bg-zinc-200/70 px-3 py-1 text-center text-[11px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400">
+        <p
+          dir="auto"
+          className="max-w-[90%] rounded-full bg-zinc-200/70 px-3 py-1 text-center text-[11px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400"
+        >
           {message.content}
         </p>
       </div>
@@ -985,6 +1478,7 @@ function MissionMessageBubble({ message }: { message: PublicMissionMessage }) {
   return (
     <div className={`flex ${mine ? "justify-end" : "justify-start"}`}>
       <div
+        dir="auto"
         className={`max-w-[85%] rounded-2xl px-3 py-2 text-sm ${
           mine
             ? "rounded-br-sm bg-blue-600 text-white"
@@ -1000,7 +1494,11 @@ function MissionMessageBubble({ message }: { message: PublicMissionMessage }) {
             {label}
           </p>
         )}
-        <p className="whitespace-pre-wrap break-words">{message.content}</p>
+        <div className={`${MESSAGE_MARKDOWN_CLASS} ${MESSAGE_MARKDOWN_CLASS_DARK}`}>
+          <ReactMarkdown remarkPlugins={[remarkGfm]}>
+            {message.content}
+          </ReactMarkdown>
+        </div>
       </div>
     </div>
   );

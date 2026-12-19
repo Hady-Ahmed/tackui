@@ -111,8 +111,21 @@ vi.mock("./missions/new-mission-dialog", () => ({
 }));
 
 vi.mock("./missions/mission-view", () => ({
-  MissionView: ({ missionId }: { missionId: string }) => (
-    <div data-testid="mission-view">{missionId}</div>
+  MissionView: ({
+    missionId,
+    onMissionDeleted,
+  }: {
+    missionId: string;
+    onMissionDeleted?: (id: string) => void;
+  }) => (
+    <div>
+      <div data-testid="mission-view">{missionId}</div>
+      <button
+        type="button"
+        data-testid="delete-mission"
+        onClick={() => onMissionDeleted?.(missionId)}
+      />
+    </div>
   ),
 }));
 
@@ -260,7 +273,7 @@ describe("ChatShell — mobile viewport contract", () => {
     expect(chatProps.at(-1)?.input?.textArea).toBe(MobileAwareTextArea);
   });
 
-  it("selects a mission deep link and strips the query param", async () => {
+  it("selects a mission deep link and keeps it in the URL for OAuth returns", async () => {
     window.history.pushState(null, "", "/app?agent=agent-1&mission=m1");
     stubShellFetch({ missions: [missionFixture()] });
 
@@ -268,7 +281,7 @@ describe("ChatShell — mobile viewport contract", () => {
 
     expect(await screen.findByTestId("mission-view")).toBeTruthy();
     expect(screen.getByTestId("mission-view").textContent).toBe("m1");
-    expect(window.location.search).not.toContain("mission");
+    expect(window.location.search).toContain("mission=m1");
     expect(window.location.search).not.toContain("agent");
     // The mission view replaces the chat surface entirely.
     expect(screen.queryByTestId("copilot-chat")).toBeNull();
@@ -287,6 +300,7 @@ describe("ChatShell — mobile viewport contract", () => {
       await waitFor(() =>
         expect(screen.queryByTestId("mission-view")).toBeNull(),
       );
+      expect(window.location.search).not.toContain("mission=");
       expect(screen.getByTestId("copilot-chat")).toBeTruthy();
     },
   );
@@ -300,6 +314,21 @@ describe("ChatShell — mobile viewport contract", () => {
 
     expect(await screen.findByTestId("mission-view")).toBeTruthy();
     expect(screen.getByTestId("mission-view").textContent).toBe("m1");
+    expect(window.location.search).toContain("mission=m1");
+  });
+
+  it("clears the selection and URL when the active mission is deleted", async () => {
+    stubShellFetch({ missions: [missionFixture()] });
+    render(<ChatShell />);
+    fireEvent.click(await screen.findByTestId("select-mission"));
+    expect(await screen.findByTestId("mission-view")).toBeTruthy();
+    expect(window.location.search).toContain("mission=m1");
+
+    fireEvent.click(screen.getByTestId("delete-mission"));
+    await waitFor(() =>
+      expect(screen.queryByTestId("mission-view")).toBeNull(),
+    );
+    expect(window.location.search).not.toContain("mission=");
   });
 
   it("selects a newly created mission and closes the dialog", async () => {

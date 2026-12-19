@@ -1838,6 +1838,12 @@ export class PostgresAgentRunner extends AgentRunner {
            GROUP BY thread_id
          ) ar
          LEFT JOIN thread_metadata tm ON ar.thread_id = tm.thread_id
+         -- Mission threads are driven by the mission worker, not the chat
+         -- runtime; they belong to the Missions list, never Conversations.
+         -- Filtering here (not only in the client) keeps them out even when
+         -- the missions API is loading or disabled (503).
+         LEFT JOIN missions m ON m.thread_id = ar.thread_id
+         WHERE m.id IS NULL
          ORDER BY ar.last_created DESC`);
 
     // Build-then-swap: the whole fresh map is built from the snapshot

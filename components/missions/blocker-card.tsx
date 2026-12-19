@@ -27,6 +27,12 @@ const ACTION_LABELS: Record<ToolBlockerResolutionKind, string> = {
   build_integration: "Build the integration",
 };
 
+const CONNECTION_STAGE_LABELS: Record<string, string> = {
+  app_credentials: "App credentials needed",
+  oauth: "Account not connected",
+  scopes: "Missing permissions",
+};
+
 const ACTION_LINKS: Partial<
   Record<ToolBlockerResolutionKind, { href: string; label: string }>
 > = {
@@ -427,12 +433,14 @@ export function MissionBlockerCard({
         values,
       });
       if (payload.warning) setWarning(payload.warning);
+      // Only clear the typed credentials once the server accepted them — a
+      // validation/network failure must not wipe what the user entered.
+      setSecrets({});
       onResolved(payload.mission, payload.blocker ?? null);
     } catch (err) {
       reportError(err);
     } finally {
       setBusy(null);
-      setSecrets({});
     }
   }
 
@@ -650,9 +658,16 @@ export function MissionBlockerCard({
           <p>
             {providerSetup?.label ??
               (view.provider ? providerLabel(view.provider) : "This provider")}
-            {view.stage ? ` — ${view.stage.replaceAll("_", " ")}` : ""}
-            {view.scopes.length > 0 ? ` (scopes: ${view.scopes.join(", ")})` : ""}
+            {view.stage
+              ? ` — ${CONNECTION_STAGE_LABELS[view.stage] ?? view.stage.replaceAll("_", " ")}`
+              : ""}
           </p>
+          {view.scopes.length > 0 && (
+            <p>
+              Permissions needed:{" "}
+              <span className="font-mono">{view.scopes.join(", ")}</span>
+            </p>
+          )}
           {connectionAppFormVisible ? (
             <form onSubmit={submitConnectionApp} noValidate className="space-y-2">
               <p>

@@ -1180,7 +1180,7 @@ describe("lib/agents/run-gate — structured blockers", () => {
           { description: "etsy_keystring", value: "ks" },
           { description: "etsy_shared_secret", value: "ss" },
           { description: "etsy_access_token", value: "tok" },
-          { description: "etsy_shop_id", value: "42" },
+          { description: "etsy_shop_id", value: "42", secret: false },
         ],
         reservedDepKeys: [
           "etsy_keystring",
@@ -1203,7 +1203,7 @@ describe("lib/agents/run-gate — structured blockers", () => {
       { description: "etsy_keystring", value: "ks" },
       { description: "etsy_shared_secret", value: "ss" },
       { description: "etsy_access_token", value: "tok" },
-      { description: "etsy_shop_id", value: "42" },
+      { description: "etsy_shop_id", value: "42", secret: false },
     ]);
     expect(result.reservedDepKeys).toEqual(
       expect.arrayContaining([

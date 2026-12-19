@@ -4,6 +4,7 @@ import {
   formatNextWake,
   formatRelativeTime,
   missionActivity,
+  missionInitial,
   missionMessageLabel,
   missionStatusLabel,
   missionSubtitle,
@@ -111,7 +112,16 @@ describe("mission display helpers", () => {
         mission({ status: "failed", needsAttention: true }),
         NOW,
       ),
-    ).toBe("Needs you");
+    ).toBe("Failed — retry");
+    expect(
+      missionSubtitle(
+        mission({ status: "completed", needsAttention: true }),
+        NOW,
+      ),
+    ).toBe("Completed — review");
+    expect(
+      missionSubtitle(mission({ status: "completed" }), NOW),
+    ).toBe("Completed");
   });
 
   it("describes pause reasons without exposing worker-only detail", () => {
@@ -136,8 +146,15 @@ describe("mission display helpers", () => {
         mission({ status: "paused", pausedReason: "budget", cyclesUsed: 100 }),
       ),
     ).toBe(true);
+    // A terminal mission at zero budget can still be topped up so Reopen or
+    // Retry has cycles to run.
     expect(
       shouldOfferBudgetTopUp(mission({ status: "completed", cyclesUsed: 100 })),
+    ).toBe(true);
+    expect(
+      shouldOfferBudgetTopUp(
+        mission({ status: "completed", maxCycles: 2_000, cyclesUsed: 2_000 }),
+      ),
     ).toBe(false);
     expect(
       shouldOfferBudgetTopUp(
@@ -195,6 +212,14 @@ describe("mission display helpers", () => {
     ).toBe("—");
     expect(formatNextWake(mission({ status: "paused" }), NOW)).toBe("—");
     expect(formatNextWake(mission({ status: "blocked" }), NOW)).toBe("—");
+  });
+
+  it("derives collapsed tile initials from the mission body", () => {
+    expect(missionInitial("Mission: five drafts")).toBe("F");
+    expect(missionInitial("mission:  audit Etsy shops")).toBe("A");
+    expect(missionInitial("Create five drafts")).toBe("C");
+    expect(missionInitial("Mission:   ")).toBe("M");
+    expect(missionInitial("")).toBe("M");
   });
 
   it("maps statuses and message kinds to product copy", () => {

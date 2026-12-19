@@ -48,22 +48,58 @@ export type JsonReadResult =
   | { ok: true; body: unknown }
   | { ok: false; response: NextResponse };
 
+/** Every session/control route body is a small JSON object; cap it at the
+ *  same order as the report callback so a chunked request cannot make the
+ *  route buffer unbounded memory before zod rejects it. */
+export const MAX_JSON_BODY_BYTES = 256 * 1024;
+
+async function readBoundedText(
+  request: Request,
+  maxBytes: number,
+): Promise<{ ok: true; text: string } | { ok: false; tooLarge: boolean }> {
+  const body = request.body;
+  if (!body) return { ok: true, text: "" };
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let bytes = 0;
+  let text = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return { ok: false, tooLarge: true };
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+    text += decoder.decode();
+    return { ok: true, text };
+  } catch {
+    return { ok: false, tooLarge: false };
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 export async function readJson(
   request: Request,
   options: { allowEmpty?: boolean } = {},
 ): Promise<JsonReadResult> {
-  let raw: string;
-  try {
-    raw = await request.text();
-  } catch {
+  const bounded = await readBoundedText(request, MAX_JSON_BODY_BYTES);
+  if (!bounded.ok) {
     return {
       ok: false,
       response: NextResponse.json(
-        { error: "Invalid JSON body" },
-        { status: 400 },
+        bounded.tooLarge
+          ? { error: "Request body is too large." }
+          : { error: "Invalid JSON body" },
+        { status: bounded.tooLarge ? 413 : 400 },
       ),
     };
   }
+  const raw = bounded.text;
   if (raw.trim() === "") {
     if (options.allowEmpty) return { ok: true, body: {} };
     return {

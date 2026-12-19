@@ -722,6 +722,22 @@ describe("getAgents", () => {
       );
     });
 
+    it("strips internal redaction metadata from server context items", async () => {
+      getRunContextItems.mockReturnValue([
+        {
+          description: "etsy_shop_id",
+          value: "42",
+          secret: false,
+        },
+      ]);
+      vi.mocked(listAgents).mockResolvedValue([aguiEntry({ id: "ag1" })]);
+      const map = await getAgents(new Request("http://localhost"));
+      const captured = runMiddleware(injectedMiddleware(map["ag1"]), baseInput);
+      expect(captured.context).toEqual([
+        { description: "etsy_shop_id", value: "42" },
+      ]);
+    });
+
     it("stash wins on a dep-key collision with a client item of a non-reserved shape", async () => {
       // An unfiltered client item and a stash item share a description:
       // the server-resolved stash must come last (dispatcher uses last-wins).

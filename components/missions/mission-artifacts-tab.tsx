@@ -209,6 +209,7 @@ export function MissionArtifactsTab({
                 <a
                   href={href}
                   download={artifact.name}
+                  aria-label={`Download ${artifact.name}`}
                   className="mt-1 text-xs font-medium text-blue-600 hover:underline dark:text-blue-400"
                 >
                   Download

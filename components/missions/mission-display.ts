@@ -1,11 +1,10 @@
 import type { PublicAgent } from "@/lib/agents/agents.config";
 import type { PublicMission } from "@/lib/missions/public";
 import { MISSION_LIFETIME_BUDGET_CAP } from "@/lib/missions/limits";
-import {
-  TERMINAL_MISSION_STATUSES,
-  type MissionMessageKind,
-  type MissionStatus,
-  type PausedReason,
+import type {
+  MissionMessageKind,
+  MissionStatus,
+  PausedReason,
 } from "@/lib/missions/types";
 
 /**
@@ -28,6 +27,14 @@ const STATUS_LABELS: Record<MissionStatus, string> = {
 
 export function missionStatusLabel(status: MissionStatus): string {
   return STATUS_LABELS[status];
+}
+
+/** Collapsed-rail avatar initial. Auto-generated titles all start with the
+ *  same "Mission: " prefix, so the raw first character would collapse every
+ *  tile to "M". Strip that prefix and fall back to "M" when empty. */
+export function missionInitial(title: string): string {
+  const body = title.replace(/^Mission:\s*/i, "").trim();
+  return (body.charAt(0) || "M").toUpperCase();
 }
 
 /** Status dot fill — the per-row and per-header state signal. */
@@ -89,9 +96,10 @@ export function pausedReasonLabel(reason: PausedReason | null): string {
 
 /**
  * Whether the header should offer a top-up. The budget line is always
- * visible; the button appears only when the mission can still run and its
- * remaining cycles are nearly gone — or already gone, which is exactly the
- * budget-paused case. Terminal missions cannot buy more cycles.
+ * visible; the button appears when the remaining cycles are nearly gone or
+ * already gone. That includes terminal missions: a completed/failed mission
+ * at 0 remaining can still be reopened/retried after a top-up, and hiding the
+ * control there stranded the user with a button that always failed.
  */
 export function shouldOfferBudgetTopUp(
   mission: Pick<
@@ -99,7 +107,6 @@ export function shouldOfferBudgetTopUp(
     "status" | "maxCycles" | "cyclesUsed" | "pausedReason"
   >,
 ): boolean {
-  if (TERMINAL_MISSION_STATUSES.includes(mission.status)) return false;
   if (mission.maxCycles >= MISSION_LIFETIME_BUDGET_CAP) return false;
   const remaining = Math.max(0, mission.maxCycles - mission.cyclesUsed);
   return remaining <= Math.max(2, Math.ceil(mission.maxCycles * 0.1));
@@ -183,7 +190,6 @@ export function missionSubtitle(
   mission: PublicMission,
   now = Date.now(),
 ): string {
-  if (mission.needsAttention) return "Needs you";
   switch (mission.status) {
     case "running":
       return mission.currentActivity?.trim() || "Working…";
@@ -195,7 +201,7 @@ export function missionSubtitle(
     case "blocked":
       return "Needs you";
     case "completed":
-      return "Completed";
+      return mission.needsAttention ? "Completed — review" : "Completed";
     case "failed":
       return "Failed — retry";
     case "cancelled":

@@ -137,7 +137,7 @@ the surface instead of showing a list that can never progress.
 | --- | --- | --- | --- |
 | GET | `/api/missions` | launcher's missions, newest first | `missionRead` |
 | POST | `/api/missions` | create on a builder agent (active cap, default 5) | `missionCreate` |
-| GET | `/api/missions/:id` | detail + latest cycle/report + open blocker; `include=timeline,messages&after=&messagesAfter=&messagesLimit=` | `missionRead` |
+| GET | `/api/missions/:id` | detail + latest cycle/report + open blocker + `leaseStaleAfterMs`; `include=timeline,messages&after=&messagesAfter=&messagesLimit=` | `missionRead` |
 | PATCH | `/api/missions/:id` | title (mirrored to the thread) / `emailNotifications` | `missionMutate` |
 | DELETE | `/api/missions/:id` | delete mission + thread rows + tombstones the thread; removes artifact objects after commit; 409 `MISSION_LIVE` while leased | `missionMutate` |
 | POST | `/api/missions/:id/seen` | clear `needs_attention` | `missionMutate` |
@@ -160,7 +160,15 @@ Both are monotonic per mission, so one combined poll can fetch only what the
 UI has not seen without re-reading the newest page. `order=desc` on the
 standalone timeline route returns the newest page first; the Timeline tab
 uses it to seed without replaying the oldest events, then continues forward
-from the newest id through the combined poll.
+from the newest id through the combined poll. The timeline route also accepts
+`before` to page backward, and an initial message page advertises
+`messagesHasMore` when older history exists.
+
+JSON request bodies on these session routes are capped at 256 KiB; an
+oversized body is rejected with 413 before zod parses it. `GET /api/missions/:id`
+also derives `leaseStaleAfterMs` from `MISSION_HEARTBEAT_MS` and
+`MISSION_LEASE_TTL_MS` (falling back to the defaults when unset/invalid) so
+the UI's liveness warning follows the worker's configured timing.
 
 Two planes keep control deadlock-free (plan §6.3). A mission with no worker
 lease is transitioned synchronously by the route — pause/stop cancel an open
@@ -183,10 +191,15 @@ rate-limit env overrides (`MISSION_READ_RATE_MAX`/`MISSION_MUTATE_RATE_MAX`/
 `/run` or `/suggest` on a mission thread with 409 `MISSION_THREAD`, and
 `PATCH`/`DELETE /api/threads/:id` refuse one too — `deleteThread` would
 tombstone the id and permanently brick a mission that still has budget. The
-worker calls `runner.run()` directly, so these HTTP guards do not affect it.
-Mission deletion uses SQL for the thread tables (the runner's owner check is
-a process-local cache), inserts the `deleted_threads` tombstone, and removes
-the mission row in one transaction. The artifact storage keys are read before
+runner's thread-cache refresh excludes mission threads in SQL
+(`missions.thread_id`), so they never leak into Conversations while the
+missions API is loading or disabled (503); the client-side mission-thread
+filter is a second layer. The worker calls `runner.run()` directly, so these
+HTTP guards do not affect it. The conversation list is filtered on the server
+as well, so a mission thread cannot surface as a normal chat while the
+missions list is loading or disabled. Mission deletion uses SQL for the
+thread tables (the runner's owner check is a process-local cache), inserts the
+`deleted_threads` tombstone, and removes the mission row in one transaction. The artifact storage keys are read before
 the cascade and the objects are deleted after commit; a failed object delete
 is logged and never resurrects the mission.
 
@@ -384,43 +397,66 @@ existing sidebar and a view in the main pane, not a new route tree.
   needs-attention first, then running, queued/waiting, paused, completed,
   and failed/cancelled. A row carries the agent avatar with a status dot,
   the title, a live subtitle ("Needs you", the current activity, the next
-  wake, or a pause reason), and `cycles_used / max_cycles`. The collapsed
-  rail shows a few mission tiles (first letter + status dot) and a
-  new-mission button. When `GET /api/missions` answers
-  `503 MISSIONS_NOT_CONFIGURED`, the section is hidden — a deployment
-  without `MISSION_CALLBACK_SECRET` cannot receive reports, so a visible
-  list would be a dead end.
-- **Thread filtering.** Mission thread ids are excluded from each agent's
-  Conversations list client-side; the runtime's thread APIs still work for
-  replay, and the server-side guard above is the authority.
+  wake, or a pause reason), and `cycles_used / max_cycles`. Up to five
+  finished missions stay visible behind a "Show older" toggle; active rows
+  and the active mission are never hidden. The collapsed rail shows a few
+  mission tiles (first letter after stripping the auto-generated `Mission: `
+  prefix, plus status dot) and a new-mission button, keeping the active tile
+  visible. When `GET /api/missions` answers `503 MISSIONS_NOT_CONFIGURED`,
+  the section is hidden — a deployment without `MISSION_CALLBACK_SECRET`
+  cannot receive reports, so a visible list would be a dead end.
+- **Thread filtering.** Mission threads are excluded from the runner's
+  thread list in SQL (`refreshCacheFromDB` joins `missions`), so they stay
+  out of each agent's Conversations list even when the missions API is
+  loading or disabled; the client-side `missionThreadIds` filter is a second
+  layer. The runtime's thread APIs still work for replay, while the
+  server-side guards above remain the authority.
 - **New mission dialog.** Agent picker (builder agents only), goal,
   success criteria, constraints, approval mode, cycle budget
   (25/50/100/200/custom), cycle timeout (15–120 min), minimum wake, optional
   quiet hours with a browser-timezone default, and per-mission email opt-in.
   `POST /api/missions` starts the mission and selects it. With no builder
-  agent the dialog explains why and links to the builder. When the selected
-  agent has an Etsy-connected tool, a "Use Etsy drafts template" action
-  prefills the goal, criteria, and constraints for the first Etsy mission
-  (five drafted, illustrated listings; drafts only, never publish). The
-  template is editable and is not applied automatically — switching agents
-  never silently rewrites a goal the user already typed.
-- **Mission view.** The sticky header shows the title, status pill, agent,
-  current activity, latest report (summary + next step, plus a link to the
-  artifacts the report linked), budget, next wake, and last update, with
-  Pause/Resume/Reopen/Retry/Stop controls. A top-up
-  button appears when the remaining budget is close (within 10%, at least 2
-  cycles) or exhausted — except at the 2,000-cycle lifetime cap, where no
-  top-up is possible and the banner points to a new mission instead. The
-  tabs are Chat, Plan, Artifacts, and Timeline:
-  - **Chat** renders the curated `mission_messages` thread, with the open
-    blocker card above it. The card is typed by blocker kind: an input form,
-    write-only credential fields, a connection card, the tool card
+  agent the dialog explains why and links to the builder, with a Cancel
+  control to close the empty picker. Labels and helper copy spell out that
+  cycle budget is the maximum time per cycle and the wake interval is the
+  shortest wait between cycles. Creation requests time out after 15 s.
+  When the selected agent has an Etsy-connected tool, a "Use Etsy drafts
+  template" action prefills the goal, criteria, and constraints for the
+  first Etsy mission (five drafted, illustrated listings; drafts only,
+  never publish). The template is editable and is not applied
+  automatically — switching agents never silently rewrites a goal the user
+  already typed.
+- **Mission view.** The sticky header shows the title with Rename/Delete
+  actions, status pill, agent, current activity, budget, next wake, last
+  update, and email toggle, with Pause/Resume/Reopen/Retry/Stop controls. The
+  title can be edited in place (PATCH mirrors it to the mission thread), and
+  Delete asks for confirmation through the shared `ConfirmDialog`; deleting
+  a live mission surfaces the server's 409 message, and deleting the active
+  mission clears the selection and URL. Running Pause/Stop controls keep a
+  disabled pending label until the worker settles the command or a poll
+  shows the mission left `running`, preventing duplicate queued commands.
+  Reopen/Retry stay available only when they can succeed: a failed mission
+  whose agent was deleted hides Retry and points to starting a new mission.
+  A top-up button appears when the remaining budget is close (within 10%, at
+  least 2 cycles) or exhausted — including terminal missions at 0 remaining
+  so Reopen/Retry can work — except at the 2,000-cycle lifetime cap, where no
+  top-up is possible and the banner points to a new mission instead. The tabs
+  are Chat, Plan, Artifacts, and Timeline, exposed as a proper tablist with
+  `role="tab"`/`role="tabpanel"` wiring; the chat pane stays mounted while
+  another tab is shown, preserving draft and scroll state.
+  - **Chat** renders the curated `mission_messages` thread as markdown
+    (`ReactMarkdown` + GFM, with `dir="auto"`), with the open blocker card
+    above it. Older history loads on demand in 50-message pages while
+    preserving scroll position, and new messages only auto-scroll when the
+    reader is near the bottom. The card is typed by blocker kind: an input
+    form, write-only credential fields, a connection card, the tool card
     showing the resolver's reason, actor, candidates, and a "Check again"
     action, or the approval card (action, arguments, note, Accept/Deny).
     Accept/Deny is disabled while a request is in flight; a budget error
     leaves the card open for a top-up.
   - **Plan** shows the goal, success criteria, constraints, the agent's plan
-    steps with their statuses, and the dossier's decisions and notes.
+    steps with human-readable status labels (Done, In progress, Blocked, To
+    do), and the dossier's decisions and notes.
   - **Artifacts** lists the mission's saved files from
     `GET /api/missions/:id/artifacts`: raster images render as inline
     previews through the authenticated download route, other MIME types show
@@ -430,25 +466,28 @@ existing sidebar and a view in the main pane, not a new route tree.
     the status changes; terminal missions do not poll. 401/404/503 stop the
     poll and show the reason.
   - **Timeline** seeds the newest 200 journal events, groups them by cycle
-    newest-first, and expands tool calls/results behind a disclosure. Payload
-    keys that look like credentials — including inside the JSON strings tool
-    args/results arrive as — are redacted recursively, and long values are
-    truncated before rendering.
+    newest-first, pages older history on demand, and expands tool
+    calls/results behind a disclosure. Payload keys that look like
+    credentials — including inside the JSON strings tool args/results arrive
+    as — are redacted recursively, and long values are truncated before
+    rendering.
   Banners explain a paused mission by reason, a failed last cycle, and a
-  running mission whose lease heartbeat is older than ~3× the worker's 30 s
-  heartbeat ("worker unavailable — retrying"). Resume is offered whenever the
-  mission has budget headroom (`cyclesUsed < maxCycles`); a budget pause
-  without headroom offers the top-up instead (the server refuses Resume
-  without headroom), and at the lifetime cap neither is offered — the banner
-  explains the cap and suggests a new mission. A queued mission past its wake
-  time reads "waiting for a slot" rather than implying a dead worker. A
-  "Needs you" banner appears while the mission is blocked.
+  running mission whose lease heartbeat is older than the detail's
+  `leaseStaleAfterMs` ("worker unavailable — retrying"). Resume is offered
+  whenever the mission has budget headroom (`cyclesUsed < maxCycles`); a
+  budget pause without headroom offers the top-up instead (the server refuses
+  Resume without headroom), and at the lifetime cap neither is offered — the
+  banner explains the cap and suggests a new mission. A queued mission past
+  its wake time reads "waiting for a slot" rather than implying a dead
+  worker. A "Needs you" banner appears while the mission is blocked.
 - **Budget top-up.** The dialog takes a number of cycles to add, shows the
   resulting `used / cap`, and submits the absolute cap (replay-safe) to
   `POST /budget`. It enforces the +500-per-request and 2,000-lifetime limits
   client-side as well as server-side, surfaces the route's 400 validation
-  messages and 429 retry copy, and the server resumes a budget-paused mission
-  in the same transaction.
+  messages and 429 retry copy, times out a stalled request after 15 s, and
+  the server resumes a budget-paused mission in the same transaction. Budget
+  increases use `GREATEST(max_cycles, $new)` so a stale concurrent top-up can
+  never lower the cap.
 - **Composer.** Sending steers the mission (`POST /steer`); while a cycle
   is running an **Interrupt now** checkbox sends `{interrupt: true}`. On a
   completed mission the send action is Reopen (with the message queued for
@@ -457,7 +496,8 @@ existing sidebar and a view in the main pane, not a new route tree.
   chat composer: coarse pointer inserts a newline, fine pointer sends.
 - **Polling.** One combined request —
   `GET /api/missions/:id?include=messages&messagesAfter=<message seq>` —
-  every 2 s while the mission is `queued`, `running`, or `waiting`. An
+  every 2 s while the mission is `queued`, `running`, `waiting`, or
+  `blocked` (blockers can resolve externally or from another tab). An
   in-flight tick is skipped rather than stacked, a stalled request is
   aborted after 10 s so it cannot wedge the guard, and a response older than
   the one on screen (by `updatedAt`) is ignored. Messages merge by id and
@@ -467,15 +507,25 @@ existing sidebar and a view in the main pane, not a new route tree.
   request adds `include=timeline&after=<event id>` so events and messages
   arrive in one round trip; both cursors are forward-only and merged by id.
   Worker liveness comes from the detail's `leaseHeartbeatAt`: while a
-  mission is `running`, a heartbeat older than 90 s shows the
-  worker-unavailable banner (3× the default 30 s interval; raising
-  `MISSION_HEARTBEAT_MS` widens the real gap). The sidebar list polls
-  every 15 s and on focus while the tab is visible.
-- **Stop.** Stopping is confirmed through the shared `ConfirmDialog`; the
-  mission goes to `cancelled` and cannot be resumed (reopen is only for
-  completed missions, retry only for failed ones).
+  mission is `running`, a heartbeat older than the server-provided
+  `leaseStaleAfterMs` (3× the configured heartbeat, capped at the lease TTL)
+  shows the worker-unavailable banner. The sidebar list polls every 15 s and
+  on focus while the tab is visible. While the tab is hidden polling pauses;
+  becoming visible polls immediately. Opening a mission calls `/seen`
+  immediately, when a poll brings in attention-worthy state while it is
+  open, and when a hidden tab becomes visible; a stale response never rewinds
+  the header.
+- **Stop and delete.** Stopping is confirmed through the shared
+  `ConfirmDialog`; the mission goes to `cancelled` and cannot be resumed
+  (reopen is only for completed missions, retry only for failed ones).
+  Deleting is also confirmed through `ConfirmDialog`, calls
+  `DELETE /api/missions/:id`, and removes the mission from the sidebar and
+  URL when it was active.
 - **Deep link.** `/app?mission=<id>` selects the mission after the list
-  loads and strips the param, mirroring `?agent=`.
+  loads and stays in the URL so a refresh or OAuth/setup round trip returns
+  to the same mission; selecting an agent, new chat, or a thread clears it,
+  as does deleting the active mission. `?agent=` still strips itself after
+  selecting.
 
 ## Worker (`scripts/mission-worker.ts`)
 
@@ -511,7 +561,10 @@ carries it out.
   that the launcher is still a member of the mission's org (solo: still the
   synthetic user) and that the agent still exists as a builder agent. A stale
   owner pauses `owner_unavailable`; a missing or converted agent pauses
-  `agent_config`.
+  `agent_config`. An unexpected exception anywhere in preflight (owner/agent
+  lookup, gate, quota) is caught by the `runMission` wrapper, which pauses the
+  mission with reason `error` and releases its lease instead of leaving the
+  claim stranded until TTL recovery.
 - **Prompt and context.** The cycle sends one user message: the rendered
   dossier (goal, criteria, constraints, plan, and messages received while
   asleep) plus the wake reason and timing. Server-side dependencies — the
@@ -525,7 +578,12 @@ carries it out.
   in-flight run and cancels the mission, while `interrupt` stops it and
   requeues the mission (`wake_reason='steer'`); `steer` only marks the
   command applied because the route already queued the message. Every
-  applied command is stamped.
+  applied command is stamped. A transition out of the running plane
+  (terminal, or `running → paused/blocked`) supersedes remaining pending
+  commands in the same transaction, and the worker's transition-causing
+  command is marked applied, so a stale stop/pause cannot fire after a later
+  resume or reopen. The boundary sweep still honors a command that lands just
+  after the final poll.
 - **Approval pauses (plan §7.5).** A run that ends with a tool call from the
   risk list unanswered by `TOOL_CALL_RESULT` is a confirmation pause: the
   cycle becomes `waiting_approval` (it does not consume another budget unit),
@@ -537,23 +595,33 @@ carries it out.
   mission context. See "Tool approvals" above for the resume contract.
 - **Settlement.** A report is read from the cycle row, never from model text,
   and processed once — the `report_processed` journal row is the
-  idempotency marker. Continues/wakes update the dossier and schedule the
+  idempotency marker, looked up by type/cycle rather than scanning the
+  retained event window. Continues/wakes update the dossier and schedule the
   next claim; `blocked` opens the one mission card; `done` completes;
   `failed` counts toward the three-strike pause. A missing report gets one
   corrective retry inside the same cycle. A late report found on a settled
   cycle is reconciled at the next claim without spending budget; the
   reconciler uses the most recent cycle that has a report, not merely the
-  highest sequence number.
+  highest sequence number. Gate-delivered secret values are scrubbed from
+  every report-derived field (chat messages, title, plan, dossier, blocker
+  payload, and the stored cycle report) before persistence. A blocked
+  transition, blocker row, message, and event commit atomically; a pause/stop
+  that wins over a blocked report discards the blocker rather than leaving an
+  orphan card. A custom approval event never erases an earlier valid one, and
+  resolved-approval lookup queries the mission's blocker rows by cycle rather
+  than a recent-list cap.
 - **Timeout and interruption.** A run past the cycle timeout is stopped and
   gets a bounded grace window. If it settles, the cycle is `timed_out` and
   counts a failure; if it ignores the stop, the cycle is `interrupted` +
   `uncertain`, consumed messages are re-delivered, and the lease is left to
-  expire rather than released under a possibly-writing run.
+  expire rather than released under a possibly-writing run. The corrective
+  report retry follows the same rule when its timeout is truncated.
 - **Shutdown.** SIGINT/SIGTERM stop new claims, abort in-flight runs (which
   mark their cycle interrupted, re-deliver messages, and return the mission
   to `queued` without counting a failure), and wait up to 30 s. A claim that
-  lands after shutdown is returned to `queued`. Recovery settles anything a
-  hard exit leaves behind.
+  lands after shutdown is returned to `queued`, and a run whose signal is
+  already aborted never starts. Recovery settles anything a hard exit leaves
+  behind.
 
 | Variable | Default | Notes |
 | --- | --- | --- |
@@ -566,19 +634,25 @@ carries it out.
 | `MISSION_RECOVERY_INTERVAL_MS` | `30000` | Expired-lease sweep cadence. |
 | `SAAS_MODE` / `BILLING_ENABLED` | app value | Must match the app: the worker re-runs the run gate, and these decide whether the plan/platform-key quota path is enforced. |
 
-All `MISSION_*` values are integers; junk fails boot. The web app does not
-read the worker-only `MISSION_*` variables, and it boots before the worker's
-callback environment exists. It does read `MISSION_ACTIVE_LIMIT` (default 5),
-the mission rate overrides at request time, and the same
-`SAAS_MODE`/`BILLING_ENABLED` flags the worker uses.
+All `MISSION_*` values are integers; junk fails boot. The detail route reads
+`MISSION_HEARTBEAT_MS` and `MISSION_LEASE_TTL_MS` (with defaults) to derive
+the UI's `leaseStaleAfterMs`; the rest of the worker-only settings stay with
+the worker, and the app boots before the worker's callback environment
+exists. The app also reads `MISSION_ACTIVE_LIMIT` (default 5), the mission
+rate overrides at request time, and the same `SAAS_MODE`/`BILLING_ENABLED`
+flags the worker uses.
 
 ## Notifications
 
 In-app attention is independent of email. `needs_attention` is set on
 `blocked`, `completed`, `failed`, and every system pause (budget, quota,
 failures, stalled, agent/owner configuration, worker error), and cleared when
-the mission view opens through `POST /api/missions/:id/seen`. A user pause
-does not set it. The sidebar sorts needs-attention first and shows the badge.
+the mission view opens through `POST /api/missions/:id/seen` (immediately,
+when a poll brings in attention-worthy state while open, and when a hidden
+tab becomes visible). Clearing only flips `needs_attention` and does not bump
+`updated_at`, so reviewing a completed mission never reorders the sidebar. A
+user pause does not set it. The sidebar sorts needs-attention first and shows
+the badge.
 
 Email is per-mission opt-in (the creation checkbox and the header toggle both
 PATCH `emailNotifications`). When enabled, `notifyMissionTransition`

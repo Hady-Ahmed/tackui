@@ -73,6 +73,10 @@ function iso(value: Date | null): string | null {
 }
 
 export function toPublicMission(mission: Mission): PublicMission {
+  // Plan is a JSONB column the worker writes after schema validation, but a
+  // legacy/hand-edited row must degrade to an empty plan rather than 500
+  // every list/detail/action response that serializes the mission.
+  const plan = missionPlanSchema.safeParse(mission.plan);
   return {
     id: mission.id,
     agentId: mission.agentId,
@@ -99,7 +103,7 @@ export function toPublicMission(mission: Mission): PublicMission {
     currentActivityAt: iso(mission.currentActivityAt),
     lastActivityAt: iso(mission.lastActivityAt),
     lastReportAt: iso(mission.lastReportAt),
-    plan: missionPlanSchema.parse(mission.plan),
+    plan: plan.success ? plan.data : [],
     createdAt: mission.createdAt.toISOString(),
     updatedAt: mission.updatedAt.toISOString(),
   };
@@ -232,4 +236,10 @@ export interface MissionDetailResponse {
   timeline?: PublicMissionEvent[];
   messages?: PublicMissionMessage[];
   messagesCursor?: number;
+  /** Present on an initial (no cursor) messages page: another page of older
+   *  messages exists before this one. */
+  messagesHasMore?: boolean;
+  /** How long a lease heartbeat may age before the UI warns the worker is
+   *  stalled. Derived from the worker's heartbeat/TTL configuration. */
+  leaseStaleAfterMs?: number;
 }

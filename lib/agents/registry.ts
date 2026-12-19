@@ -322,7 +322,14 @@ function createAgent(entry: AgentEntry, user: RequestUser): AbstractAgent {
 
     return next.run({
       ...input,
-      context: [...clientContext, ...runContextItems],
+      context: [
+        ...clientContext,
+        // Strip internal redaction metadata before the AG-UI wire.
+        ...runContextItems.map(({ description, value }) => ({
+          description,
+          value,
+        })),
+      ],
       forwardedProps: {
         ...input.forwardedProps,
         user_id: user.id,

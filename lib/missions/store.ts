@@ -693,6 +693,10 @@ export interface TransitionMissionInput {
   title?: string;
   /** One chat-facing message appended in the same transaction. */
   message?: Omit<AddMissionMessageInput, "missionId">;
+  /** The mission's single open blocker, opened in the same transaction as the
+   *  blocked transition (so a crash or lost lease cannot leave a blocked
+   *  mission with no card, or a paused one with an orphan card). */
+  blocker?: Omit<OpenBlockerInput, "missionId">;
 }
 
 const NEEDS_ATTENTION_STATUSES: readonly MissionStatus[] = [
@@ -881,9 +885,25 @@ export async function transitionMissionTx(
     );
   }
 
+  if (input.blocker) {
+    if (input.to !== "blocked") {
+      throw new Error("A mission blocker can only be opened on a blocked transition");
+    }
+    await openMissionBlockerTx(client, {
+      ...input.blocker,
+      missionId: input.id,
+    });
+  }
+
+  // Pending commands are only meaningful while a worker is running the
+  // mission. Terminal transitions and running→paused/blocked settle them as
+  // superseded; leaving pending rows behind lets a stale pause/stop fire
+  // after a later resume or blocker resolve.
   const supersede =
     input.supersedePendingCommands ??
-    ["completed", "failed", "cancelled"].includes(input.to);
+    (["completed", "failed", "cancelled"].includes(input.to) ||
+      (from === "running" &&
+        (input.to === "paused" || input.to === "blocked")));
   if (supersede) {
     await client.query(
       `UPDATE mission_commands SET status = 'superseded', error = 'mission has left the running plane'
@@ -1008,8 +1028,11 @@ export async function updateMissionSettings(
 
 /** Clear the needs-attention badge for the launcher. */
 export async function markMissionSeen(id: string): Promise<Mission | null> {
+  // Opening a mission clears its attention badge but must not count as
+  // activity: bumping updated_at would reorder the sidebar every time a
+  // user reviewed a completed mission.
   const result = await query<MissionRow>(
-    `UPDATE missions SET needs_attention = false, updated_at = now()
+    `UPDATE missions SET needs_attention = false
      WHERE id = $1 RETURNING ${MISSION_COLUMNS}`,
     [id],
   );
@@ -1027,7 +1050,10 @@ export async function topUpMissionBudget(
 ): Promise<Mission | null> {
   return withTransaction(async (client) => {
     const updated = await client.query<MissionRow>(
-      `UPDATE missions SET max_cycles = $2, updated_at = now()
+      // GREATEST keeps concurrent top-ups monotonic: an absolute request
+      // built from a stale read can never lower a cap another request just
+      // raised.
+      `UPDATE missions SET max_cycles = GREATEST(max_cycles, $2), updated_at = now()
        WHERE id = $1 RETURNING ${MISSION_COLUMNS}`,
       [id, maxCycles],
     );
@@ -1330,6 +1356,19 @@ export async function setCycleReportIfAbsent(
     [cycleId, JSON.stringify(validated)],
   );
   return (result.rowCount ?? 0) > 0;
+}
+
+/** Replace a stored report with its secret-scrubbed copy (worker-side after
+ *  the gate resolves the per-run secrets to redact). */
+export async function replaceMissionCycleReport(
+  cycleId: string,
+  report: unknown,
+): Promise<void> {
+  const validated = missionReportSchema.parse(report);
+  await query(
+    `UPDATE mission_cycles SET report = $2::jsonb WHERE id = $1`,
+    [cycleId, JSON.stringify(validated)],
+  );
 }
 
 /**
@@ -1777,20 +1816,61 @@ export async function appendMissionEvent(
 
 export async function listMissionEvents(
   missionId: string,
-  options: { afterId?: number; limit?: number; ascending?: boolean } = {},
+  options: {
+    afterId?: number;
+    beforeId?: number;
+    limit?: number;
+    ascending?: boolean;
+  } = {},
 ): Promise<MissionEvent[]> {
   const limit = options.limit ?? 200;
   const ascending = options.ascending ?? true;
   const after = options.afterId ?? 0;
+  const params: unknown[] = [missionId, after];
+  let where = `mission_id = $1 AND id > $2`;
+  if (options.beforeId !== undefined) {
+    params.push(options.beforeId);
+    where += ` AND id < $${params.length}`;
+  }
+  params.push(limit);
   const result = await query<EventRow>(
     `SELECT id, mission_id, cycle_id, type, payload, created_at
      FROM mission_events
-     WHERE mission_id = $1 AND id > $2
+     WHERE ${where}
      ORDER BY id ${ascending ? "ASC" : "DESC"}
-     LIMIT $3`,
-    [missionId, after, limit],
+     LIMIT $${params.length}`,
+    params,
   );
   return result.rows.map(rowToEvent);
+}
+
+/** The newest event of one type (optionally for one cycle). Used for
+ *  idempotency and progress checks that must not be evicted by the 2,000-row
+ *  event retention cap. */
+export async function getLatestMissionEvent(
+  missionId: string,
+  type: string,
+  options: { cycleId?: string | null } = {},
+): Promise<MissionEvent | null> {
+  const params: unknown[] = [missionId, type];
+  let where = `mission_id = $1 AND type = $2`;
+  if (options.cycleId !== undefined) {
+    if (options.cycleId === null) {
+      where += ` AND cycle_id IS NULL`;
+    } else {
+      params.push(options.cycleId);
+      where += ` AND cycle_id = $${params.length}`;
+    }
+  }
+  const result = await query<EventRow>(
+    `SELECT id, mission_id, cycle_id, type, payload, created_at
+     FROM mission_events
+     WHERE ${where}
+     ORDER BY id DESC
+     LIMIT 1`,
+    params,
+  );
+  return result.rows[0] ? rowToEvent(result.rows[0]) : null;
 }
 
 /* ---------------------------------------------------------------------- */
@@ -1899,6 +1979,27 @@ export async function listMissionBlockers(
     [missionId, limit],
   );
   return result.rows.map(rowToBlocker);
+}
+
+/** The resolved approval for one cycle, independent of how many blockers the
+ *  mission has accumulated (listMissionBlockers is capped and newest-first). */
+export async function findResolvedApprovalBlocker(
+  missionId: string,
+  cycleId: string,
+): Promise<MissionBlocker | null> {
+  const result = await query<BlockerRow>(
+    `SELECT id, mission_id, cycle_id, kind, status, title, detail, payload,
+            resolution, resolved_by, resolved_at, created_at
+     FROM mission_blockers
+     WHERE mission_id = $1
+       AND kind = 'approval'
+       AND status = 'resolved'
+       AND cycle_id = $2
+     ORDER BY created_at DESC
+     LIMIT 1`,
+    [missionId, cycleId],
+  );
+  return result.rows[0] ? rowToBlocker(result.rows[0]) : null;
 }
 
 /** Resolve the open blocker. Returns null when it is not open (already

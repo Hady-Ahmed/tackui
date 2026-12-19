@@ -430,9 +430,11 @@ describe("GET /api/missions/:id", () => {
       latestReport: { report: { summary: string } } | null;
       timeline: Array<{ type: string }>;
       messages: Array<{ content: string }>;
+      leaseStaleAfterMs: number;
     };
     expect(body.mission.id).toBe(mission.id);
     expect(typeof body.mission.leaseHeartbeatAt).toBe("string");
+    expect(body.leaseStaleAfterMs).toBeGreaterThan(0);
     // The lease owner is worker identity; the detail exposes liveness only.
     expect(body.mission).not.toHaveProperty("leaseOwner");
     expect(body.latestReport?.report.summary).toBe("Two drafts created.");
@@ -947,6 +949,36 @@ describe("mission read sub-routes", () => {
     const invalid = await timelineGET(
       new Request(
         `http://localhost/api/missions/${mission.id}/timeline?order=sideways`,
+      ),
+      params(mission.id),
+    );
+    expect(invalid.status).toBe(400);
+  });
+
+  itPg("pages backward through older timeline events with before", async () => {
+    const mission = await seedMission();
+    const first = await appendMissionEvent(mission.id, "first_event", {});
+    const second = await appendMissionEvent(mission.id, "second_event", {});
+    const third = await appendMissionEvent(mission.id, "third_event", {});
+
+    const res = await timelineGET(
+      new Request(
+        `http://localhost/api/missions/${mission.id}/timeline?order=desc&before=${third.id}`,
+      ),
+      params(mission.id),
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      events: Array<{ id: number; type: string }>;
+    };
+    expect(body.events.slice(0, 2).map((event) => event.id)).toEqual([
+      second.id,
+      first.id,
+    ]);
+
+    const invalid = await timelineGET(
+      new Request(
+        `http://localhost/api/missions/${mission.id}/timeline?before=nope`,
       ),
       params(mission.id),
     );

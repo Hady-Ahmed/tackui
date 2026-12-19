@@ -139,6 +139,7 @@ function stubMissionFetch(options: {
   dossier?: MissionDossier;
   report?: unknown;
   heartbeatAt?: string | null;
+  leaseStaleAfterMs?: number;
   blocker?: PublicMissionBlocker | null;
   artifacts?: PublicArtifact[];
   onAction?: (
@@ -184,10 +185,22 @@ function stubMissionFetch(options: {
               }
             : null,
           blocker: state.blocker,
+          leaseStaleAfterMs: options.leaseStaleAfterMs,
         };
         if (params.get("include")?.includes("messages")) {
-          payload.messages = state.messages;
-          payload.messagesCursor = state.messages.at(-1)?.seq ?? 0;
+          const afterRaw = params.get("messagesAfter");
+          if (afterRaw === null) {
+            const page = state.messages.slice(-50);
+            payload.messages = page;
+            payload.messagesCursor = page.at(-1)?.seq ?? 0;
+            payload.messagesHasMore = state.messages.length > 50;
+          } else {
+            const after = Number(afterRaw);
+            const page = state.messages.filter((item) => item.seq > after);
+            payload.messages = page;
+            payload.messagesCursor =
+              page.at(-1)?.seq ?? after;
+          }
         }
         if (params.get("include")?.includes("timeline")) {
           const after = Number(params.get("after") ?? 0);
@@ -199,9 +212,14 @@ function stubMissionFetch(options: {
         method === "GET" &&
         path === `/api/missions/${state.mission.id}/timeline`
       ) {
-        return jsonResponse({
-          events: [...state.events].sort((a, b) => b.id - a.id),
-        });
+        const params = new URL(url, "http://localhost").searchParams;
+        const beforeRaw = params.get("before");
+        const before =
+          beforeRaw === null || beforeRaw === "" ? null : Number(beforeRaw);
+        const sorted = [...state.events]
+          .filter((item) => before === null || item.id < before)
+          .sort((a, b) => b.id - a.id);
+        return jsonResponse({ events: sorted.slice(0, 200) });
       }
       if (
         method === "GET" &&
@@ -209,20 +227,42 @@ function stubMissionFetch(options: {
       ) {
         return jsonResponse(options.artifacts ?? []);
       }
+      if (
+        method === "GET" &&
+        path === `/api/missions/${state.mission.id}/messages`
+      ) {
+        const params = new URL(url, "http://localhost").searchParams;
+        const before = params.get("before");
+        const limit = Number(params.get("limit") ?? 50);
+        const cutoff = before
+          ? state.messages.findIndex((item) => item.id === before)
+          : state.messages.length;
+        const end = cutoff === -1 ? state.messages.length : cutoff;
+        const start = Math.max(0, end - limit);
+        return jsonResponse({
+          messages: state.messages.slice(start, end),
+          hasMore: start > 0,
+        });
+      }
       if (method === "POST" && path.endsWith("/seen")) {
         state.mission = { ...state.mission, needsAttention: false };
         return jsonResponse({ mission: state.mission });
       }
       if (method === "PATCH" && path === `/api/missions/${state.mission.id}`) {
         const body = JSON.parse(String(init?.body)) as {
+          title?: string;
           emailNotifications?: boolean;
         };
         state.mission = {
           ...state.mission,
+          ...(body.title !== undefined ? { title: body.title } : {}),
           emailNotifications:
             body.emailNotifications ?? state.mission.emailNotifications,
         };
         return jsonResponse({ mission: state.mission });
+      }
+      if (method === "DELETE" && path === `/api/missions/${state.mission.id}`) {
+        return jsonResponse(null, 204);
       }
       const action = path.split("/").at(-1)!;
       const body = init?.body ? JSON.parse(String(init.body)) : undefined;
@@ -259,7 +299,7 @@ afterEach(() => {
 });
 
 describe("MissionView — header and chat", () => {
-  it("renders the mission, latest report, and message history, and clears seen", async () => {
+  it("renders the mission and message history, and clears seen", async () => {
     const { fetchMock } = stubMissionFetch({
       initial: mission({ needsAttention: true, currentActivity: "Using Etsy…" }),
       messages: [
@@ -285,7 +325,10 @@ describe("MissionView — header and chat", () => {
     // The mount request asks for messages only; timeline events are PR 5's
     // Timeline tab, and re-adding them here would re-introduce the 200-event
     // page churn this poll deliberately avoids.
-    expect(fetchMock).toHaveBeenCalledWith("/api/missions/m1?include=messages");
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/missions/m1?include=messages",
+      expect.objectContaining({ signal: expect.anything() }),
+    );
     expect(
       fetchMock.mock.calls.some(([url]) => String(url).includes("timeline")),
     ).toBe(false);
@@ -293,21 +336,74 @@ describe("MissionView — header and chat", () => {
     expect(screen.getByText(/Using Etsy/)).toBeTruthy();
     expect(screen.getByText(/Etsy Builder/)).toBeTruthy();
     expect(screen.getByText("3 / 100")).toBeTruthy();
-    expect(screen.getByText("Two drafts created.")).toBeTruthy();
-    expect(screen.getByText("Next: Create three more.")).toBeTruthy();
+    // The report lands in the chat thread as the worker's settlement message;
+    // the header does not duplicate it.
+    expect(screen.queryByText("Latest report")).toBeNull();
+    expect(screen.queryByText("Two drafts created.")).toBeNull();
     expect(screen.getByText("Create five drafts.")).toBeTruthy();
     expect(screen.getByText("Working on it.")).toBeTruthy();
 
     await waitFor(() =>
-      expect(fetchMock).toHaveBeenCalledWith("/api/missions/m1/seen", {
-        method: "POST",
-      }),
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/missions/m1/seen",
+        expect.objectContaining({ method: "POST" }),
+      ),
     );
     await waitFor(() =>
       expect(onMissionChanged).toHaveBeenCalledWith(
         expect.objectContaining({ id: "m1", needsAttention: false }),
       ),
     );
+  });
+
+  it("loads earlier messages when history spans multiple pages", async () => {
+    const history = Array.from({ length: 60 }, (_, index) =>
+      message({
+        id: `m-${index + 1}`,
+        seq: index + 1,
+        content: `Message ${index + 1}`,
+      }),
+    );
+    const { fetchMock } = stubMissionFetch({
+      initial: mission({ status: "completed" }),
+      messages: history,
+    });
+    render(
+      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+    );
+    await screen.findByText("Message 60");
+    expect(screen.queryByText("Message 1")).toBeNull();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Load earlier messages" }),
+    );
+    expect(await screen.findByText("Message 1")).toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/missions/m1/messages?before=m-11&limit=50",
+      expect.objectContaining({ signal: expect.anything() }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Load earlier messages" }),
+      ).toBeNull(),
+    );
+  });
+
+  it("renders markdown in mission messages", async () => {
+    stubMissionFetch({
+      initial: mission({ status: "completed" }),
+      messages: [
+        message({
+          content: "**bold** and [link](https://example.com)",
+        }),
+      ],
+    });
+    render(
+      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+    );
+    expect(await screen.findByText("bold")).toBeTruthy();
+    const link = screen.getByRole("link", { name: "link" });
+    expect(link.getAttribute("href")).toBe("https://example.com");
   });
 
   it("renders the open blocker above the chat and clears it on resolve", async () => {
@@ -383,6 +479,53 @@ describe("MissionView — header and chat", () => {
     expect(screen.getAllByText("First update.")).toHaveLength(1);
   });
 
+  it("clears needs_attention when a mission completes while open", async () => {
+    const { fetchMock, state } = stubMissionFetch({
+      initial: mission({ status: "running", needsAttention: false }),
+    });
+    const onMissionChanged = vi.fn();
+    render(
+      <MissionView
+        missionId="m1"
+        agents={[agent]}
+        onMissionChanged={onMissionChanged}
+      />,
+    );
+    await screen.findByText("Mission: five drafts");
+    expect(fetchMock).not.toHaveBeenCalledWith(
+      "/api/missions/m1/seen",
+      expect.anything(),
+    );
+
+    // The worker finishes the cycle while the user is watching: the poll
+    // delivers the completed + needs-attention state, and the open view must
+    // clear the badge rather than leaving the stale "Needs you" dot behind.
+    state.mission = mission({
+      status: "completed",
+      needsAttention: true,
+      updatedAt: new Date(Date.now() + 1000).toISOString(),
+    });
+
+    await waitFor(() => expect(screen.getByText("Completed")).toBeTruthy(), {
+      timeout: 5_000,
+    });
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/missions/m1/seen",
+        expect.objectContaining({ method: "POST" }),
+      ),
+    );
+    await waitFor(() =>
+      expect(onMissionChanged).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: "m1",
+          status: "completed",
+          needsAttention: false,
+        }),
+      ),
+    );
+  }, 10_000);
+
   it("shows a steer sent to a blocked mission immediately and keeps polling", async () => {
     const first = message({ id: "msg-1", seq: 1, content: "Needs the tool." });
     const { fetchMock } = stubMissionFetch({
@@ -421,6 +564,7 @@ describe("MissionView — header and chat", () => {
     );
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/missions/m1?include=messages&messagesAfter=1",
+      expect.objectContaining({ signal: expect.anything() }),
     );
   });
 
@@ -638,7 +782,7 @@ describe("MissionView — header and chat", () => {
     expect(
       await screen.findByText("Mission not found", {}, { timeout: 3000 }),
     ).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Reload" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
 
     // The interval must stop after the terminal status — no request storm
     // against a mission that no longer exists.
@@ -658,7 +802,7 @@ describe("MissionView — header and chat", () => {
     expect(
       screen.getByText(/Retry from the header to continue/),
     ).toBeTruthy();
-    expect(screen.getByText(/agent was deleted/)).toBeTruthy();
+    expect(screen.getByText(/stopped after an error/)).toBeTruthy();
     expect(screen.queryByLabelText("Message the mission")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
@@ -668,6 +812,21 @@ describe("MissionView — header and chat", () => {
         expect.objectContaining({ method: "POST" }),
       ),
     );
+  });
+
+  it("explains a deleted agent instead of offering a dead-end Retry", async () => {
+    stubMissionFetch({
+      initial: mission({ status: "failed" }),
+    });
+    render(
+      <MissionView missionId="m1" agents={[]} onMissionChanged={() => {}} />,
+    );
+    await screen.findByText("Mission: five drafts");
+    expect(screen.getByText(/agent was deleted/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(
+      screen.getAllByText(/Start a new mission with an available agent/).length,
+    ).toBeGreaterThan(0);
   });
 
   it("leaves Enter to the browser on a coarse pointer and sends on a fine pointer", async () => {
@@ -718,7 +877,7 @@ describe("MissionView — header and chat", () => {
       <MissionView missionId="missing" agents={[agent]} onMissionChanged={() => {}} />,
     );
     expect(await screen.findByText("Mission not found")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Reload" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
   });
 
   it("toggles email updates through the settings PATCH", async () => {
@@ -779,14 +938,21 @@ describe("MissionView — supervision tabs", () => {
     );
     await screen.findByText("Mission: five drafts");
 
-    fireEvent.click(screen.getByRole("button", { name: "Plan" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Plan" }));
     expect(screen.getByText("Five published drafts.")).toBeTruthy();
     expect(screen.getByText("Never publish without approval.")).toBeTruthy();
     expect(screen.getByText("Draft listings")).toBeTruthy();
     expect(screen.getByText("Upload images")).toBeTruthy();
     expect(screen.getByText("Use the blue template.")).toBeTruthy();
     expect(screen.getByText("The shop is seasonal.")).toBeTruthy();
-    expect(screen.queryByLabelText("Message the mission")).toBeNull();
+    // The chat pane stays mounted to preserve scroll/draft state, but is
+    // hidden while another tab is selected.
+    expect(
+      screen
+        .getByLabelText("Message the mission")
+        .closest("#mission-panel-chat")
+        ?.hasAttribute("hidden"),
+    ).toBe(true);
   });
 
   it("points a blocked mission back to the Chat tab", async () => {
@@ -799,7 +965,7 @@ describe("MissionView — supervision tabs", () => {
     await screen.findByText("Mission: five drafts");
     expect(screen.getByText(/waiting on you/)).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Plan" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Plan" }));
     fireEvent.click(screen.getByRole("button", { name: "Open chat" }));
     expect(screen.getByLabelText("Message the mission")).toBeTruthy();
   });
@@ -824,12 +990,12 @@ describe("MissionView — supervision tabs", () => {
     );
     await screen.findByText("Mission: five drafts");
 
-    fireEvent.click(screen.getByRole("button", { name: "Artifacts" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Artifacts" }));
     expect(await screen.findByText("draft.png")).toBeTruthy();
     expect(screen.getByRole("img", { name: "draft.png" }).getAttribute("src")).toBe(
       "/api/artifacts/artifact-1",
     );
-    const download = screen.getByRole("link", { name: "Download" });
+    const download = screen.getByRole("link", { name: "Download draft.png" });
     expect(download.getAttribute("href")).toBe("/api/artifacts/artifact-1");
     expect(download.getAttribute("download")).toBe("draft.png");
     expect(screen.getByText(/image\/png/)).toBeTruthy();
@@ -860,7 +1026,7 @@ describe("MissionView — supervision tabs", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "View 2 artifacts" }));
     expect(await screen.findByText("one.png")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Artifacts" }).getAttribute("aria-pressed")).toBe(
+    expect(screen.getByRole("tab", { name: "Artifacts" }).getAttribute("aria-selected")).toBe(
       "true",
     );
   });
@@ -886,7 +1052,7 @@ describe("MissionView — supervision tabs", () => {
     );
     await screen.findByText("Mission: five drafts");
 
-    fireEvent.click(screen.getByRole("button", { name: "Timeline" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Timeline" }));
     expect(await screen.findByText("Tool call — mission_report")).toBeTruthy();
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/missions/m1/timeline?order=desc",
@@ -914,6 +1080,45 @@ describe("MissionView — supervision tabs", () => {
     expect(await screen.findByText("Report received")).toBeTruthy();
   }, 10_000);
 
+  it("loads older timeline events with the before cursor", async () => {
+    const events = Array.from({ length: 205 }, (_, index) =>
+      event({
+        id: index + 1,
+        type: index === 0 ? "run_error" : "tool_call",
+        payload:
+          index === 0
+            ? { message: "oldest event" }
+            : { name: `tool_${index + 1}` },
+      }),
+    );
+    const { fetchMock } = stubMissionFetch({
+      initial: mission({ status: "completed" }),
+      events,
+    });
+    render(
+      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+    );
+    await screen.findByText("Mission: five drafts");
+    fireEvent.click(screen.getByRole("tab", { name: "Timeline" }));
+
+    const loadOlder = await screen.findByRole("button", {
+      name: "Load older events",
+    });
+    expect(screen.queryByText("oldest event")).toBeNull();
+
+    fireEvent.click(loadOlder);
+    expect(await screen.findByText("oldest event")).toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/missions/m1/timeline?order=desc&before=6",
+      expect.objectContaining({ signal: expect.anything() }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Load older events" }),
+      ).toBeNull(),
+    );
+  });
+
   it("recovers from a failed timeline seed with Retry", async () => {
     const { fetchMock } = stubMissionFetch({
       initial: mission({ status: "running" }),
@@ -935,7 +1140,7 @@ describe("MissionView — supervision tabs", () => {
     );
     await screen.findByText("Mission: five drafts");
 
-    fireEvent.click(screen.getByRole("button", { name: "Timeline" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Timeline" }));
     expect(await screen.findByText("Couldn't load the timeline.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("Mission created")).toBeTruthy();
@@ -979,6 +1184,100 @@ describe("MissionView — supervision tabs", () => {
     });
   });
 
+  it("renames a mission from the header", async () => {
+    const { fetchMock, state } = stubMissionFetch({
+      initial: mission({ status: "paused" }),
+    });
+    render(
+      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+    );
+    await screen.findByText("Mission: five drafts");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Rename mission Mission: five drafts" }),
+    );
+    const input = screen.getByLabelText("Mission title");
+    fireEvent.change(input, { target: { value: "Draft summer listings" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByRole("heading", { name: "Draft summer listings" });
+    expect(state.mission.title).toBe("Draft summer listings");
+    const call = fetchMock.mock.calls.find(
+      (candidate) => (candidate[1] as RequestInit | undefined)?.method === "PATCH",
+    )!;
+    expect(JSON.parse(String((call[1] as RequestInit).body))).toEqual({
+      title: "Draft summer listings",
+    });
+  });
+
+  it("deletes a mission after confirmation", async () => {
+    const onMissionDeleted = vi.fn();
+    const { fetchMock } = stubMissionFetch({
+      initial: mission({ status: "completed" }),
+    });
+    render(
+      <MissionView
+        missionId="m1"
+        agents={[agent]}
+        onMissionChanged={() => {}}
+        onMissionDeleted={onMissionDeleted}
+      />,
+    );
+    await screen.findByText("Mission: five drafts");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Delete mission Mission: five drafts" }),
+    );
+    expect(
+      screen.getByRole("dialog", { name: 'Delete mission "Mission: five drafts"' }),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Delete mission" }));
+    await waitFor(() => expect(onMissionDeleted).toHaveBeenCalledWith("m1"));
+    expect(
+      fetchMock.mock.calls.some(
+        (candidate) =>
+          (candidate[1] as RequestInit | undefined)?.method === "DELETE",
+      ),
+    ).toBe(true);
+  });
+
+  it("does not delete a mission when the confirmation is cancelled", async () => {
+    const onMissionDeleted = vi.fn();
+    const { fetchMock } = stubMissionFetch({
+      initial: mission({ status: "completed" }),
+    });
+    render(
+      <MissionView
+        missionId="m1"
+        agents={[agent]}
+        onMissionChanged={() => {}}
+        onMissionDeleted={onMissionDeleted}
+      />,
+    );
+    await screen.findByText("Mission: five drafts");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Delete mission Mission: five drafts" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onMissionDeleted).not.toHaveBeenCalled();
+    expect(
+      fetchMock.mock.calls.some(
+        (candidate) =>
+          (candidate[1] as RequestInit | undefined)?.method === "DELETE",
+      ),
+    ).toBe(false);
+  });
+
+  it("uses the server-provided heartbeat staleness threshold", async () => {
+    stubMissionFetch({
+      initial: mission({ status: "running" }),
+      heartbeatAt: new Date(Date.now() - 180_000).toISOString(),
+      leaseStaleAfterMs: 300_000,
+    });
+    render(
+      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+    );
+    await screen.findByText("Mission: five drafts");
+    expect(screen.queryByText(/temporarily unavailable/)).toBeNull();
+  });
+
   it("warns when a running mission's worker heartbeat is stale", async () => {
     stubMissionFetch({
       initial: mission({ status: "running" }),
@@ -988,7 +1287,7 @@ describe("MissionView — supervision tabs", () => {
       <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
     );
     await screen.findByText("Mission: five drafts");
-    expect(screen.getByText(/Worker unavailable — retrying/)).toBeTruthy();
+    expect(screen.getByText(/worker is temporarily unavailable/)).toBeTruthy();
   });
 
   it("does not warn for a fresh worker heartbeat", async () => {
@@ -1000,6 +1299,6 @@ describe("MissionView — supervision tabs", () => {
       <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
     );
     await screen.findByText("Mission: five drafts");
-    expect(screen.queryByText(/Worker unavailable/)).toBeNull();
+    expect(screen.queryByText(/temporarily unavailable/)).toBeNull();
   });
 });

@@ -1,14 +1,28 @@
 "use client";
 
+import { useState } from "react";
 import type { PublicAgent } from "@/lib/agents/agents.config";
 import type { PublicMission } from "@/lib/missions/public";
+import { TERMINAL_MISSION_STATUSES } from "@/lib/missions/types";
 import {
   missionAgent,
+  missionInitial,
   missionStatusDotClass,
   missionStatusLabel,
   missionSubtitle,
   sortMissions,
 } from "./mission-display";
+
+/** How many finished missions stay in the sidebar before the rest fold behind
+ *  a "Show older" toggle. Active and attention-worthy rows are never capped. */
+const VISIBLE_PAST_MISSIONS = 5;
+
+function isPastMission(mission: PublicMission): boolean {
+  return (
+    TERMINAL_MISSION_STATUSES.includes(mission.status) &&
+    !mission.needsAttention
+  );
+}
 
 /**
  * The sidebar's Missions section. Expanded rows carry the status dot,
@@ -33,16 +47,42 @@ export function MissionList({
   onNewMission: () => void;
   collapsed?: boolean;
 }) {
+  const [showAllPast, setShowAllPast] = useState(false);
   const sorted = sortMissions(missions);
   const needsYou = sorted.filter((mission) => mission.needsAttention).length;
+  const past = sorted.filter(isPastMission);
+  const hiddenPastCount = Math.max(0, past.length - VISIBLE_PAST_MISSIONS);
+  const visibleIds =
+    hiddenPastCount === 0 || showAllPast
+      ? null
+      : new Set(
+          [
+            ...sorted.filter((mission) => !isPastMission(mission)),
+            ...past.slice(0, VISIBLE_PAST_MISSIONS),
+            ...sorted.filter(
+              (mission) => mission.id === activeMissionId,
+            ),
+          ].map((mission) => mission.id),
+        );
+  const visible = visibleIds
+    ? sorted.filter((mission) => visibleIds.has(mission.id))
+    : sorted;
 
   if (collapsed) {
+    const collapsedMissions = sorted.slice(0, 4);
+    if (
+      activeMissionId &&
+      !collapsedMissions.some((mission) => mission.id === activeMissionId)
+    ) {
+      const active = sorted.find((mission) => mission.id === activeMissionId);
+      if (active) collapsedMissions.unshift(active);
+    }
     return (
-      <div className="mt-2 flex w-full flex-col items-center gap-1 border-t border-zinc-200 pt-2 dark:border-zinc-800">
+      <div className="mt-2 flex max-h-[45dvh] w-full shrink-0 flex-col items-center gap-1 overflow-y-auto border-t border-zinc-200 pt-2 dark:border-zinc-800">
         <p className="text-[9px] font-medium uppercase tracking-wide text-zinc-400">
           Missions
         </p>
-        {sorted.slice(0, 4).map((mission) => {
+        {collapsedMissions.map((mission) => {
           const active = activeMissionId === mission.id;
           return (
             <button
@@ -51,13 +91,15 @@ export function MissionList({
               onClick={() => onSelectMission(mission.id)}
               title={`${mission.title} — ${missionStatusLabel(mission.status)}`}
               aria-label={`Open mission ${mission.title} (${missionStatusLabel(mission.status)})`}
-              className={`relative flex h-9 w-9 items-center justify-center rounded-full text-sm font-medium transition-colors ${
+              className={`relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-sm font-medium transition-colors ${
                 active
                   ? "bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300"
-                  : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
+                  : mission.needsAttention
+                    ? "bg-amber-50 text-amber-700 ring-2 ring-amber-400 dark:bg-amber-950 dark:text-amber-300"
+                    : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
               }`}
             >
-              {mission.title.charAt(0).toUpperCase()}
+              {missionInitial(mission.title)}
               <span
                 role="img"
                 aria-label={missionStatusLabel(mission.status)}
@@ -125,8 +167,9 @@ export function MissionList({
           — give an agent a goal and it will keep working in the background.
         </div>
       ) : (
+        <>
         <ul className="space-y-0.5">
-          {sorted.map((mission) => {
+          {visible.map((mission) => {
             const active = activeMissionId === mission.id;
             const agent = missionAgent(agents, mission.agentId);
             return (
@@ -134,6 +177,7 @@ export function MissionList({
                 <button
                   type="button"
                   onClick={() => onSelectMission(mission.id)}
+                  title={mission.title}
                   className={`flex w-full items-start gap-2 rounded-lg px-3 py-2 text-left transition-colors ${
                     active
                       ? "bg-blue-50 text-blue-700 dark:bg-blue-950 dark:text-blue-300"
@@ -181,6 +225,19 @@ export function MissionList({
             );
           })}
         </ul>
+        {hiddenPastCount > 0 && (
+          <button
+            type="button"
+            onClick={() => setShowAllPast((previous) => !previous)}
+            aria-expanded={showAllPast}
+            className="mt-1 w-full rounded-lg px-3 py-1.5 text-left text-xs font-medium text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-700 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+          >
+            {showAllPast
+              ? "Show fewer"
+              : `Show ${hiddenPastCount} older mission${hiddenPastCount === 1 ? "" : "s"}`}
+          </button>
+        )}
+        </>
       )}
     </div>
   );

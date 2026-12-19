@@ -267,6 +267,9 @@ function ExpandedContent({
   isMobile?: boolean;
 }) {
   const missionThreadIds = new Set(missions.map((mission) => mission.threadId));
+  // The mission view takes over <main>; don't keep the previous agent or
+  // thread row highlighted as if it were the selected surface too.
+  const missionActive = activeMissionId !== null;
   return (
     <>
       <div className="flex items-center justify-between border-b border-zinc-200 p-4 dark:border-zinc-800">
@@ -432,7 +435,7 @@ function ExpandedContent({
                   onClick={() => onSelectAgent(agent.id)}
                   title={hoverTitle}
                   className={`flex w-full flex-col items-start rounded-lg px-3 py-2 text-left transition-colors ${
-                    activeAgent === agent.id
+                    activeAgent === agent.id && !missionActive
                       ? "bg-blue-50 text-blue-700 dark:bg-blue-950 dark:text-blue-300"
                       : muted
                         ? "bg-zinc-100/70 text-zinc-700 hover:bg-zinc-200/70 dark:bg-zinc-900/70 dark:text-zinc-300 dark:hover:bg-zinc-800/70"
@@ -522,7 +525,7 @@ function ExpandedContent({
         {activeAgent && (
           <ConversationList
             agentId={activeAgent}
-            activeThreadId={activeThreadId}
+            activeThreadId={missionActive ? "" : activeThreadId}
             missionThreadIds={missionThreadIds}
             onSelectThread={onSelectThread}
             onNewChat={onNewChat}
@@ -597,7 +600,8 @@ function CollapsedContent({
 
       <nav className="flex flex-1 flex-col items-center gap-1 overflow-y-auto">
         {agents.map((agent) => {
-          const isActive = activeAgent === agent.id;
+          const isActive =
+            activeAgent === agent.id && activeMissionId === null;
           const removed = Boolean(agent.templateRemovedAt);
           const paused = !removed && Boolean(agent.templateUnpublished);
           // Plan-locked (see ExpandedContent) — recoverable, so no mute;

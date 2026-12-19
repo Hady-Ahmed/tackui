@@ -80,7 +80,7 @@ describe("connection provider registry", () => {
       { description: "etsy_keystring", value: "key-1" },
       { description: "etsy_shared_secret", value: "secret-1" },
       { description: "etsy_access_token", value: "token-1" },
-      { description: "etsy_shop_id", value: "shop-1" },
+      { description: "etsy_shop_id", value: "shop-1", secret: false },
     ]);
     expect(deps.reservedDepKeys).toEqual([
       "etsy_keystring",

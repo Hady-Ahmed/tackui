@@ -56,6 +56,7 @@ import {
   finishMissionCycle,
   getLatestMissionCycle,
   getMission,
+  getOpenMissionBlocker,
   listMissionBlockers,
   listMissionEvents,
   listMissionMessages,
@@ -473,6 +474,77 @@ describe("runMission — fresh cycle", () => {
       ),
     ).toBe(true);
     expect(runner.stops).toHaveLength(0);
+  });
+
+  it("scrubs gate-delivered secrets from report-derived state, messages, title, and stored cycle", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const secret = "sk-test-secret-value";
+    const { mission: created, claimed } = await seed();
+    const runner = fakeRunner([
+      async ({ emit, finish }) => {
+        await storeReport(created.id, {
+          status: "done",
+          summary: `Used ${secret} to create the draft.`,
+          result: `Done with ${secret}.`,
+          title: `Draft ${secret}`,
+          state: { apiKey: `key ${secret}`, note: secret },
+        });
+        emit(event(EventType.RUN_FINISHED));
+        finish();
+      },
+    ]);
+
+    const result = await runMission(
+      claimed!,
+      options(),
+      deps(runner, {
+        checkGate: async (): Promise<BuilderRunResolution> => ({
+          ...emptyBuilderRunResolution(),
+          contextItems: [
+            { description: "openai_api_key", value: secret },
+          ],
+          reservedDepKeys: ["openai_api_key"],
+        }),
+      }),
+    );
+
+    expect(result.outcome).toBe("completed");
+    const mission = await getMission(created.id);
+    expect(mission?.title).not.toContain(secret);
+    expect(mission?.dossier.lastReport?.summary).not.toContain(secret);
+    expect(mission?.dossier.recentMessages.join(" ")).not.toContain(secret);
+    expect(JSON.stringify(mission?.dossier.state)).not.toContain(secret);
+    const messages = await listMissionMessages(created.id, { limit: 100 });
+    expect(messages.map((message) => message.content).join(" ")).not.toContain(
+      secret,
+    );
+    const storedCycle = await getLatestMissionCycle(created.id);
+    expect(JSON.stringify(storedCycle?.report)).not.toContain(secret);
+    expect(JSON.stringify(storedCycle?.report)).toContain("[redacted]");
+  });
+
+  it("does not start a run when the worker signal is already aborted", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission: created, claimed } = await seed();
+    const controller = new AbortController();
+    controller.abort();
+    const runner = fakeRunner([
+      () => {
+        throw new Error("the runner must not start");
+      },
+    ]);
+
+    const result = await runMission(
+      claimed!,
+      options({ signal: controller.signal }),
+      deps(runner),
+    );
+
+    expect(result.outcome).toBe("interrupted");
+    expect(runner.calls).toHaveLength(0);
+    const mission = await getMission(created.id);
+    expect(mission?.status).toBe("queued");
+    expect(mission?.leaseOwner).toBeNull();
   });
 
   it("seeds the agent with the cycle input before dispatch", async (ctx) => {
@@ -1413,6 +1485,41 @@ describe("runMission — failures and commands", () => {
     expect(commands.rows.map((row) => row.status)).toEqual(["applied"]);
   });
 
+  it("does not open an orphan blocker when a pause wins over a blocked report", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission: created, claimed } = await seed({ minWakeMinutes: 1 });
+    const gate = deferred();
+    const runner = fakeRunner([
+      async ({ emit, finish }) => {
+        emit(event(EventType.RUN_STARTED));
+        await gate.promise;
+        await storeReport(created.id, {
+          status: "blocked",
+          summary: "Need the shop name before creating drafts.",
+          blocker: {
+            kind: "input",
+            title: "Shop name",
+            detail: "What is your Etsy shop called?",
+            request: { questions: [] },
+          },
+        });
+        emit(event(EventType.RUN_FINISHED));
+        finish();
+      },
+    ]);
+
+    const running = runMission(claimed!, options(), deps(runner));
+    await runner.waitForRun();
+    await enqueueMissionCommand(created.id, "pause");
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    gate.resolve();
+    const result = await running;
+
+    expect(result.outcome).toBe("paused");
+    expect((await getMission(created.id))?.status).toBe("paused");
+    expect(await getOpenMissionBlocker(created.id)).toBeNull();
+  });
+
   it("keeps a pause command pending when the report transition loses the lease", async (ctx) => {
     ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
     const { mission: created, claimed } = await seed({ minWakeMinutes: 1 });
@@ -1563,6 +1670,37 @@ describe("runMission — gates and revalidation", () => {
     const mission = await getMission(created.id);
     expect(mission?.status).toBe("paused");
     expect(mission?.pausedReason).toBe("agent_config");
+  });
+
+  it("pauses and releases the lease when preflight throws", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission: created, claimed } = await seed();
+    const runner = fakeRunner([
+      () => {
+        throw new Error("the runner must not start");
+      },
+    ]);
+
+    const result = await runMission(
+      claimed!,
+      options(),
+      deps(runner, {
+        checkGate: async () => {
+          throw new Error("gate blew up");
+        },
+      }),
+    );
+
+    expect(result.outcome).toBe("paused");
+    expect(runner.calls).toHaveLength(0);
+    const mission = await getMission(created.id);
+    expect(mission?.status).toBe("paused");
+    expect(mission?.pausedReason).toBe("error");
+    expect(mission?.leaseOwner).toBeNull();
+    const messages = await listMissionMessages(created.id, { limit: 100 });
+    expect(messages.some((message) => message.content.includes("gate blew up"))).toBe(
+      true,
+    );
   });
 
   it("opens a blocker for gate blockers without creating a cycle", async (ctx) => {

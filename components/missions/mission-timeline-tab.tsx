@@ -21,11 +21,17 @@ export function MissionTimelineTab({
   events,
   state,
   hasOlder,
+  loadingOlder = false,
+  olderError = false,
+  onLoadOlder,
   onRetry,
 }: {
   events: PublicMissionEvent[];
   state: TimelineLoadState;
   hasOlder: boolean;
+  loadingOlder?: boolean;
+  olderError?: boolean;
+  onLoadOlder?: () => void;
   onRetry: () => void;
 }) {
   if (state === "error" && events.length === 0) {
@@ -72,9 +78,29 @@ export function MissionTimelineTab({
         ))}
       </div>
       <p className="mt-4 text-[11px] text-zinc-400">
-        Secrets are redacted and long payloads are truncated.{" "}
-        {hasOlder && <>Older history is not loaded.</>}
+        Secrets are redacted and long payloads are truncated.
       </p>
+      {hasOlder && onLoadOlder && (
+        <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+          {olderError && (
+            <p role="alert" className="text-xs text-red-600 dark:text-red-400">
+              Couldn&apos;t load older events.
+            </p>
+          )}
+          <button
+            type="button"
+            onClick={onLoadOlder}
+            disabled={loadingOlder}
+            className="rounded-lg border border-zinc-300 px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-900"
+          >
+            {loadingOlder
+              ? "Loading older events…"
+              : olderError
+                ? "Try again"
+                : "Load older events"}
+          </button>
+        </div>
+      )}
     </div>
   );
 }

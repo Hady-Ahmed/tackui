@@ -195,7 +195,7 @@ describe("NewMissionDialog", () => {
     fireEvent.change(screen.getByLabelText(/Goal/), {
       target: { value: "Create five drafts." },
     });
-    fireEvent.change(screen.getByLabelText(/Cycle timeout/), {
+    fireEvent.change(screen.getByLabelText(/Max time per cycle/), {
       target: { value: "5" },
     });
     // Native constraint validation would block a real click on the
@@ -205,7 +205,7 @@ describe("NewMissionDialog", () => {
 
     expect(
       await screen.findByText(
-        "Cycle timeout must be a whole number between 15 and 120 minutes.",
+        "Max time per cycle must be a whole number between 15 and 120 minutes.",
       ),
     ).toBeTruthy();
     expect(fetchMock).not.toHaveBeenCalled();

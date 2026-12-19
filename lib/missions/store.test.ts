@@ -8,6 +8,7 @@ import {
   MissionLeaseLostError,
   MissionPauseReasonRequiredError,
   addMissionMessage,
+  appendMissionEvent,
   cancelOpenMissionBlocker,
   claimPendingMessages,
   countActiveMissions,
@@ -22,6 +23,7 @@ import {
   getMissionByThreadId,
   getMissionForUser,
   getMissionCycle,
+  getLatestMissionEvent,
   getOpenMissionBlocker,
   heartbeatMissionLease,
   hasBudgetHeadroom,
@@ -43,6 +45,7 @@ import {
   setCycleReportIfAbsent,
   setMissionMaxCycles,
   supersedePendingMissionCommands,
+  topUpMissionBudget,
   transitionMission,
   updateCycleRunId,
   type CreateMissionInput,
@@ -425,6 +428,52 @@ describe("status transitions", () => {
     await transitionMission({ id: created.id, expected: "queued", to: "cancelled" });
     expect(await listPendingMissionCommands(created.id)).toEqual([]);
   });
+  it("supersedes pending commands when a running mission pauses", async () => {
+    const created = await createMission(input());
+    await query(
+      `UPDATE missions SET status = 'running', lease_owner = $2,
+         lease_expires_at = now() + interval '5 minutes'
+       WHERE id = $1`,
+      [created.id, WORKER],
+    );
+    await enqueueMissionCommand(created.id, "stop");
+    await transitionMission({
+      id: created.id,
+      expected: "running",
+      to: "paused",
+      leaseOwner: WORKER,
+      patch: { pausedReason: "user" },
+    });
+    expect(await listPendingMissionCommands(created.id)).toEqual([]);
+  });
+
+  it("queries the latest event of one type without scanning the timeline", async () => {
+    const created = await createMission(input());
+    const first = await appendMissionEvent(
+      created.id,
+      "report_processed",
+      { cycleId: "c1" },
+      "c1",
+    );
+    const second = await appendMissionEvent(
+      created.id,
+      "report_processed",
+      { cycleId: "c2" },
+      "c2",
+    );
+    const latest = await getLatestMissionEvent(
+      created.id,
+      "report_processed",
+      { cycleId: "c2" },
+    );
+    expect(latest?.id).toBe(second.id);
+    expect(latest?.id).not.toBe(first.id);
+    expect(
+      await getLatestMissionEvent(created.id, "report_processed", {
+        cycleId: "missing",
+      }),
+    ).toBeNull();
+  });
 });
 
 describe("blockers", () => {
@@ -463,6 +512,30 @@ describe("blockers", () => {
         [created.id],
       ),
     ).rejects.toBeTruthy();
+  });
+
+  it("opens the blocker in the same transaction as the blocked transition", async () => {
+    const created = await createMission(input());
+    await query(
+      `UPDATE missions SET status = 'running', lease_owner = $2,
+         lease_expires_at = now() + interval '5 minutes'
+       WHERE id = $1`,
+      [created.id, WORKER],
+    );
+    const updated = await transitionMission({
+      id: created.id,
+      expected: "running",
+      to: "blocked",
+      leaseOwner: WORKER,
+      blocker: {
+        kind: "input",
+        title: "Shop name",
+        detail: "What is your shop called?",
+        payload: {},
+      },
+    });
+    expect(updated?.status).toBe("blocked");
+    expect((await getOpenMissionBlocker(created.id))?.title).toBe("Shop name");
   });
 
   it("allows a new blocker after the previous one is resolved", async () => {
@@ -650,6 +723,28 @@ describe("events", () => {
     );
     const after = await listMissionEvents(created.id, { afterId: first.id });
     expect(after.some((e) => e.type === "probe")).toBe(true);
+  });
+
+  it("lists events before an id, newest first", async () => {
+    const created = await createMission(input());
+    const { appendMissionEvent } = await import("./store");
+    const first = await appendMissionEvent(created.id, "first_probe", {});
+    const second = await appendMissionEvent(created.id, "second_probe", {});
+    const third = await appendMissionEvent(created.id, "third_probe", {});
+    const older = await listMissionEvents(created.id, {
+      beforeId: third.id,
+      ascending: false,
+    });
+    expect(older.slice(0, 2).map((item) => item.id)).toEqual([
+      second.id,
+      first.id,
+    ]);
+    const bounded = await listMissionEvents(created.id, {
+      beforeId: third.id,
+      limit: 1,
+      ascending: false,
+    });
+    expect(bounded.map((item) => item.id)).toEqual([second.id]);
   });
 
   it("truncates oversized payloads", async () => {
@@ -950,6 +1045,14 @@ describe("budget", () => {
     const updated = await setMissionMaxCycles(created.id, 200);
     expect(updated?.maxCycles).toBe(200);
     expect(hasBudgetHeadroom(updated!)).toBe(true);
+  });
+
+  it("never lowers an existing cap under a stale concurrent top-up", async () => {
+    const created = await createMission(input({ maxCycles: 100 }));
+    const raised = await topUpMissionBudget(created.id, 150);
+    expect(raised?.maxCycles).toBe(150);
+    const stale = await topUpMissionBudget(created.id, 120);
+    expect(stale?.maxCycles).toBe(150);
   });
 
   it("reports headroom correctly", () => {

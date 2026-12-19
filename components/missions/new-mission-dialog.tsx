@@ -13,6 +13,14 @@ const BUILDER_ONLY_HINT =
   "Missions run agents built with the agent builder. Build one first, then launch a mission.";
 
 const TRANSPORT_ERROR = "Couldn't reach the server — please try again.";
+const REQUEST_TIMEOUT_MS = 15_000;
+
+function requestTimeoutSignal(): AbortSignal | undefined {
+  return typeof AbortSignal !== "undefined" &&
+    typeof AbortSignal.timeout === "function"
+    ? AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+    : undefined;
+}
 
 /**
  * The first supported Etsy journey (plan §13.5). Draft creation and image
@@ -24,7 +32,7 @@ const ETSY_TEMPLATE = {
   successCriteria:
     "Five draft listings exist in Etsy, each with one uploaded image, a title, description, 13 tags, a price, and a taxonomy. Every image is saved as a mission artifact. Report the draft listing IDs and artifact IDs.",
   constraints:
-    "Do not publish any listing, change an existing live listing, or touch inventory. Drafts only. If an Etsy call fails with 401, report continue so the next cycle refreshes the token.",
+    "Do not publish any listing, change an existing live listing, or touch inventory. Drafts only. If an Etsy call fails with 401, report continue (end this cycle so the next cycle can refresh the connection).",
 } as const;
 
 function serverError(body: unknown, fallback: string): string {
@@ -163,12 +171,16 @@ function NewMissionDialogBody({
     }
     const timeout = Number(cycleTimeout);
     if (!Number.isInteger(timeout) || timeout < 15 || timeout > 120) {
-      setError("Cycle timeout must be a whole number between 15 and 120 minutes.");
+      setError(
+        "Max time per cycle must be a whole number between 15 and 120 minutes.",
+      );
       return;
     }
     const wake = Number(minWake);
     if (!Number.isInteger(wake) || wake < 1 || wake > 1440) {
-      setError("Minimum wake must be a whole number between 1 and 1440 minutes.");
+      setError(
+        "Shortest wait between cycles must be a whole number between 1 and 1440 minutes.",
+      );
       return;
     }
     if (quietEnabled) {
@@ -188,6 +200,7 @@ function NewMissionDialogBody({
       const res = await fetch("/api/missions", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: requestTimeoutSignal(),
         body: JSON.stringify({
           agentId,
           goal: trimmedGoal,
@@ -256,6 +269,16 @@ function NewMissionDialogBody({
           >
             Build an agent →
           </Link>
+          <div className="mt-4 flex justify-end">
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={busy}
+              className="rounded-lg border border-zinc-300 px-3 py-2 text-sm font-medium text-zinc-700 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300"
+            >
+              Cancel
+            </button>
+          </div>
         </div>
       ) : (
         <form onSubmit={submit} className="mt-4 space-y-4">
@@ -426,7 +449,7 @@ function NewMissionDialogBody({
                 htmlFor="mission-timeout"
                 className="block text-xs font-medium text-zinc-600 dark:text-zinc-300"
               >
-                Cycle timeout (min)
+                Max time per cycle (min)
               </label>
               <input
                 id="mission-timeout"
@@ -444,7 +467,7 @@ function NewMissionDialogBody({
                 htmlFor="mission-min-wake"
                 className="block text-xs font-medium text-zinc-600 dark:text-zinc-300"
               >
-                Minimum wake (min)
+                Shortest wait between cycles (min)
               </label>
               <input
                 id="mission-min-wake"
@@ -468,6 +491,11 @@ function NewMissionDialogBody({
               </label>
             </div>
           </div>
+
+          <p className="-mt-1 text-[11px] text-zinc-400">
+            A cycle is one agent run. The budget caps how many runs the
+            mission may take; the shortest wait spaces them out.
+          </p>
 
           <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
             <label className="flex items-center gap-2 text-sm font-medium text-zinc-700 dark:text-zinc-200">
@@ -553,7 +581,8 @@ function NewMissionDialogBody({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-lg border border-zinc-300 px-3 py-2 text-sm font-medium text-zinc-700 dark:border-zinc-700 dark:text-zinc-300"
+              disabled={busy}
+              className="rounded-lg border border-zinc-300 px-3 py-2 text-sm font-medium text-zinc-700 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300"
             >
               Cancel
             </button>

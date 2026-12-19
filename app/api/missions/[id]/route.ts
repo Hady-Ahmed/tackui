@@ -27,7 +27,24 @@ import {
   toPublicMissionDetail,
 } from "@/lib/missions/public";
 import { missionUpdateSchema } from "@/lib/missions/schemas";
+import {
+  MISSION_WORKER_DEFAULTS,
+  parseMissionWorkerConfig,
+} from "@/lib/missions/lease";
 import { validationFailedResponse } from "@/lib/api/validation";
+
+/** The worker's heartbeat cadence is configurable and shared with its lease
+ *  TTL. Mirror that configuration in the detail payload so the UI's "worker
+ *  stalled" warning doesn't false-positive on a slower heartbeat, or wait
+ *  past a shorter lease. */
+function leaseStaleAfterMs(): number {
+  try {
+    const config = parseMissionWorkerConfig();
+    return Math.min(config.leaseTtlMs, config.heartbeatMs * 3);
+  } catch {
+    return MISSION_WORKER_DEFAULTS.heartbeatMs * 3;
+  }
+}
 
 function parseAfter(raw: string | null): number | null {
   if (raw === null || raw === "") return 0;
@@ -99,6 +116,7 @@ export function GET(
       latestCycle: toPublicCycle(latestCycle),
       latestReport: toPublicCycle(latestReported),
       blocker: toPublicBlocker(blocker),
+      leaseStaleAfterMs: leaseStaleAfterMs(),
     };
 
     if (include.has("timeline")) {
@@ -116,6 +134,11 @@ export function GET(
         messages.length > 0
           ? Math.max(messages[messages.length - 1].seq, messagesAfter ?? 0)
           : (messagesAfter ?? 0);
+      // Only an initial page (no cursor) has an "older" direction worth
+      // advertising; incremental polls always move forward.
+      if (messagesAfter === null) {
+        payload.messagesHasMore = messages.length === messageLimit;
+      }
     }
 
     return NextResponse.json(payload, {

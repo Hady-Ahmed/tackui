@@ -4,12 +4,13 @@ import { withMissionRoute } from "@/lib/missions/http";
 import { toPublicEvent } from "@/lib/missions/public";
 
 /**
- * GET /api/missions/:id/timeline?after=&order=
+ * GET /api/missions/:id/timeline?after=&before=&order=
  *
  * `after` pages forward (ascending). `order=desc` returns the newest page
  * first, which the Timeline tab uses to seed without replaying the oldest
  * 200 events on every mount; live updates then continue forward from the
- * newest id.
+ * newest id. `before` pages backward (oldest-loaded id → next older page)
+ * so the Timeline tab can load older history on demand.
  */
 export function GET(
   request: Request,
@@ -32,6 +33,15 @@ export function GET(
         { status: 400 },
       );
     }
+    const beforeRaw = url.searchParams.get("before");
+    const before =
+      beforeRaw === null || beforeRaw === "" ? undefined : Number(beforeRaw);
+    if (before !== undefined && (!Number.isInteger(before) || before < 0)) {
+      return NextResponse.json(
+        { error: "Invalid before cursor" },
+        { status: 400 },
+      );
+    }
     const order = url.searchParams.get("order");
     if (order !== null && order !== "asc" && order !== "desc") {
       return NextResponse.json(
@@ -41,6 +51,7 @@ export function GET(
     }
     const events = await listMissionEvents(id, {
       afterId: after,
+      beforeId: before,
       limit: 200,
       ascending: order !== "desc",
     });

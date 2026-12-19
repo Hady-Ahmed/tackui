@@ -143,11 +143,10 @@ async function reload(
 
 /**
  * Queue a running-plane command and close the tiny claim/completion race:
- * if the mission left the running plane before/just after the insert, the
- * command is superseded instead of surviving into a later reopen (a stale
- * `stop` would cancel the reopened mission). Terminal transitions supersede
- * pending commands themselves; this only catches the insert-after-commit
- * ordering.
+ * if the mission left the running plane (terminal, or paused/blocked) before/
+ * just after the insert, the command is superseded instead of surviving into
+ * a later resume/reopen (a stale `stop` would cancel the resumed mission).
+ * Queued/waiting remain valid: the next claim applies the command at start.
  */
 async function enqueueWhileRunning(
   actor: MissionActor,
@@ -156,7 +155,11 @@ async function enqueueWhileRunning(
 ): Promise<Mission> {
   const command = await enqueueMissionCommand(id, type);
   const current = await reload(actor, id);
-  if (TERMINAL_MISSION_STATUSES.includes(current.status)) {
+  if (
+    TERMINAL_MISSION_STATUSES.includes(current.status) ||
+    current.status === "paused" ||
+    current.status === "blocked"
+  ) {
     await markMissionCommandSuperseded(
       command.id,
       "mission already left the running plane",

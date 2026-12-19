@@ -61,7 +61,7 @@ describe("MissionArtifactsTab", () => {
     expect(await screen.findByText("report.pdf")).toBeTruthy();
     expect(screen.queryByRole("img")).toBeNull();
     expect(screen.getByText("application/pdf")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Download" }).getAttribute("href")).toBe(
+    expect(screen.getByRole("link", { name: "Download report.pdf" }).getAttribute("href")).toBe(
       "/api/artifacts/artifact-1",
     );
   });

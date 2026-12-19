@@ -31,6 +31,21 @@ function stripQueryParam(name: string): void {
   window.history.replaceState(null, "", next);
 }
 
+/** Keep the open mission in the URL so refreshes and OAuth/app-setup round
+ *  trips return to the same mission instead of dropping back to chat. */
+function setMissionQueryParam(id: string | null): void {
+  const url = new URL(window.location.href);
+  if (id) {
+    if (url.searchParams.get("mission") === id) return;
+    url.searchParams.set("mission", id);
+  } else {
+    if (!url.searchParams.has("mission")) return;
+    url.searchParams.delete("mission");
+  }
+  const next = `${url.pathname}${url.search}${url.hash}`;
+  window.history.replaceState(null, "", next);
+}
+
 export function ChatShell() {
   const router = useRouter();
   const [agents, setAgents] = useState<PublicAgent[]>([]);
@@ -170,14 +185,17 @@ export function ChatShell() {
       const list = (await res.json()) as PublicMission[];
       setMissions(list);
       setMissionsEnabled(true);
-      // One-shot deep link: /app?mission=<id>. The param is stripped so a
-      // later focus/poll refetch does not steal the user back.
+      // Deep link: /app?mission=<id>. Stay in sync with the URL so a
+      // refresh or an OAuth return_to lands back on the open mission.
       const requested = new URLSearchParams(window.location.search).get(
         "mission",
       );
-      if (requested && list.some((mission) => mission.id === requested)) {
-        stripQueryParam("mission");
-        setActiveMissionId(requested);
+      if (requested) {
+        if (list.some((mission) => mission.id === requested)) {
+          setActiveMissionId(requested);
+        } else {
+          stripQueryParam("mission");
+        }
       }
     } catch {
       // Offline / tab hidden mid-flight — keep what we have.
@@ -212,23 +230,27 @@ export function ChatShell() {
     setActiveAgent(id);
     setActiveThreadId(crypto.randomUUID());
     setActiveMissionId(null);
+    setMissionQueryParam(null);
     setRunError(null);
   }, []);
 
   const handleNewChat = useCallback(() => {
     setActiveThreadId(crypto.randomUUID());
     setActiveMissionId(null);
+    setMissionQueryParam(null);
     setRunError(null);
   }, []);
 
   const handleSelectThread = useCallback((threadId: string) => {
     setActiveThreadId(threadId);
     setActiveMissionId(null);
+    setMissionQueryParam(null);
     setRunError(null);
   }, []);
 
   const handleSelectMission = useCallback((id: string) => {
     setActiveMissionId(id);
+    setMissionQueryParam(id);
     setRunError(null);
     setMobileOpen(false);
   }, []);
@@ -247,9 +269,21 @@ export function ChatShell() {
     (mission: PublicMission) => {
       handleMissionChanged(mission);
       setActiveMissionId(mission.id);
+      setMissionQueryParam(mission.id);
       setNewMissionOpen(false);
     },
     [handleMissionChanged],
+  );
+
+  const handleMissionDeleted = useCallback(
+    (id: string) => {
+      setMissions((previous) => previous.filter((mission) => mission.id !== id));
+      if (activeMissionId === id) {
+        setActiveMissionId(null);
+        setMissionQueryParam(null);
+      }
+    },
+    [activeMissionId],
   );
 
   const toggleSidebar = useCallback(() => {
@@ -337,6 +371,7 @@ export function ChatShell() {
             missionId={activeMissionId}
             agents={agents}
             onMissionChanged={handleMissionChanged}
+            onMissionDeleted={handleMissionDeleted}
           />
         ) : activeAgent ? (
           <>

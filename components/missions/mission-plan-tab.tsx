@@ -1,7 +1,7 @@
 "use client";
 
 import type { PublicMissionDetail } from "@/lib/missions/public";
-import type { MissionPlanStep } from "@/lib/missions/types";
+import type { MissionPlanStep, MissionStatus } from "@/lib/missions/types";
 import { formatRelativeTime } from "./mission-display";
 
 const STEP_TONES: Record<MissionPlanStep["status"], string> = {
@@ -19,6 +19,26 @@ const STEP_MARKS: Record<MissionPlanStep["status"], string> = {
   blocked: "!",
   todo: "○",
 };
+
+const STEP_STATUS_LABELS: Record<MissionPlanStep["status"], string> = {
+  done: "Done",
+  doing: "In progress",
+  blocked: "Blocked",
+  todo: "To do",
+};
+
+function emptyPlanCopy(status: MissionStatus): string {
+  switch (status) {
+    case "completed":
+      return "This mission finished without recording a plan.";
+    case "failed":
+      return "This mission failed before recording a plan.";
+    case "cancelled":
+      return "This mission was stopped before recording a plan.";
+    default:
+      return "The agent hasn't written a plan yet. It appears here after its first cycle.";
+  }
+}
 
 export function MissionPlanTab({ mission }: { mission: PublicMissionDetail }) {
   const decisions = mission.dossier.decisions;
@@ -65,8 +85,7 @@ export function MissionPlanTab({ mission }: { mission: PublicMissionDetail }) {
         </h2>
         {mission.plan.length === 0 ? (
           <p className="mt-1 text-sm text-zinc-400">
-            The agent hasn&apos;t written a plan yet. It appears here after the
-            first completed cycle.
+            {emptyPlanCopy(mission.status)}
           </p>
         ) : (
           <ol className="mt-2 space-y-1.5">
@@ -85,7 +104,7 @@ export function MissionPlanTab({ mission }: { mission: PublicMissionDetail }) {
                   {step.step}
                 </span>
                 <span className="shrink-0 text-[10px] uppercase tracking-wide opacity-70">
-                  {step.status}
+                  {STEP_STATUS_LABELS[step.status]}
                 </span>
               </li>
             ))}

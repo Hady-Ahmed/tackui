@@ -161,7 +161,9 @@ function buildRunDeps(input: ProviderRunDepsInput) {
       { description: keys[0], value: input.appKey },
       { description: keys[1], value: input.appSecret },
       { description: keys[2], value: input.accessToken },
-      { description: keys[3], value: input.accountId },
+      // A shop id is an identifier, not a credential — keep it out of the
+      // worker's exact-value secret scrub so timeline tool args stay legible.
+      { description: keys[3], value: input.accountId, secret: false },
     ],
     reservedDepKeys: keys,
   };

@@ -567,7 +567,7 @@ describe("MissionBlockerCard", () => {
       }),
     );
 
-    expect(screen.getByText(/Etsy — app credentials/)).toBeTruthy();
+    expect(screen.getByText(/Etsy — App credentials needed/)).toBeTruthy();
     expect(screen.getByText(/listings_r, listings_w/)).toBeTruthy();
     expect(await screen.findByLabelText("Keystring")).toBeTruthy();
     expect(screen.getByLabelText("Shared secret")).toBeTruthy();

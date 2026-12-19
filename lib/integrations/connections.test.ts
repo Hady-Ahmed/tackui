@@ -278,7 +278,7 @@ describe("resolveConnectionDeps", () => {
       { description: "etsy_keystring", value: "key-123" },
       { description: "etsy_shared_secret", value: "secret-456" },
       { description: "etsy_access_token", value: "access-9" },
-      { description: "etsy_shop_id", value: "shop-9" },
+      { description: "etsy_shop_id", value: "shop-9", secret: false },
     ]);
     expect(resolution.deps.reservedDepKeys).toEqual([
       "etsy_keystring",

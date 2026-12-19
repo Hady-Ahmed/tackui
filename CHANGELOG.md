@@ -4,6 +4,55 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Added: mission rename and delete from the header.** The mission title can
+  be edited in place (the PATCH mirrors it to the mission thread), and Delete
+  asks for confirmation before calling `DELETE /api/missions/:id`; deleting
+  the active mission clears the sidebar selection and `?mission=` URL.
+  Selecting a mission now stays in the URL so a refresh or OAuth return
+  reopens it, and agent/new-chat/thread selection clears it.
+
+- **Fixed: mission chat, review, and sidebar UX.** The Chat tab renders
+  messages as markdown with `dir="auto"`, loads older history in 50-message
+  pages while keeping scroll position, only auto-scrolls when the reader is
+  near the bottom, and stays mounted (draft and scroll preserved) when
+  switching to Plan/Artifacts/Timeline; those tabs now expose proper
+  tablist/tabpanel wiring. Plan steps show human labels (Done, In progress,
+  Blocked, To do). The Timeline tab pages older events on demand. The
+  sidebar caps finished missions behind a "Show older" toggle (active and
+  attention rows stay visible), collapsed tiles derive initials after the
+  `Mission: ` prefix and keep the active tile, and only the active row is
+  highlighted. Opening a mission clears `needs_attention` immediately, when
+  a poll brings in attention-worthy state, and when a hidden tab becomes
+  visible, without bumping `updated_at` or reordering the sidebar. The
+  header offers top-up on terminal missions at 0 remaining so Reopen/Retry
+  can work, hides Retry when the mission's agent was deleted, keeps
+  Pause/Stop disabled with a pending label until the worker settles, and
+  bases the "worker unavailable" warning on the detail's server-derived
+  `leaseStaleAfterMs` rather than a hardcoded 90 s. The New Mission dialog
+  gains a Cancel control on the empty picker, clearer cycle labels/helper
+  copy, 15 s request timeouts (also on budget top-up), and clearer Etsy
+  template wording; connection blockers show readable setup stages and
+  permissions instead of raw keys.
+
+- **Fixed: mission worker, API, and control hardening.** An unexpected
+  preflight exception now pauses the claimed mission with reason `error` and
+  releases its lease instead of stranding it until TTL recovery. Pending
+  commands are superseded when a mission leaves the running plane (including
+  `running → paused/blocked`), budget top-ups are monotonic, and a blocked
+  transition writes the mission, blocker, message, and event atomically so a
+  racing pause/stop cannot leave an orphan card. Gate-delivered secret
+  values are scrubbed from every persisted report-derived field, while the
+  non-secret `etsy_shop_id` carries redaction metadata that is stripped
+  before the AG-UI wire; malformed custom approval events no longer erase a
+  valid earlier one; resolved approval lookups query by cycle instead of a
+  bounded event window; the corrective report retry keeps its lease when its
+  timeout is truncated; an already-aborted shutdown signal never starts a
+  run; malformed stored plans degrade to an empty plan; and mission JSON
+  request bodies are capped at 256 KiB (413 when oversized). Mission
+  threads are also filtered out of the runner's thread cache in SQL so they
+  no longer leak into Conversations while `/api/missions` is loading or
+  disabled.
+
 - **Fixed: live image generation works with current OpenAI image models.**
   agno's stock `DalleTools` pins the retired `dall-e-3`/`dall-e-2` models and
   expects URL responses, so a live mission attaching `create_image` failed

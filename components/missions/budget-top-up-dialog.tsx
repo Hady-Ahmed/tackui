@@ -11,6 +11,14 @@ import { useDialogFocus } from "@/components/use-dialog-focus";
 
 const PRESETS = [25, 50, 100] as const;
 const TRANSPORT_ERROR = "Couldn't reach the server — please try again.";
+const REQUEST_TIMEOUT_MS = 15_000;
+
+function requestTimeoutSignal(): AbortSignal | undefined {
+  return typeof AbortSignal !== "undefined" &&
+    typeof AbortSignal.timeout === "function"
+    ? AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+    : undefined;
+}
 
 function serverError(body: unknown, fallback: string): string {
   if (body && typeof body === "object" && "error" in body) {
@@ -144,6 +152,7 @@ function BudgetTopUpDialogBody({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ maxCycles: nextCap }),
+        signal: requestTimeoutSignal(),
       });
       const body: unknown = await res.json().catch(() => null);
       if (!res.ok) {

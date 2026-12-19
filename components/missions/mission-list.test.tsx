@@ -115,6 +115,57 @@ describe("MissionList", () => {
     expect(onNewMission).toHaveBeenCalled();
   });
 
+  it("caps finished missions behind a show-older toggle while keeping active rows", () => {
+    const past = Array.from({ length: 7 }, (_, index) =>
+      mission({
+        id: `done-${index}`,
+        title: `Mission: finished ${index}`,
+        status: "completed",
+        updatedAt: new Date(Date.now() - index * 60_000).toISOString(),
+      }),
+    );
+    renderList({
+      missions: [
+        ...past,
+        mission({ id: "live", title: "Mission: live", status: "running" }),
+        mission({
+          id: "attention",
+          title: "Mission: review me",
+          status: "completed",
+          needsAttention: true,
+        }),
+      ],
+    });
+
+    expect(screen.getByText("Mission: live")).toBeTruthy();
+    expect(screen.getByText("Mission: review me")).toBeTruthy();
+    expect(screen.getByText("Mission: finished 0")).toBeTruthy();
+    expect(screen.getByText("Mission: finished 4")).toBeTruthy();
+    expect(screen.queryByText("Mission: finished 5")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Show 2 older missions" }),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Show 2 older missions" }));
+    expect(screen.getByText("Mission: finished 6")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Show fewer" }));
+    expect(screen.queryByText("Mission: finished 6")).toBeNull();
+  });
+
+  it("keeps the selected past mission visible even when capped", () => {
+    const past = Array.from({ length: 7 }, (_, index) =>
+      mission({
+        id: `done-${index}`,
+        title: `Mission: finished ${index}`,
+        status: "completed",
+        updatedAt: new Date(Date.now() - index * 60_000).toISOString(),
+      }),
+    );
+    renderList({ missions: past, activeMissionId: "done-6" });
+    expect(screen.getByText("Mission: finished 6")).toBeTruthy();
+    expect(screen.queryByText("Mission: finished 5")).toBeNull();
+  });
+
   it("renders the collapsed rail as mission tiles with a new-mission button", () => {
     const onSelectMission = vi.fn();
     renderList({ collapsed: true, onSelectMission, missions: [mission()] });
@@ -122,6 +173,7 @@ describe("MissionList", () => {
     const tile = screen.getByRole("button", {
       name: /Open mission Mission: five drafts/,
     });
+    expect(tile.textContent).toContain("F");
     fireEvent.click(tile);
     expect(onSelectMission).toHaveBeenCalledWith("m1");
     expect(

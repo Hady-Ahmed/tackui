@@ -53,20 +53,21 @@ import {
   appendMissionEvent,
   createMissionCycle,
   finishMissionCycle,
+  findResolvedApprovalBlocker,
   getLatestMissionCycle,
+  getLatestMissionEvent,
   getLatestReportedCycle,
   getMission,
   getMissionCycle,
+  getOpenMissionBlocker,
   hasBudgetHeadroom,
-  listMissionBlockers,
-  listMissionEvents,
   listPendingMissionCommands,
   markMissionCommandApplied,
   markMissionCommandSuperseded,
-  openMissionBlocker,
   redeliverCycleMessages,
   refreshMissionOwnerSnapshot,
   releaseMissionLease,
+  replaceMissionCycleReport,
   resumeMissionCycleForApproval,
   resumeWaitingApprovalCycle,
   transitionMission,
@@ -274,13 +275,7 @@ export async function readApprovalDecision(
   missionId: string,
   cycleId: string,
 ): Promise<ApprovalDecision | null> {
-  const blockers = await listMissionBlockers(missionId, 100);
-  const blocker = blockers.find(
-    (candidate) =>
-      candidate.kind === "approval" &&
-      candidate.status === "resolved" &&
-      candidate.cycleId === cycleId,
-  );
+  const blocker = await findResolvedApprovalBlocker(missionId, cycleId);
   if (!blocker?.resolution) return null;
   const toolCallId = blocker.payload.toolCallId;
   if (typeof toolCallId !== "string" || toolCallId.length === 0) return null;
@@ -297,14 +292,10 @@ export async function wasReportProcessed(
   missionId: string,
   cycleId: string,
 ): Promise<boolean> {
-  const events = await listMissionEvents(missionId, {
-    limit: 2000,
-    ascending: false,
-  });
-  return events.some(
-    (event) =>
-      event.type === "report_processed" &&
-      event.payload.cycleId === cycleId,
+  return (
+    (await getLatestMissionEvent(missionId, "report_processed", {
+      cycleId,
+    })) !== null
   );
 }
 
@@ -428,6 +419,9 @@ interface AttemptParams {
   riskTools: readonly string[];
   redactValues: readonly string[];
   journal: MissionEventJournal;
+  /** Worker shutdown signal: checked before a run starts so a pre-aborted
+   *  worker never launches a model call. */
+  signal?: AbortSignal;
   /** Register the current attempt's abort hook with the heartbeat/shutdown. */
   onAbortReady: (abort: ((reason: AttemptStopReason) => void) | null) => void;
 }
@@ -438,6 +432,71 @@ function scrubText(
   max = TEXT_LIMIT,
 ): string {
   return redactSecretValues(value, secrets).slice(0, max);
+}
+
+/** Recursively scrub exact secret values out of arbitrary persisted JSON
+ *  (blocker payloads, report state, plan text). */
+function scrubValue(value: unknown, secrets: readonly string[]): unknown {
+  if (secrets.length === 0) return value;
+  if (typeof value === "string") return redactSecretValues(value, secrets);
+  if (Array.isArray(value)) {
+    return value.map((item) => scrubValue(item, secrets));
+  }
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [key, child] of Object.entries(value)) {
+      out[key] = scrubValue(child, secrets);
+    }
+    return out;
+  }
+  return value;
+}
+
+/** A report is agent-authored and may echo a gate-delivered secret. Scrub
+ *  every user-visible string before it reaches the dossier, chat, blocker,
+ *  plan, or stored cycle report. */
+function scrubReport(
+  report: MissionReport,
+  secrets: readonly string[],
+): MissionReport {
+  if (secrets.length === 0) return report;
+  return {
+    ...report,
+    summary: redactSecretValues(report.summary, secrets),
+    ...(report.next_step !== undefined
+      ? { next_step: redactSecretValues(report.next_step, secrets) }
+      : {}),
+    ...(report.result !== undefined
+      ? { result: redactSecretValues(report.result, secrets) }
+      : {}),
+    ...(report.title !== undefined
+      ? { title: redactSecretValues(report.title, secrets) }
+      : {}),
+    ...(report.plan !== undefined
+      ? {
+          plan: report.plan.map((step) => ({
+            ...step,
+            step: redactSecretValues(step.step, secrets),
+          })),
+        }
+      : {}),
+    ...(report.state !== undefined
+      ? { state: scrubValue(report.state, secrets) as Record<string, unknown> }
+      : {}),
+    ...(report.blocker
+      ? {
+          blocker: {
+            ...report.blocker,
+            title: redactSecretValues(report.blocker.title, secrets),
+            detail: redactSecretValues(report.blocker.detail, secrets),
+            request: scrubValue(
+              report.blocker.request,
+              secrets,
+            ) as Record<string, unknown>,
+          },
+        }
+      : {}),
+  };
 }
 
 function parseToolArgs(raw: string): unknown {
@@ -656,7 +715,9 @@ function runAttempt(params: AttemptParams): Promise<AttemptResult> {
         case EventType.CUSTOM: {
           const { name, value } = event as { name?: unknown; value?: unknown };
           if (name === "mission.approval_required") {
-            result.approvalPause = readCustomApproval(value);
+            // A malformed custom event must not erase a valid earlier one.
+            result.approvalPause =
+              readCustomApproval(value) ?? result.approvalPause;
           }
           break;
         }
@@ -715,6 +776,12 @@ function runAttempt(params: AttemptParams): Promise<AttemptResult> {
     params.onAbortReady((reason) => {
       void requestStop(reason);
     });
+
+    if (params.signal?.aborted) {
+      result.stopReason = "shutdown";
+      finish();
+      return;
+    }
 
     try {
       // AbstractAgent.runAgent() serializes the AGENT's own
@@ -954,10 +1021,14 @@ async function blockRunningMission(
   },
   workerId: string,
 ): Promise<Mission | null> {
-  // Transition first: it is the lease-guarded authority. Opening the blocker
-  // and writing the message before it would leave a stray card behind if a
-  // stale worker lost the race. The (rare) crash between the two writes
-  // loses the card, not the mission state.
+  // Enrich before the transaction (the resolver reads the catalog/DB). The
+  // lease-guarded transition, blocker card, message, and event all commit in
+  // one transaction: a stale worker loses the race without leaving a stray
+  // card behind, and a crash cannot leave the mission blocked with no card.
+  const payload =
+    draft.kind === "tool"
+      ? await enrichToolPayload(mission, draft.payload)
+      : draft.payload;
   const updated = await transitionMission({
     id: mission.id,
     expected: "running",
@@ -968,41 +1039,38 @@ async function blockRunningMission(
       currentActivity: `Needs you: ${draft.title}`,
       lastActivityAt: new Date(),
     },
-    supersedePendingCommands: false,
-  });
-  if (!updated) return null;
-  const blocker = await openMissionBlocker({
-    missionId: mission.id,
-    cycleId,
-    kind: draft.kind,
-    title: draft.title,
-    detail: draft.detail,
-    payload:
-      draft.kind === "tool"
-        ? await enrichToolPayload(mission, draft.payload)
-        : draft.payload,
-  });
-  await addMissionMessage({
-    missionId: mission.id,
-    cycleId,
-    role: "system",
-    kind: draft.kind === "approval" ? "approval" : "blocker",
-    content: `${draft.title}\n${draft.detail}`.slice(0, 2000),
-  });
-  await appendMissionEvent(
-    mission.id,
-    draft.kind === "approval" ? "approval_requested" : "blocker_opened",
-    {
+    blocker: {
+      cycleId,
       kind: draft.kind,
       title: draft.title,
-      code: draft.payload.code ?? null,
+      detail: draft.detail,
+      payload,
     },
-    cycleId,
-  );
+    message: {
+      cycleId,
+      role: "system",
+      kind: draft.kind === "approval" ? "approval" : "blocker",
+      content: `${draft.title}\n${draft.detail}`.slice(0, 2000),
+    },
+    events: [
+      {
+        type:
+          draft.kind === "approval" ? "approval_requested" : "blocker_opened",
+        cycleId,
+        payload: {
+          kind: draft.kind,
+          title: draft.title,
+          code: draft.payload.code ?? null,
+        },
+      },
+    ],
+  });
+  if (!updated) return null;
+  const blocker = await getOpenMissionBlocker(mission.id);
   await notifyMissionTransition({
     mission: updated,
     kind: "blocked",
-    key: `blocked:${blocker.id}`,
+    key: `blocked:${blocker?.id ?? cycleId ?? "approval"}`,
   });
   return updated;
 }
@@ -1221,7 +1289,17 @@ interface ProcessReportInput {
 async function processReport(
   input: ProcessReportInput,
 ): Promise<{ outcome: RunOutcome; status: string }> {
-  const { mission, cycle, report, now } = input;
+  const { mission, cycle, now } = input;
+  const secrets = input.redactValues;
+  const report = scrubReport(input.report, secrets);
+  // Persist the scrubbed copy too: latestCycle.report is part of the public
+  // detail response and must never echo a gate-delivered secret.
+  if (
+    secrets.length > 0 &&
+    JSON.stringify(report) !== JSON.stringify(input.report)
+  ) {
+    await replaceMissionCycleReport(cycle.id, report);
+  }
   // Report-linked artifact ids become dossier refs, but only after verify-
   // ing the rows belong to THIS mission; unknown ids are ignored.
   const artifactRefs =
@@ -1243,18 +1321,23 @@ async function processReport(
   let fingerprint: string | null = null;
   let activity = "Working";
   let openedBlockerId: string | null = null;
+  let blockerDraft: {
+    kind: "input" | "secret" | "connection" | "tool" | "approval";
+    title: string;
+    detail: string;
+    payload: Record<string, unknown>;
+  } | null = null;
 
   switch (report.status) {
     case "continue": {
       fingerprint = computeReportFingerprint(report);
-      const events = await listMissionEvents(mission.id, {
-        limit: 2000,
-        ascending: false,
-      });
       // Compare with the immediately previous processed report: a `wait` or
       // `blocked` cycle in between breaks the "consecutive continues" run.
-      const previous = events.find(
-        (event) => event.type === "report_processed",
+      // Query by event type instead of scanning the newest 2,000 rows,
+      // which retention can outlive.
+      const previous = await getLatestMissionEvent(
+        mission.id,
+        "report_processed",
       );
       const previousStall = previous?.payload.stallCount;
       const same =
@@ -1319,38 +1402,29 @@ async function processReport(
         activity = "Queued after an empty blocked report";
         break;
       }
+      const title = scrubText(
+        blocker.title || "Mission needs you",
+        secrets,
+        200,
+      );
+      const detail = scrubText(blocker.detail, secrets, 4000);
       const reportPayload: Record<string, unknown> = {
         request: blocker.request,
         reportStatus: report.status,
       };
-      const opened = await openMissionBlocker({
-        missionId: mission.id,
-        cycleId: cycle.id,
-        kind: blocker.kind,
-        title: blocker.title || "Mission needs you",
-        detail: blocker.detail,
-        payload:
-          blocker.kind === "tool"
-            ? await enrichToolPayload(mission, reportPayload)
-            : blocker.kind === "approval"
-              ? { ...reportPayload, ...readApprovalRequest(blocker.request) }
-              : reportPayload,
-      });
-      openedBlockerId = opened.id;
-      await addMissionMessage({
-        missionId: mission.id,
-        cycleId: cycle.id,
-        role: "system",
-        kind: "blocker",
-        content: `${blocker.title || "Mission needs you"}\n${blocker.detail}`.slice(
-          0,
-          2000,
-        ),
-      });
+      const payload = scrubValue(
+        blocker.kind === "tool"
+          ? await enrichToolPayload(mission, reportPayload)
+          : blocker.kind === "approval"
+            ? { ...reportPayload, ...readApprovalRequest(blocker.request) }
+            : reportPayload,
+        secrets,
+      ) as Record<string, unknown>;
+      blockerDraft = { kind: blocker.kind, title, detail, payload };
       target = "blocked";
       failures = 0;
       stallCount = 0;
-      activity = `Needs you: ${blocker.title || "Input needed"}`;
+      activity = `Needs you: ${title || "Input needed"}`;
       break;
     }
     case "done": {
@@ -1389,6 +1463,9 @@ async function processReport(
     pausedReason = "user";
     activity = pauseActivity("user");
   }
+  // Only a mission that actually settles blocked gets the card/message; a
+  // user pause that won the race must not leave an orphaned blocker behind.
+  if (target !== "blocked") blockerDraft = null;
 
   // The cycle that just finished spent the last unit of budget. Pause now,
   // after the cycle settles, instead of scheduling a wake that could only be
@@ -1441,6 +1518,16 @@ async function processReport(
       ? pausedReason !== "user"
       : target === "blocked" || target === "completed";
 
+  if (target === "blocked" && blockerDraft) {
+    await addMissionMessage({
+      missionId: mission.id,
+      cycleId: cycle.id,
+      role: "system",
+      kind: "blocker",
+      content: `${blockerDraft.title}\n${blockerDraft.detail}`.slice(0, 2000),
+    });
+  }
+
   // Settle the cycle BEFORE the mission transition: if the worker loses its
   // lease between the two, recovery sees a terminal cycle with a report and
   // queues the mission for reconciliation instead of leaving a `running`
@@ -1475,6 +1562,17 @@ async function processReport(
     // Title and summary commit with the transition and its marker, so the
     // report is either fully settled or not settled at all.
     ...(report.title ? { title: report.title } : {}),
+    ...(target === "blocked" && blockerDraft
+      ? {
+          blocker: {
+            cycleId: cycle.id,
+            kind: blockerDraft.kind,
+            title: blockerDraft.title,
+            detail: blockerDraft.detail,
+            payload: blockerDraft.payload,
+          },
+        }
+      : {}),
     message: settlementMessage,
     // The idempotency marker commits atomically with the state it guards:
     // a crash can no longer leave the report applied but "unprocessed".
@@ -1499,11 +1597,18 @@ async function processReport(
     return { outcome: "lease_lost", status: report.status };
   }
 
+  if (target === "blocked") {
+    const open = await getOpenMissionBlocker(mission.id);
+    openedBlockerId = open?.id ?? null;
+  }
+
   // The command that asked for this pause is now safe to consume: the
   // lease-guarded transition above committed. Doing this before the
   // transition would drop the user's pause when a stale worker loses it.
   for (const command of input.pauseCommands) {
-    await markMissionCommandApplied(command.id);
+    await markMissionCommandApplied(command.id, {
+      supersededByTransition: true,
+    });
   }
 
   // Notification is best-effort and deduped by the transition that caused it;
@@ -1576,7 +1681,9 @@ async function applyStartCommands(
           },
         });
         if (!updated) return { mission: current, halted: "lease_lost" };
-        await markMissionCommandApplied(command.id);
+        await markMissionCommandApplied(command.id, {
+          supersededByTransition: true,
+        });
         current = updated;
         await appendMissionEvent(mission.id, "mission_paused", {
           reason: "user",
@@ -1647,7 +1754,60 @@ async function applyStartCommands(
 /* Main entry point                                                       */
 /* ---------------------------------------------------------------------- */
 
+/**
+ * Run one claimed mission cycle. The preflight steps (owner/agent checks,
+ * gate, quota) run before the cycle's own error boundary; an unexpected
+ * exception there must not leave the claimed row `running` with a live lease
+ * until TTL expiry. This wrapper pauses such a claim and frees the lease so
+ * the worker can pick it up again immediately.
+ */
 export async function runMission(
+  claimed: Mission,
+  options: RunMissionOptions,
+  deps: RunMissionDeps = {},
+): Promise<RunMissionResult> {
+  try {
+    return await runMissionInner(claimed, options, deps);
+  } catch (err) {
+    const safeMessage = scrubText(
+      err instanceof Error ? err.message : String(err),
+      [],
+      500,
+    );
+    logError("[missions] preflight failed", new Error(safeMessage), {
+      missionId: claimed.id.slice(0, 64),
+    });
+    try {
+      const current = await getMission(claimed.id);
+      if (
+        current &&
+        current.status === "running" &&
+        current.leaseOwner === options.workerId
+      ) {
+        const paused = await pauseRunningMission(current, "error", {
+          workerId: options.workerId,
+          detail: safeMessage || "The mission could not start its cycle.",
+        });
+        if (paused) {
+          return {
+            missionId: claimed.id,
+            cycleId: null,
+            outcome: "paused",
+          };
+        }
+      }
+    } catch (cleanupErr) {
+      logWarn("[missions] preflight cleanup failed", cleanupErr, {
+        missionId: claimed.id.slice(0, 64),
+      });
+    }
+    // Best-effort release so recovery does not have to wait out the TTL.
+    await releaseMissionLease(claimed.id, options.workerId).catch(() => undefined);
+    return { missionId: claimed.id, cycleId: null, outcome: "lease_lost" };
+  }
+}
+
+async function runMissionInner(
   claimed: Mission,
   options: RunMissionOptions,
   deps: RunMissionDeps = {},
@@ -1848,6 +2008,7 @@ export async function runMission(
 
   const riskTools = options.limits?.riskTools ?? MISSION_RISK_TOOLS;
   const secretValues = resolution.contextItems
+    .filter((item) => item.secret !== false)
     .map((item) => item.value)
     .filter((value) => value.length >= 4);
   const timeoutMs =
@@ -2097,6 +2258,7 @@ export async function runMission(
           riskTools,
           redactValues: secretValues,
           journal,
+          signal: options.signal,
           onAbortReady: (abort) => {
             abortCurrent = abort;
           },
@@ -2222,6 +2384,7 @@ export async function runMission(
             riskTools,
             redactValues: secretValues,
             journal,
+            signal: options.signal,
             onAbortReady: (abort) => {
               abortCurrent = abort;
             },
@@ -2249,6 +2412,24 @@ export async function runMission(
         );
       }
       if (retry.timedOut) {
+        if (retry.truncated) {
+          // Same rule as the first attempt: the runner ignored stop and may
+          // still write, so mark the cycle uncertain and hold the lease for
+          // recovery instead of releasing it under a live run.
+          await finishMissionCycle(cycle.id, "interrupted", {
+            error:
+              "The corrective report retry timed out and did not stop within the grace window",
+            uncertain: true,
+          });
+          await redeliverCycleMessages(cycle.id);
+          await journal.close();
+          holdLease = true;
+          return {
+            missionId: mission.id,
+            cycleId: cycle.id,
+            outcome: "uncertain",
+          };
+        }
         await journal.close();
         return await recordCycleFailure(
           mission,
