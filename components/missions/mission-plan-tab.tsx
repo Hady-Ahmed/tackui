@@ -7,6 +7,8 @@ import type { MissionSchedule } from "@/lib/missions/schemas";
 import { ScheduleFields } from "./schedule-fields";
 import type { PublicMissionDetail } from "@/lib/missions/public";
 import type { MissionPlanStep, MissionStatus } from "@/lib/missions/types";
+import { DEFAULT_MISSION_TOOL_POLICY, type MissionToolPolicy } from "@/lib/missions/tool-policy";
+import { MissionToolPolicyEditor } from "./mission-tool-policy";
 import { formatRelativeTime } from "./mission-display";
 
 const STEP_TONES: Record<MissionPlanStep["status"], string> = {
@@ -147,13 +149,18 @@ function MissionSchedulePanel({ mission, save, busy }: {
   );
 }
 
-export function MissionPlanTab({ mission, onScheduleSave, onConstraintsSave, busy }: {
+export function MissionPlanTab({
+  mission, onScheduleSave, onConstraintsSave, onToolPolicySave, toolNames = [], busy,
+}: {
   mission: PublicMissionDetail;
   onScheduleSave?: ScheduleSave;
   onConstraintsSave?: (constraints: string | null) => Promise<boolean>;
+  onToolPolicySave?: (policy: MissionToolPolicy) => Promise<boolean>;
+  toolNames?: readonly string[];
   busy?: boolean;
 }) {
   const [rules, setRules] = useState<string | null>(null);
+  const [toolPolicyDraft, setToolPolicyDraft] = useState<MissionToolPolicy | null>(null);
   const canEditRules = onConstraintsSave && ["waiting", "paused"].includes(mission.status);
   const decisions = mission.dossier.decisions;
   const notes = mission.dossier.notes?.trim();
@@ -168,6 +175,51 @@ export function MissionPlanTab({ mission, onScheduleSave, onConstraintsSave, bus
     <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5">
       <div className="mx-auto w-full max-w-3xl space-y-4">
         <MissionSchedulePanel key={mission.id} mission={mission} save={onScheduleSave} busy={busy} />
+        {onToolPolicySave && (
+          <section className="space-y-3 rounded-2xl border border-zinc-200 bg-white p-4 shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className={SECTION_LABEL}>Tool permissions</h2>
+              {!toolPolicyDraft && (
+                <button
+                  type="button"
+                  disabled={busy || mission.status === "running"}
+                  className="text-xs font-medium text-blue-700 disabled:opacity-50 dark:text-blue-300"
+                  onClick={() => setToolPolicyDraft(mission.toolPolicy ?? DEFAULT_MISSION_TOOL_POLICY)}
+                >
+                  Edit tool permissions
+                </button>
+              )}
+            </div>
+            {toolPolicyDraft ? (
+              <>
+                <MissionToolPolicyEditor policy={toolPolicyDraft} onChange={setToolPolicyDraft} toolNames={toolNames} />
+                <div className="flex justify-end gap-3 text-xs">
+                  <button type="button" onClick={() => setToolPolicyDraft(null)}>Cancel</button>
+                  <button
+                    type="button"
+                    disabled={busy || mission.status === "running"}
+                    className="rounded-md bg-blue-700 px-3 py-1.5 font-medium text-white disabled:opacity-50"
+                    onClick={async () => {
+                      if (await onToolPolicySave(toolPolicyDraft)) setToolPolicyDraft(null);
+                    }}
+                  >
+                    Save permissions
+                  </button>
+                </div>
+              </>
+            ) : (
+              <p className="text-sm text-zinc-600 dark:text-zinc-300">
+                {mission.toolPolicy
+                  ? `Unlisted tools: ${mission.toolPolicy.default === "approval" ? "Require approval" :
+                    mission.toolPolicy.default === "deny" ? "Deny" : "Allow automatically"}. ${mission.toolPolicy.rules.length} individual rules.`
+                  : mission.approvalMode === "auto" ? "Auto approval mode" : "Ask before known risky actions"}
+              </p>
+            )}
+            {mission.status === "running" && (
+              <p className="text-xs text-zinc-500">Permissions can be edited between runs.</p>
+            )}
+          </section>
+        )}
         <section className="rounded-2xl border border-zinc-200 bg-white p-4 shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
           <h2 className={SECTION_LABEL}>Goal</h2>
           <p className="mt-1.5 whitespace-pre-wrap text-sm leading-relaxed text-zinc-800 dark:text-zinc-100">

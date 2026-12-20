@@ -1019,3 +1019,47 @@ async def test_report_scrubs_archive_fields_before_the_mailbox(monkeypatch):
         result=f"Confirmed {TOKEN}.",
         memories=[{"kind": "lesson", "text": "Avoid test-private-key."}],
     )
+
+
+def test_policy_endpoint_requires_mission_permissions(client, monkeypatch):
+    monkeypatch.setenv(mission_tools.MISSION_CALLBACK_BASE_URL_ENV, BASE_URL)
+    component_id = "mission-policy-agent"
+    _create_component(client, component_id)
+    captured = _capture_stream(monkeypatch)
+    response = client.post(
+        f"/agui/{component_id}/mission-policy",
+        headers=user_headers(),
+        json=agui_body(thread_id="policy-thread", context=_mission_wire_context()),
+    )
+    assert response.status_code == 200
+    assert "requires explicit mission tool permissions" in response.text
+    assert captured == []
+
+
+async def test_dispatcher_reports_every_call_in_agno_confirmation_pause():
+    from agno.models.response import ToolExecution
+    from agno.run.agent import RunPausedEvent
+    from agno.run.requirement import RunRequirement
+
+    calls = [
+        ToolExecution(tool_call_id="call-1", tool_name="mcp_publish", tool_args={"listing": 1}, requires_confirmation=True),
+        ToolExecution(tool_call_id="call-2", tool_name="mcp_shop_update", tool_args={"name": "Shop"}, requires_confirmation=True),
+    ]
+
+    async def fake_run(**kwargs):
+        assert kwargs["run_context"].client_tools is None
+        yield RunPausedEvent(requirements=[RunRequirement(tool_execution=call) for call in calls])
+
+    agent = SimpleNamespace(id="policy-agent", arun=fake_run)
+    run_input = RunAgentInput.model_validate(agui_body(
+        thread_id="policy-group", context=_mission_wire_context(),
+    ))
+    events = [event async for event in dispatcher._stream_component_run(
+        agent, run_input, user_id="user-1", deps=_mission_deps(), tool_inventory=["mcp_publish"],
+    )]
+    request = next(event for event in events if getattr(event, "name", None) == "mission.approval_required")
+    assert request.value == {"calls": [
+        {"toolCallId": "call-1", "action": "mcp_publish", "args": {"listing": 1}},
+        {"toolCallId": "call-2", "action": "mcp_shop_update", "args": {"name": "Shop"}},
+    ]}
+    assert events[-1].type == EventType.RUN_FINISHED

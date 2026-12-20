@@ -1945,3 +1945,27 @@ describe("calendar settings", () => {
     expect((await getMission(mission.id))?.schedule).toBeNull();
   });
 });
+
+describe("mission tool permission settings", () => {
+  itPg("persists owner permissions and prevents edits while the worker has the mission", async () => {
+    const toolPolicy = { default: "deny", rules: [{ tool: "mcp_find_orders", decision: "allow" }] };
+    const created = await createPOST(post("/api/missions", {
+      agentId: BUILDER_AGENT.id, goal: "Review open orders", toolPolicy,
+    }));
+    expect(created.status).toBe(201);
+    const { mission } = await created.json();
+    expect(mission.toolPolicy).toEqual(toolPolicy);
+    const nextPolicy = { ...toolPolicy, default: "approval" };
+    const edited = await detailPATCH(
+      patch(`/api/missions/${mission.id}`, { toolPolicy: nextPolicy }), params(mission.id),
+    );
+    expect(edited.status).toBe(200);
+    expect((await edited.json()).mission.toolPolicy).toEqual(nextPolicy);
+    await query("UPDATE missions SET status = 'running' WHERE id = $1", [mission.id]);
+    const refused = await detailPATCH(
+      patch(`/api/missions/${mission.id}`, { toolPolicy }), params(mission.id),
+    );
+    expect(refused.status).toBe(409);
+    expect((await getMission(mission.id))?.toolPolicy).toEqual(nextPolicy);
+  });
+});

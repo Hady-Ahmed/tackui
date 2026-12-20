@@ -833,6 +833,15 @@ describe("getAgents", () => {
   });
 
   describe("getAgentsForUser (server-side caller — no request state)", () => {
+    it("routes custom mission permissions to the policy-aware endpoint", async () => {
+      vi.mocked(listAgents).mockResolvedValue([
+        aguiEntry({ id: "b1", origin: "builder", remoteAgentId: "r1" }),
+      ]);
+      const protectedRun = await getAgentsForUser(testUser, { requireMissionToolPolicy: true });
+      const ordinary = await getAgentsForUser(testUser);
+      expect((protectedRun.b1 as { url?: string }).url).toMatch(/\/agui\/r1\/mission-policy$/);
+      expect((ordinary.b1 as { url?: string }).url).toMatch(/\/agui\/r1$/);
+    });
     it("builds the registry from the passed user without reading the request session", async () => {
       vi.mocked(getRequestUser).mockResolvedValue(null);
       vi.mocked(listAgents).mockResolvedValue([aguiEntry({ id: "a1" })]);

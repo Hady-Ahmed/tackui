@@ -9,6 +9,7 @@
  */
 
 import { z } from "zod";
+import { missionToolPolicySchema } from "./tool-policy";
 import { taskPlanError } from "./tasks";
 import { MISSION_LIFETIME_BUDGET_CAP } from "./limits";
 import {
@@ -328,6 +329,7 @@ export const missionCreateSchema = z.object({
   constraints: z.string().trim().max(8000).optional().nullable(),
   title: z.string().trim().max(120).optional(),
   approvalMode: approvalModeSchema.default("ask_before_risky"),
+  toolPolicy: missionToolPolicySchema.optional(),
   maxCycles: z.number().int().min(25).max(1000).default(100),
   cycleTimeoutMinutes: z.number().int().min(15).max(120).default(60),
   schedule: missionScheduleSchema.nullish(),
@@ -348,6 +350,7 @@ export const missionUpdateSchema = z
     emailNotifications: z.boolean().optional(),
     schedule: missionScheduleSchema.nullish(),
     constraints: z.string().trim().min(1).max(8000).nullish(),
+    toolPolicy: missionToolPolicySchema.optional(),
   })
   .refine((body) => Object.keys(body).length > 0, {
     error: "No supported fields were provided",

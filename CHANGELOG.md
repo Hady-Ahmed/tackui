@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Set tool permissions per Mission.** Choose which built-in and MCP tools
+  can run automatically, require approval, or are denied, and set a default
+  for unlisted tools. Review and edit permissions in Plan between runs.
+
 - **Missions can recall past decisions, results and lessons.** Each mission
   keeps a searchable history across runs and brings relevant entries into
   the next cycle. Agents can search for other topics as they work.

@@ -75,7 +75,10 @@ export async function getAgents(request?: Request): Promise<AgentsMap> {
  * the request ALS. Keep this function free of `getRequestUser` /
  * `getRunnerUser` — identity arrives only through the `user` parameter.
  */
-export async function getAgentsForUser(user: RequestUser): Promise<AgentsMap> {
+export async function getAgentsForUser(
+  user: RequestUser,
+  options: { requireMissionToolPolicy?: boolean } = {},
+): Promise<AgentsMap> {
   const entries = await listAgents(user.orgId);
 
   // Live-resolve catalog agents (managed-plugin model): the template is
@@ -137,7 +140,7 @@ export async function getAgentsForUser(user: RequestUser): Promise<AgentsMap> {
       map[entry.id] = createAgent(
         {
           ...resolved,
-          endpoint: builderUrl,
+          endpoint: options.requireMissionToolPolicy ? `${builderUrl}/mission-policy` : builderUrl,
           authMode: "jwt",
           jwtSecret: AGENTOS_JWT_SECRET,
           jwtScopes: [AGENTOS_USER_SCOPE],

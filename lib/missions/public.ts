@@ -44,6 +44,7 @@ export interface PublicMission {
   status: MissionStatus;
   pausedReason: PausedReason | null;
   approvalMode: Mission["approvalMode"];
+  toolPolicy?: Mission["toolPolicy"];
   maxCycles: number;
   cyclesUsed: number;
   consecutiveFailures: number;
@@ -94,6 +95,7 @@ export function toPublicMission(mission: Mission): PublicMission {
     status: mission.status,
     pausedReason: mission.pausedReason,
     approvalMode: mission.approvalMode,
+    ...(mission.toolPolicy ? { toolPolicy: mission.toolPolicy } : {}),
     maxCycles: mission.maxCycles,
     cyclesUsed: mission.cyclesUsed,
     consecutiveFailures: mission.consecutiveFailures,
@@ -243,6 +245,7 @@ export interface MissionDetailResponse {
   latestReport: PublicMissionCycle | null;
   /** The single open blocker, when the mission is blocked. */
   blocker?: PublicMissionBlocker | null;
+  availableToolNames?: string[];
   timeline?: PublicMissionEvent[];
   messages?: PublicMissionMessage[];
   messagesCursor?: number;

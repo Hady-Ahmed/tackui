@@ -46,6 +46,7 @@ import httpx
 from agno.run.base import RunContext
 from agno.tools import Toolkit
 from agno.tools.function import Function
+from mission_permissions import parse_tool_policy
 
 from local_assets import is_local_asset_url, resolve_local_asset
 
@@ -432,7 +433,7 @@ def _signals_mission_run(deps: Optional[Mapping[str, Any]]) -> bool:
     return MISSION_CONTEXT_KEY in deps or MISSION_CALLBACK_TOKEN_KEY in deps
 
 
-def _parse_mission_context(raw: Any) -> Dict[str, Any]:
+def parse_mission_context(raw: Any) -> Dict[str, Any]:
     """Parse and minimally validate the non-secret ``mission_context`` item.
 
     ``extract_context`` JSON-decodes context values, so this normally arrives
@@ -481,6 +482,11 @@ def _parse_mission_context(raw: Any) -> Dict[str, Any]:
                 raise MissionConfigError(
                     f"{MISSION_CONTEXT_ERROR} (invalid 'risk_tools' entry)"
                 )
+    if "tool_policy" in raw:
+        try:
+            parse_tool_policy(raw["tool_policy"])
+        except ValueError as exc:
+            raise MissionConfigError(f"{MISSION_CONTEXT_ERROR} (invalid tool permissions)") from exc
     keys = raw.get("memory_secret_keys", [])
     if not isinstance(keys, list) or not all(isinstance(key, str) for key in keys):
         raise MissionConfigError(f"{MISSION_CONTEXT_ERROR} (invalid 'memory_secret_keys')")
@@ -532,7 +538,7 @@ def arm_mission_risk_tools(agent: Any, deps: Optional[Mapping[str, Any]]) -> int
     context = deps.get(MISSION_CONTEXT_KEY)
     if context is None:
         return 0
-    parsed = _parse_mission_context(context)
+    parsed = parse_mission_context(context)
     if parsed.get("independent_work") is True:
         # One open owner request per mission. Do not start another paused
         # write or retry the original while its confirmation is outstanding.
@@ -661,7 +667,7 @@ def validate_mission_run(deps: Optional[Mapping[str, Any]]) -> bool:
     # Validate infrastructure first: without a base URL no mission tool can
     # ever deliver, even if the context/token happen to be well-formed.
     _callback_base_url()
-    _parse_mission_context(deps.get(MISSION_CONTEXT_KEY))
+    parse_mission_context(deps.get(MISSION_CONTEXT_KEY))
     _mission_callback_token(deps)
     return True
 
@@ -820,7 +826,7 @@ async def _mission_report(run_context: RunContext, **report: Any) -> Dict[str, A
     # Mapping carrying both reserved keys.
     if not isinstance(deps, Mapping):  # pragma: no cover - validated above
         raise MissionReportError(MISSION_REPORT_ONLY_ON_MISSION_RUNS)
-    context = _parse_mission_context(deps.get(MISSION_CONTEXT_KEY))
+    context = parse_mission_context(deps.get(MISSION_CONTEXT_KEY))
     token = _mission_callback_token(deps)
     base_url = _callback_base_url()
 
@@ -909,7 +915,7 @@ async def _recall_mission_memory(
         raise RuntimeError("Recall is only available on mission runs.")
     if not isinstance(query, str) or not 1 <= len(query.strip()) <= 400:
         raise ValueError("Use a recall query of 1 to 400 characters.")
-    context = _parse_mission_context(deps.get(MISSION_CONTEXT_KEY))
+    context = parse_mission_context(deps.get(MISSION_CONTEXT_KEY))
     mission_id = quote(context["mission_id"].strip(), safe="")
     payload = {"query": query}
     if kind is not None:
@@ -953,7 +959,7 @@ async def _save_artifact(run_context: RunContext, **artifact: Any) -> Dict[str, 
     # Mapping carrying both reserved keys.
     if not isinstance(deps, Mapping):  # pragma: no cover - validated above
         raise MissionArtifactError(SAVE_ARTIFACT_ONLY_ON_MISSION_RUNS)
-    context = _parse_mission_context(deps.get(MISSION_CONTEXT_KEY))
+    context = parse_mission_context(deps.get(MISSION_CONTEXT_KEY))
     token = _mission_callback_token(deps)
     base_url = _callback_base_url()
 

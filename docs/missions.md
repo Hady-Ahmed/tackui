@@ -81,7 +81,7 @@ full table lives in `lib/missions/state-machine.ts`; every status transition
 carries its expected current status, so a transition that lost a race returns
 "no row" rather than corrupting state.
 
-## Schema (migrations 0022, 0023, 0025, 0027–0031)
+## Schema (migrations 0022, 0023, 0025, 0027–0032)
 
 - **`missions`** — the mission row: goal, success criteria, constraints,
   status, budget (`max_cycles` / `cycles_used`), schedule (nullable `schedule` JSONB, `next_wake_at`,
@@ -536,9 +536,34 @@ card lists them and asks the author to attach one. Actor names stay
 role-based: the agent snapshot carries no owner identity, so the card names
 the role that can act rather than guessing a person.
 
+## Tool permissions
+
+Enable **Set custom tool permissions** when launching a mission, or open
+**Plan** and choose **Edit tool permissions** between runs. Set the default
+for unlisted tools and add rules by exact name. Use **Deny** for unlisted
+tools and allow individual names to create an allowlist. Plan suggests
+attached function names and names discovered during a run, including MCP
+tools. New tools follow the unlisted rule. Missions without a custom policy
+use their existing approval mode.
+
+Each rule applies to the named function wherever it is attached. Allow lets
+the function run automatically. Require approval pauses before it executes.
+Deny makes the function unavailable and overrides a previously recorded
+approval if the worker has yet to execute it. The dispatcher applies the
+policy to the final list of functions after MCP discovery. It excludes
+ambiguous duplicate names and provider-hosted tools that cannot be gated
+locally. The mission reporting function stays available.
+
+A batch of guarded calls appears as one request covering the listed calls
+and their arguments. Approve authorizes that batch once. Deny rejects the
+batch. While a request is open, independent cycles keep tools permitted to
+run automatically and defer tools that need another approval. Permissions
+govern function calls. A broad tool can still perform actions permitted by
+its own service credentials, so use narrow tool grants for an allowlist.
+
 ## Tool approvals
 
-A mission in `ask_before_risky` mode pauses before a risky write. The worker
+Without custom permissions, a mission in `ask_before_risky` mode pauses before a risky write. The worker
 sends its code-owned `MISSION_RISK_TOOLS` list (`publish_listing`,
 `delete_listing`, `update_inventory`, `update_listing`) in `mission_context`;
 the dispatcher arms only those Functions with Agno's
@@ -754,7 +779,7 @@ carries it out.
   validates the worker's own environment: `DATABASE_URL`, a ≥32-byte
   `MISSION_CALLBACK_SECRET`, an absolute http(s)
   `MISSION_CALLBACK_BASE_URL`, and `DB_ENCRYPTION_KEY` whenever auth is
-  enabled. It waits (bounded, 60 × 2 s) for migration `0031` to appear and
+  enabled. It waits (bounded, 60 × 2 s) for migration `0032` to appear and
   never runs migrations itself — the app applies them at boot. A missing
   migration fails with an operator-facing message instead of a crash loop.
 - **Loop.** Up to `MISSION_WORKER_CONCURRENCY` cycles run at once. The
@@ -906,9 +931,10 @@ new key will send again).
 The web app and worker are separate processes with the same database.
 Upgrade the app, worker and AgentOS together. Stop older workers before
 using hybrid schedules because older workers can overwrite work wakes.
-The app applies migration 0031 at boot to create the mission memory
-archive. Upgrade AgentOS with the app and worker to enable on-demand recall
-and redaction before the report callback.
+The app applies migration 0032 at boot to store per-mission permissions.
+Deploy the app, worker and AgentOS together and stop older workers before
+enabling custom permissions. The worker uses a separate AgentOS route for
+policy runs, so an AgentOS version without that route cannot execute them.
 
 ```bash
 # Local: app on :3000 (its boot runs migrations)

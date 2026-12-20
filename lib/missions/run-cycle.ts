@@ -100,11 +100,17 @@ import { renderCyclePrompt } from "./prompt";
 import { planGateOutcome } from "./gate";
 import { evaluateToolBlocker } from "./resolver";
 import { readToolBlockerRequest } from "./blockers";
+import {
+  approvalCallsSchema,
+  missionToolDecision,
+  missionToolNamesSchema,
+} from "./tool-policy";
 import { createMissionCallbackToken } from "./token";
 import { startLeaseHeartbeat, type LeaseHeartbeatHandle } from "./lease";
 import { resolveReportArtifactRefs } from "@/lib/storage/artifacts";
 import {
   missionReportSchema,
+  serializedBytes,
   type MissionReport,
 } from "./schemas";
 import type {
@@ -172,7 +178,7 @@ export interface RunMissionOptions {
 
 export interface RunMissionDeps {
   runner?: MissionRunner;
-  resolveAgent?: (user: RequestUser, agentId: string) => Promise<AbstractAgent | null>;
+  resolveAgent?: (user: RequestUser, agentId: string, requireToolPolicy?: boolean) => Promise<AbstractAgent | null>;
   loadAgentEntry?: typeof getAgent;
   checkGate?: typeof checkBuilderRunGate;
   consumeQuota?: typeof consumeBuilderRunQuota;
@@ -272,6 +278,8 @@ export interface ApprovalDecision {
   toolCallId: string;
   accepted: boolean;
   note?: string;
+  calls?: { toolCallId: string; action: string }[];
+  action?: string;
 }
 
 /**
@@ -288,8 +296,11 @@ export async function readApprovalDecision(
   const toolCallId = blocker.payload.toolCallId;
   if (typeof toolCallId !== "string" || toolCallId.length === 0) return null;
   const note = blocker.resolution.note;
+  const group = approvalCallsSchema.safeParse(blocker.payload.toolCalls);
   return {
     toolCallId,
+    ...(group.success ? { calls: group.data } : {}),
+    ...(typeof blocker.payload.action === "string" ? { action: blocker.payload.action } : {}),
     accepted: blocker.resolution.accepted === true,
     ...(typeof note === "string" && note.length > 0 ? { note } : {}),
   };
@@ -397,6 +408,7 @@ type AttemptStopReason = "stop" | "interrupt" | "shutdown" | "lease_lost";
 
 interface ApprovalPause {
   toolCallId: string;
+  calls?: { toolCallId: string; action: string; args?: unknown }[];
   action: string;
   args?: unknown;
   risk?: string;
@@ -555,6 +567,16 @@ function readCustomApproval(value: unknown): ApprovalPause | null {
     return null;
   }
   const record = value as Record<string, unknown>;
+  const group = approvalCallsSchema.safeParse(record.calls);
+  if (group.success) {
+    const [first] = group.data;
+    return {
+      toolCallId: first.toolCallId,
+      action: group.data.length === 1 ? first.action : `${group.data.length} tool calls`,
+      args: group.data.length === 1 ? first.args : group.data.map(({ action, args }) => ({ action, args })),
+      calls: group.data,
+    };
+  }
   const toolCallId =
     typeof record.toolCallId === "string" ? record.toolCallId : null;
   const action =
@@ -743,6 +765,10 @@ function runAttempt(params: AttemptParams): Promise<AttemptResult> {
           break;
         case EventType.CUSTOM: {
           const { name, value } = event as { name?: unknown; value?: unknown };
+          if (name === "mission.tool_inventory") {
+            const inventory = missionToolNamesSchema.safeParse(value);
+            if (inventory.success) params.journal.push("tool_inventory", { tools: inventory.data });
+          }
           if (name === "mission.approval_required") {
             // A malformed custom event must not erase a valid earlier one.
             result.approvalPause =
@@ -1978,8 +2004,8 @@ async function runMissionInner(
   const consumeQuota = deps.consumeQuota ?? consumeBuilderRunQuota;
   const resolveAgent =
     deps.resolveAgent ??
-    (async (user: RequestUser, agentId: string) => {
-      const agents = await getAgentsForUser(user);
+    (async (user: RequestUser, agentId: string, requireMissionToolPolicy?: boolean) => {
+      const agents = await getAgentsForUser(user, { requireMissionToolPolicy });
       return agents[agentId] ?? null;
     });
 
@@ -2214,20 +2240,23 @@ async function runMissionInner(
           });
       cycle = resumed.cycle;
       mission = resumed.mission;
-      const decisionContent = decision.accepted
+      const calls = decision.calls ?? [{ toolCallId: decision.toolCallId, action: decision.action }];
+      const policy = mission.toolPolicy;
+      const withdrawn = !!policy && calls.some(({ action }) =>
+        !action || missionToolDecision(policy, action) === "deny");
+      const decisionContent = decision.accepted && !withdrawn
         ? JSON.stringify({ accepted: true })
         : JSON.stringify({
             accepted: false,
-            ...(decision.note ? { note: decision.note } : {}),
+            ...(withdrawn ? { note: "The mission's current permissions deny this tool request." }
+              : decision.note ? { note: decision.note } : {}),
           });
-      inputMessages = [
-        {
-          id: randomUUID(),
-          role: "tool",
-          toolCallId: decision.toolCallId,
-          content: decisionContent,
-        },
-      ];
+      inputMessages = calls.map(({ toolCallId }) => ({
+        id: randomUUID(),
+        role: "tool" as const,
+        toolCallId,
+        content: decisionContent,
+      }));
     } else {
       runId = randomUUID();
       const created = await createMissionCycle({
@@ -2362,6 +2391,8 @@ async function runMissionInner(
   }
 
   secretValues.push(token);
+  const requireToolPolicy = !!mission.toolPolicy;
+  const legacyRiskTools = requireToolPolicy ? [] : riskTools;
   const memorySecretKeys = resolution.contextItems
     .filter((item) => item.secret !== false && item.value.length >= 4)
     .map((item) => item.description);
@@ -2374,6 +2405,7 @@ async function runMissionInner(
         cycle_id: cycle.id,
         approval_mode: mission.approvalMode,
         risk_tools: riskTools,
+        ...(mission.toolPolicy ? { tool_policy: mission.toolPolicy } : {}),
         ...(memorySecretKeys.length ? { memory_secret_keys: memorySecretKeys } : {}),
         ...(cycle.pendingTaskId ? { independent_work: true } : {}),
       }),
@@ -2386,7 +2418,7 @@ async function runMissionInner(
     MISSION_CALLBACK_TOKEN_KEY,
   ];
 
-  const agent = await resolveAgent(owner.user, mission.agentId);
+  const agent = await resolveAgent(owner.user, mission.agentId, requireToolPolicy);
   if (!agent) {
     return await recordCycleFailure(
       mission,
@@ -2480,7 +2512,7 @@ async function runMissionInner(
           timeoutMs,
           commandPollMs,
           stopGraceMs,
-          riskTools,
+          riskTools: legacyRiskTools,
           redactValues: secretValues,
           journal,
           onActivity: setActivity,
@@ -2608,7 +2640,7 @@ async function runMissionInner(
             timeoutMs,
             commandPollMs,
             stopGraceMs,
-            riskTools,
+            riskTools: legacyRiskTools,
             redactValues: secretValues,
             journal,
             onActivity: setActivity,
@@ -2712,7 +2744,7 @@ async function runMissionInner(
 
     // 10. A tool-level approval pause is durable: keep the cycle
     //    waiting_approval and open one approval card.
-    if (!report?.success && approvalPause) {
+    if (approvalPause && (!report?.success || mission.toolPolicy)) {
       if (cycle.pendingTaskId) {
         // Defensive fallback for an older dispatcher that still exposes
         // guarded tools. Never replace the original card or resume this call.
@@ -2725,6 +2757,9 @@ async function runMissionInner(
         approvalPause.risk ?? `The agent wants to run ${action} and is waiting for your approval.`,
         secretValues, 4000,
       );
+      const args = scrubValue(approvalPause.args, secretValues);
+      // Reserve space for the IDs and names used to resume the exact calls.
+      const argumentsOmitted = approvalPause.calls !== undefined && serializedBytes(args ?? null) > 2200;
       const blocked = await blockRunningMission(
         mission,
         cycle.id,
@@ -2734,10 +2769,11 @@ async function runMissionInner(
           detail,
           payload: {
             action,
-            ...(approvalPause.args !== undefined
-              ? { args: scrubValue(approvalPause.args, secretValues) }
-              : {}),
+            ...(argumentsOmitted ? { argumentsOmitted: true } : args !== undefined ? { args } : {}),
             toolCallId: approvalPause.toolCallId,
+            ...(approvalPause.calls ? { toolCalls: approvalPause.calls.map(({ action, toolCallId }) => ({
+              action, toolCallId,
+            })) } : {}),
             pauseType: "confirmation",
           },
         },

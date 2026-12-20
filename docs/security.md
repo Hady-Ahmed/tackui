@@ -263,8 +263,7 @@ reader cannot even be constructed (a stripped install), URL ingest
 answers a clean 503 — never a silent factory-default fetch. File/text
 ingest is untouched by all of this (its readers never fetch).
 
-Two further lines of defense on the run path (both from the same
-review that added the connector guard):
+Additional controls on the run path
 
 - **Credential namespace is server-authoritative** — the registry
   middleware strips any client-sent context item whose key matches a
@@ -291,6 +290,11 @@ review that added the connector guard):
   register. That's why the first wall (tackui's strip) matters less here
   than it did when URLs rode the wire — the registry closed the value
   half of the primitive.
+- **Mission tool permissions** come from the worker's server-injected
+  mission context. AgentOS enforces them on the final per-run function list
+  after MCP discovery and again for approval continuations. A dedicated
+  AgentOS route prevents the current worker from dispatching a protected
+  run to a dispatcher that lacks policy support. See [Missions](./missions.md#tool-permissions).
 - **Destructive runtime endpoints are unreachable** — the CopilotKit
   runtime exposes `POST /threads/clear`, which reaches the runner's
   `clearThreads()`. The runner method itself is a deliberate no-op

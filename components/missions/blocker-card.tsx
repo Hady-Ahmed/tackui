@@ -5,6 +5,7 @@ import type {
   PublicMission,
   PublicMissionBlocker,
 } from "@/lib/missions/public";
+import { approvalCallsSchema, missionToolDecision, type MissionToolPolicy } from "@/lib/missions/tool-policy";
 import {
   normalizeMissionBlocker,
   type MissionBlockerQuestion,
@@ -260,11 +261,13 @@ function QuestionField({
 export function MissionBlockerCard({
   missionId,
   blocker,
+  toolPolicy,
   onResolved,
   onRefresh,
 }: {
   missionId: string;
   blocker: PublicMissionBlocker;
+  toolPolicy?: MissionToolPolicy | null;
   onResolved: (
     mission: PublicMission,
     blocker: PublicMissionBlocker | null,
@@ -591,6 +594,11 @@ export function MissionBlockerCard({
       ? blocker.payload.risk.trim()
       : null;
   const approvalArgs = blocker.payload.args;
+  const argumentsOmitted = blocker.payload.argumentsOmitted === true;
+  const approvalCalls = approvalCallsSchema.safeParse(blocker.payload.toolCalls).data;
+  const actionNames = approvalCalls?.map((call) => call.action) ?? [approvalAction];
+  const deniedByPolicy = !!toolPolicy && typeof blocker.payload.toolCallId === "string" &&
+    actionNames.some((name) => missionToolDecision(toolPolicy, name) === "deny");
 
   return (
     <section
@@ -971,6 +979,21 @@ export function MissionBlockerCard({
             </strong>
             .
           </p>
+          {approvalCalls && approvalCalls.length > 1 && (
+            <ul className="list-disc space-y-0.5 pl-5 text-zinc-700 dark:text-zinc-200">
+              {approvalCalls.map((call) => <li key={call.toolCallId}>{call.action}</li>)}
+            </ul>
+          )}
+          {argumentsOmitted && (
+            <p className="text-amber-800 dark:text-amber-300">
+              The full arguments could not be displayed. Deny this request and ask for a smaller call.
+            </p>
+          )}
+          {deniedByPolicy && (
+            <p className="text-amber-800 dark:text-amber-300">
+              Current permissions deny this request. Deny it to continue.
+            </p>
+          )}
           {approvalRisk && (
             <p className="rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 leading-relaxed text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-100">
               {approvalRisk}
@@ -1000,7 +1023,7 @@ export function MissionBlockerCard({
             <button
               type="button"
               onClick={() => void submitApproval(true)}
-              disabled={busy !== null}
+              disabled={busy !== null || deniedByPolicy || argumentsOmitted}
               className="inline-flex items-center gap-1.5 rounded-lg bg-amber-700 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-amber-800 disabled:opacity-50 dark:bg-amber-500 dark:text-amber-950 dark:hover:bg-amber-400"
             >
               {busy === "approval" ? (

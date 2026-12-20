@@ -318,3 +318,21 @@ it("previews a weekly schedule and optionally defers the immediate kickoff", asy
     startOnSchedule: true,
   });
 });
+
+it("sends an explicit default and an override for an MCP tool", async () => {
+  const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ mission: mission() }, 201));
+  vi.stubGlobal("fetch", fetchMock);
+  renderDialog();
+  fireEvent.change(screen.getByLabelText(/Goal/), { target: { value: "Review orders." } });
+  fireEvent.click(screen.getByLabelText("Set custom tool permissions"));
+  fireEvent.change(screen.getByLabelText("Unlisted tools"), { target: { value: "deny" } });
+  fireEvent.change(screen.getByLabelText("Tool name"), { target: { value: "mcp_get_orders" } });
+  fireEvent.click(screen.getByRole("button", { name: "Add rule" }));
+  fireEvent.change(screen.getByLabelText("Permission for mcp_get_orders"), { target: { value: "allow" } });
+  fireEvent.click(screen.getByRole("button", { name: "Start mission" }));
+  await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+  expect(JSON.parse(String(fetchMock.mock.calls[0][1].body)).toolPolicy).toMatchObject({
+    default: "deny",
+    rules: expect.arrayContaining([{ tool: "mcp_get_orders", decision: "allow" }]),
+  });
+});

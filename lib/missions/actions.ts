@@ -62,6 +62,7 @@ import {
   normalizeMissionBlocker,
   readToolBlockerRequest,
 } from "./blockers";
+import { approvalCallsSchema, missionToolDecision } from "./tool-policy";
 import { evaluateToolBlocker } from "./resolver";
 
 export type MissionActionErrorCode =
@@ -76,7 +77,8 @@ export type MissionActionErrorCode =
   | "MISSION_BLOCKER_UNRESOLVED"
   | "MISSION_BLOCKER_RESOLUTION_INVALID"
   | "MISSION_RESOLVER_UNAVAILABLE"
-  | "MISSION_RETRY_LATER";
+  | "MISSION_RETRY_LATER"
+  | "MISSION_TOOL_DENIED";
 
 export class MissionActionError extends Error {
   readonly code: MissionActionErrorCode;
@@ -483,6 +485,9 @@ export async function updateMission(
 ): Promise<Mission> {
   await loadMission(actor, id);
   const updated = await updateMissionSettings(id, patch);
+  if (!updated && patch.toolPolicy !== undefined) {
+    invalidState(await reload(actor, id), "change tool permissions for");
+  }
   if (!updated && (patch.schedule !== undefined || patch.constraints !== undefined)) {
     invalidState(await reload(actor, id), "change the instructions or schedule for");
   }
@@ -574,6 +579,19 @@ function resolveTransition(
     if (current.status !== "blocked" && !pausedTool &&
         (!scoped || TERMINAL_MISSION_STATUSES.includes(current.status))) {
       invalidState(current, "resolve a request on");
+    }
+    if (approval?.accepted && blocker.payload.argumentsOmitted === true) {
+      throw new MissionActionError(409, "MISSION_TOOL_DENIED",
+        "The full arguments could not be displayed. Deny this request and ask for a smaller call.");
+    }
+    if (approval?.toolLevel && approval.accepted && current.toolPolicy) {
+      const policy = current.toolPolicy;
+      const calls = approvalCallsSchema.safeParse(blocker.payload.toolCalls);
+      const actions = calls.success ? calls.data.map((call) => call.action) : [approval.action];
+      if (actions.some((action) => missionToolDecision(policy, action) === "deny")) {
+        throw new MissionActionError(409, "MISSION_TOOL_DENIED",
+          "Current tool permissions deny this request. Deny it to continue.");
+      }
     }
     if (approval && !hasBudgetHeadroom(current)) {
       throw new MissionActionError(409, "MISSION_BUDGET_EXHAUSTED",

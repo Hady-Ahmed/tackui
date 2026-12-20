@@ -1,3 +1,4 @@
+import type { MissionToolPolicy } from "./tool-policy";
 /**
  * Mission domain types — the vocabulary shared by the store, the state
  * machine, the worker, and the API routes.
@@ -197,6 +198,7 @@ export interface Mission {
   status: MissionStatus;
   pausedReason: PausedReason | null;
   approvalMode: ApprovalMode;
+  toolPolicy?: MissionToolPolicy | null;
   maxCycles: number;
   cyclesUsed: number;
   consecutiveFailures: number;

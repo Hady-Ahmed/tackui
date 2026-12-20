@@ -6,6 +6,8 @@ import type { MissionSchedule } from "@/lib/missions/schemas";
 import { ScheduleFields, browserTimeZone } from "./schedule-fields";
 import type { PublicAgent } from "@/lib/agents/agents.config";
 import type { PublicMission } from "@/lib/missions/public";
+import { MissionToolPolicyEditor } from "./mission-tool-policy";
+import { DEFAULT_MISSION_TOOL_POLICY, type MissionToolPolicy } from "@/lib/missions/tool-policy";
 import { ModalShell } from "@/components/modal-shell";
 import { useDialogFocus } from "@/components/use-dialog-focus";
 
@@ -95,6 +97,7 @@ function NewMissionDialogBody({
       (tool) => tool.connection === "etsy",
     ) ?? false;
   const [goal, setGoal] = useState("");
+  const [toolPolicy, setToolPolicy] = useState<MissionToolPolicy | null>(null);
   const [successCriteria, setSuccessCriteria] = useState("");
   const [constraints, setConstraints] = useState("");
   const [approvalMode, setApprovalMode] = useState<"auto" | "ask_before_risky">(
@@ -206,6 +209,7 @@ function NewMissionDialogBody({
           successCriteria: successCriteria.trim() || null,
           constraints: constraints.trim() || null,
           approvalMode,
+          ...(toolPolicy ? { toolPolicy } : {}),
           maxCycles,
           cycleTimeoutMinutes: timeout,
           minWakeMinutes: DEFAULT_MIN_WAKE_MINUTES,
@@ -396,6 +400,27 @@ function NewMissionDialogBody({
 
           <fieldset>
             <legend className="block text-xs font-medium text-zinc-600 dark:text-zinc-300">
+              Tool permissions
+            </legend>
+            <label className="my-2 flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={toolPolicy !== null}
+                onChange={(event) => setToolPolicy(event.target.checked ? DEFAULT_MISSION_TOOL_POLICY : null)}
+              />
+              Set custom tool permissions
+            </label>
+            {toolPolicy && (
+              <MissionToolPolicyEditor
+                policy={toolPolicy}
+                onChange={setToolPolicy}
+                toolNames={selectedAgent?.requirements?.tools.map((tool) => tool.name) ?? []}
+              />
+            )}
+          </fieldset>
+
+          {!toolPolicy && <fieldset>
+            <legend className="block text-xs font-medium text-zinc-600 dark:text-zinc-300">
               Approval mode
             </legend>
             <div className="mt-1 space-y-1.5">
@@ -432,7 +457,7 @@ function NewMissionDialogBody({
                 </span>
               </label>
             </div>
-          </fieldset>
+          </fieldset>}
 
           <div className="rounded-xl border border-zinc-200 dark:border-zinc-800">
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2 p-3">

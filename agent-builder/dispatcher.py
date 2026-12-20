@@ -46,7 +46,7 @@ from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
 import anyio
 
-from ag_ui.core import EventType, RunAgentInput, RunErrorEvent, RunStartedEvent, StateSnapshotEvent
+from ag_ui.core import CustomEvent, EventType, RunAgentInput, RunErrorEvent, RunStartedEvent, StateSnapshotEvent
 from ag_ui.encoder import EventEncoder
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
@@ -67,6 +67,7 @@ from agno.os.interfaces.agui.stream import async_stream_agno_response_as_agui_ev
 from agno.os.middleware.user_scope import assert_session_writable, caller_is_admin, resolve_run_user_id
 from agno.os.app import AgentOS
 from agno.run.base import RunContext
+from agno.run.agent import RunPausedEvent
 from agno.tools.function import Function
 from agno.utils.log import log_error, log_warning
 
@@ -82,6 +83,7 @@ import knowledge as knowledge_store
 # Same module-style import: the mission tool factory is the seam tests
 # monkeypatch, and the dispatcher must see the patched version at run time.
 import mission_tools
+from mission_permissions import enforce_tool_policy
 
 # Cap for each MCP connector handshake during run attach. A hung endpoint
 # (unreachable host, silent drop) must not hold the run start indefinitely —
@@ -598,6 +600,7 @@ async def _stream_component_run(
     run_input: RunAgentInput,
     user_id: Optional[str],
     deps: Optional[Dict[str, Any]],
+    tool_inventory: Optional[List[str]] = None,
 ) -> AsyncIterator:
     """The stock AG-UI ``run_entity`` flow, with two deliberate changes:
 
@@ -615,7 +618,7 @@ async def _stream_component_run(
         tool_messages = extract_tool_messages(messages)
 
         # 2. Frontend tool definitions -> Agno Functions
-        client_tools = parse_client_tools(run_input.tools) or None
+        client_tools = None if tool_inventory is not None else parse_client_tools(run_input.tools) or None
 
         yield RunStartedEvent(type=EventType.RUN_STARTED, thread_id=run_input.thread_id, run_id=run_id)
 
@@ -659,14 +662,43 @@ async def _stream_component_run(
                 run_context=run_context,
             )
 
+        confirmation_calls = []
+
+        async def observe_pauses():
+            async for chunk in response_stream:
+                if tool_inventory is not None and isinstance(chunk, RunPausedEvent):
+                    requirements = chunk.active_requirements
+                    if not 1 <= len(requirements) <= 10:
+                        raise ValueError("Invalid number of mission approval requirements")
+                    for requirement in requirements:
+                        call = requirement.tool_execution
+                        if requirement.pause_type != "confirmation" or not call or not call.tool_name or not call.tool_call_id:
+                            raise ValueError("Unsupported mission approval requirement")
+                        confirmation_calls.append({
+                            "toolCallId": call.tool_call_id, "action": call.tool_name, "args": call.tool_args,
+                        })
+                yield chunk
+
         events_iter = async_stream_agno_response_as_agui_events(
-            response_stream=response_stream,
+            response_stream=observe_pauses(),
             thread_id=run_input.thread_id,
             run_id=run_id,
             run_state=session_state,
         )
         try:
+            inventory_sent = False
             async for event in events_iter:
+                if tool_inventory is not None:
+                    if tool_inventory and not inventory_sent:
+                        yield CustomEvent(name="mission.tool_inventory", value=list(tool_inventory))
+                        inventory_sent = True
+                    # Only runtime-generated events carry policy decisions.
+                    if isinstance(event, CustomEvent) and event.name in (
+                        "mission.approval_required", "mission.tool_inventory",
+                    ):
+                        continue
+                    if event.type == EventType.RUN_FINISHED and confirmation_calls:
+                        yield CustomEvent(name="mission.approval_required", value={"calls": confirmation_calls})
                 yield _sanitize_wire_event(event)
         finally:
             # Cancellation hygiene: when the client disconnects, GeneratorExit
@@ -749,6 +781,7 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
     """
     encoder = EventEncoder()
 
+    @app.post("/agui/{agent_id}/mission-policy", name="run_mission_with_tool_policy")
     @app.post("/agui/{agent_id}", name="run_stored_component")
     async def run_stored_component(request: Request, agent_id: str, run_input: RunAgentInput):
         # Identity is server-resolved: the JWT sub wins; forwarded user_id is
@@ -797,6 +830,14 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
         # live deps at call time. Normal runs return [] and see no change.
         try:
             mission_fns = mission_tools.build_mission_tools(deps)
+            mission_context = (
+                mission_tools.parse_mission_context(deps[mission_tools.MISSION_CONTEXT_KEY])
+                if mission_fns else {}
+            )
+            policy = mission_context.get("tool_policy")
+            policy_endpoint = request.scope["route"].name == "run_mission_with_tool_policy"
+            if policy_endpoint and policy is None:
+                raise mission_tools.MissionConfigError("This run requires explicit mission tool permissions.")
         except mission_tools.MissionConfigError as e:
             # Same surfacing contract as ModelBindingError: a RUN_ERROR event
             # reaches the member's chat verbatim, while an HTTP error body
@@ -931,8 +972,12 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
                             )
                 # Filter or arm guarded tools after MCP connection tools
                 # have joined the fresh agent's per-run tool list.
-                mission_tools.arm_mission_risk_tools(agent, deps)
-                inner = _stream_component_run(agent, run_input, user_id=user_id, deps=deps)
+                if policy is None:
+                    mission_tools.arm_mission_risk_tools(agent, deps)
+                    inner = _stream_component_run(agent, run_input, user_id=user_id, deps=deps)
+                else:
+                    inventory = enforce_tool_policy(agent, policy, mission_fns, bool(mission_context.get("independent_work")))
+                    inner = _stream_component_run(agent, run_input, user_id=user_id, deps=deps, tool_inventory=inventory)
                 try:
                     async for event in inner:
                         yield encoder.encode(event)

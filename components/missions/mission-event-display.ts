@@ -115,6 +115,8 @@ const EVENT_LABELS: Record<string, string> = {
   blocker_opened: "Blocker opened",
   blocker_resolved: "Blocker resolved",
   approval_requested: "Approval requested",
+  tool_policy_changed: "Tool permissions changed",
+  tool_inventory: "Tools discovered",
   artifact_saved: "Artifact saved",
   notification_sent: "Notification sent",
 };

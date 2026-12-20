@@ -157,7 +157,7 @@ export function renderCyclePrompt(input: CyclePromptInput): string {
         "perform the pending action or call guarded tools. Record additional obstacles in notes.",
         "Report continue when independent work runs out. The worker will wait for the owner.",
       );
-    } else if (focus && mission.approvalMode === "ask_before_risky") {
+    } else if (focus && (mission.toolPolicy || mission.approvalMode === "ask_before_risky")) {
       plan.push(`Use guarded tools only for task #${focus} this cycle. Save a changed focus in plan first.`);
     }
     plan.push(
@@ -218,6 +218,10 @@ export function renderCyclePrompt(input: CyclePromptInput): string {
   const sections = [
     `You are running the mission "${mission.title}" as a persistent background agent.`,
     reportInstructions(mission.approvalMode),
+    ...(mission.toolPolicy ? [
+      `Tool permissions are enforced by the dispatcher. Unlisted tools: ${mission.toolPolicy.default}.`,
+      "Use tools as authorized. If one is unavailable due to permissions, choose a permitted approach.",
+    ] : []),
     mandate,
     `Run ${mission.cyclesUsed} of ${mission.maxCycles}. Previous report: ${mission.lastReportAt?.toISOString() ?? "none"}.`,
     "MISSION DOSSIER",

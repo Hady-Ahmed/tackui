@@ -2568,3 +2568,68 @@ it("archives settled history and retrieves old lessons after the working dossier
   await query("DELETE FROM missions WHERE id = $1", [mission.id]);
   expect(await searchMissionMemory(mission.id, "shipping")).toEqual([]);
 });
+
+it("delivers decisions for a guarded batch and rechecks permissions after approval", async (ctx) => {
+  ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+  const { resolveApproval, updateMission } = await import("./actions");
+  const { mission, claimed } = await seed({
+    toolPolicy: { default: "approval", rules: [{ tool: "get_shop", decision: "allow" }] },
+  });
+  const parked = fakeRunner([async ({ emit, finish }) => {
+    const context = getRunContextItems().find((item) => item.description === "mission_context");
+    expect(JSON.parse(context!.value).tool_policy).toEqual(mission.toolPolicy);
+    emit(event(EventType.CUSTOM, { name: "mission.tool_inventory", value: ["get_shop", "mcp_publish"] }));
+    emit(event(EventType.CUSTOM, { name: "mission.approval_required", value: { calls: [
+      { toolCallId: "call-a", action: "mcp_publish", args: { listing: 1 } },
+      { toolCallId: "call-b", action: "update_listing", args: { listing: 2 } },
+    ] } }));
+    emit(event(EventType.RUN_FINISHED));
+    finish();
+  }]);
+  expect((await runMission(claimed!, options(), deps(parked))).outcome).toBe("waiting_approval");
+  const blocker = await getOpenMissionBlocker(mission.id);
+  expect(blocker?.payload).toMatchObject({
+    action: "2 tool calls",
+    toolCalls: [{ toolCallId: "call-a", action: "mcp_publish" }, { toolCallId: "call-b", action: "update_listing" }],
+  });
+  await resolveApproval(mission, mission.id, blocker!.id, { accepted: true });
+  const changed = await updateMission(mission, mission.id, {
+    toolPolicy: { default: "approval", rules: [{ tool: "mcp_publish", decision: "deny" }] },
+  });
+  expect(changed.toolPolicy?.rules[0].decision).toBe("deny");
+  const resume = fakeRunner([async ({ input, finish }) => {
+    expect(input.messages).toMatchObject([
+      { role: "tool", toolCallId: "call-a" }, { role: "tool", toolCallId: "call-b" },
+    ]);
+    for (const message of input.messages) {
+      expect(JSON.parse(String(message.content))).toMatchObject({ accepted: false });
+    }
+    await storeReport(mission.id, { status: "done", summary: "Skipped the denied tool batch." });
+    finish();
+  }]);
+  expect((await runMission(await reclaim(mission.id), options(), deps(resume))).outcome).toBe("completed");
+});
+
+it("keeps an oversized approval batch deniable without losing its call IDs", async (ctx) => {
+  ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+  const { resolveApproval } = await import("./actions");
+  const { mission, claimed } = await seed({
+    toolPolicy: { default: "approval", rules: [] },
+  });
+  const runner = fakeRunner([({ emit, finish }) => {
+    emit(event(EventType.CUSTOM, { name: "mission.approval_required", value: { calls: [
+      { toolCallId: "large-args", action: "mcp_update", args: { body: "x".repeat(20_000) } },
+    ] } }));
+    emit(event(EventType.RUN_FINISHED));
+    finish();
+  }]);
+  expect((await runMission(claimed!, options(), deps(runner))).outcome).toBe("waiting_approval");
+  const blocker = await getOpenMissionBlocker(mission.id);
+  expect(blocker?.payload).toMatchObject({
+    toolCallId: "large-args", argumentsOmitted: true,
+    toolCalls: [{ toolCallId: "large-args", action: "mcp_update" }],
+  });
+  await expect(resolveApproval(mission, mission.id, blocker!.id, { accepted: true }))
+    .rejects.toMatchObject({ code: "MISSION_TOOL_DENIED" });
+  expect((await resolveApproval(mission, mission.id, blocker!.id, { accepted: false })).status).toBe("queued");
+});

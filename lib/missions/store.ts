@@ -67,6 +67,7 @@ import {
 } from "./schemas";
 import { checkInDue, nextCheckIn } from "./wake";
 import { parseDossier } from "./dossier";
+import { missionToolPolicySchema, type MissionToolPolicy } from "./tool-policy";
 import { assertMissionTransition } from "./state-machine";
 
 /* ---------------------------------------------------------------------- */
@@ -138,6 +139,7 @@ export interface MissionRow {
   status: string;
   paused_reason: string | null;
   approval_mode: string;
+  tool_policy: unknown;
   max_cycles: number;
   cycles_used: number;
   consecutive_failures: number;
@@ -296,6 +298,9 @@ export function rowToMission(row: MissionRow): Mission {
     status: missionStatusSchema.parse(row.status),
     pausedReason: pausedReason?.success ? pausedReason.data : null,
     approvalMode: approvalMode.success ? approvalMode.data : "ask_before_risky",
+    toolPolicy: row.tool_policy == null ? null : (
+      missionToolPolicySchema.safeParse(asJsonValue(row.tool_policy)).data ?? { default: "deny", rules: [] }
+    ),
     maxCycles: Number(row.max_cycles),
     cyclesUsed: Number(row.cycles_used),
     consecutiveFailures: Number(row.consecutive_failures),
@@ -411,7 +416,7 @@ function rowToCommand(row: CommandRow): MissionCommand {
 const MISSION_COLUMNS = `
   id, org_id, user_id, user_name, user_email, user_role, agent_id, thread_id,
   title, goal, success_criteria, constraints, status, paused_reason,
-  approval_mode, max_cycles, cycles_used, consecutive_failures, stall_count,
+  approval_mode, tool_policy, max_cycles, cycles_used, consecutive_failures, stall_count,
   next_wake_at, wake_reason, schedule, next_check_in_at, work_wake_at, last_check_in_at,
   quiet_hours, min_wake_minutes,
   cycle_timeout_minutes, email_notifications, needs_attention,
@@ -437,6 +442,7 @@ export interface CreateMissionInput {
   successCriteria?: string | null;
   constraints?: string | null;
   approvalMode: ApprovalMode;
+  toolPolicy?: MissionToolPolicy;
   maxCycles: number;
   cycleTimeoutMinutes: number;
   schedule?: MissionSchedule | null;
@@ -486,11 +492,11 @@ export async function createMissionTx(
          consecutive_failures, stall_count, next_wake_at, wake_reason,
          quiet_hours, min_wake_minutes, cycle_timeout_minutes,
          email_notifications, needs_attention, dossier, plan, created_at,
-         updated_at, schedule, next_check_in_at
+         updated_at, schedule, next_check_in_at, tool_policy
        ) VALUES (
          $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$21,NULL,$13,$14,0,
          0,0,$15,'create',$16,$17,$18,$19,FALSE,'{}'::jsonb,'[]'::jsonb,now(),
-         now(),$20::jsonb,$22
+         now(),$20::jsonb,$22,$23::jsonb
        )
        RETURNING ${MISSION_COLUMNS}`,
       [
@@ -516,6 +522,7 @@ export async function createMissionTx(
         input.schedule ? JSON.stringify(input.schedule) : null,
         status,
         checkIn,
+        input.toolPolicy ? JSON.stringify(missionToolPolicySchema.parse(input.toolPolicy)) : null,
       ],
     );
     const missionRow = inserted.rows[0];
@@ -1070,6 +1077,7 @@ export async function setMissionTitle(
 }
 
 export interface MissionSettingsPatch {
+  toolPolicy?: MissionToolPolicy;
   constraints?: string | null;
   schedule?: MissionSchedule | null;
   title?: string;
@@ -1090,9 +1098,16 @@ export async function updateMissionSettings(
       setClauses.push(`title = $${param++}`);
       values.push(patch.title.trim().slice(0, 120));
     }
-    if (patch.schedule !== undefined || patch.constraints !== undefined) {
+    if (patch.schedule !== undefined || patch.constraints !== undefined || patch.toolPolicy !== undefined) {
       const mission = await getMission(id, {}, client);
-      if (!mission || !["waiting", "paused", "blocked"].includes(mission.status)) return null;
+      if (!mission || mission.status === "running") return null;
+      if ((patch.schedule !== undefined || patch.constraints !== undefined) &&
+          !["waiting", "paused", "blocked"].includes(mission.status)) return null;
+      if (patch.toolPolicy !== undefined) {
+        setClauses.push(`tool_policy = $${param++}::jsonb`);
+        values.push(JSON.stringify(missionToolPolicySchema.parse(patch.toolPolicy)));
+        await appendMissionEventTx(client, id, null, "tool_policy_changed", {});
+      }
       if (patch.constraints !== undefined) {
         // A confirmation resume continues the original tool call and prompt.
         // Never suggest that new instructions can change that pending action.

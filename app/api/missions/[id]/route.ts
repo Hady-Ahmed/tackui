@@ -1,6 +1,8 @@
+import { missionToolNamesSchema } from "@/lib/missions/tool-policy";
 import { NextResponse } from "next/server";
 import {
   getLatestMissionCycle,
+  getLatestMissionEvent,
   getLatestReportedCycle,
   getMissionForUser,
   getOpenMissionBlocker,
@@ -106,16 +108,18 @@ export function GET(
       );
     }
 
-    const [latestCycle, latestReported, blocker] = await Promise.all([
+    const [latestCycle, latestReported, blocker, inventory] = await Promise.all([
       getLatestMissionCycle(id),
       getLatestReportedCycle(id),
       getOpenMissionBlocker(id),
+      getLatestMissionEvent(id, "tool_inventory"),
     ]);
     const payload: Record<string, unknown> = {
       mission: toPublicMissionDetail(mission),
       latestCycle: toPublicCycle(latestCycle),
       latestReport: toPublicCycle(latestReported),
       blocker: toPublicBlocker(blocker),
+      ...(inventory ? { availableToolNames: missionToolNamesSchema.safeParse(inventory.payload.tools).data ?? [] } : {}),
       leaseStaleAfterMs: leaseStaleAfterMs(),
     };
 

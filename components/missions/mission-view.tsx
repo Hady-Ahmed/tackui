@@ -20,6 +20,7 @@ import { mergeEvents, mergeMessages } from "./mission-merge";
 import { MissionArtifactsTab } from "./mission-artifacts-tab";
 import type { MissionSchedule } from "@/lib/missions/schemas";
 import { describeSchedule } from "@/lib/missions/wake";
+import type { MissionToolPolicy } from "@/lib/missions/tool-policy";
 import { MissionPlanTab } from "./mission-plan-tab";
 import {
   MissionTimelineTab,
@@ -653,7 +654,8 @@ export function MissionView({
   );
 
   const saveSettings = useCallback(async (
-    patch: { emailNotifications: boolean } | { schedule: MissionSchedule | null } | { constraints: string | null },
+    patch: { emailNotifications: boolean } | { schedule: MissionSchedule | null } |
+      { constraints: string | null } | { toolPolicy: MissionToolPolicy },
   ) => {
     if (busy) return false;
     setBusy("emailNotifications" in patch ? "email" : "settings");
@@ -1256,6 +1258,7 @@ export function MissionView({
                   key={detail.blocker.id}
                   missionId={missionId}
                   blocker={detail.blocker}
+                  toolPolicy={mission.toolPolicy}
                   onResolved={handleBlockerResolved}
                   onRefresh={() => void refreshDetail()}
                 />
@@ -1459,6 +1462,11 @@ export function MissionView({
             busy={!!busy}
             onScheduleSave={(schedule) => saveSettings({ schedule })}
             onConstraintsSave={(constraints) => saveSettings({ constraints })}
+            onToolPolicySave={(toolPolicy) => saveSettings({ toolPolicy })}
+            toolNames={[
+              ...(agent?.requirements?.tools.map((tool) => tool.name) ?? []),
+              ...(detail.availableToolNames ?? []),
+            ]}
           />
         </div>
       )}
