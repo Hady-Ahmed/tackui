@@ -447,19 +447,6 @@ export function MissionView({
     }
   }, [loadingOlderMessages, messages, missionId]);
 
-  const selectTab = useCallback(
-    (next: MissionTab) => {
-      setTab(next);
-      // An active mission seeds the timeline up front for the Chat live
-      // activity card, so only an untouched idle tab needs a fetch. A failed
-      // seed shows Retry instead of silently re-requesting on every click.
-      if (next === "timeline" && !timelineSeeded && timelineState === "idle") {
-        void loadTimeline();
-      }
-    },
-    [loadTimeline, timelineSeeded, timelineState],
-  );
-
   const handleBlockerResolved = useCallback(
     (resolved: PublicMission, blocker: PublicMissionBlocker | null) => {
       setDetail((previous) =>
@@ -523,12 +510,12 @@ export function MissionView({
     status === "waiting" ||
     status === "blocked";
 
-  // Seed the newest timeline page as soon as a mission becomes active so the
-  // Chat tab can show live tool activity alongside the messages, not only
-  // once the user opens the Timeline tab. Failures stay in the Timeline tab
-  // with an explicit Retry rather than retrying in a loop here.
+  // A single seed path avoids a second request if the user opens Timeline
+  // while the initial Chat activity request is settling. Only Retry can
+  // restart a failed seed. Inactive missions load on first tab open.
+  const needsTimeline = polling || tab === "timeline";
   useEffect(() => {
-    if (!polling) return;
+    if (!needsTimeline) return;
     if (timelineSeeded || timelineState !== "idle") return;
     // Defer one microtask so the seed does not synchronously setState inside
     // the effect body (loadTimeline flips to "loading" before fetching).
@@ -539,7 +526,7 @@ export function MissionView({
     return () => {
       cancelled = true;
     };
-  }, [loadTimeline, polling, timelineSeeded, timelineState]);
+  }, [loadTimeline, needsTimeline, timelineSeeded, timelineState]);
 
   const waitingUntil = status === "waiting" ? detail?.mission.nextWakeAt : undefined;
 
@@ -1110,14 +1097,14 @@ export function MissionView({
             )}
           </div>
           <div className="flex gap-1">
-            <dt>{mission.schedule ? "Next check-in" : "Next wake"}</dt>
+            <dt>Next wake</dt>
             <dd className="font-medium text-zinc-700 dark:text-zinc-200">
               {formatNextWake(mission)}
             </dd>
           </div>
           {mission.schedule && (
-            <div>
-              <dt className="sr-only">Schedule</dt>
+            <div className="flex gap-1">
+              <dt>Check-ins</dt>
               <dd>{describeSchedule(mission.schedule)}</dd>
             </div>
           )}
@@ -1143,7 +1130,12 @@ export function MissionView({
               </button>
             </dd>
           </div>
-          {mission.lastReportAt && (
+          {mission.schedule ? mission.lastCheckInAt && (
+            <div className="flex gap-1">
+              <dt>Last check-in</dt>
+              <dd>{formatRelativeTime(mission.lastCheckInAt)}</dd>
+            </div>
+          ) : mission.lastReportAt && (
             <div className="flex gap-1">
               <dt>Last report</dt>
               <dd>{formatRelativeTime(mission.lastReportAt)}</dd>
@@ -1155,7 +1147,7 @@ export function MissionView({
               <dd>
                 <button
                   type="button"
-                  onClick={() => selectTab("artifacts")}
+                  onClick={() => setTab("artifacts")}
                   className="rounded border border-zinc-300 px-1.5 py-0.5 text-[10px] font-medium text-zinc-600 transition-colors hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
                 >
                   View {artifactIds.length} artifact
@@ -1175,7 +1167,7 @@ export function MissionView({
             {tab !== "chat" && (
               <button
                 type="button"
-                onClick={() => selectTab("chat")}
+                onClick={() => setTab("chat")}
                 className="mt-1 rounded border border-amber-300 px-2 py-0.5 text-[11px] font-medium text-amber-800 transition-colors hover:bg-amber-100 dark:border-amber-800 dark:text-amber-200 dark:hover:bg-amber-900"
               >
                 Open chat
@@ -1230,7 +1222,7 @@ export function MissionView({
               role="tab"
               aria-selected={selected}
               aria-controls={`mission-panel-${item.id}`}
-              onClick={() => selectTab(item.id)}
+              onClick={() => setTab(item.id)}
               className={`shrink-0 border-b-2 px-3 py-2 text-sm font-medium transition-colors ${
                 selected
                   ? "border-blue-600 text-blue-700 dark:border-blue-400 dark:text-blue-300"
@@ -1582,10 +1574,14 @@ function MissionMessageBubble({ message }: { message: PublicMissionMessage }) {
         {label && (
           <p
             className={`mb-0.5 text-[10px] font-medium uppercase tracking-wide ${
-              mine ? "text-blue-100" : "text-zinc-400"
+              mine ? "text-blue-100" : message.kind === "check_in"
+                ? "text-blue-600 dark:text-blue-400" : "text-zinc-400"
             }`}
           >
             {label}
+            {message.kind === "check_in" && (
+              <time dateTime={message.createdAt}> · {new Date(message.createdAt).toLocaleDateString()}</time>
+            )}
           </p>
         )}
         <div className={`${MESSAGE_MARKDOWN_CLASS} ${MESSAGE_MARKDOWN_CLASS_DARK}`}>
@@ -1680,12 +1676,18 @@ function MissionChatActivity({
               <p className="font-medium">
                 {wakeDue
                   ? "Queued — starting as soon as a worker is free"
-                  : `Next cycle ${wake}`}
+                  : mission.schedule && mission.nextWakeAt === mission.nextCheckInAt
+                    ? `Scheduled update ${wake}`
+                    : mission.schedule && mission.nextWakeAt === mission.workWakeAt
+                      ? `Agent plans to work ${wake}`
+                      : `Next cycle ${wake}`}
               </p>
               <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
                 {wakeDue
                   ? "The worker picks this up automatically. No action needed."
-                  : "The mission wakes on its own — you can close this tab."}
+                  : mission.schedule && mission.nextCheckInAt && Date.parse(mission.nextCheckInAt) > dueAt
+                    ? `Your update is due ${nextWakeLabel(mission.nextCheckInAt, now)}. See Timeline for ongoing work.`
+                    : "The mission wakes on its own — you can close this tab."}
               </p>
             </div>
           </div>

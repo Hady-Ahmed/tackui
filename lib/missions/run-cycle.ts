@@ -86,7 +86,7 @@ import {
   failureBackoffMs,
   WAIT_FALLBACK_MINUTES,
   computeWake,
-  nextCheckIn,
+  planRecurringWake,
 } from "./wake";
 import {
   addArtifactRefs,
@@ -1346,6 +1346,7 @@ async function processReport(
   let target: Mission["status"];
   let pausedReason: PausedReason | null = null;
   let nextWakeAt: Date | undefined;
+  let recurring: ReturnType<typeof planRecurringWake> | undefined;
   let wakeReason: "wake" | "steer" | undefined;
   let fingerprint: string | null = null;
   let activity = "Working";
@@ -1394,21 +1395,23 @@ async function processReport(
         }
       }
 
-      // Only a finite mission takes its next wake from the agent. A recurring
-      // mission always returns to the user's calendar after a check-in.
-      const fallback = report.status === "wait" ? WAIT_FALLBACK_MINUTES : 0;
-      const requested = mission.schedule
-        ? nextCheckIn(mission.schedule, now)
-        : report.wake_at
-          ? new Date(report.wake_at)
-          : new Date(now.getTime() + fallback * 60_000);
-      nextWakeAt = computeWake({
-        now,
-        wakeAt: requested,
-        lastCycleStart: mission.lastCycleStart ?? cycle.startedAt,
-        minWakeMinutes: mission.minWakeMinutes,
-        quietHours: mission.quietHours,
-      }).at;
+      if (mission.schedule) {
+        recurring = planRecurringWake(
+          { ...mission, schedule: mission.schedule }, report, cycle.startedAt, now,
+        );
+        nextWakeAt = recurring.nextWakeAt;
+      } else {
+        const fallback = report.status === "wait" ? WAIT_FALLBACK_MINUTES : 0;
+        nextWakeAt = computeWake({
+          now,
+          wakeAt: report.wake_at
+            ? new Date(report.wake_at)
+            : new Date(now.getTime() + fallback * 60_000),
+          lastCycleStart: mission.lastCycleStart ?? cycle.startedAt,
+          minWakeMinutes: mission.minWakeMinutes,
+          quietHours: mission.quietHours,
+        }).at;
+      }
       target = nextWakeAt <= now ? "queued" : "waiting";
       wakeReason = "wake";
       activity = target === "queued"
@@ -1487,7 +1490,15 @@ async function processReport(
   if (target !== "blocked") blockerDraft = null;
 
   let settlementMessage: Omit<AddMissionMessageInput, "missionId">;
-  if (report.status === "done") {
+  if (recurring?.checkIn) {
+    settlementMessage = {
+      cycleId: cycle.id,
+      role: "assistant",
+      kind: "check_in",
+      content: report.result?.trim() || [report.summary, report.next_step].filter(Boolean).join("\n\n"),
+      metadata: { reportStatus: report.status, scheduledFor: mission.nextCheckInAt?.toISOString() },
+    };
+  } else if (report.status === "done") {
     settlementMessage = {
       cycleId: cycle.id,
       role: "assistant",
@@ -1557,6 +1568,17 @@ async function processReport(
       wakeReason = undefined;
       activity = pauseActivity("budget");
     }
+    // Background progress belongs in Timeline. Always surface replies to
+    // consumed user messages, including messages queued during a pause.
+    let showMessage = !recurring || recurring.checkIn;
+    if (!showMessage) {
+      const replies = await client.query(
+        `SELECT id FROM mission_messages WHERE mission_id = $1 AND cycle_id = $2
+         AND role = 'user' AND consumed_at IS NOT NULL LIMIT 1`,
+        [mission.id, cycle.id],
+      );
+      showMessage = replies.rows.length > 0;
+    }
     const settled = await transitionMissionTx(client, {
       id: mission.id,
       expected: "running",
@@ -1566,9 +1588,15 @@ async function processReport(
         ...(pausedReason ? { pausedReason } : {}),
         ...(nextWakeAt ? { nextWakeAt } : {}),
         ...(wakeReason ? { wakeReason } : {}),
+        ...(recurring ? {
+          nextCheckInAt: recurring.nextCheckInAt,
+          workWakeAt: recurring.workWakeAt,
+          ...(recurring.checkIn ? { lastCheckInAt: now } : {}),
+        } : {}),
         needsAttention: target === "paused"
           ? pausedReason !== "user"
-          : target === "blocked" || target === "completed",
+          : target === "blocked" || target === "completed" ||
+            !!recurring?.checkIn || (!!mission.schedule && current.needsAttention),
         currentActivity: activity,
         currentActivityAt: now,
         lastActivityAt: now,
@@ -1592,7 +1620,7 @@ async function processReport(
             },
           }
         : {}),
-      message: settlementMessage,
+      message: showMessage ? settlementMessage : undefined,
       // The idempotency marker commits atomically with the state it guards:
       // a crash can no longer leave the report applied but "unprocessed".
       events: [
@@ -1603,6 +1631,13 @@ async function processReport(
             cycleId: cycle.id,
             status: report.status,
             targetStatus: target,
+            ...(recurring ? {
+              checkIn: recurring.checkIn,
+              summary: report.summary.slice(0, CHAT_SUMMARY_CHARS),
+              nextStep: report.next_step?.slice(0, CHAT_SUMMARY_CHARS),
+              workWakeAt: recurring.workWakeAt?.toISOString() ?? null,
+              nextCheckInAt: recurring.nextCheckInAt.toISOString(),
+            } : {}),
             fingerprint,
             stallCount,
             failures,
@@ -1664,6 +1699,12 @@ ${blockerDraft.detail}`.slice(0, 2000),
       kind: "paused",
       key: `paused:${cycle.id}`,
       reason: pausedReason ? pauseEmailReason(pausedReason) : null,
+    });
+  } else if (recurring?.checkIn && target !== "paused") {
+    await notifyMissionTransition({
+      mission: updated,
+      kind: "check_in",
+      key: `check_in:${mission.nextCheckInAt?.toISOString()}`,
     });
   }
 
@@ -2108,10 +2149,12 @@ async function runMissionInner(
       const promptMission: Mission = {
         ...mission,
         wakeReason: created.cycle.wakeReason,
+        lastCycleStart: created.cycle.startedAt,
       };
       const prompt = renderCyclePrompt({
         mission: promptMission,
         messages: created.messages,
+        checkInHistory: created.checkInHistory,
         previousCycle: latest
           ? { status: latest.status, uncertain: latest.uncertain }
           : null,

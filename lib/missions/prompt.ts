@@ -14,7 +14,7 @@ import {
   renderDossier,
   type RenderDossierContext,
 } from "./dossier";
-import { describeSchedule } from "./wake";
+import { checkInDue, describeSchedule } from "./wake";
 import type {
   BlockerKind,
   Mission,
@@ -30,6 +30,7 @@ export interface CyclePromptInput {
   mission: Mission;
   /** User messages consumed for this exact cycle, oldest first. */
   messages: readonly MissionMessage[];
+  checkInHistory?: readonly string[];
   openBlocker?: (RenderDossierContext["openBlocker"] & {
     kind: BlockerKind;
   }) | null;
@@ -142,14 +143,20 @@ export function renderCyclePrompt(input: CyclePromptInput): string {
 
   const mandate = mission.schedule
     ? [
-        `RECURRING MISSION — ${describeSchedule(mission.schedule)}`,
-        "Work on this check-in only. Review changes since the last report,",
-        "compare current evidence to the prior baseline and verify outcomes.",
-        "Do not repeat completed work or replay missed check-ins. If nothing",
-        "changed, say so. State what changed, what you did, and what to check next.",
-        "Report `done` when this check-in is complete. The worker schedules",
-        "the next check-in for done, wait and continue. wake_at is ignored.",
-        "Ask for help via blocked only when you cannot safely make progress.",
+        `ONGOING RESPONSIBILITY — owner check-ins: ${describeSchedule(mission.schedule)}`,
+        `Scheduled check-in: ${mission.nextCheckInAt?.toISOString() ?? "pending"}`,
+        `Last owner check-in: ${mission.lastCheckInAt?.toISOString() ?? "none"}`,
+        `Planned work wake: ${mission.workWakeAt?.toISOString() ?? "none"}`,
+        checkInDue(mission, mission.lastCycleStart ?? now)
+          ? "CHECK-IN DUE. Put a concise update for the owner in result, even if work continues. Cover outcomes since the last check-in, evidence, open issues and next priorities. If nothing changed, say so."
+          : "WORK SESSION. Record progress in summary and handoff. Answer queued user questions directly. The scheduled owner update comes separately.",
+        "Choose your own priorities and timing within the goal, constraints and budget.",
+        "Verify outcomes and compare against the prior baseline. Never repeat completed actions or replay missed check-ins.",
+        "Use continue for actionable unfinished work or wait for a specific dependency.",
+        "Set wake_at to the next useful work time (ISO 8601 with offset) and explain why in next_step.",
+        `Work wakes are spaced at least ${mission.minWakeMinutes} minutes apart. Avoid idle polling.`,
+        "Use done when caught up. The mission stays active and the worker keeps the check-in schedule and pending future work wake.",
+        "Only use blocked when you need help to proceed safely.",
       ].join("\n")
     : "If the goal is achieved, report `done` with a result summary and artifacts.";
 
@@ -160,6 +167,9 @@ export function renderCyclePrompt(input: CyclePromptInput): string {
     `Run ${mission.cyclesUsed} of ${mission.maxCycles}. Previous report: ${mission.lastReportAt?.toISOString() ?? "none"}.`,
     "MISSION DOSSIER",
     dossier,
+    ...(input.checkInHistory?.length
+      ? ["RECENT WORK SINCE LAST CHECK-IN (up to 20 summaries, oldest first)", input.checkInHistory.join("\n")]
+      : []),
     trigger.join("\n"),
     timing.join("\n"),
     ["QUEUED USER MESSAGES", queued || "(none)"].join("\n"),

@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed how recurring Missions work.** Daily and weekly schedules set
+  when the agent reports to you in Chat. It can choose earlier work sessions
+  and keep later follow-ups across a check-in. Plan shows both times,
+  Timeline records background progress, and email updates include scheduled
+  reports. Work starts immediately unless you defer the first run.
+- **Fixed duplicate Timeline loads.** Opening Timeline while Chat loads
+  recent activity now shares the same request and keeps Retry available
+  if it fails.
+
 - **Added daily and weekly Missions.** Schedule a builder agent in a local
   timezone, preview the first check-in, and edit its schedule and standing
   instructions from Plan. Recurring missions retain their working notes

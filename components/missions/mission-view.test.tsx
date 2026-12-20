@@ -1455,3 +1455,22 @@ it("changes a sleeping mission to weekly without starting a run", async () => {
   expect(state.mission.constraints).toBe("Drafts only");
   expect(state.mission.status).toBe("waiting");
 });
+
+it("distinguishes a planned work session from the owner's scheduled report", async () => {
+  const work = new Date(Date.now() + 10 * 60000).toISOString();
+  stubMissionFetch({
+    initial: mission({
+      status: "waiting", schedule: { frequency: "daily", time: "12:00", tz: "UTC" },
+      nextWakeAt: work, workWakeAt: work, nextCheckInAt: new Date(Date.now() + 3600000).toISOString(),
+    }),
+    messages: [message({ kind: "check_in", content: "Four drafts this week" })],
+  });
+  render(<MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />);
+  await screen.findByText(/Agent plans to work in/);
+  expect(screen.getByText(/Your update is due in/)).toBeTruthy();
+  expect(screen.getByText(/Scheduled check-in/)).toBeTruthy();
+  expect(screen.getByText("Four drafts this week")).toBeTruthy();
+  fireEvent.click(screen.getByRole("tab", { name: "Plan" }));
+  expect(screen.getByText("Agent’s next work session")).toBeTruthy();
+  expect(screen.getByText("Your next check-in")).toBeTruthy();
+});

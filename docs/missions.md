@@ -21,13 +21,22 @@ caller. Connections have their own doc: [connections.md](./connections.md).
 it for a task such as preparing five drafts. The agent can request follow-up
 runs, and a `done` report completes the mission.
 
-**Daily** and **Weekly** keep one mission, thread, plan and budget across
-check-ins. Pick a local time, timezone and, for weekly missions, a weekday.
-The dialog previews the next scheduled check-in and waits until then unless
-you select **Run once now, too**. Each successful check-in returns to the
-calendar. The model cannot change the schedule or rename a recurring mission.
-A `done` report posts its result in Chat without a completion email or badge.
-Stop the mission to end the assignment or pause it to return later.
+**Daily** and **Weekly** set when the agent reports to you. Pick a local
+time, timezone and, for weekly updates, a weekday. Work starts immediately
+unless you uncheck **Start working now** to defer it to the first check-in.
+The agent chooses its own priorities and follow-up times between updates.
+A recurring `done` means the agent is caught up. The assignment stays active
+until you stop it, pause it or reach a limit.
+
+For a Friday check-in, an agent can request a Wednesday review and then a
+Monday follow-up. The worker runs the Wednesday review, asks for the Friday
+update, and retains Monday's work unless the agent revises its plan. **Plan**
+shows both upcoming times. **Timeline** records background progress. **Chat**
+shows scheduled check-ins, replies to your messages and requests for help.
+A check-in sets the attention badge and can send an opt-in link-only email.
+The check-in time is when a run becomes due. The update arrives when the
+run reports. Worker delays, quiet hours, failures, blocked or paused missions
+and exhausted budgets can delay delivery.
 
 For example, choose an Etsy-connected builder agent, **Weekly**, and
 **Use Etsy review template**. The first review establishes a dated baseline
@@ -38,12 +47,10 @@ do not supply order history, and inventory changes cannot establish sales.
 Approval mode covers the specific functions listed under Tool approvals.
 Only attach tools you are comfortable letting the mission use.
 
-The schedule governs normal check-ins. Steers, resolving a blocker, approval
-resumes, retries, resuming and topping up an exhausted budget can start work
-between slots. The default 100 cycles cover about 100 days of daily work if
-each check-in uses one cycle. Extra runs consume that same budget. The worker
-pauses at the cap. A cycle bounds one attempt and can contain multiple tool
-calls. It is not a monetary limit.
+Check-ins and work sessions share the cycle budget (default 100). Steers,
+resolving a blocker, approval resumes, retries, resuming and topping up an
+exhausted budget can also trigger work. A single cycle can make multiple
+tool calls. A cycle cap does not bound spending in dollars.
 
 In **Plan**, edit the schedule while waiting, paused or blocked. Changing
 a waiting mission to a new calendar recomputes its next wake. Switching to
@@ -74,7 +81,7 @@ full table lives in `lib/missions/state-machine.ts`; every status transition
 carries its expected current status, so a transition that lost a race returns
 "no row" rather than corrupting state.
 
-## Schema (migrations 0022, 0023, 0025, 0027 and 0028)
+## Schema (migrations 0022, 0023, 0025, 0027, 0028 and 0029)
 
 - **`missions`** — the mission row: goal, success criteria, constraints,
   status, budget (`max_cycles` / `cycles_used`), schedule (nullable `schedule` JSONB, `next_wake_at`,
@@ -118,14 +125,29 @@ thread and the sidebar hides it from the regular thread list (later PRs).
 
 - Immediate launches bypass quiet hours and minimum spacing for the first
   run. Deferred launches respect quiet hours.
-- A recurring `done`, `continue` or `wait` ignores `wake_at`. The next slot
-  is strictly after settlement in the selected timezone. Daylight saving
-  changes preserve the local time, a skipped time moves forward to the first
-  valid minute, and a repeated time gets one slot. A delayed worker processes
-  one overdue check-in and skips missed slots. The minimum interval and quiet
-  hours can delay a wake without moving the next day's anchor. Blockers,
-  stalled progress and failure backoff still take precedence.
-- The following agent wake and fallback rules apply to finite missions.
+- Recurring missions track `work_wake_at` separately from `next_check_in_at`.
+  The earlier time becomes the indexed `next_wake_at`. The API exposes
+  `workWakeAt`, `nextCheckInAt`, `lastCheckInAt` and `nextWakeAt`. Editing
+  the schedule recalculates the calendar without erasing the work wake.
+- `continue` requests another work session as soon as spacing permits unless
+  the agent supplies a later `wake_at`. `wait` requests a specific time or
+  defaults to one hour. A recurring `done` can also include `wake_at`.
+  A new request replaces the single pending work wake. A `done` with no
+  request preserves an existing future work wake. If none remains, the
+  calendar wakes the mission next. Finite `done` still completes the mission.
+- Only a cycle that started at or after a scheduled check-in can deliver it.
+  If an earlier work session crosses the deadline, the check-in remains due.
+  Equal times share one cycle. A successful check-in advances the calendar
+  to the next local slot after settlement, coalescing missed check-ins.
+  Daylight saving changes preserve local time. A skipped time moves to the
+  first valid minute and a repeated time gets one slot. Quiet hours apply
+  to both times. The minimum interval applies to autonomous work requests.
+- On a due cycle the prompt includes up to 20 recent background summaries
+  from the retained journal since the previous check-in. It asks for a
+  progress report in `result` even when more work remains. Chat falls back
+  to the summary and next step. The message, calendar advancement, work
+  wake and report marker commit together under the lease. A failed or
+  blocked cycle leaves the check-in outstanding for the next successful run.
 - An agent-supplied `wake_at` is never sooner than
   `last_cycle_start + min_wake_minutes`. Measuring from the cycle start (not
   the report time) means a long cycle has already satisfied the interval,
@@ -216,7 +238,7 @@ the surface instead of showing a list that can never progress.
 `"frequency":"weekly"` and a required integer `weekday` from 0 (Sunday)
 through 6 (Saturday). API creation starts immediately unless
 `startOnSchedule: true` is supplied with a schedule. The dialog sends that
-flag by default for recurring missions. A settings write that races a claim
+flag when **Start working now** is unchecked. A settings write that races a claim
 returns 409. Send `constraints: null` to clear standing instructions.
 
 `after` is the timeline event-id cursor; `messagesAfter` is the message
@@ -564,7 +586,9 @@ existing sidebar and a view in the main pane, not a new route tree.
     the mission is `queued`/`running`/`waiting`, and fetches once more when
     the status changes; terminal missions do not poll. 401/404/503 stop the
     poll and show the reason.
-  - **Timeline** seeds the newest 200 journal events, groups them by cycle
+  - **Timeline** shares one initial fetch with the Chat activity panel. If
+    loading fails, Retry starts a new request. The tab seeds the newest
+    200 journal events, groups them by cycle
     newest-first, pages older history on demand, and expands tool
     calls/results behind a disclosure. Payload keys that look like
     credentials — including inside the JSON strings tool args/results arrive
@@ -653,7 +677,7 @@ carries it out.
   validates the worker's own environment: `DATABASE_URL`, a ≥32-byte
   `MISSION_CALLBACK_SECRET`, an absolute http(s)
   `MISSION_CALLBACK_BASE_URL`, and `DB_ENCRYPTION_KEY` whenever auth is
-  enabled. It waits (bounded, 60 × 2 s) for migration `0028` to appear and
+  enabled. It waits (bounded, 60 × 2 s) for migration `0029` to appear and
   never runs migrations itself — the app applies them at boot. A missing
   migration fails with an operator-facing message instead of a crash loop.
 - **Loop.** Up to `MISSION_WORKER_CONCURRENCY` cycles run at once. The
@@ -720,7 +744,7 @@ carries it out.
   prompt/tool schema require step statuses to be updated before reporting so
   the Plan tab and the next cycle's dossier cannot silently drift. Continues/
   wakes update the dossier and schedule the next claim; `blocked` opens the
-  one mission card; `done` completes a finite goal or schedules the next recurring check-in.
+  one mission card. `done` completes a finite goal or leaves a recurring mission active.
   `failed` counts toward the three-strike
   pause. A missing report gets one corrective retry inside the same cycle. A
   late report found on a settled cycle is reconciled at the next claim
@@ -768,7 +792,7 @@ flags the worker uses.
 ## Notifications
 
 In-app attention is independent of email. `needs_attention` is set on
-`blocked`, `completed`, `failed`, and every system pause (budget, quota,
+scheduled check-ins, `blocked`, `completed`, `failed`, and every system pause (budget, quota,
 failures, stalled, agent/owner configuration, worker error), and cleared when
 the mission view opens through `POST /api/missions/:id/seen` (immediately,
 when a poll brings in attention-worthy state while open, and when a hidden
@@ -782,7 +806,10 @@ because its blocker is still unanswered.
 Email is per-mission opt-in (the creation checkbox and the header toggle both
 PATCH `emailNotifications`). When enabled, `notifyMissionTransition`
 (`lib/missions/notifications.ts`) sends on the same transitions except a
-user-initiated pause — never per cycle. Dedupe is a unique
+user-initiated pause. Ordinary work sessions do not trigger email.
+Scheduled check-ins use `check_in:<scheduled timestamp>` for deduplication.
+If the same run exhausts the budget, the pause email takes precedence.
+Dedupe is a unique
 `notification_sent` mission event claimed with `ON CONFLICT DO NOTHING`:
 `blocked:<blocker id>` for a card (a mission can block again after a
 resolve), `completed:<cycle id>`, `failed:<cycle id|preflight>` for the
@@ -801,8 +828,9 @@ new key will send again).
 
 The web app and worker are separate processes with the same database.
 Upgrade the app, worker and AgentOS together. Stop older workers before
-creating scheduled missions because they interpret `done` as terminal.
-The app applies migration 0028 at boot. Existing missions remain finite.
+using hybrid schedules because older workers can overwrite work wakes.
+The app applies migration 0029 at boot. Existing finite missions remain
+finite. Waiting recurring missions retain their next check-in.
 
 ```bash
 # Local: app on :3000 (its boot runs migrations)
@@ -823,6 +851,10 @@ the worker logs `schema ready; claiming due missions`.
 
 One-week dogfood checklist:
 
+- Start a recurring mission and set a check-in about 15 minutes ahead.
+  Ask the agent to follow up in six minutes and include both observations
+  in the check-in. Look for two times on Plan, background summaries in
+  Timeline, and one scheduled update in Chat. Check the next calendar slot.
 - Launch a text-only mission; verify cycles, summaries, Plan/Timeline, wake,
   pause/resume/steer/stop/reopen, and that its thread is not in Conversations.
 - Resolve an input blocker and a missing BYOK credential; verify the answer

@@ -2171,12 +2171,12 @@ describe("calendar missions", () => {
       });
       finish();
     }]);
-    const result = await runMission(claimed!, options(), deps(runner, {
-      now: () => new Date("2090-01-01T00:00:00Z"),
-    }));
+    const result = await runMission(claimed!, options(), deps(runner));
     expect(result.outcome).toBe("waiting");
     const updated = await getMission(mission.id);
-    expect(updated?.nextWakeAt.toISOString()).toBe("2090-01-02T09:00:00.000Z");
+    expect(updated?.nextWakeAt).toEqual(mission.nextCheckInAt);
+    expect(updated?.workWakeAt?.toISOString()).toBe("2099-01-01T12:00:00.000Z");
+    expect(updated?.lastCheckInAt).toBeNull();
     expect(updated?.title).toBe(mission.title);
     expect(updated?.dossier.notes).toBe("4 orders this week");
     expect(updated?.dossier.decisions[0].text).toBe("Keep stock unchanged");
@@ -2228,4 +2228,57 @@ describe("calendar missions", () => {
     expect((await runMission(await reclaim(mission.id), options(), deps(second))).outcome).toBe("waiting");
     expect((await getMission(mission.id))?.cyclesUsed).toBe(2);
   });
+});
+
+it("runs independent work, sends a due owner check-in once, and keeps the next work wake", async (ctx) => {
+  ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+  const { mission, claimed } = await seed({
+    schedule: { frequency: "weekly", time: "09:00", weekday: 1, tz: "UTC" },
+    emailNotifications: true,
+  });
+  const workAt = new Date(Date.now() + 3600_000);
+  const checkAt = new Date(Date.now() + 86400_000);
+  await query("UPDATE missions SET next_check_in_at = $2 WHERE id = $1", [mission.id, checkAt]);
+  const work = fakeRunner([async ({ input, finish }) => {
+    expect(input.messages[0].content).toContain("WORK SESSION");
+    await storeReport(mission.id, {
+      status: "wait", summary: "Prepared three drafts.", wake_at: workAt.toISOString(),
+      next_step: "Verify the images.",
+    });
+    finish();
+  }]);
+  expect((await runMission(claimed!, options(), deps(work))).outcome).toBe("waiting");
+  expect(await getMission(mission.id)).toMatchObject({
+    nextWakeAt: workAt, workWakeAt: workAt, nextCheckInAt: checkAt, needsAttention: false,
+  });
+  expect((await listMissionMessages(mission.id)).map((m) => m.kind)).toEqual(["user_goal"]);
+  expect((await listMissionEvents(mission.id)).find((e) => e.type === "report_processed")?.payload)
+    .toMatchObject({ summary: "Prepared three drafts.", checkIn: false });
+  expect(notifyMissionTransition).not.toHaveBeenCalled();
+
+  // Move only the calendar forward to simulate a due check-in between runs.
+  await query(`UPDATE missions SET next_check_in_at = now(), next_wake_at = now()
+    WHERE id = $1`, [mission.id]);
+  const check = fakeRunner([async ({ input, finish }) => {
+    expect(input.messages[0].content).toContain("CHECK-IN DUE");
+    expect(input.messages[0].content).toContain("RECENT WORK SINCE LAST CHECK-IN");
+    expect(input.messages[0].content).toContain("Prepared three drafts.");
+    expect(input.messages[0].content).toContain(workAt.toISOString());
+    await storeReport(mission.id, {
+      status: "done", summary: "Reviewed the previous work.", result: "Three drafts await images.",
+    });
+    finish();
+  }]);
+  expect((await runMission(await reclaim(mission.id), options(), deps(check))).outcome).toBe("waiting");
+  const updated = await getMission(mission.id);
+  expect(updated?.nextCheckInAt?.getTime()).toBeGreaterThan(Date.now());
+  expect(updated?.nextWakeAt.getTime()).toBeLessThanOrEqual(workAt.getTime());
+  expect(updated?.workWakeAt).toEqual(workAt);
+  expect(updated?.lastCheckInAt).toBeInstanceOf(Date);
+  expect(updated?.needsAttention).toBe(true);
+  expect((await listMissionMessages(mission.id)).at(-1)).toMatchObject({
+    kind: "check_in", content: "Three drafts await images.",
+  });
+  expect(notifyMissionTransition).toHaveBeenCalledTimes(1);
+  expect(notifyMissionTransition).toHaveBeenCalledWith(expect.objectContaining({ kind: "check_in" }));
 });

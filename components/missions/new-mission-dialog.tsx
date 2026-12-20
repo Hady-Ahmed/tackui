@@ -40,7 +40,7 @@ const ETSY_TEMPLATE = {
 } as const;
 
 const ETSY_REVIEW_TEMPLATE = {
-  goal: "Review my Etsy shop at each check-in. Inspect active, draft and sold-out listings. Compare counts and notable listing changes against the last review. Investigate the most important change and recommend one specific improvement.",
+  goal: "Review my Etsy shop. Choose what to investigate and when to follow up between scheduled updates. Inspect active, draft and sold-out listings. Compare counts and notable listing changes against the last review. Investigate the most important change and recommend one specific improvement.",
   successCriteria:
     "Start with a dated baseline. Report changes with listing IDs and evidence, flag missing data, and save the latest counts and open questions for next time. If nothing material changed, say so briefly.",
   constraints:
@@ -104,7 +104,7 @@ function NewMissionDialogBody({
   const [customCycles, setCustomCycles] = useState("100");
   const [cycleTimeout, setCycleTimeout] = useState("60");
   const [schedule, setSchedule] = useState<MissionSchedule | null>(null);
-  const [startNow, setStartNow] = useState(false);
+  const [startNow, setStartNow] = useState(true);
   const [quietEnabled, setQuietEnabled] = useState(false);
   const [quietStart, setQuietStart] = useState("22:00");
   const [quietEnd, setQuietEnd] = useState("07:00");
@@ -314,11 +314,12 @@ function NewMissionDialogBody({
                 <label className="flex items-center gap-2 text-sm text-zinc-700 dark:text-zinc-200">
                   <input type="checkbox" checked={startNow}
                     onChange={(e) => setStartNow(e.target.checked)} />
-                  Run once now, too
+                  Start working now
                 </label>
                 <p className="text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
-                  Each check-in uses one cycle. The mission pauses after {maxCycles || 0} cycles.
-                  Retries, approval resumes and extra runs also count. Adjust the budget in Advanced settings.
+                  {startNow ? "Work starts immediately." : "Work starts at the first check-in."}
+                  {" "}Work sessions and check-ins share a budget of {maxCycles || 0} cycles.
+                  Adjust it in Advanced settings.
                 </p>
               </>
             )}
@@ -370,7 +371,7 @@ function NewMissionDialogBody({
               maxLength={8000}
               value={successCriteria}
               onChange={(e) => setSuccessCriteria(e.target.value)}
-              placeholder={schedule ? "What should each check-in accomplish?" : "What does done look like? (optional)"}
+              placeholder={schedule ? "What outcomes should the agent work toward?" : "What does done look like? (optional)"}
               className="mt-1 w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
             />
           </div>

@@ -270,7 +270,7 @@ describe("NewMissionDialog", () => {
     expect(goal.value).toContain("Review my Etsy shop");
     expect((screen.getByLabelText(/Constraints/) as HTMLTextAreaElement).value)
       .toContain("Never infer sales");
-    expect(screen.getByRole("button", { name: "Schedule mission" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Start mission" })).toBeTruthy();
   });
 
   it("hides the Etsy template when the agent has no Etsy connection", () => {
@@ -299,7 +299,7 @@ describe("NewMissionDialog", () => {
   });
 });
 
-it("previews a weekly schedule and defers its first run by default", async () => {
+it("previews a weekly schedule and optionally defers the immediate kickoff", async () => {
   const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ mission: mission() }, 201));
   vi.stubGlobal("fetch", fetchMock);
   renderDialog();
@@ -309,6 +309,8 @@ it("previews a weekly schedule and defers its first run by default", async () =>
   fireEvent.change(screen.getByLabelText(/Check-in time/), { target: { value: "10:30" } });
   fireEvent.change(screen.getByLabelText(/Schedule timezone/), { target: { value: "Europe/London" } });
   expect(screen.getByText(/Next scheduled check-in/)).toBeTruthy();
+  expect(screen.getByText(/The agent chooses when to work/)).toBeTruthy();
+  fireEvent.click(screen.getByLabelText("Start working now"));
   fireEvent.click(screen.getByRole("button", { name: "Schedule mission" }));
   await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
   expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({

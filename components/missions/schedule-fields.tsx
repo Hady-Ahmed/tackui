@@ -36,7 +36,7 @@ export function ScheduleFields({
   const next = value && preview(value, now, quietHours);
   return (
     <fieldset className="min-w-0 space-y-2 text-xs text-zinc-600 dark:text-zinc-300">
-      <legend className="font-medium">Schedule</legend>
+      <legend className="font-medium">Check-in schedule</legend>
       <div className="flex rounded-lg bg-zinc-100 p-1 dark:bg-zinc-800">
         {(["goal", "daily", "weekly"] as const).map((frequency) => {
           const selected = (value?.frequency ?? "goal") === frequency;
@@ -62,6 +62,9 @@ export function ScheduleFields({
       </div>
       {value ? (
         <>
+          <p className="leading-relaxed">
+            The agent chooses when to work. This schedule sets when it reports to you in Chat.
+          </p>
           <div className="grid grid-cols-2 gap-2">
             {value.frequency === "weekly" && (
               <label>

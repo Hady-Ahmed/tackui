@@ -17,9 +17,8 @@
  *   tests agree.
  */
 
-import type { MissionSchedule } from "./schemas";
-
-import type { QuietHours } from "./types";
+import type { MissionReport, MissionSchedule } from "./schemas";
+import type { Mission, QuietHours } from "./types";
 
 export const WAIT_FALLBACK_MINUTES = 60;
 export const FAILURE_BACKOFF_MAX_MINUTES = 60;
@@ -277,4 +276,53 @@ export const WEEKDAYS = [
 export function describeSchedule(schedule: MissionSchedule): string {
   const day = schedule.frequency === "daily" ? "Daily" : `Every ${WEEKDAYS[schedule.weekday]}`;
   return `${day} at ${schedule.time} (${schedule.tz})`;
+}
+
+/** Only a run prompted for a check-in may consume it. Use the same immutable
+ * cycle start on approval resume and crash reconciliation as on dispatch. */
+export function checkInDue(
+  mission: Pick<Mission, "schedule" | "nextCheckInAt">,
+  startedAt: Date,
+): boolean {
+  return !!mission.schedule && !!mission.nextCheckInAt && mission.nextCheckInAt <= startedAt;
+}
+
+/** Plan a successful recurring cycle. The calendar is an independent deadline,
+ * not a floor on autonomous work. One lease serves both when the times match. */
+export function planRecurringWake(
+  mission: Pick<Mission, "nextCheckInAt" | "workWakeAt" | "lastCycleStart" |
+    "minWakeMinutes" | "quietHours"> & { schedule: MissionSchedule },
+  report: Pick<MissionReport, "status" | "wake_at">,
+  startedAt: Date,
+  now: Date,
+) {
+  const checkIn = checkInDue(mission, startedAt);
+  const nextCheckInAt = !checkIn && mission.nextCheckInAt
+    ? mission.nextCheckInAt
+    : nextCheckIn(mission.schedule, now, mission.quietHours);
+
+  // A check-in or steer can arrive before an external job is ready. Preserve
+  // its wake unless the agent explicitly schedules a different follow-up.
+  let workWakeAt = mission.workWakeAt && mission.workWakeAt > startedAt
+    ? mission.workWakeAt : null;
+  if (report.status !== "done" || report.wake_at) {
+    const fallback = report.status === "wait" ? WAIT_FALLBACK_MINUTES : 0;
+    const requested = report.wake_at
+      ? new Date(report.wake_at)
+      : new Date(now.getTime() + fallback * 60_000);
+    workWakeAt = computeWake({
+      now,
+      wakeAt: requested < now ? now : requested,
+      lastCycleStart: mission.lastCycleStart ?? startedAt,
+      minWakeMinutes: mission.minWakeMinutes,
+      quietHours: mission.quietHours,
+    }).at;
+  }
+  const first = workWakeAt && workWakeAt < nextCheckInAt ? workWakeAt : nextCheckInAt;
+  // If work crossed the reporting time, keep that slot outstanding and
+  // dispatch as soon as quiet hours permit.
+  const nextWakeAt = first < now
+    ? computeWake({ now, minWakeMinutes: 0, quietHours: mission.quietHours }).at
+    : first;
+  return { checkIn, nextCheckInAt, workWakeAt, nextWakeAt };
 }

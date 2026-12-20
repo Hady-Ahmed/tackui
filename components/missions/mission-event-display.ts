@@ -126,6 +126,9 @@ export function missionEventLabel(
   const base =
     EVENT_LABELS[type] ??
     `${type.charAt(0).toUpperCase()}${type.slice(1).replace(/_/g, " ")}`;
+  if (type === "report_processed" && typeof payload.checkIn === "boolean") {
+    return payload.checkIn ? "Scheduled check-in" : "Background work";
+  }
   if (type === "tool_call") {
     const name = text(payload.name);
     return name ? `${base} — ${name}` : base;
@@ -150,7 +153,7 @@ export function missionEventSummary(event: PublicMissionEvent): string | null {
         return text(payload.wakeReason);
       case "report_received":
       case "report_processed":
-        return text(payload.status);
+        return text(payload.summary) ?? text(payload.status);
       case "mission_paused":
         return text(payload.detail) ?? text(payload.reason);
       case "cycle_interrupted":

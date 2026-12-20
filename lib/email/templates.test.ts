@@ -84,6 +84,11 @@ describe("missionNotificationEmail", () => {
   const url = "https://app.example.com/app?mission=m1";
 
   it("uses a transition-specific subject and links to the mission", () => {
+    const checkIn = missionNotificationEmail({
+      kind: "check_in", title: "Five drafts", missionUrl: url,
+    });
+    expect(checkIn.subject).toBe("Mission check-in ready: Five drafts");
+    expect(checkIn.text).toContain(url);
     const blocked = missionNotificationEmail({
       kind: "blocked",
       title: "Five drafts",

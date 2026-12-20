@@ -51,6 +51,9 @@ export interface PublicMission {
   nextWakeAt: string;
   wakeReason: WakeReason;
   schedule?: MissionSchedule | null;
+  nextCheckInAt?: string | null;
+  workWakeAt?: string | null;
+  lastCheckInAt?: string | null;
   quietHours: QuietHours | null;
   minWakeMinutes: number;
   cycleTimeoutMinutes: number;
@@ -98,6 +101,9 @@ export function toPublicMission(mission: Mission): PublicMission {
     nextWakeAt: mission.nextWakeAt.toISOString(),
     wakeReason: mission.wakeReason,
     schedule: mission.schedule ?? null,
+    nextCheckInAt: iso(mission.nextCheckInAt ?? null),
+    workWakeAt: iso(mission.workWakeAt ?? null),
+    lastCheckInAt: iso(mission.lastCheckInAt ?? null),
     quietHours: mission.quietHours,
     minWakeMinutes: mission.minWakeMinutes,
     cycleTimeoutMinutes: mission.cycleTimeoutMinutes,

@@ -65,7 +65,7 @@ import {
   serializedBytes,
   wakeReasonSchema,
 } from "./schemas";
-import { nextCheckIn } from "./wake";
+import { checkInDue, nextCheckIn } from "./wake";
 import { parseDossier } from "./dossier";
 import { assertMissionTransition } from "./state-machine";
 
@@ -145,6 +145,9 @@ export interface MissionRow {
   next_wake_at: Date | string;
   wake_reason: string;
   schedule: unknown;
+  next_check_in_at: Date | string | null;
+  work_wake_at: Date | string | null;
+  last_check_in_at: Date | string | null;
   quiet_hours: unknown;
   min_wake_minutes: number;
   cycle_timeout_minutes: number;
@@ -267,6 +270,9 @@ function asJsonValue(value: unknown): unknown {
 
 export function rowToMission(row: MissionRow): Mission {
   const quiet = quietHoursSchema.safeParse(asJsonValue(row.quiet_hours));
+  const quietHours = quiet.success ? quiet.data : null;
+  const schedule = missionScheduleSchema.nullish().parse(asJsonValue(row.schedule)) ?? null;
+  const lastReportAt = asNullableDate(row.last_report_at);
   const plan = missionPlanSchema.safeParse(asJsonValue(row.plan));
   const pausedReason = row.paused_reason
     ? pausedReasonSchema.safeParse(row.paused_reason)
@@ -294,8 +300,12 @@ export function rowToMission(row: MissionRow): Mission {
     stallCount: Number(row.stall_count),
     nextWakeAt: asDate(row.next_wake_at),
     wakeReason: wakeReasonSchema.parse(row.wake_reason),
-    schedule: missionScheduleSchema.nullish().parse(asJsonValue(row.schedule)) ?? null,
-    quietHours: quiet.success ? quiet.data : null,
+    schedule,
+    nextCheckInAt: asNullableDate(row.next_check_in_at) ??
+      (schedule ? nextCheckIn(schedule, lastReportAt ?? asDate(row.created_at), quietHours) : null),
+    workWakeAt: asNullableDate(row.work_wake_at),
+    lastCheckInAt: asNullableDate(row.last_check_in_at),
+    quietHours,
     minWakeMinutes: Number(row.min_wake_minutes),
     cycleTimeoutMinutes: Number(row.cycle_timeout_minutes),
     emailNotifications: Boolean(row.email_notifications),
@@ -304,7 +314,7 @@ export function rowToMission(row: MissionRow): Mission {
     currentActivityAt: asNullableDate(row.current_activity_at),
     lastActivityAt: asNullableDate(row.last_activity_at),
     lastCycleStart: asNullableDate(row.last_cycle_start),
-    lastReportAt: asNullableDate(row.last_report_at),
+    lastReportAt,
     lastNotifiedStatus: row.last_notified_status,
     lastNotifiedAt: asNullableDate(row.last_notified_at),
     dossier: parseDossier(asJsonValue(row.dossier)),
@@ -398,7 +408,8 @@ const MISSION_COLUMNS = `
   id, org_id, user_id, user_name, user_email, user_role, agent_id, thread_id,
   title, goal, success_criteria, constraints, status, paused_reason,
   approval_mode, max_cycles, cycles_used, consecutive_failures, stall_count,
-  next_wake_at, wake_reason, schedule, quiet_hours, min_wake_minutes,
+  next_wake_at, wake_reason, schedule, next_check_in_at, work_wake_at, last_check_in_at,
+  quiet_hours, min_wake_minutes,
   cycle_timeout_minutes, email_notifications, needs_attention,
   current_activity, current_activity_at, last_activity_at, last_cycle_start,
   last_report_at, last_notified_status, last_notified_at, dossier, plan,
@@ -460,9 +471,8 @@ export async function createMissionTx(
 ): Promise<Mission> {
   const id = randomUUID();
   const now = new Date();
-  const firstWake = input.startOnSchedule && input.schedule
-    ? nextCheckIn(input.schedule, now, input.quietHours)
-    : now;
+  const checkIn = input.schedule ? nextCheckIn(input.schedule, now, input.quietHours) : null;
+  const firstWake = input.startOnSchedule && checkIn ? checkIn : now;
   const status = firstWake > now ? "waiting" : "queued";
   const inserted = await client.query<MissionRow>(
       `INSERT INTO missions (
@@ -472,11 +482,11 @@ export async function createMissionTx(
          consecutive_failures, stall_count, next_wake_at, wake_reason,
          quiet_hours, min_wake_minutes, cycle_timeout_minutes,
          email_notifications, needs_attention, dossier, plan, created_at,
-         updated_at, schedule
+         updated_at, schedule, next_check_in_at
        ) VALUES (
          $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$21,NULL,$13,$14,0,
          0,0,$15,'create',$16,$17,$18,$19,FALSE,'{}'::jsonb,'[]'::jsonb,now(),
-         now(),$20::jsonb
+         now(),$20::jsonb,$22
        )
        RETURNING ${MISSION_COLUMNS}`,
       [
@@ -501,6 +511,7 @@ export async function createMissionTx(
         input.emailNotifications,
         input.schedule ? JSON.stringify(input.schedule) : null,
         status,
+        checkIn,
       ],
     );
     const missionRow = inserted.rows[0];
@@ -664,6 +675,9 @@ export async function withUserMissionLock<T>(
 export interface MissionTransitionPatch {
   pausedReason?: PausedReason | null;
   nextWakeAt?: Date;
+  nextCheckInAt?: Date | null;
+  workWakeAt?: Date | null;
+  lastCheckInAt?: Date | null;
   wakeReason?: WakeReason;
   needsAttention?: boolean;
   currentActivity?: string | null;
@@ -791,6 +805,18 @@ export async function transitionMissionTx(
     // query. Entering queued always means "due now" unless told otherwise.
     setClauses.push(`next_wake_at = $${param++}`);
     values.push(new Date());
+  }
+  if (patch.nextCheckInAt !== undefined) {
+    setClauses.push(`next_check_in_at = $${param++}`);
+    values.push(patch.nextCheckInAt);
+  }
+  if (patch.workWakeAt !== undefined) {
+    setClauses.push(`work_wake_at = $${param++}`);
+    values.push(patch.workWakeAt);
+  }
+  if (patch.lastCheckInAt !== undefined) {
+    setClauses.push(`last_check_in_at = $${param++}`);
+    values.push(patch.lastCheckInAt);
   }
   if (patch.wakeReason !== undefined) {
     setClauses.push(`wake_reason = $${param++}`);
@@ -1047,9 +1073,20 @@ export async function updateMissionSettings(
       if (patch.schedule !== undefined) {
         setClauses.push(`schedule = $${param++}::jsonb`);
         values.push(patch.schedule ? JSON.stringify(patch.schedule) : null);
-        if (mission.status === "waiting" && patch.schedule) {
+        const checkIn = patch.schedule
+          ? nextCheckIn(patch.schedule, new Date(), mission.quietHours)
+          : null;
+        setClauses.push(`next_check_in_at = $${param++}`);
+        values.push(checkIn);
+        // A finite wait already belongs to the agent. Preserve it when
+        // enabling reminders, just like a pending recurring work wake.
+        const work = mission.schedule ? mission.workWakeAt :
+          mission.status === "waiting" ? mission.nextWakeAt : null;
+        setClauses.push(`work_wake_at = $${param++}`);
+        values.push(checkIn ? work : null);
+        if (mission.status === "waiting") {
           setClauses.push(`next_wake_at = $${param++}`, "current_activity = NULL");
-          values.push(nextCheckIn(patch.schedule, new Date(), mission.quietHours));
+          values.push(work && (!checkIn || work < checkIn) ? work : checkIn ?? mission.nextWakeAt);
         }
       }
       await appendMissionEventTx(client, id, null, "mission_settings_updated", {
@@ -1232,6 +1269,8 @@ export interface CreatedCycle {
   cycle: MissionCycle;
   /** Messages consumed for this cycle's prompt, oldest first. */
   messages: MissionMessage[];
+  /** Bounded, already settled progress since the last owner report. */
+  checkInHistory: string[];
   mission: Mission;
 }
 
@@ -1330,9 +1369,32 @@ export async function createMissionCycle(
       platformKeyRun: input.platformKeyRun ?? false,
     });
 
+    const cycle = rowToCycle(cycleRow.rows[0]);
+    const checkInHistory: string[] = [];
+    if (checkInDue(mission, cycle.startedAt)) {
+      // Read only settled summaries, never raw tool results or unprocessed
+      // callbacks. Event IDs keep the boundary stable across clock skew.
+      const progress = await client.query<{ created_at: Date; summary: string }>(
+        `SELECT created_at, payload->>'summary' AS summary
+         FROM mission_events
+         WHERE mission_id = $1 AND type = 'report_processed'
+           AND payload->>'checkIn' = 'false'
+           AND id > COALESCE((
+             SELECT MAX(id) FROM mission_events
+             WHERE mission_id = $1 AND type = 'report_processed'
+               AND payload->>'checkIn' = 'true'
+           ), 0)
+         ORDER BY id DESC LIMIT 20`,
+        [mission.id],
+      );
+      for (const row of progress.rows.reverse()) {
+        if (row.summary) checkInHistory.push(`${row.created_at.toISOString()} ${row.summary.slice(0, 300)}`);
+      }
+    }
     return {
-      cycle: rowToCycle(cycleRow.rows[0]),
+      cycle,
       messages,
+      checkInHistory,
       mission: rowToMission(updated.rows[0]),
     };
   });

@@ -89,6 +89,7 @@ export const MISSION_MESSAGE_KINDS = [
   "user_goal",
   "steer",
   "summary",
+  "check_in",
   "result",
   "blocker",
   "approval",
@@ -197,6 +198,9 @@ export interface Mission {
   nextWakeAt: Date;
   wakeReason: WakeReason;
   schedule?: MissionSchedule | null;
+  nextCheckInAt?: Date | null;
+  workWakeAt?: Date | null;
+  lastCheckInAt?: Date | null;
   quietHours: QuietHours | null;
   minWakeMinutes: number;
   cycleTimeoutMinutes: number;

@@ -207,6 +207,7 @@ export function missionSubtitle(
       return mission.currentActivity?.trim() || "Working…";
     case "queued":
     case "waiting":
+      if (mission.schedule && mission.needsAttention) return "Check-in ready";
       return nextWakeLabel(mission.nextWakeAt, now);
     case "paused":
       return pausedReasonLabel(mission.pausedReason);
@@ -304,6 +305,7 @@ const MESSAGE_KIND_LABELS: Partial<Record<MissionMessageKind, string>> = {
   user_goal: "Goal",
   steer: "You",
   summary: "Cycle summary",
+  check_in: "Scheduled check-in",
   result: "Result",
   blocker: "Needs you",
   approval: "Approval",

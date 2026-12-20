@@ -78,9 +78,9 @@ function MissionSchedulePanel({ mission, save, busy }: {
           <ScheduleFields value={draft} onChange={setDraft} quietHours={mission.quietHours} />
           <p className="text-xs text-zinc-500 dark:text-zinc-400">
             {mission.status !== "waiting"
-              ? "Saving keeps the current status. The schedule applies after the next run."
-              : draft ? "Saving replaces the next wake with the scheduled check-in."
-              : "The next wake stays in place. After that the agent decides when to continue."}
+              ? "Saving keeps the current status. Work resumes when you are ready."
+              : draft ? "Your check-in time changes. Pending work stays scheduled."
+              : "Scheduled reports stop. The agent continues until the goal is met."}
           </p>
           <div className="flex items-center gap-3">
             <button disabled={busy} className="rounded-lg bg-blue-600 px-3 py-1.5 text-white disabled:opacity-50">
@@ -92,7 +92,7 @@ function MissionSchedulePanel({ mission, save, busy }: {
       ) : (
         <div className="flex items-center justify-between gap-3">
           <div>
-            <h2 className={SECTION_LABEL}>Schedule</h2>
+            <h2 className={SECTION_LABEL}>Check-in schedule</h2>
             <p className="mt-1">{mission.schedule ? describeSchedule(mission.schedule) : "Until done"}</p>
             {mission.quietHours && (
               <p className="text-xs text-zinc-500">
@@ -105,6 +105,35 @@ function MissionSchedulePanel({ mission, save, busy }: {
               className="shrink-0 rounded-lg border border-zinc-300 px-3 py-1.5 text-xs dark:border-zinc-700">
               Edit schedule
             </button>
+          )}
+        </div>
+      )}
+      {draft === undefined && mission.schedule && mission.status === "waiting" && (
+        <div className="mt-3 border-t border-zinc-100 pt-3 dark:border-zinc-800">
+          <dl className="grid gap-2 sm:grid-cols-2">
+            {([
+              ["Agent’s next work session", mission.workWakeAt],
+              ["Your next check-in", mission.nextCheckInAt],
+            ] as const).map(([label, date]) => (
+              <div key={label}>
+                <dt className={SECTION_LABEL}>{label}</dt>
+                <dd className="mt-1">
+                  {date ? (
+                    <time dateTime={date}>
+                      {new Date(date).toLocaleString(undefined, {
+                        timeZone: mission.schedule?.tz, month: "short", day: "numeric",
+                        hour: "numeric", minute: "2-digit", timeZoneName: "short",
+                      })}
+                    </time>
+                  ) : "No extra session planned"}
+                </dd>
+              </div>
+            ))}
+          </dl>
+          {mission.dossier.lastReport?.nextStep && (
+            <p className="mt-3 whitespace-pre-wrap text-xs text-zinc-500 dark:text-zinc-400">
+              {mission.dossier.lastReport.nextStep}
+            </p>
           )}
         </div>
       )}

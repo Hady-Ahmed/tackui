@@ -1906,6 +1906,8 @@ describe("calendar settings", () => {
     const { mission } = await res.json();
     expect(mission).toMatchObject({ schedule, status: "waiting", cyclesUsed: 0 });
     expect(Date.parse(mission.nextWakeAt)).toBeGreaterThan(Date.now());
+    expect(mission.nextCheckInAt).toBe(mission.nextWakeAt);
+    expect(mission.workWakeAt).toBeNull();
     const weekly = { ...schedule, frequency: "weekly", weekday: 4, time: "14:00" };
     const edited = await detailPATCH(
       patch(`/api/missions/${mission.id}`, { schedule: weekly, constraints: "Drafts only" }), params(mission.id),
@@ -1916,6 +1918,20 @@ describe("calendar settings", () => {
     expect(updated?.constraints).toBe("Drafts only");
     expect(updated?.nextWakeAt.getUTCDay()).toBe(4);
     expect(updated?.nextWakeAt.getUTCHours()).toBe(14);
+
+    // Editing the reporting day must not drop an earlier agent wake.
+    const work = new Date(Date.now() + 60000);
+    await query("UPDATE missions SET next_wake_at = $2, work_wake_at = $2 WHERE id = $1",
+      [mission.id, work]);
+    const later = { ...weekly, weekday: (work.getUTCDay() + 2) % 7 };
+    const changed = await detailPATCH(
+      patch(`/api/missions/${mission.id}`, { schedule: later }), params(mission.id),
+    );
+    expect(changed.status).toBe(200);
+    const body = await changed.json();
+    expect(body.mission.nextWakeAt).toBe(work.toISOString());
+    expect(body.mission.workWakeAt).toBe(work.toISOString());
+    expect(new Date(body.mission.nextCheckInAt).getUTCDay()).toBe(later.weekday);
   });
 
   itPg("rejects invalid times and schedule edits during dispatch", async () => {

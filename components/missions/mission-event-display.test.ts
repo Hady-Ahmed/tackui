@@ -104,6 +104,11 @@ describe("mission event display", () => {
 
   it("labels known events and includes the tool name", () => {
     expect(missionEventLabel("report_processed")).toBe("Report processed");
+    expect(missionEventLabel("report_processed", { checkIn: false })).toBe("Background work");
+    expect(missionEventLabel("report_processed", { checkIn: true })).toBe("Scheduled check-in");
+    expect(missionEventSummary(event({
+      type: "report_processed", payload: { summary: "Saved two drafts", status: "wait" },
+    }))).toBe("Saved two drafts");
     expect(missionEventLabel("tool_call", { name: "mission_report" })).toBe(
       "Tool call — mission_report",
     );

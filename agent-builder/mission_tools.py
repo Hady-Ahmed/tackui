@@ -130,7 +130,7 @@ MISSION RULES
 - If you need a credential, connection, tool, or human decision, report "blocked" with a specific blocker. Do not guess or ask in plain text.
 - If you must wait for an external job, report "wait" with an ISO 8601 wake_at (including a timezone offset) or a next_step explaining the wait.
 - If the goal is achieved, report "done" with a result summary and any artifact IDs.
-- On a recurring schedule, "done" finishes this check-in. The worker sets the next time. Include handoff for the next check-in and decision only for a new decision.
+- For ongoing missions choose priorities and schedule useful follow-up work with wake_at. The owner's check-in schedule is independent. When CHECK-IN DUE, include the owner's update in result even if more work remains. Use done when caught up. Include handoff and only record a new decision.
 - Never publish, spend, delete, or send anything without approval when the mission's approval mode requires it.
 
 REPORT RULES
@@ -170,8 +170,9 @@ MISSION_REPORT_PARAMETERS: Dict[str, Any] = {
             "type": ["string", "null"],
             "format": "date-time",
             "description": (
-                "For wait: the earliest next run, ISO 8601 with a timezone "
-                "offset (e.g. 2026-01-01T09:00:00+00:00)."
+                "Next useful work time for wait or continue, ISO 8601 with a timezone "
+                "offset (e.g. 2026-01-01T09:00:00+00:00). In ongoing missions "
+                "this can also schedule follow-up after done. Owner check-ins stay independent."
             ),
         },
         "title": {
@@ -262,7 +263,7 @@ MISSION_REPORT_PARAMETERS: Dict[str, Any] = {
         "result": {
             "type": "string",
             "maxLength": 4000,
-            "description": "For done: the final result summary.",
+            "description": "Final result or scheduled owner update. Include outcomes, evidence, issues and next priorities.",
         },
     },
     "required": ["status", "summary", "plan", "state"],

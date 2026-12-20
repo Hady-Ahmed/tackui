@@ -4,6 +4,8 @@ import {
   WAIT_FALLBACK_MINUTES,
   computeWake,
   nextCheckIn,
+  checkInDue,
+  planRecurringWake,
   describeSchedule,
   describeWait,
   endOfQuietWindow,
@@ -250,5 +252,54 @@ describe("nextCheckIn", () => {
     expect(at.toISOString()).toBe("2027-01-02T08:00:00.000Z");
     expect(nextCheckIn({ ...weekly, tz: "Asia/Tokyo", time: "08:00" },
       new Date("2026-12-31T22:15Z")).toISOString()).toBe("2026-12-31T23:00:00.000Z");
+  });
+});
+
+describe("hybrid work and reporting schedule", () => {
+  const at = (time: string) => new Date(`2026-12-21T${time}:00Z`);
+  const mission = {
+    schedule: { frequency: "daily", time: "09:00", tz: "UTC" } as const,
+    nextCheckInAt: at("09:00"), lastCycleStart: at("07:00"),
+    minWakeMinutes: 5, quietHours: null,
+  };
+
+  it("allows useful work before the check-in, with normal clamps and fallbacks", () => {
+    const plan = (status: "continue" | "wait" | "done", time?: string) =>
+      planRecurringWake(mission, { status, wake_at: time && at(time).toISOString() },
+        at("07:00"), at("07:01"));
+    expect(plan("continue").nextWakeAt).toEqual(at("07:05"));
+    expect(plan("wait").nextWakeAt).toEqual(at("08:01"));
+    expect(plan("done").nextWakeAt).toEqual(at("09:00"));
+    expect(plan("done", "08:30").nextWakeAt).toEqual(at("08:30"));
+    expect(plan("wait", "06:00").nextWakeAt).toEqual(at("07:05"));
+    expect(plan("continue", "08:30").nextCheckInAt).toEqual(at("09:00"));
+    const quiet = planRecurringWake({ ...mission, quietHours: londonQuiet },
+      { status: "continue" }, at("07:00"), at("07:01"));
+    expect(quiet.nextWakeAt).toEqual(at("08:00"));
+  });
+
+  it("retains future work across a check-in and coalesces simultaneous wakes", () => {
+    expect(checkInDue(mission, at("08:59"))).toBe(false);
+    expect(checkInDue(mission, at("09:00"))).toBe(true);
+    const plan = (workWakeAt: Date) => planRecurringWake({ ...mission, workWakeAt },
+      { status: "done" }, at("09:00"), at("09:02"));
+    expect(plan(at("13:00")).nextWakeAt).toEqual(at("13:00"));
+    expect(plan(at("09:00"))).toMatchObject({
+      checkIn: true, workWakeAt: null, nextWakeAt: new Date("2026-12-22T09:00:00Z"),
+    });
+  });
+
+  it("does not consume the report slot if work runs across it", () => {
+    const wake = planRecurringWake(mission, { status: "done" }, at("08:45"), at("09:10"));
+    expect(wake).toMatchObject({ checkIn: false, nextWakeAt: at("09:10"), nextCheckInAt: at("09:00") });
+  });
+
+  it("coalesces missed check-ins and honors the next work request", () => {
+    const wake = planRecurringWake(mission, { status: "wait", wake_at: "2026-12-25T13:00:00Z" },
+      new Date("2026-12-25T10:00Z"), new Date("2026-12-25T10:05Z"));
+    expect(wake).toMatchObject({
+      checkIn: true, nextWakeAt: new Date("2026-12-25T13:00Z"),
+      nextCheckInAt: new Date("2026-12-26T09:00Z"),
+    });
   });
 });

@@ -279,6 +279,8 @@ def test_schema_requires_status_and_summary_and_leaks_nothing(monkeypatch):
     assert "MUST include plan" in fn.description
     assert "mark completed work done" in fn.description
     assert "status, summary, plan, and state are required" in fn.description
+    assert "CHECK-IN DUE" in fn.description
+    assert "Owner check-ins stay independent" in params["properties"]["wake_at"]["description"]
     assert params["properties"]["handoff"]["maxLength"] == 1500
     assert params["properties"]["decision"]["maxLength"] == 500
     assert "complete current plan" in params["properties"]["plan"]["description"]
