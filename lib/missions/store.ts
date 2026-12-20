@@ -20,7 +20,7 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { query, withTransaction, type PgQueryable } from "@/lib/db/pg";
+import { getPoolOrTestClient, query, withTransaction, type PgQueryable } from "@/lib/db/pg";
 import type {
   ApprovalMode,
   BlockerKind,
@@ -57,12 +57,15 @@ import {
   missionMessageRoleSchema,
   missionPlanSchema,
   missionReportSchema,
+  missionScheduleSchema,
+  type MissionSchedule,
   missionStatusSchema,
   pausedReasonSchema,
   quietHoursSchema,
   serializedBytes,
   wakeReasonSchema,
 } from "./schemas";
+import { nextCheckIn } from "./wake";
 import { parseDossier } from "./dossier";
 import { assertMissionTransition } from "./state-machine";
 
@@ -141,6 +144,7 @@ export interface MissionRow {
   stall_count: number;
   next_wake_at: Date | string;
   wake_reason: string;
+  schedule: unknown;
   quiet_hours: unknown;
   min_wake_minutes: number;
   cycle_timeout_minutes: number;
@@ -290,6 +294,7 @@ export function rowToMission(row: MissionRow): Mission {
     stallCount: Number(row.stall_count),
     nextWakeAt: asDate(row.next_wake_at),
     wakeReason: wakeReasonSchema.parse(row.wake_reason),
+    schedule: missionScheduleSchema.nullish().parse(asJsonValue(row.schedule)) ?? null,
     quietHours: quiet.success ? quiet.data : null,
     minWakeMinutes: Number(row.min_wake_minutes),
     cycleTimeoutMinutes: Number(row.cycle_timeout_minutes),
@@ -393,7 +398,7 @@ const MISSION_COLUMNS = `
   id, org_id, user_id, user_name, user_email, user_role, agent_id, thread_id,
   title, goal, success_criteria, constraints, status, paused_reason,
   approval_mode, max_cycles, cycles_used, consecutive_failures, stall_count,
-  next_wake_at, wake_reason, quiet_hours, min_wake_minutes,
+  next_wake_at, wake_reason, schedule, quiet_hours, min_wake_minutes,
   cycle_timeout_minutes, email_notifications, needs_attention,
   current_activity, current_activity_at, last_activity_at, last_cycle_start,
   last_report_at, last_notified_status, last_notified_at, dossier, plan,
@@ -419,6 +424,8 @@ export interface CreateMissionInput {
   approvalMode: ApprovalMode;
   maxCycles: number;
   cycleTimeoutMinutes: number;
+  schedule?: MissionSchedule | null;
+  startOnSchedule?: boolean;
   quietHours?: QuietHours | null;
   minWakeMinutes: number;
   emailNotifications: boolean;
@@ -453,6 +460,10 @@ export async function createMissionTx(
 ): Promise<Mission> {
   const id = randomUUID();
   const now = new Date();
+  const firstWake = input.startOnSchedule && input.schedule
+    ? nextCheckIn(input.schedule, now, input.quietHours)
+    : now;
+  const status = firstWake > now ? "waiting" : "queued";
   const inserted = await client.query<MissionRow>(
       `INSERT INTO missions (
          id, org_id, user_id, user_name, user_email, user_role, agent_id,
@@ -461,11 +472,11 @@ export async function createMissionTx(
          consecutive_failures, stall_count, next_wake_at, wake_reason,
          quiet_hours, min_wake_minutes, cycle_timeout_minutes,
          email_notifications, needs_attention, dossier, plan, created_at,
-         updated_at
+         updated_at, schedule
        ) VALUES (
-         $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'queued',NULL,$13,$14,0,
+         $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$21,NULL,$13,$14,0,
          0,0,$15,'create',$16,$17,$18,$19,FALSE,'{}'::jsonb,'[]'::jsonb,now(),
-         now()
+         now(),$20::jsonb
        )
        RETURNING ${MISSION_COLUMNS}`,
       [
@@ -483,11 +494,13 @@ export async function createMissionTx(
         input.constraints || null,
         input.approvalMode,
         input.maxCycles,
-        now,
+        firstWake,
         input.quietHours ? JSON.stringify(input.quietHours) : null,
         input.minWakeMinutes,
         input.cycleTimeoutMinutes,
         input.emailNotifications,
+        input.schedule ? JSON.stringify(input.schedule) : null,
+        status,
       ],
     );
     const missionRow = inserted.rows[0];
@@ -506,7 +519,8 @@ export async function createMissionTx(
     );
 
     await appendMissionEventTx(client, id, null, "mission_created", {
-      status: "queued",
+      status,
+      schedule: input.schedule ?? null,
       agentId: input.agentId,
       approvalMode: input.approvalMode,
       maxCycles: input.maxCycles,
@@ -541,10 +555,12 @@ function scopeClauses(
 export async function getMission(
   id: string,
   scope: MissionScope = {},
+  lockIn?: PgQueryable,
 ): Promise<Mission | null> {
   const scoped = scopeClauses(scope, 2);
-  const result = await query<MissionRow>(
-    `SELECT ${MISSION_COLUMNS} FROM missions WHERE id = $1${scoped.sql}`,
+  const db = lockIn ?? getPoolOrTestClient();
+  const result = await db.query<MissionRow>(
+    `SELECT ${MISSION_COLUMNS} FROM missions WHERE id = $1${scoped.sql}${lockIn ? " FOR UPDATE" : ""}`,
     [id, ...scoped.values],
   );
   return result.rows[0] ? rowToMission(result.rows[0]) : null;
@@ -998,12 +1014,14 @@ export async function setMissionTitle(
 }
 
 export interface MissionSettingsPatch {
+  constraints?: string | null;
+  schedule?: MissionSchedule | null;
   title?: string;
   emailNotifications?: boolean;
 }
 
-/** Edit the two user-owned settings — title (mirrored to the thread) and
- *  email opt-in. Everything else is worker/protocol owned. */
+/** Only idle missions can change schedule. Serialize with claims so an
+ *  in-flight report cannot overwrite a newly selected wake. */
 export async function updateMissionSettings(
   id: string,
   patch: MissionSettingsPatch,
@@ -1015,6 +1033,29 @@ export async function updateMissionSettings(
     if (patch.title !== undefined) {
       setClauses.push(`title = $${param++}`);
       values.push(patch.title.trim().slice(0, 120));
+    }
+    if (patch.schedule !== undefined || patch.constraints !== undefined) {
+      const mission = await getMission(id, {}, client);
+      if (!mission || !["waiting", "paused", "blocked"].includes(mission.status)) return null;
+      if (patch.constraints !== undefined) {
+        // A confirmation resume continues the original tool call and prompt.
+        // Never suggest that new instructions can change that pending action.
+        if (mission.status === "blocked") return null;
+        setClauses.push(`constraints = $${param++}`);
+        values.push(patch.constraints);
+      }
+      if (patch.schedule !== undefined) {
+        setClauses.push(`schedule = $${param++}::jsonb`);
+        values.push(patch.schedule ? JSON.stringify(patch.schedule) : null);
+        if (mission.status === "waiting" && patch.schedule) {
+          setClauses.push(`next_wake_at = $${param++}`, "current_activity = NULL");
+          values.push(nextCheckIn(patch.schedule, new Date(), mission.quietHours));
+        }
+      }
+      await appendMissionEventTx(client, id, null, "mission_settings_updated", {
+        schedule: patch.schedule,
+        constraintsChanged: patch.constraints !== undefined,
+      });
     }
     if (patch.emailNotifications !== undefined) {
       setClauses.push(`email_notifications = $${param++}`);
@@ -1614,7 +1655,7 @@ export interface AddMissionMessageInput {
   consumed?: boolean;
 }
 
-async function addMissionMessageTx(
+export async function addMissionMessageTx(
   client: PgQueryable,
   input: AddMissionMessageInput,
 ): Promise<MissionMessage> {
@@ -2124,10 +2165,11 @@ export async function enqueueMissionCommand(
   missionId: string,
   type: MissionCommandType,
   payload: Record<string, unknown> = {},
+  client: PgQueryable = getPoolOrTestClient(),
 ): Promise<MissionCommand> {
   const validatedType = missionCommandTypeSchema.parse(type);
   const validatedPayload = missionCommandPayloadSchema.parse(payload);
-  const result = await query<CommandRow>(
+  const result = await client.query<CommandRow>(
     `INSERT INTO mission_commands (mission_id, type, payload)
      VALUES ($1,$2,$3::jsonb)
      RETURNING id, mission_id, type, payload, status, error, created_at, applied_at`,

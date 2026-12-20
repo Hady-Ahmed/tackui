@@ -3,6 +3,8 @@ import {
   FAILURE_BACKOFF_MAX_MINUTES,
   WAIT_FALLBACK_MINUTES,
   computeWake,
+  nextCheckIn,
+  describeSchedule,
   describeWait,
   endOfQuietWindow,
   failureBackoffMs,
@@ -226,5 +228,27 @@ describe("copy helpers", () => {
 
   it("exposes the wait fallback", () => {
     expect(WAIT_FALLBACK_MINUTES).toBe(60);
+  });
+});
+
+describe("nextCheckIn", () => {
+  const daily = { frequency: "daily", time: "09:00", tz: "America/New_York" } as const;
+  it("keeps local wall time across DST and never reuses the current slot", () => {
+    expect(describeSchedule(daily)).toBe("Daily at 09:00 (America/New_York)");
+    expect(nextCheckIn(daily, new Date("2026-03-07T14:00Z")).toISOString())
+      .toBe("2026-03-08T13:00:00.000Z");
+    const repeated = { ...daily, time: "01:30" };
+    const first = nextCheckIn(repeated, new Date("2026-11-01T04:00Z"));
+    expect(first.toISOString()).toBe("2026-11-01T05:30:00.000Z");
+    expect(nextCheckIn(repeated, first).toISOString()).toBe("2026-11-02T06:30:00.000Z");
+  });
+
+  it("uses the local weekday, rolls over the year and applies quiet hours", () => {
+    const weekly = { frequency: "weekly", weekday: 5, time: "23:00", tz: "UTC" } as const;
+    expect(describeSchedule(weekly)).toBe("Every Friday at 23:00 (UTC)");
+    const at = nextCheckIn(weekly, new Date("2026-12-25T23:03Z"), londonQuiet);
+    expect(at.toISOString()).toBe("2027-01-02T08:00:00.000Z");
+    expect(nextCheckIn({ ...weekly, tz: "Asia/Tokyo", time: "08:00" },
+      new Date("2026-12-31T22:15Z")).toISOString()).toBe("2026-12-31T23:00:00.000Z");
   });
 });

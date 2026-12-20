@@ -67,6 +67,7 @@ import {
   resumeMissionCycleForApproval,
   setCycleReportIfAbsent,
   transitionMission,
+  topUpMissionBudget,
   type CreateMissionInput,
 } from "./store";
 import {
@@ -488,6 +489,8 @@ describe("runMission — fresh cycle", () => {
           summary: `Used ${secret} to create the draft.`,
           result: `Done with ${secret}.`,
           title: `Draft ${secret}`,
+          handoff: `Baseline ${secret}`,
+          decision: `Decision ${secret}`,
           state: { apiKey: `key ${secret}`, note: secret },
         });
         emit(event(EventType.RUN_FINISHED));
@@ -512,6 +515,8 @@ describe("runMission — fresh cycle", () => {
     expect(result.outcome).toBe("completed");
     const mission = await getMission(created.id);
     expect(mission?.title).not.toContain(secret);
+    expect(mission?.dossier.notes).toBe("Baseline [redacted]");
+    expect(mission?.dossier.decisions[0].text).toBe("Decision [redacted]");
     expect(mission?.dossier.lastReport?.summary).not.toContain(secret);
     expect(mission?.dossier.recentMessages.join(" ")).not.toContain(secret);
     expect(JSON.stringify(mission?.dossier.state)).not.toContain(secret);
@@ -2147,5 +2152,80 @@ describe("runMission — late report reconciliation", () => {
     expect(result.outcome).toBe("failed");
     expect(secondRunner.calls).toHaveLength(2);
     expect((await getMission(created.id))?.cyclesUsed).toBe(2);
+  });
+});
+
+describe("calendar missions", () => {
+  const schedule = { frequency: "weekly", weekday: 1, time: "09:00", tz: "UTC" } as const;
+
+  it.for(["done", "wait", "continue"] as const)("keeps the calendar after %s", async (status, ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission, claimed } = await seed({ schedule });
+    const runner = fakeRunner([async ({ input, finish }) => {
+      expect(input.messages[0].content).toContain("Every Monday at 09:00 (UTC)");
+      await storeReport(mission.id, {
+        status, summary: "Reviewed this week's orders.",
+        wake_at: "2099-01-01T12:00:00Z", result: "Four orders.",
+        handoff: "4 orders this week", decision: "Keep stock unchanged",
+        title: "Finished forever",
+      });
+      finish();
+    }]);
+    const result = await runMission(claimed!, options(), deps(runner, {
+      now: () => new Date("2090-01-01T00:00:00Z"),
+    }));
+    expect(result.outcome).toBe("waiting");
+    const updated = await getMission(mission.id);
+    expect(updated?.nextWakeAt.toISOString()).toBe("2090-01-02T09:00:00.000Z");
+    expect(updated?.title).toBe(mission.title);
+    expect(updated?.dossier.notes).toBe("4 orders this week");
+    expect(updated?.dossier.decisions[0].text).toBe("Keep stock unchanged");
+    expect(updated?.needsAttention).toBe(false);
+    expect(notifyMissionTransition).not.toHaveBeenCalled();
+  });
+
+  it("honors a top-up committed while the last budgeted run was in flight", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission, claimed } = await seed({ schedule, maxCycles: 1 });
+    const runner = fakeRunner([async ({ finish }) => {
+      await topUpMissionBudget(mission.id, 10);
+      await storeReport(mission.id, { status: "done", summary: "Reviewed this week's orders." });
+      finish();
+    }]);
+    expect((await runMission(claimed!, options(), deps(runner))).outcome).toBe("waiting");
+    expect((await getMission(mission.id))?.maxCycles).toBe(10);
+  });
+
+  it("pauses a recurring mission at budget even after a done report", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission, claimed } = await seed({ schedule, maxCycles: 1 });
+    const runner = fakeRunner([async ({ finish }) => {
+      await storeReport(mission.id, { status: "done", summary: "Reviewed this week's orders." });
+      finish();
+    }]);
+    expect((await runMission(claimed!, options(), deps(runner))).outcome).toBe("paused");
+    expect((await getMission(mission.id))?.pausedReason).toBe("budget");
+  });
+
+  it("delivers a mid-run steer immediately after done, then resumes the calendar", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission, claimed } = await seed({ schedule });
+    const { steerMission } = await import("./actions");
+    const first = fakeRunner([async ({ finish }) => {
+      await steerMission(mission, mission.id, { message: "Check refunds too" });
+      await storeReport(mission.id, {
+        status: "done", summary: "Reviewed this week's orders.", handoff: "4 orders this week",
+      });
+      finish();
+    }]);
+    expect((await runMission(claimed!, options(), deps(first))).outcome).toBe("queued");
+    const second = fakeRunner([async ({ input, finish }) => {
+      expect(input.messages[0].content).toContain("Check refunds too");
+      expect(input.messages[0].content).toContain("4 orders this week");
+      await storeReport(mission.id, { status: "done", summary: "There were no refunds this week." });
+      finish();
+    }]);
+    expect((await runMission(await reclaim(mission.id), options(), deps(second))).outcome).toBe("waiting");
+    expect((await getMission(mission.id))?.cyclesUsed).toBe(2);
   });
 });

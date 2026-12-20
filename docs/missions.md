@@ -15,16 +15,53 @@ top-up, and liveness banners). Where this doc says "the worker does X", the
 primitive exists in `lib/missions/` and `scripts/mission-worker.ts` is its
 caller. Connections have their own doc: [connections.md](./connections.md).
 
+## Choosing a schedule
+
+**Until done** is the default for existing missions and new finite goals. Use
+it for a task such as preparing five drafts. The agent can request follow-up
+runs, and a `done` report completes the mission.
+
+**Daily** and **Weekly** keep one mission, thread, plan and budget across
+check-ins. Pick a local time, timezone and, for weekly missions, a weekday.
+The dialog previews the next scheduled check-in and waits until then unless
+you select **Run once now, too**. Each successful check-in returns to the
+calendar. The model cannot change the schedule or rename a recurring mission.
+A `done` report posts its result in Chat without a completion email or badge.
+Stop the mission to end the assignment or pause it to return later.
+
+For example, choose an Etsy-connected builder agent, **Weekly**, and
+**Use Etsy review template**. The first review establishes a dated baseline
+from listing counts and IDs. Later reviews compare changes and recommend an
+improvement. The template instructs the model to read only. Tool permissions
+still come from the agent and connected account. The built-in Etsy tools
+do not supply order history, and inventory changes cannot establish sales.
+Approval mode covers the specific functions listed under Tool approvals.
+Only attach tools you are comfortable letting the mission use.
+
+The schedule governs normal check-ins. Steers, resolving a blocker, approval
+resumes, retries, resuming and topping up an exhausted budget can start work
+between slots. The default 100 cycles cover about 100 days of daily work if
+each check-in uses one cycle. Extra runs consume that same budget. The worker
+pauses at the cap. A cycle bounds one attempt and can contain multiple tool
+calls. It is not a monetary limit.
+
+In **Plan**, edit the schedule while waiting, paused or blocked. Changing
+a waiting mission to a new calendar recomputes its next wake. Switching to
+Until done preserves the pending wake. Paused and blocked missions keep
+their status. Edit constraints while waiting or paused to change instructions
+in every future fresh prompt without waking the agent. A chat message instead
+asks for immediate work on a sleeping mission.
+
 ## Statuses and transitions
 
 | Status | Meaning |
 | --- | --- |
 | `queued` | Due (or will be due) and waiting for a worker. |
 | `running` | A worker holds the lease and a cycle is in flight. |
-| `waiting` | The agent asked to be woken later (`wait` report). |
+| `waiting` | A future check-in or agent wake is scheduled. |
 | `blocked` | One open blocker needs the user (input, secret, connection, tool, approval). |
 | `paused` | Stopped by the user, budget, repeated failures, quota, or an owner/agent configuration problem. |
-| `completed` | The agent reported `done`; only a reopen (`completed → queued`) revives it. |
+| `completed` | A finite mission reported `done`. Only a reopen (`completed → queued`) revives it. |
 | `failed` | Terminal failure: the mission's agent was deleted before a cycle could run. Retry is `failed → queued` (it fails again while the agent is gone). |
 | `cancelled` | Terminal. A cancelled mission cannot be reopened. |
 
@@ -37,10 +74,10 @@ full table lives in `lib/missions/state-machine.ts`; every status transition
 carries its expected current status, so a transition that lost a race returns
 "no row" rather than corrupting state.
 
-## Schema (`0022_missions.sql`, `0023_artifacts.sql`)
+## Schema (migrations 0022, 0023, 0025, 0027 and 0028)
 
 - **`missions`** — the mission row: goal, success criteria, constraints,
-  status, budget (`max_cycles` / `cycles_used`), schedule (`next_wake_at`,
+  status, budget (`max_cycles` / `cycles_used`), schedule (nullable `schedule` JSONB, `next_wake_at`,
   `wake_reason`, quiet hours, minimum wake interval, cycle timeout), the
   dossier/plan JSONB, and the lease. `user_*` is a snapshot of the launcher
   so the worker can build a request identity with no browser session; the
@@ -79,8 +116,16 @@ thread and the sidebar hides it from the regular thread list (later PRs).
 
 ## Wake arithmetic (`lib/missions/wake.ts`)
 
-- Creation is a user action and starts immediately; quiet hours and the
-  minimum interval do not delay the first cycle.
+- Immediate launches bypass quiet hours and minimum spacing for the first
+  run. Deferred launches respect quiet hours.
+- A recurring `done`, `continue` or `wait` ignores `wake_at`. The next slot
+  is strictly after settlement in the selected timezone. Daylight saving
+  changes preserve the local time, a skipped time moves forward to the first
+  valid minute, and a repeated time gets one slot. A delayed worker processes
+  one overdue check-in and skips missed slots. The minimum interval and quiet
+  hours can delay a wake without moving the next day's anchor. Blockers,
+  stalled progress and failure backoff still take precedence.
+- The following agent wake and fallback rules apply to finite missions.
 - An agent-supplied `wake_at` is never sooner than
   `last_cycle_start + min_wake_minutes`. Measuring from the cycle start (not
   the report time) means a long cycle has already satisfied the interval,
@@ -106,7 +151,13 @@ never overwrite the user-authored goal/criteria/constraints or the
 worker-owned plan/artifacts. Secret-shaped state keys are redacted at merge
 time and again at render time, and the worker passes the run's known secret
 values through an exact-value scrub before the prompt is sent. The rendered
-prompt is capped at ~4k tokens.
+dossier is capped at 36,000 characters to fit the complete validated goal,
+criteria and constraints plus bounded memory. Recent summaries, artifacts and
+decisions render newest first. Optional `mission_report.handoff` replaces
+working notes (1,500 characters) and `decision` adds a dated entry (500
+characters, consecutive duplicates suppressed, latest 50 retained). Omission
+preserves prior values. Both appear on the Plan tab. The worker supplies the
+previous report time and the current budget in every fresh prompt.
 
 ## Claim, lease, and recovery (`lib/missions/scheduler.ts`)
 
@@ -144,7 +195,7 @@ the surface instead of showing a list that can never progress.
 | GET | `/api/missions` | launcher's missions, newest first | `missionRead` |
 | POST | `/api/missions` | create on a builder agent (active cap, default 5) | `missionCreate` |
 | GET | `/api/missions/:id` | detail + latest cycle/report + open blocker + `leaseStaleAfterMs`; `include=timeline,messages&after=&messagesAfter=&messagesLimit=` | `missionRead` |
-| PATCH | `/api/missions/:id` | title (mirrored to the thread) / `emailNotifications` | `missionMutate` |
+| PATCH | `/api/missions/:id` | title (mirrored to the thread), `emailNotifications`, `schedule`, `constraints` | `missionMutate` |
 | DELETE | `/api/missions/:id` | delete mission + thread rows + tombstones the thread; removes artifact objects after commit; 409 `MISSION_LIVE` while leased | `missionMutate` |
 | POST | `/api/missions/:id/seen` | clear `needs_attention` | `missionMutate` |
 | GET | `/api/missions/:id/messages` | curated chat history (`before`, `limit`) | `missionRead` |
@@ -159,6 +210,14 @@ the surface instead of showing a list that can never progress.
 | POST | `/api/missions/:id/budget` | absolute `{maxCycles}`; +500/request, lifetime 2000 | `missionMutate` |
 | POST | `/api/missions/:id/blockers/:bid/resolve` | resolve the open input/tool/connection blocker; blocked → queued synchronously | `missionMutate` |
 | POST | `/api/missions/:id/blockers/:bid/secret` | write-only credential save, then resolve the secret blocker | `missionMutate` |
+
+`POST` and `PATCH` accept a nullable `schedule`. A daily example is
+`{"frequency":"daily","time":"09:00","tz":"Europe/London"}`. Weekly uses
+`"frequency":"weekly"` and a required integer `weekday` from 0 (Sunday)
+through 6 (Saturday). API creation starts immediately unless
+`startOnSchedule: true` is supplied with a schedule. The dialog sends that
+flag by default for recurring missions. A settings write that races a claim
+returns 409. Send `constraints: null` to clear standing instructions.
 
 `after` is the timeline event-id cursor; `messagesAfter` is the message
 `seq` cursor and the response's `messagesCursor` is the next value to send.
@@ -193,7 +252,10 @@ reopen/retry re-check the active cap under the same per-user advisory lock a
 worker claim uses. A `running` mission is controlled through
 `mission_commands`: pause/stop/interrupt/steer are applied by the worker on
 its command poll or at the cycle boundary, and a lost worker never consumes a
-command it cannot apply.
+command it cannot apply. Steering and report settlement serialize on
+the mission row. If a message arrived after prompt creation, a successful
+report queues a follow-up immediately, even after `done`. Pauses, budget
+limits, failures and open blockers still take precedence.
 
 Creation validates that the agent is a builder agent in the caller's org with
 a resolvable AgentOS endpoint. `MISSION_ACTIVE_LIMIT` (default 5) caps the
@@ -447,7 +509,7 @@ existing sidebar and a view in the main pane, not a new route tree.
   loading or disabled; the client-side `missionThreadIds` filter is a second
   layer. The runtime's thread APIs still work for replay, while the
   server-side guards above remain the authority.
-- **New mission dialog.** Agent picker (builder agents only), goal,
+- **New mission dialog.** Agent picker (builder agents only), schedule, goal,
   success criteria, constraints, approval mode, optional quiet hours with a
   browser-timezone default, and per-mission email opt-in. The cycle budget
   (25/50/100/200/custom) and cycle timeout (15–120 min) live under a
@@ -457,7 +519,7 @@ existing sidebar and a view in the main pane, not a new route tree.
   mission and selects it. With no builder agent the dialog explains why and
   links to the builder, with a Cancel control to close the empty picker.
   Creation requests time out after 15 s.
-  When the selected agent has an Etsy-connected tool, a "Use Etsy drafts
+  For Until done with an Etsy-connected tool, a "Use Etsy drafts
   template" action prefills the goal, criteria, and constraints for the
   first Etsy mission (five drafted, illustrated listings; drafts only,
   never publish). The template is editable and is not applied
@@ -545,7 +607,8 @@ existing sidebar and a view in the main pane, not a new route tree.
   picks the mission up.
 - **Polling.** One combined request —
   `GET /api/missions/:id?include=messages&messagesAfter=<message seq>` —
-  every 2 s while the mission is `queued`, `running`, `waiting`, or
+  every 2 s (up to 30 s when waiting over 30 s for a future wake) while
+  the mission is `queued`, `running`, `waiting`, or
   `blocked` (blockers can resolve externally or from another tab). An
   in-flight tick is skipped rather than stacked, a stalled request is
   aborted after 10 s so it cannot wedge the guard, and a response older than
@@ -590,7 +653,7 @@ carries it out.
   validates the worker's own environment: `DATABASE_URL`, a ≥32-byte
   `MISSION_CALLBACK_SECRET`, an absolute http(s)
   `MISSION_CALLBACK_BASE_URL`, and `DB_ENCRYPTION_KEY` whenever auth is
-  enabled. It waits (bounded, 60 × 2 s) for migration `0022` to appear and
+  enabled. It waits (bounded, 60 × 2 s) for migration `0028` to appear and
   never runs migrations itself — the app applies them at boot. A missing
   migration fails with an operator-facing message instead of a crash loop.
 - **Loop.** Up to `MISSION_WORKER_CONCURRENCY` cycles run at once. The
@@ -657,7 +720,8 @@ carries it out.
   prompt/tool schema require step statuses to be updated before reporting so
   the Plan tab and the next cycle's dossier cannot silently drift. Continues/
   wakes update the dossier and schedule the next claim; `blocked` opens the
-  one mission card; `done` completes; `failed` counts toward the three-strike
+  one mission card; `done` completes a finite goal or schedules the next recurring check-in.
+  `failed` counts toward the three-strike
   pause. A missing report gets one corrective retry inside the same cycle. A
   late report found on a settled cycle is reconciled at the next claim
   without spending budget; the reconciler uses the most recent cycle that has
@@ -735,7 +799,10 @@ new key will send again).
 
 ## Running and dogfooding
 
-The web app and worker are separate processes with the same database:
+The web app and worker are separate processes with the same database.
+Upgrade the app, worker and AgentOS together. Stop older workers before
+creating scheduled missions because they interpret `done` as terminal.
+The app applies migration 0028 at boot. Existing missions remain finite.
 
 ```bash
 # Local: app on :3000 (its boot runs migrations)

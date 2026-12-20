@@ -17,6 +17,8 @@
  *   tests agree.
  */
 
+import type { MissionSchedule } from "./schemas";
+
 import type { QuietHours } from "./types";
 
 export const WAIT_FALLBACK_MINUTES = 60;
@@ -235,4 +237,44 @@ export function describeWait(from: Date, to: Date): string {
   const hours = Math.floor(minutes / 60);
   const rest = minutes % 60;
   return rest === 0 ? `in ${hours} h` : `in ${hours} h ${rest} min`;
+}
+
+/**
+ * A scheduled check-in occupies one local calendar slot. Anchor to wall time,
+ * never to the duration of the last run. Missed slots coalesce into the run
+ * already in progress. Move a quiet slot forward once, even across midnight.
+ */
+export function nextCheckIn(
+  schedule: MissionSchedule,
+  after: Date,
+  quietHours?: QuietHours | null,
+): Date {
+  const local = getZonedParts(after, schedule.tz);
+  const day = new Date(Date.UTC(local.year, local.month - 1, local.day));
+  const interval = schedule.frequency === "weekly" ? 7 : 1;
+  if (schedule.frequency === "weekly") {
+    day.setUTCDate(day.getUTCDate() + (schedule.weekday - day.getUTCDay() + 7) % 7);
+  }
+  const [hour, minute] = schedule.time.split(":").map(Number);
+  const slot = () => zonedWallTimeToUtc(
+    schedule.tz, day.getUTCFullYear(), day.getUTCMonth() + 1, day.getUTCDate(),
+    hour, minute,
+  );
+  let at = slot();
+  if (at <= after) {
+    day.setUTCDate(day.getUTCDate() + interval);
+    at = slot();
+  }
+  return quietHours && isWithinQuietHours(at, quietHours)
+    ? endOfQuietWindow(at, quietHours)
+    : at;
+}
+
+export const WEEKDAYS = [
+  "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
+] as const;
+
+export function describeSchedule(schedule: MissionSchedule): string {
+  const day = schedule.frequency === "daily" ? "Daily" : `Every ${WEEKDAYS[schedule.weekday]}`;
+  return `${day} at ${schedule.time} (${schedule.tz})`;
 }

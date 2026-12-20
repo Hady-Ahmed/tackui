@@ -228,6 +228,7 @@ describe("renderDossier", () => {
     mission.constraints = "c".repeat(8_000);
     const text = renderDossier({ mission });
     expect(text.length).toBeLessThanOrEqual(MAX_RENDERED_DOSSIER_CHARS);
+    expect(text).toContain(mission.constraints);
     expect(text).toContain("DECISIONS");
     expect(text).toContain("Use digital downloads");
     expect(text).toContain("AGENT STATE");
@@ -286,4 +287,23 @@ describe("dossier JSON", () => {
     expect(parsed.state).toEqual({ a: 1 });
     expect(parsed.lastReport?.summary).toBe("Progress.");
   });
+});
+
+it("replaces the handoff, retains it on omission and prioritizes recent decisions", () => {
+  let memory = emptyDossier();
+  for (let i = 0; i < 10; i++) {
+    memory = applyReportToDossier(memory, {
+      status: "done", summary: String(i).repeat(500),
+      handoff: `Baseline ${i}`, decision: `Choice ${i} ${"x".repeat(350)}`,
+    });
+  }
+  memory = applyReportToDossier(memory, {
+    status: "continue", summary: "Checking", decision: memory.decisions.at(-1)?.text,
+  });
+  expect(memory.decisions).toHaveLength(10);
+  const text = renderDossier({ mission: missionWith(parseDossier(JSON.parse(dossierToJson(memory)))) });
+  expect(text).toContain("Baseline 9");
+  expect(text).toContain("Choice 9");
+  expect(text).toContain("9".repeat(500));
+  expect(text).not.toContain("Choice 0");
 });

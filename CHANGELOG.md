@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Added daily and weekly Missions.** Schedule a builder agent in a local
+  timezone, preview the first check-in, and edit its schedule and standing
+  instructions from Plan. Recurring missions retain their working notes
+  and decisions across check-ins. Etsy-connected agents have a shop review
+  template. Existing missions keep their Until done behavior.
+- **Fixed mission updates during a run.** A message sent while the agent is
+  working now queues a follow-up after a successful report. The worker
+  checks the latest cycle budget before pausing and includes the full
+  user brief in future prompts.
+
 - **Fixed: the account menu's Admin section is one Admin settings entry
   again (#638).** Models and Tools are tabs on `/admin` (#635), so listing
   them as separate avatar-menu entries duplicated the tab bar. The single

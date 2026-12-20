@@ -130,6 +130,7 @@ MISSION RULES
 - If you need a credential, connection, tool, or human decision, report "blocked" with a specific blocker. Do not guess or ask in plain text.
 - If you must wait for an external job, report "wait" with an ISO 8601 wake_at (including a timezone offset) or a next_step explaining the wait.
 - If the goal is achieved, report "done" with a result summary and any artifact IDs.
+- On a recurring schedule, "done" finishes this check-in. The worker sets the next time. Include handoff for the next check-in and decision only for a new decision.
 - Never publish, spend, delete, or send anything without approval when the mission's approval mode requires it.
 
 REPORT RULES
@@ -235,6 +236,20 @@ MISSION_REPORT_PARAMETERS: Dict[str, Any] = {
             "maxItems": 50,
             "items": {"type": "string", "minLength": 1, "maxLength": 100},
             "description": "Artifact IDs owned by this mission to link to the cycle.",
+        },
+        "handoff": {
+            "type": "string",
+            "maxLength": 1500,
+            "description": (
+                "Replace working notes with a self-contained checkpoint: dated "
+                "baseline, verified changes and IDs, unresolved work and next check. "
+                "Never include credentials. Omit to keep prior notes."
+            ),
+        },
+        "decision": {
+            "type": "string",
+            "maxLength": 500,
+            "description": "One new consequential decision and why. Omit if none. Never include secrets.",
         },
         "state": {
             "type": "object",

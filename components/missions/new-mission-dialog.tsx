@@ -2,6 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import type { MissionSchedule } from "@/lib/missions/schemas";
+import { ScheduleFields, browserTimeZone } from "./schedule-fields";
 import type { PublicAgent } from "@/lib/agents/agents.config";
 import type { PublicMission } from "@/lib/missions/public";
 import { ModalShell } from "@/components/modal-shell";
@@ -37,20 +39,20 @@ const ETSY_TEMPLATE = {
     "Do not publish any listing, change an existing live listing, or touch inventory. Drafts only. If an Etsy call fails with 401, report continue (end this cycle so the next cycle can refresh the connection).",
 } as const;
 
+const ETSY_REVIEW_TEMPLATE = {
+  goal: "Review my Etsy shop at each check-in. Inspect active, draft and sold-out listings. Compare counts and notable listing changes against the last review. Investigate the most important change and recommend one specific improvement.",
+  successCriteria:
+    "Start with a dated baseline. Report changes with listing IDs and evidence, flag missing data, and save the latest counts and open questions for next time. If nothing material changed, say so briefly.",
+  constraints:
+    "Read only. Do not create, edit, publish or delete listings. Never infer sales or revenue from stock changes. Identify partial results and distinguish recommendations from completed actions.",
+} as const;
+
 function serverError(body: unknown, fallback: string): string {
   if (body && typeof body === "object" && "error" in body) {
     const message = String((body as { error: unknown }).error);
     if (message) return message;
   }
   return fallback;
-}
-
-function browserTimeZone(): string {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-  } catch {
-    return "UTC";
-  }
 }
 
 /**
@@ -101,6 +103,8 @@ function NewMissionDialogBody({
   const [cycleChoice, setCycleChoice] = useState<string>("100");
   const [customCycles, setCustomCycles] = useState("100");
   const [cycleTimeout, setCycleTimeout] = useState("60");
+  const [schedule, setSchedule] = useState<MissionSchedule | null>(null);
+  const [startNow, setStartNow] = useState(false);
   const [quietEnabled, setQuietEnabled] = useState(false);
   const [quietStart, setQuietStart] = useState("22:00");
   const [quietEnd, setQuietEnd] = useState("07:00");
@@ -137,9 +141,10 @@ function NewMissionDialogBody({
     cycleChoice === "custom" ? Number(customCycles) : Number(cycleChoice);
 
   function applyEtsyTemplate() {
-    setGoal(ETSY_TEMPLATE.goal);
-    setSuccessCriteria(ETSY_TEMPLATE.successCriteria);
-    setConstraints(ETSY_TEMPLATE.constraints);
+    const template = schedule ? ETSY_REVIEW_TEMPLATE : ETSY_TEMPLATE;
+    setGoal(template.goal);
+    setSuccessCriteria(template.successCriteria);
+    setConstraints(template.constraints);
     setApprovalMode("ask_before_risky");
     // Focus lands at the end so the member can tweak immediately.
     requestAnimationFrame(() => {
@@ -204,6 +209,7 @@ function NewMissionDialogBody({
           maxCycles,
           cycleTimeoutMinutes: timeout,
           minWakeMinutes: DEFAULT_MIN_WAKE_MINUTES,
+          ...(schedule ? { schedule, startOnSchedule: !startNow } : {}),
           quietHours: quietEnabled
             ? { start: quietStart, end: quietEnd, tz: quietTz.trim() }
             : null,
@@ -250,8 +256,7 @@ function NewMissionDialogBody({
         New mission
       </h2>
       <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
-        Missions run in the background. You can close this tab; you&apos;ll see
-        updates when you return.
+        Missions run in the background, even when you close this tab.
       </p>
 
       {builderAgents.length === 0 ? (
@@ -297,6 +302,28 @@ function NewMissionDialogBody({
             </select>
           </div>
 
+          <div className="space-y-2 rounded-xl border border-zinc-200 p-3 dark:border-zinc-800">
+            <ScheduleFields
+              value={schedule}
+              onChange={setSchedule}
+              quietHours={quietEnabled && quietStart && quietEnd && quietStart !== quietEnd
+                ? { start: quietStart, end: quietEnd, tz: quietTz } : null}
+            />
+            {schedule && (
+              <>
+                <label className="flex items-center gap-2 text-sm text-zinc-700 dark:text-zinc-200">
+                  <input type="checkbox" checked={startNow}
+                    onChange={(e) => setStartNow(e.target.checked)} />
+                  Run once now, too
+                </label>
+                <p className="text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
+                  Each check-in uses one cycle. The mission pauses after {maxCycles || 0} cycles.
+                  Retries, approval resumes and extra runs also count. Adjust the budget in Advanced settings.
+                </p>
+              </>
+            )}
+          </div>
+
           <div>
             <div className="flex items-center justify-between gap-2">
               <label
@@ -311,7 +338,7 @@ function NewMissionDialogBody({
                   onClick={applyEtsyTemplate}
                   className="rounded-md border border-zinc-300 px-2 py-1 text-[11px] font-medium text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
                 >
-                  Use Etsy drafts template
+                  {schedule ? "Use Etsy review template" : "Use Etsy drafts template"}
                 </button>
               )}
             </div>
@@ -323,7 +350,9 @@ function NewMissionDialogBody({
               maxLength={4000}
               value={goal}
               onChange={(e) => setGoal(e.target.value)}
-              placeholder="Create five draft listings for my shop, with titles and images."
+              placeholder={schedule
+                ? "Review shop performance, compare it to the previous period and recommend one change."
+                : "Create five draft listings for my shop, with titles and images."}
               className="mt-1 w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
             />
           </div>
@@ -341,7 +370,7 @@ function NewMissionDialogBody({
               maxLength={8000}
               value={successCriteria}
               onChange={(e) => setSuccessCriteria(e.target.value)}
-              placeholder="What does done look like? (optional)"
+              placeholder={schedule ? "What should each check-in accomplish?" : "What does done look like? (optional)"}
               className="mt-1 w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
             />
           </div>
@@ -381,7 +410,7 @@ function NewMissionDialogBody({
                 <span>
                   Ask before risky actions
                   <span className="block text-xs text-zinc-400">
-                    Pauses for approval before publishing or spending.
+                    Pauses for tools marked as risky. Other tools can run without asking.
                   </span>
                 </span>
               </label>
@@ -561,7 +590,7 @@ function NewMissionDialogBody({
               disabled={busy || !goal.trim()}
               className="flex-1 rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
             >
-              {submitting ? "Starting…" : "Start mission"}
+              {submitting ? "Starting…" : schedule && !startNow ? "Schedule mission" : "Start mission"}
             </button>
             <button
               type="button"

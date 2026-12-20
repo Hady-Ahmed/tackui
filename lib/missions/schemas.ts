@@ -81,6 +81,22 @@ export function isValidTimeZone(tz: string): boolean {
   }
 }
 
+const scheduleFields = {
+  time: z.string().regex(TIME_OF_DAY_RE, "Time must be HH:MM (24h)"),
+  tz: z.string().trim().min(1).max(100).refine(isValidTimeZone, "Invalid timezone"),
+};
+
+export const missionScheduleSchema = z.discriminatedUnion("frequency", [
+  z.object({ frequency: z.literal("daily"), ...scheduleFields }),
+  z.object({
+    frequency: z.literal("weekly"),
+    weekday: z.number().int().min(0).max(6), // Sunday = 0
+    ...scheduleFields,
+  }),
+]);
+
+export type MissionSchedule = z.infer<typeof missionScheduleSchema>;
+
 export const quietHoursSchema = z
   .object({
     start: z.string().regex(TIME_OF_DAY_RE, "Start must be HH:MM (24h)"),
@@ -167,6 +183,8 @@ export const missionReportSchema = z
     // Artifact IDs, linked only if owned by this mission.
     artifacts: z.array(z.string().min(1).max(100)).max(50).optional(),
     state: reportStateSchema.optional(),
+    handoff: z.string().trim().min(1).max(1500).optional(),
+    decision: z.string().trim().min(1).max(500).optional(),
     result: z.string().max(4000).optional(),
   })
   .superRefine((report, ctx) => {
@@ -263,9 +281,14 @@ export const missionCreateSchema = z.object({
   approvalMode: approvalModeSchema.default("ask_before_risky"),
   maxCycles: z.number().int().min(25).max(1000).default(100),
   cycleTimeoutMinutes: z.number().int().min(15).max(120).default(60),
+  schedule: missionScheduleSchema.nullish(),
+  startOnSchedule: z.boolean().optional(),
   quietHours: quietHoursSchema.optional().nullable(),
   minWakeMinutes: z.number().int().min(1).max(1440).default(5),
   emailNotifications: z.boolean().default(false),
+}).refine((body) => !body.startOnSchedule || body.schedule, {
+  error: "Choose a daily or weekly schedule to defer the first run.",
+  path: ["schedule"],
 });
 
 export type MissionCreateBody = z.input<typeof missionCreateSchema>;
@@ -274,6 +297,8 @@ export const missionUpdateSchema = z
   .object({
     title: z.string().trim().min(1).max(120).optional(),
     emailNotifications: z.boolean().optional(),
+    schedule: missionScheduleSchema.nullish(),
+    constraints: z.string().trim().min(1).max(8000).nullish(),
   })
   .refine((body) => Object.keys(body).length > 0, {
     error: "No supported fields were provided",

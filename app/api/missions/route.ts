@@ -92,6 +92,8 @@ export function POST(request: Request) {
           approvalMode: body.approvalMode,
           maxCycles: body.maxCycles,
           cycleTimeoutMinutes: body.cycleTimeoutMinutes,
+          schedule: body.schedule,
+          startOnSchedule: body.startOnSchedule,
           quietHours: body.quietHours ?? null,
           minWakeMinutes: body.minWakeMinutes,
           emailNotifications: body.emailNotifications,

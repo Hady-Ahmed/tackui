@@ -8,6 +8,8 @@
  * heartbeat so the view can tell a live cycle from a dead worker.
  */
 
+import type { MissionSchedule } from "./schemas";
+
 import {
   missionDossierSchema,
   missionPlanSchema,
@@ -48,6 +50,7 @@ export interface PublicMission {
   stallCount: number;
   nextWakeAt: string;
   wakeReason: WakeReason;
+  schedule?: MissionSchedule | null;
   quietHours: QuietHours | null;
   minWakeMinutes: number;
   cycleTimeoutMinutes: number;
@@ -94,6 +97,7 @@ export function toPublicMission(mission: Mission): PublicMission {
     stallCount: mission.stallCount,
     nextWakeAt: mission.nextWakeAt.toISOString(),
     wakeReason: mission.wakeReason,
+    schedule: mission.schedule ?? null,
     quietHours: mission.quietHours,
     minWakeMinutes: mission.minWakeMinutes,
     cycleTimeoutMinutes: mission.cycleTimeoutMinutes,

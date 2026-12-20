@@ -46,10 +46,11 @@ import {
 import type { RequestUser } from "@/lib/auth/request-context";
 import { runWithRunnerContext } from "@/lib/auth/request-context";
 import { SYNTHETIC_ID } from "@/lib/auth/synthetic-id";
-import { query } from "@/lib/db/pg";
+import { query, withTransaction } from "@/lib/db/pg";
 import { logError, logWarn, TEXT_LIMIT } from "@/lib/log/error";
 import {
   addMissionMessage,
+  addMissionMessageTx,
   appendMissionEvent,
   createMissionCycle,
   discardMissionCycleReport,
@@ -72,6 +73,7 @@ import {
   resumeMissionCycleForApproval,
   resumeWaitingApprovalCycle,
   transitionMission,
+  transitionMissionTx,
   type AddMissionMessageInput,
   updateCycleRunId,
   updateMissionActivity,
@@ -84,6 +86,7 @@ import {
   failureBackoffMs,
   WAIT_FALLBACK_MINUTES,
   computeWake,
+  nextCheckIn,
 } from "./wake";
 import {
   addArtifactRefs,
@@ -475,6 +478,8 @@ function scrubReport(
   return {
     ...report,
     summary: redactSecretValues(report.summary, secrets),
+    ...(report.handoff ? { handoff: scrubText(report.handoff, secrets, 1500) } : {}),
+    ...(report.decision ? { decision: scrubText(report.decision, secrets, 500) } : {}),
     ...(report.next_step !== undefined
       ? { next_step: redactSecretValues(report.next_step, secrets) }
       : {}),
@@ -1334,13 +1339,14 @@ async function processReport(
       ? addArtifactRefs(mission.dossier, artifactRefs)
       : mission.dossier,
     report,
+    cycle.startedAt,
   );
   let stallCount = 0;
   let failures = mission.consecutiveFailures;
   let target: Mission["status"];
   let pausedReason: PausedReason | null = null;
   let nextWakeAt: Date | undefined;
-  let wakeReason: "wake" | undefined;
+  let wakeReason: "wake" | "steer" | undefined;
   let fingerprint: string | null = null;
   let activity = "Working";
   let openedBlockerId: string | null = null;
@@ -1352,65 +1358,62 @@ async function processReport(
   } | null = null;
 
   switch (report.status) {
-    case "continue": {
-      fingerprint = computeReportFingerprint(report);
-      // Compare with the immediately previous processed report: a `wait` or
-      // `blocked` cycle in between breaks the "consecutive continues" run.
-      // Query by event type instead of scanning the newest 2,000 rows,
-      // which retention can outlive.
-      const previous = await getLatestMissionEvent(
-        mission.id,
-        "report_processed",
-      );
-      const previousStall = previous?.payload.stallCount;
-      const same =
-        previous?.payload.status === "continue" &&
-        previous.payload.fingerprint === fingerprint;
-      stallCount = same
-        ? (typeof previousStall === "number"
-            ? previousStall
-            : mission.stallCount) + 1
-        : 1;
-      if (stallCount >= 3) {
-        target = "paused";
-        pausedReason = "stalled";
-        activity = pauseActivity("stalled");
-      } else {
-        const wake = computeWake({
-          now,
-          wakeAt: report.wake_at ? new Date(report.wake_at) : now,
-          lastCycleStart: mission.lastCycleStart ?? cycle.startedAt,
-          minWakeMinutes: mission.minWakeMinutes,
-          quietHours: mission.quietHours,
-        });
-        target = wake.at.getTime() <= now.getTime() ? "queued" : "waiting";
-        nextWakeAt = wake.at;
-        wakeReason = "wake";
-        activity =
-          target === "queued"
-            ? "Continuing work"
-            : `Waiting until ${wake.at.toISOString()}`;
-      }
+    case "continue":
+    case "wait":
+    case "done": {
       failures = 0;
-      break;
-    }
-    case "wait": {
-      const requested = report.wake_at
-        ? new Date(report.wake_at)
-        : new Date(now.getTime() + WAIT_FALLBACK_MINUTES * 60_000);
-      const wake = computeWake({
+      if (report.status === "done" && !mission.schedule) {
+        target = "completed";
+        activity = "Completed";
+        break;
+      }
+      if (report.status === "continue") {
+        fingerprint = computeReportFingerprint(report);
+        // Compare with the immediately previous processed report: a `wait` or
+        // `blocked` cycle in between breaks the "consecutive continues" run.
+        // Query by event type instead of scanning the newest 2,000 rows,
+        // which retention can outlive.
+        const previous = await getLatestMissionEvent(
+          mission.id,
+          "report_processed",
+        );
+        const previousStall = previous?.payload.stallCount;
+        const same =
+          previous?.payload.status === "continue" &&
+          previous.payload.fingerprint === fingerprint;
+        stallCount = same
+          ? (typeof previousStall === "number"
+              ? previousStall
+              : mission.stallCount) + 1
+          : 1;
+        if (stallCount >= 3) {
+          target = "paused";
+          pausedReason = "stalled";
+          activity = pauseActivity("stalled");
+          break;
+        }
+      }
+
+      // Only a finite mission takes its next wake from the agent. A recurring
+      // mission always returns to the user's calendar after a check-in.
+      const fallback = report.status === "wait" ? WAIT_FALLBACK_MINUTES : 0;
+      const requested = mission.schedule
+        ? nextCheckIn(mission.schedule, now)
+        : report.wake_at
+          ? new Date(report.wake_at)
+          : new Date(now.getTime() + fallback * 60_000);
+      nextWakeAt = computeWake({
         now,
         wakeAt: requested,
         lastCycleStart: mission.lastCycleStart ?? cycle.startedAt,
         minWakeMinutes: mission.minWakeMinutes,
         quietHours: mission.quietHours,
-      });
-      target = "waiting";
-      nextWakeAt = wake.at;
+      }).at;
+      target = nextWakeAt <= now ? "queued" : "waiting";
       wakeReason = "wake";
-      failures = 0;
-      stallCount = 0;
-      activity = `Waiting until ${wake.at.toISOString()}`;
+      activity = target === "queued"
+        ? "Continuing work"
+        : `Waiting until ${nextWakeAt.toISOString()}`;
       break;
     }
     case "blocked": {
@@ -1450,13 +1453,6 @@ async function processReport(
       activity = `Needs you: ${title || "Input needed"}`;
       break;
     }
-    case "done": {
-      target = "completed";
-      failures = 0;
-      stallCount = 0;
-      activity = "Completed";
-      break;
-    }
     case "failed": {
       failures = mission.consecutiveFailures + 1;
       stallCount = 0;
@@ -1490,24 +1486,8 @@ async function processReport(
   // user pause that won the race must not leave an orphaned blocker behind.
   if (target !== "blocked") blockerDraft = null;
 
-  // The cycle that just finished spent the last unit of budget. Pause now,
-  // after the cycle settles, instead of scheduling a wake that could only be
-  // claimed to discover there is no headroom (plan §6.4). `completed` and
-  // `blocked` still win: the agent finished the job or already needs the
-  // user, so a budget notice would be misleading.
-  if (
-    mission.cyclesUsed >= mission.maxCycles &&
-    (target === "queued" || target === "waiting")
-  ) {
-    target = "paused";
-    pausedReason = "budget";
-    nextWakeAt = undefined;
-    wakeReason = undefined;
-    activity = pauseActivity("budget");
-  }
-
   let settlementMessage: Omit<AddMissionMessageInput, "missionId">;
-  if (target === "completed") {
+  if (report.status === "done") {
     settlementMessage = {
       cycleId: cycle.id,
       role: "assistant",
@@ -1536,21 +1516,6 @@ async function processReport(
     };
   }
 
-  const needsAttention =
-    target === "paused"
-      ? pausedReason !== "user"
-      : target === "blocked" || target === "completed";
-
-  if (target === "blocked" && blockerDraft) {
-    await addMissionMessage({
-      missionId: mission.id,
-      cycleId: cycle.id,
-      role: "system",
-      kind: "blocker",
-      content: `${blockerDraft.title}\n${blockerDraft.detail}`.slice(0, 2000),
-    });
-  }
-
   // Settle the cycle BEFORE the mission transition: if the worker loses its
   // lease between the two, recovery sees a terminal cycle with a report and
   // queues the mission for reconciliation instead of leaving a `running`
@@ -1563,63 +1528,108 @@ async function processReport(
       : {},
   );
 
-  const updated = await transitionMission({
-    id: mission.id,
-    expected: "running",
-    to: target,
-    leaseOwner: input.workerId,
-    patch: {
-      ...(pausedReason ? { pausedReason } : {}),
-      ...(nextWakeAt ? { nextWakeAt } : {}),
-      ...(wakeReason ? { wakeReason } : {}),
-      needsAttention,
-      currentActivity: activity,
-      currentActivityAt: now,
-      lastActivityAt: now,
-      lastReportAt: now,
-      consecutiveFailures: failures,
-      stallCount,
-      dossier,
-      ...(report.plan ? { plan: report.plan } : {}),
-    },
-    // Title and summary commit with the transition and its marker, so the
-    // report is either fully settled or not settled at all.
-    ...(report.title ? { title: report.title } : {}),
-    ...(target === "blocked" && blockerDraft
-      ? {
-          blocker: {
-            cycleId: cycle.id,
-            kind: blockerDraft.kind,
-            title: blockerDraft.title,
-            detail: blockerDraft.detail,
-            payload: blockerDraft.payload,
-          },
-        }
-      : {}),
-    message: settlementMessage,
-    // The idempotency marker commits atomically with the state it guards:
-    // a crash can no longer leave the report applied but "unprocessed".
-    events: [
-      {
-        type: "report_processed",
-        cycleId: cycle.id,
-        payload: {
-          cycleId: cycle.id,
-          status: report.status,
-          targetStatus: target,
-          fingerprint,
-          stallCount,
-          failures,
-          reconciled: input.reconciled,
-          artifactCount: report.artifacts?.length ?? 0,
-        },
+  const updated = await withTransaction(async (client) => {
+    // Take the same row lock as steerMission before looking for messages
+    // that arrived while the model was busy. Never bypass a blocker, pause,
+    // failure backoff or the budget to answer a steer.
+    const current = await getMission(mission.id, {}, client);
+    if (!current || current.leaseOwner !== input.workerId) return null;
+    // Use the locked budget. A user may have topped up during this run.
+    if (report.status !== "failed" &&
+        (target === "waiting" || target === "completed" || target === "queued")) {
+      const pending = await client.query(
+        `SELECT id FROM mission_messages WHERE mission_id = $1 AND role = 'user'
+         AND kind IN ('steer','message') AND consumed_at IS NULL LIMIT 1`,
+        [mission.id],
+      );
+      if (pending.rows.length > 0) {
+        target = input.pauseRequested ? "paused" : "queued";
+        pausedReason = input.pauseRequested ? "user" : null;
+        nextWakeAt = now;
+        wakeReason = "steer";
+        activity = input.pauseRequested ? pauseActivity("user") : "Queued for your message";
+      }
+    }
+    if (!hasBudgetHeadroom(current) && (target === "queued" || target === "waiting")) {
+      target = "paused";
+      pausedReason = "budget";
+      nextWakeAt = undefined;
+      wakeReason = undefined;
+      activity = pauseActivity("budget");
+    }
+    const settled = await transitionMissionTx(client, {
+      id: mission.id,
+      expected: "running",
+      to: target,
+      leaseOwner: input.workerId,
+      patch: {
+        ...(pausedReason ? { pausedReason } : {}),
+        ...(nextWakeAt ? { nextWakeAt } : {}),
+        ...(wakeReason ? { wakeReason } : {}),
+        needsAttention: target === "paused"
+          ? pausedReason !== "user"
+          : target === "blocked" || target === "completed",
+        currentActivity: activity,
+        currentActivityAt: now,
+        lastActivityAt: now,
+        lastReportAt: now,
+        consecutiveFailures: failures,
+        stallCount,
+        dossier,
+        ...(report.plan ? { plan: report.plan } : {}),
       },
-    ],
+      // Title and summary commit with the transition and its marker, so the
+      // report is either fully settled or not settled at all.
+      ...(report.title && !mission.schedule ? { title: report.title } : {}),
+      ...(target === "blocked" && blockerDraft
+        ? {
+            blocker: {
+              cycleId: cycle.id,
+              kind: blockerDraft.kind,
+              title: blockerDraft.title,
+              detail: blockerDraft.detail,
+              payload: blockerDraft.payload,
+            },
+          }
+        : {}),
+      message: settlementMessage,
+      // The idempotency marker commits atomically with the state it guards:
+      // a crash can no longer leave the report applied but "unprocessed".
+      events: [
+        {
+          type: "report_processed",
+          cycleId: cycle.id,
+          payload: {
+            cycleId: cycle.id,
+            status: report.status,
+            targetStatus: target,
+            fingerprint,
+            stallCount,
+            failures,
+            reconciled: input.reconciled,
+            artifactCount: report.artifacts?.length ?? 0,
+          },
+        },
+      ],
+    });
+    if (settled && target === "blocked" && blockerDraft) {
+      await addMissionMessageTx(client, {
+        missionId: mission.id,
+        cycleId: cycle.id,
+        role: "system",
+        kind: "blocker",
+        content: `${blockerDraft.title}
+${blockerDraft.detail}`.slice(0, 2000),
+      });
+    }
+    return settled;
   });
   if (!updated) {
     return { outcome: "lease_lost", status: report.status };
   }
 
+  target = updated.status;
+  pausedReason = updated.pausedReason;
   if (target === "blocked") {
     const open = await getOpenMissionBlocker(mission.id);
     openedBlockerId = open?.id ?? null;

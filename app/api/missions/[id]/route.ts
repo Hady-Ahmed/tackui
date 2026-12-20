@@ -147,7 +147,7 @@ export function GET(
   });
 }
 
-/** PATCH /api/missions/:id — title and email opt-in only. */
+/** PATCH /api/missions/:id — title, email opt-in, constraints and schedule. */
 export function PATCH(
   request: Request,
   { params }: { params: Promise<{ id: string }> },

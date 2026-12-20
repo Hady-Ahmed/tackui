@@ -8,6 +8,8 @@
  * imported from client components without pulling zod or pg.
  */
 
+import type { MissionSchedule } from "./schemas";
+
 export const MISSION_STATUSES = [
   "queued",
   "running",
@@ -194,6 +196,7 @@ export interface Mission {
   stallCount: number;
   nextWakeAt: Date;
   wakeReason: WakeReason;
+  schedule?: MissionSchedule | null;
   quietHours: QuietHours | null;
   minWakeMinutes: number;
   cycleTimeoutMinutes: number;

@@ -34,8 +34,8 @@ import type {
 } from "./types";
 import type { MissionReport } from "./schemas";
 
-/** ~4k tokens. The prompt must stay compact; details stay in the DB. */
-export const MAX_RENDERED_DOSSIER_CHARS = 16_000;
+/** Reserve space for the entire validated brief plus bounded working memory. */
+export const MAX_RENDERED_DOSSIER_CHARS = 36_000;
 const MAX_STATE_KEYS = 100;
 // A single value can be as large as a whole report state; the merged blob
 // is what gets the 32 KB cap.
@@ -252,8 +252,13 @@ export function setLastReport(
 export function applyReportToDossier(
   dossier: MissionDossier,
   report: MissionReport,
+  at: Date = new Date(),
 ): MissionDossier {
   let next = mergeDossierState(dossier, report.state);
+  if (report.handoff) next = { ...next, notes: report.handoff };
+  if (report.decision && next.decisions.at(-1)?.text !== report.decision) {
+    next = appendDecision(next, report.decision, at);
+  }
   next = setLastReport(next, report);
   next = addRecentMessage(next, report.summary);
   return next;
@@ -326,23 +331,23 @@ export interface RenderDossierContext {
 }
 
 /**
- * Per-section character budgets. The sum (~14.6k) leaves room for headings
- * inside the 16k render cap while guaranteeing that a verbose goal/constraints
+ * Per-section character budgets. The sum leaves room for headings
+ * inside the render cap while guaranteeing that a verbose goal/constraints
  * can never consume the budget of — and cut off — the agent's durable memory
  * (plan, decisions, last report, state) at the tail.
  */
 const SECTION_BUDGETS = {
-  goal: 1_400,
-  successCriteria: 1_800,
-  constraints: 1_800,
+  goal: 4_100,
+  successCriteria: 8_000,
+  constraints: 8_000,
   plan: 1_400,
   decisions: 1_400,
   artifacts: 900,
   draftIds: 400,
   blocker: 1_400,
-  lastReport: 900,
-  notes: 900,
-  recentMessages: 900,
+  lastReport: 3_100,
+  notes: 1_500,
+  recentMessages: 1_500,
   state: 1_400,
 } as const;
 
@@ -411,6 +416,7 @@ export function renderDossier(
         "DECISIONS",
         dossier.decisions
           .slice(-20)
+          .reverse()
           .map((d) => `- ${d.at.slice(0, 10)}: ${d.text}`)
           .join("\n"),
         SECTION_BUDGETS.decisions,
@@ -424,6 +430,7 @@ export function renderDossier(
         "ARTIFACTS",
         dossier.artifacts
           .slice(-50)
+          .reverse()
           .map((a) => `- ${a.name} (id: ${a.id})`)
           .join("\n"),
         SECTION_BUDGETS.artifacts,
@@ -435,7 +442,7 @@ export function renderDossier(
     lines.push(
       section(
         "DRAFT IDS",
-        dossier.draftIds.slice(-50).map((id) => `- ${id}`).join("\n"),
+        dossier.draftIds.slice(-50).reverse().map((id) => `- ${id}`).join("\n"),
         SECTION_BUDGETS.draftIds,
       ),
     );
@@ -472,7 +479,7 @@ export function renderDossier(
     lines.push(
       section(
         "RECENT MESSAGES",
-        dossier.recentMessages.map((m) => `- ${m}`).join("\n"),
+        dossier.recentMessages.slice().reverse().map((m) => `- ${m}`).join("\n"),
         SECTION_BUDGETS.recentMessages,
       ),
     );
@@ -480,7 +487,7 @@ export function renderDossier(
 
   if (Object.keys(dossier.state).length > 0) {
     lines.push(
-      section("AGENT STATE", renderState(dossier.state), SECTION_BUDGETS.state),
+      section("AGENT STATE", renderState(sanitizeState(dossier.state)), SECTION_BUDGETS.state),
     );
   }
 

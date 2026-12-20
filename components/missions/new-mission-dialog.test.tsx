@@ -264,6 +264,13 @@ describe("NewMissionDialog", () => {
         name: /Ask before risky actions/,
       }) as HTMLInputElement).checked,
     ).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "Weekly" }));
+    fireEvent.click(screen.getByRole("button", { name: "Use Etsy review template" }));
+    expect(goal.value).toContain("Review my Etsy shop");
+    expect((screen.getByLabelText(/Constraints/) as HTMLTextAreaElement).value)
+      .toContain("Never infer sales");
+    expect(screen.getByRole("button", { name: "Schedule mission" })).toBeTruthy();
   });
 
   it("hides the Etsy template when the agent has no Etsy connection", () => {
@@ -289,5 +296,23 @@ describe("NewMissionDialog", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("dialog").parentElement!);
     expect(onClose).toHaveBeenCalledTimes(2);
+  });
+});
+
+it("previews a weekly schedule and defers its first run by default", async () => {
+  const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ mission: mission() }, 201));
+  vi.stubGlobal("fetch", fetchMock);
+  renderDialog();
+  fireEvent.change(screen.getByLabelText(/Goal/), { target: { value: "Manage my shop" } });
+  fireEvent.click(screen.getByRole("button", { name: "Weekly" }));
+  fireEvent.change(screen.getByLabelText(/Day of week/), { target: { value: "5" } });
+  fireEvent.change(screen.getByLabelText(/Check-in time/), { target: { value: "10:30" } });
+  fireEvent.change(screen.getByLabelText(/Schedule timezone/), { target: { value: "Europe/London" } });
+  expect(screen.getByText(/Next scheduled check-in/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Schedule mission" }));
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+  expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({
+    schedule: { frequency: "weekly", weekday: 5, time: "10:30", tz: "Europe/London" },
+    startOnSchedule: true,
   });
 });

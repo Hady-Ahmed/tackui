@@ -252,9 +252,13 @@ function stubMissionFetch(options: {
         const body = JSON.parse(String(init?.body)) as {
           title?: string;
           emailNotifications?: boolean;
+          schedule?: PublicMission["schedule"];
+          constraints?: string | null;
         };
         state.mission = {
           ...state.mission,
+          ...(body.constraints !== undefined ? { constraints: body.constraints } : {}),
+          ...(body.schedule !== undefined ? { schedule: body.schedule } : {}),
           ...(body.title !== undefined ? { title: body.title } : {}),
           emailNotifications:
             body.emailNotifications ?? state.mission.emailNotifications,
@@ -329,10 +333,10 @@ describe("MissionView — header and chat", () => {
       "/api/missions/m1?include=messages",
       expect.objectContaining({ signal: expect.anything() }),
     );
-    expect(fetchMock).toHaveBeenCalledWith(
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
       "/api/missions/m1/timeline?order=desc",
       expect.objectContaining({ signal: expect.anything() }),
-    );
+    ));
     expect(screen.getByText("Running")).toBeTruthy();
     expect(screen.getAllByText(/Using Etsy/).length).toBeGreaterThan(0);
     expect(screen.getByText(/Etsy Builder/)).toBeTruthy();
@@ -1177,10 +1181,10 @@ describe("MissionView — supervision tabs", () => {
     expect(
       await within(timelinePanel).findByText("Tool call — mission_report"),
     ).toBeTruthy();
-    expect(fetchMock).toHaveBeenCalledWith(
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
       "/api/missions/m1/timeline?order=desc",
       expect.objectContaining({ signal: expect.anything() }),
-    );
+    ));
     const labels = within(timelinePanel)
       .getAllByText(/Tool call — mission_report|Mission created/)
       .map((node) => node.textContent);
@@ -1428,4 +1432,26 @@ describe("MissionView — supervision tabs", () => {
     await screen.findByText("Mission: five drafts");
     expect(screen.queryByText(/temporarily unavailable/)).toBeNull();
   });
+});
+
+it("changes a sleeping mission to weekly without starting a run", async () => {
+  const { state } = stubMissionFetch({ initial: mission({
+    status: "waiting", schedule: { frequency: "daily", time: "10:00", tz: "UTC" },
+  }) });
+  render(<MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />);
+  await screen.findByText("Daily at 10:00 (UTC)");
+  fireEvent.click(screen.getByRole("tab", { name: "Plan" }));
+  fireEvent.click(screen.getByRole("button", { name: "Edit schedule" }));
+  fireEvent.click(screen.getByRole("button", { name: "Weekly" }));
+  fireEvent.change(screen.getByLabelText(/Day of week/), { target: { value: "3" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save schedule" }));
+  await waitFor(() => expect(screen.getAllByText("Every Wednesday at 10:00 (UTC)")).toHaveLength(2));
+  fireEvent.click(screen.getByRole("button", { name: "Add constraints" }));
+  fireEvent.change(screen.getByLabelText("Instructions for every future run"), {
+    target: { value: "Drafts only" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save constraints" }));
+  await screen.findByRole("button", { name: "Edit constraints" });
+  expect(state.mission.constraints).toBe("Drafts only");
+  expect(state.mission.status).toBe("waiting");
 });

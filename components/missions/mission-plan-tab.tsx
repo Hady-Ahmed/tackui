@@ -1,5 +1,9 @@
 "use client";
 
+import { useState } from "react";
+import { describeSchedule } from "@/lib/missions/wake";
+import type { MissionSchedule } from "@/lib/missions/schemas";
+import { ScheduleFields } from "./schedule-fields";
 import type { PublicMissionDetail } from "@/lib/missions/public";
 import type { MissionPlanStep, MissionStatus } from "@/lib/missions/types";
 import { formatRelativeTime } from "./mission-display";
@@ -55,7 +59,67 @@ function emptyPlanCopy(status: MissionStatus): string {
 const SECTION_LABEL =
   "text-[11px] font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500";
 
-export function MissionPlanTab({ mission }: { mission: PublicMissionDetail }) {
+type ScheduleSave = (schedule: MissionSchedule | null) => Promise<boolean>;
+
+function MissionSchedulePanel({ mission, save, busy }: {
+  mission: PublicMissionDetail;
+  save?: ScheduleSave;
+  busy?: boolean;
+}) {
+  const [draft, setDraft] = useState<MissionSchedule | null | undefined>();
+  const editable = save && ["waiting", "paused", "blocked"].includes(mission.status);
+  return (
+    <section className="rounded-2xl border border-zinc-200 bg-white p-4 text-sm dark:border-zinc-800 dark:bg-zinc-900">
+      {editable && draft !== undefined ? (
+        <form className="space-y-3" onSubmit={async (event) => {
+          event.preventDefault();
+          if (await save(draft)) setDraft(undefined);
+        }}>
+          <ScheduleFields value={draft} onChange={setDraft} quietHours={mission.quietHours} />
+          <p className="text-xs text-zinc-500 dark:text-zinc-400">
+            {mission.status !== "waiting"
+              ? "Saving keeps the current status. The schedule applies after the next run."
+              : draft ? "Saving replaces the next wake with the scheduled check-in."
+              : "The next wake stays in place. After that the agent decides when to continue."}
+          </p>
+          <div className="flex items-center gap-3">
+            <button disabled={busy} className="rounded-lg bg-blue-600 px-3 py-1.5 text-white disabled:opacity-50">
+              Save schedule
+            </button>
+            <button type="button" disabled={busy} onClick={() => setDraft(undefined)}>Cancel</button>
+          </div>
+        </form>
+      ) : (
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <h2 className={SECTION_LABEL}>Schedule</h2>
+            <p className="mt-1">{mission.schedule ? describeSchedule(mission.schedule) : "Until done"}</p>
+            {mission.quietHours && (
+              <p className="text-xs text-zinc-500">
+                Quiet hours {mission.quietHours.start}–{mission.quietHours.end} ({mission.quietHours.tz})
+              </p>
+            )}
+          </div>
+          {editable && (
+            <button type="button" disabled={busy} onClick={() => setDraft(mission.schedule ?? null)}
+              className="shrink-0 rounded-lg border border-zinc-300 px-3 py-1.5 text-xs dark:border-zinc-700">
+              Edit schedule
+            </button>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+export function MissionPlanTab({ mission, onScheduleSave, onConstraintsSave, busy }: {
+  mission: PublicMissionDetail;
+  onScheduleSave?: ScheduleSave;
+  onConstraintsSave?: (constraints: string | null) => Promise<boolean>;
+  busy?: boolean;
+}) {
+  const [rules, setRules] = useState<string | null>(null);
+  const canEditRules = onConstraintsSave && ["waiting", "paused"].includes(mission.status);
   const decisions = mission.dossier.decisions;
   const notes = mission.dossier.notes?.trim();
   const doneCount = mission.plan.filter((step) => step.status === "done").length;
@@ -67,12 +131,13 @@ export function MissionPlanTab({ mission }: { mission: PublicMissionDetail }) {
   return (
     <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5">
       <div className="mx-auto w-full max-w-3xl space-y-4">
+        <MissionSchedulePanel key={mission.id} mission={mission} save={onScheduleSave} busy={busy} />
         <section className="rounded-2xl border border-zinc-200 bg-white p-4 shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
           <h2 className={SECTION_LABEL}>Goal</h2>
           <p className="mt-1.5 whitespace-pre-wrap text-sm leading-relaxed text-zinc-800 dark:text-zinc-100">
             {mission.goal}
           </p>
-          {(mission.successCriteria || mission.constraints) && (
+          {(mission.successCriteria || mission.constraints || canEditRules) && (
             <div className="mt-4 grid gap-3 border-t border-zinc-100 pt-4 dark:border-zinc-800 sm:grid-cols-2">
               {mission.successCriteria && (
                 <div className="rounded-xl bg-zinc-50 p-3 dark:bg-zinc-950/60">
@@ -82,12 +147,40 @@ export function MissionPlanTab({ mission }: { mission: PublicMissionDetail }) {
                   </p>
                 </div>
               )}
-              {mission.constraints && (
+              {(mission.constraints || canEditRules) && (
                 <div className="rounded-xl bg-zinc-50 p-3 dark:bg-zinc-950/60">
                   <h3 className={SECTION_LABEL}>Constraints</h3>
-                  <p className="mt-1.5 whitespace-pre-wrap text-sm leading-relaxed text-zinc-700 dark:text-zinc-300">
-                    {mission.constraints}
-                  </p>
+                  {canEditRules && rules !== null ? (
+                    <form onSubmit={async (event) => {
+                      event.preventDefault();
+                      if (await onConstraintsSave(rules.trim() || null)) setRules(null);
+                    }}>
+                      <label className="mt-2 block text-xs text-zinc-500">
+                        Instructions for every future run
+                        <textarea value={rules} rows={5} maxLength={8000}
+                          onChange={(e) => setRules(e.target.value)}
+                          className="mt-2 w-full rounded-lg border border-zinc-300 bg-white p-2 text-sm text-zinc-800 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100" />
+                      </label>
+                      <div className="mt-2 flex gap-3 text-xs">
+                        <button disabled={busy} className="font-medium text-blue-600 dark:text-blue-400">
+                          {rules.trim() ? "Save constraints" : "Remove constraints"}
+                        </button>
+                        <button type="button" disabled={busy} onClick={() => setRules(null)}>Cancel</button>
+                      </div>
+                    </form>
+                  ) : (
+                    <>
+                      <p className="mt-1.5 whitespace-pre-wrap text-sm leading-relaxed text-zinc-700 dark:text-zinc-300">
+                        {mission.constraints}
+                      </p>
+                      {canEditRules && (
+                        <button type="button" disabled={busy} onClick={() => setRules(mission.constraints ?? "")}
+                          className="mt-2 text-xs font-medium text-blue-600 dark:text-blue-400">
+                          {mission.constraints ? "Edit constraints" : "Add constraints"}
+                        </button>
+                      )}
+                    </>
+                  )}
                 </div>
               )}
             </div>
@@ -165,7 +258,7 @@ export function MissionPlanTab({ mission }: { mission: PublicMissionDetail }) {
               </p>
             ) : (
               <ul className="mt-3 space-y-3">
-                {decisions.map((decision, index) => (
+                {decisions.slice().reverse().map((decision, index) => (
                   <li
                     key={`${decision.at}-${index}`}
                     className="border-l-2 border-zinc-200 pl-3 dark:border-zinc-700"

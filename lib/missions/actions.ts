@@ -10,7 +10,8 @@
  */
 
 import {
-  addMissionMessage,
+  addMissionMessageTx,
+  getMission,
   countActiveMissionsTx,
   deleteMissionForUser,
   enqueueMissionCommand,
@@ -303,71 +304,42 @@ export async function steerMission(
   id: string,
   input: SteerInput,
 ): Promise<Mission> {
-  const mission = await loadMission(actor, id);
-
-  if (mission.status === "running") {
-    await addMissionMessage({
+  return withTransaction(async (client) => {
+    // Serialize delivery with cycle start and report settlement. A message
+    // either reaches this prompt, queues a follow-up, or sees the new status.
+    const mission = await getMission(id, actor, client);
+    if (!mission) notFound();
+    if (TERMINAL_MISSION_STATUSES.includes(mission.status)) {
+      invalidState(mission, "steer");
+    }
+    await addMissionMessageTx(client, {
       missionId: id,
       role: "user",
       kind: "steer",
       content: input.message,
       consumed: false,
     });
-    if (input.interrupt) {
-      return enqueueWhileRunning(actor, id, "interrupt");
-    }
-    return mission;
-  }
-
-  if (mission.status === "queued" || mission.status === "waiting") {
-    const updated = await transitionMission({
-      id,
-      expected: mission.status,
-      to: "queued",
-      patch: {
-        wakeReason: "steer",
-        nextWakeAt: new Date(),
-        needsAttention: false,
-        currentActivity: "Queued for your message",
-        currentActivityAt: new Date(),
-      },
-      message: {
-        role: "user",
-        kind: "steer",
-        content: input.message,
-        consumed: false,
-      },
-    });
-    if (updated) return updated;
-    const current = await reload(actor, id);
-    if (current.status === "running") {
-      await addMissionMessage({
-        missionId: id,
-        role: "user",
-        kind: "steer",
-        content: input.message,
-        consumed: false,
+    if (mission.status === "queued" || mission.status === "waiting") {
+      const updated = await transitionMissionTx(client, {
+        id,
+        expected: mission.status,
+        to: "queued",
+        patch: {
+          wakeReason: "steer",
+          nextWakeAt: new Date(),
+          needsAttention: false,
+          currentActivity: "Queued for your message",
+          currentActivityAt: new Date(),
+        },
       });
-      if (input.interrupt) {
-        return enqueueWhileRunning(actor, id, "interrupt");
-      }
-      return current;
+      if (!updated) invalidState(mission, "steer");
+      return updated;
     }
-    invalidState(current, "steer");
-  }
-
-  if (mission.status === "blocked" || mission.status === "paused") {
-    await addMissionMessage({
-      missionId: id,
-      role: "user",
-      kind: "steer",
-      content: input.message,
-      consumed: false,
-    });
+    if (mission.status === "running" && input.interrupt) {
+      await enqueueMissionCommand(id, "interrupt", {}, client);
+    }
     return mission;
-  }
-
-  invalidState(mission, "steer");
+  });
 }
 
 /**
@@ -510,6 +482,9 @@ export async function updateMission(
 ): Promise<Mission> {
   await loadMission(actor, id);
   const updated = await updateMissionSettings(id, patch);
+  if (!updated && (patch.schedule !== undefined || patch.constraints !== undefined)) {
+    invalidState(await reload(actor, id), "change the instructions or schedule for");
+  }
   if (!updated) notFound();
   return updated;
 }

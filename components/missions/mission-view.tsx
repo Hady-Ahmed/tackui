@@ -18,6 +18,8 @@ import { BudgetTopUpDialog } from "./budget-top-up-dialog";
 import { MissionBlockerCard } from "./blocker-card";
 import { mergeEvents, mergeMessages } from "./mission-merge";
 import { MissionArtifactsTab } from "./mission-artifacts-tab";
+import type { MissionSchedule } from "@/lib/missions/schemas";
+import { describeSchedule } from "@/lib/missions/wake";
 import { MissionPlanTab } from "./mission-plan-tab";
 import {
   MissionTimelineTab,
@@ -539,6 +541,8 @@ export function MissionView({
     };
   }, [loadTimeline, polling, timelineSeeded, timelineState]);
 
+  const waitingUntil = status === "waiting" ? detail?.mission.nextWakeAt : undefined;
+
   // One poll for the whole screen. `document.hidden` pauses the timer (a
   // background tab is not a reader); becoming visible polls immediately so
   // the user never lands on stale state.
@@ -582,7 +586,17 @@ export function MissionView({
         pollInFlight.current = false;
       }
     };
-    const timer = window.setInterval(() => void run(), POLL_MS);
+    // A week-long sleep needs no live activity feed. Switch back to fast
+    // polling as the scheduled check-in approaches, even after a failed poll.
+    let timer: number;
+    const schedulePoll = () => {
+      const remaining = waitingUntil ? Date.parse(waitingUntil) - Date.now() : 0;
+      timer = window.setTimeout(() => {
+        void run();
+        schedulePoll();
+      }, remaining > 30_000 ? Math.min(30_000, remaining - 10_000) : POLL_MS);
+    };
+    schedulePoll();
     const onVisibility = () => {
       if (!document.hidden) void run();
     };
@@ -590,10 +604,10 @@ export function MissionView({
     return () => {
       cancelled = true;
       pollInFlight.current = false;
-      window.clearInterval(timer);
+      window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [applyPoll, markSeen, missionId, polling, timelineSeeded]);
+  }, [applyPoll, markSeen, missionId, polling, timelineSeeded, waitingUntil]);
 
   // Only follow the bottom when the reader is already there. Loading older
   // history or scrolling up to read must not yank the viewport on the next
@@ -651,17 +665,17 @@ export function MissionView({
     [busy, missionId, refreshDetail, syncMission],
   );
 
-  const toggleEmail = useCallback(async () => {
-    if (busy || !detail) return;
-    setBusy("email");
+  const saveSettings = useCallback(async (
+    patch: { emailNotifications: boolean } | { schedule: MissionSchedule | null } | { constraints: string | null },
+  ) => {
+    if (busy) return false;
+    setBusy("emailNotifications" in patch ? "email" : "settings");
     setActionError(null);
     try {
       const res = await fetch(`/api/missions/${missionId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          emailNotifications: !detail.mission.emailNotifications,
-        }),
+        body: JSON.stringify(patch),
         signal: requestTimeoutSignal(),
       });
       const body: unknown = await res.json().catch(() => null);
@@ -671,10 +685,10 @@ export function MissionView({
             body,
             res.status === 429
               ? "Too many changes — wait a moment and try again."
-              : "Couldn't update email updates.",
+              : "Couldn't save mission settings.",
           ),
         );
-        return;
+        return false;
       }
       const mission =
         body && typeof body === "object" && "mission" in body
@@ -682,12 +696,14 @@ export function MissionView({
           : undefined;
       if (mission) syncMission(mission);
       await refreshDetail();
+      return true;
     } catch {
       setActionError(TRANSPORT_ERROR);
+      return false;
     } finally {
       setBusy(null);
     }
-  }, [busy, detail, missionId, refreshDetail, syncMission]);
+  }, [busy, missionId, refreshDetail, syncMission]);
 
   const renameMission = useCallback(async () => {
     if (busy || !detail) return;
@@ -1094,11 +1110,17 @@ export function MissionView({
             )}
           </div>
           <div className="flex gap-1">
-            <dt>Next wake</dt>
+            <dt>{mission.schedule ? "Next check-in" : "Next wake"}</dt>
             <dd className="font-medium text-zinc-700 dark:text-zinc-200">
               {formatNextWake(mission)}
             </dd>
           </div>
+          {mission.schedule && (
+            <div>
+              <dt className="sr-only">Schedule</dt>
+              <dd>{describeSchedule(mission.schedule)}</dd>
+            </div>
+          )}
           <div className="flex gap-1">
             <dt>Last update</dt>
             <dd>{formatRelativeTime(mission.lastActivityAt)}</dd>
@@ -1109,7 +1131,7 @@ export function MissionView({
               <button
                 type="button"
                 aria-pressed={mission.emailNotifications}
-                onClick={() => void toggleEmail()}
+                onClick={() => void saveSettings({ emailNotifications: !mission.emailNotifications })}
                 disabled={busy !== null}
                 className="rounded border border-zinc-300 px-1.5 py-0.5 text-[10px] font-medium text-zinc-600 transition-colors hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
               >
@@ -1433,7 +1455,12 @@ export function MissionView({
           aria-labelledby="mission-tab-plan"
           className="flex min-h-0 flex-1 flex-col bg-zinc-50 dark:bg-black"
         >
-          <MissionPlanTab mission={mission} />
+          <MissionPlanTab
+            mission={mission}
+            busy={!!busy}
+            onScheduleSave={(schedule) => saveSettings({ schedule })}
+            onConstraintsSave={(constraints) => saveSettings({ constraints })}
+          />
         </div>
       )}
       {tab === "artifacts" && (

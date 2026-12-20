@@ -294,3 +294,17 @@ describe("missionDossierSchema", () => {
     expect(parsed.recentMessages).toEqual([]);
   });
 });
+
+it("rejects invalid schedules and deferral without a calendar", () => {
+  const base = { agentId: "a", goal: "Monitor sales", startOnSchedule: true };
+  expect(missionCreateSchema.safeParse(base).success).toBe(false);
+  for (const schedule of [
+    { frequency: "weekly", time: "09:00", tz: "UTC" },
+    { frequency: "weekly", time: "09:00", weekday: 7, tz: "UTC" },
+    { frequency: "daily", time: "24:00", tz: "UTC" },
+    { frequency: "daily", time: "09:00", tz: "Not/AZone" },
+  ]) {
+    expect(missionCreateSchema.safeParse({ ...base, schedule }).success).toBe(false);
+    expect(missionUpdateSchema.safeParse({ schedule }).success).toBe(false);
+  }
+});

@@ -1895,3 +1895,37 @@ describe("connection blocker auto-resolve", () => {
     await expect(resolveConnectionBlockers(USER.id, "unknown")).resolves.toBe(0);
   });
 });
+
+describe("calendar settings", () => {
+  itPg("defers the first run and recalculates the wake on an idle edit", async () => {
+    const schedule = { frequency: "daily", time: "10:00", tz: "UTC" };
+    const res = await createPOST(post("/api/missions", {
+      agentId: BUILDER_AGENT.id, goal: "Review my shop", schedule, startOnSchedule: true,
+    }));
+    expect(res.status).toBe(201);
+    const { mission } = await res.json();
+    expect(mission).toMatchObject({ schedule, status: "waiting", cyclesUsed: 0 });
+    expect(Date.parse(mission.nextWakeAt)).toBeGreaterThan(Date.now());
+    const weekly = { ...schedule, frequency: "weekly", weekday: 4, time: "14:00" };
+    const edited = await detailPATCH(
+      patch(`/api/missions/${mission.id}`, { schedule: weekly, constraints: "Drafts only" }), params(mission.id),
+    );
+    expect(edited.status).toBe(200);
+    expect((await edited.json()).mission.schedule).toEqual(weekly);
+    const updated = await getMission(mission.id);
+    expect(updated?.constraints).toBe("Drafts only");
+    expect(updated?.nextWakeAt.getUTCDay()).toBe(4);
+    expect(updated?.nextWakeAt.getUTCHours()).toBe(14);
+  });
+
+  itPg("rejects invalid times and schedule edits during dispatch", async () => {
+    const mission = await seedMission();
+    for (const [time, expected] of [["26:00", 400], ["11:00", 409]] as const) {
+      const res = await detailPATCH(patch(`/api/missions/${mission.id}`, {
+        schedule: { frequency: "daily", tz: "UTC", time },
+      }), params(mission.id));
+      expect(res.status).toBe(expected);
+    }
+    expect((await getMission(mission.id))?.schedule).toBeNull();
+  });
+});
