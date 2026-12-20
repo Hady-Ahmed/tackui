@@ -185,6 +185,19 @@ export type MissionDossierInput = z.input<typeof missionDossierSchema>;
 
 const reportStateSchema = z.record(z.string(), z.unknown());
 
+const missionMemoryKindSchema = z.enum(["decision", "result", "lesson"]);
+export type MissionMemoryKind = z.infer<typeof missionMemoryKindSchema>;
+
+export const missionMemorySearchSchema = z.object({
+  query: z.string().trim().min(1).max(400),
+  kind: missionMemoryKindSchema.optional(),
+}).strict();
+
+const reportMemorySchema = z.object({
+  kind: missionMemoryKindSchema,
+  text: z.string().trim().min(1).max(600),
+});
+
 export const missionReportSchema = z
   .object({
     status: z.enum(["continue", "wait", "blocked", "done", "failed"]),
@@ -208,6 +221,7 @@ export const missionReportSchema = z
     state: reportStateSchema.optional(),
     handoff: z.string().trim().min(1).max(1500).optional(),
     decision: z.string().trim().min(1).max(500).optional(),
+    memories: z.array(reportMemorySchema).max(4).optional(),
     result: z.string().max(4000).optional(),
   })
   .superRefine((report, ctx) => {

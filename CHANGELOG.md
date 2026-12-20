@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Missions can recall past decisions, results and lessons.** Each mission
+  keeps a searchable history across runs and brings relevant entries into
+  the next cycle. Agents can search for other topics as they work.
+
 - **Missions can keep working while a task needs your input or approval.**
   Review the open request in Chat while the agent handles independent tasks.
   A paused tool resumes with the decision for its original call.

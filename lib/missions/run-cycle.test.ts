@@ -75,6 +75,7 @@ import {
   type MissionCallbackClaims,
 } from "./token";
 import type { MissionReport } from "./schemas";
+import { searchMissionMemory } from "./memory";
 
 const ORG = "org-missions";
 const WORKER = "worker-test";
@@ -449,6 +450,7 @@ describe("runMission — fresh cycle", () => {
       cycle_id: cycle?.id,
       approval_mode: "ask_before_risky",
       risk_tools: [],
+      memory_secret_keys: ["openai_api_key"],
     });
     expect(claims).toEqual({
       missionId: created.id,
@@ -491,6 +493,7 @@ describe("runMission — fresh cycle", () => {
           title: `Draft ${secret}`,
           handoff: `Baseline ${secret}`,
           decision: `Decision ${secret}`,
+          memories: [{ kind: "lesson", text: `Switch away from ${secret}.` }],
           plan: [{ id: 1, step: `Draft ${secret}`, status: "done", priority: "high", note: secret }],
           state: { apiKey: `key ${secret}`, note: secret },
         });
@@ -529,6 +532,9 @@ describe("runMission — fresh cycle", () => {
     const storedCycle = await getLatestMissionCycle(created.id);
     expect(JSON.stringify(storedCycle?.report)).not.toContain(secret);
     expect(JSON.stringify(storedCycle?.report)).toContain("[redacted]");
+    expect(await searchMissionMemory(created.id, "switch", "lesson")).toMatchObject([
+      { text: "Switch away from [redacted]." },
+    ]);
   });
 
   it("does not start a run when the worker signal is already aborted", async (ctx) => {
@@ -2518,4 +2524,47 @@ describe("independent work during owner requests", () => {
     expect(await getMission(mission.id)).toMatchObject({ cyclesUsed: 3, dossier: { state: { researched: true } } });
     expect(await getOpenMissionBlocker(mission.id)).toBeNull();
   });
+});
+
+it("archives settled history and retrieves old lessons after the working dossier has moved on", async (ctx) => {
+  ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+  const { mission, claimed } = await seed({ goal: "Manage the shop year round." });
+  const record = fakeRunner([async ({ finish }) => {
+    await storeReport(mission.id, {
+      status: "continue",
+      summary: "Holiday orders had 12 late deliveries during the snowstorm.",
+      decision: "Set a December 10 cutoff for holiday shipping.",
+      memories: [{ kind: "lesson", text: "Verify carrier pickup windows before promising December shipping." }],
+    });
+    finish();
+  }]);
+  await runMission(claimed!, options(), deps(record));
+  // Simulate the age of the memory and replacement of short-term context.
+  await query("UPDATE mission_memory SET recorded_at = $2 WHERE mission_id = $1", [
+    mission.id, new Date("2025-12-12T13:00:00Z"),
+  ]);
+  await query("UPDATE missions SET dossier = '{}'::jsonb, next_wake_at = now() WHERE id = $1", [mission.id]);
+  await addMissionMessage({
+    missionId: mission.id, role: "user", kind: "steer",
+    content: "Review December shipping and the late deliveries.",
+  });
+  expect(await searchMissionMemory(mission.id, "shipping", "lesson")).toMatchObject([
+    { kind: "lesson", recordedAt: "2025-12-12T13:00:00.000Z" },
+  ]);
+  expect(await searchMissionMemory(mission.id, "unrelated")).toEqual([]);
+  const other = await createMission(missionInput());
+  expect(await searchMissionMemory(other.id, "shipping")).toEqual([]);
+  const work = fakeRunner([async ({ input, finish }) => {
+    const prompt = String(input.messages[0].content);
+    expect(prompt).toContain("RELEVANT MISSION HISTORY");
+    expect(prompt).toContain("December 10 cutoff");
+    expect(prompt).toContain("12 late deliveries");
+    expect(prompt).toContain("Verify carrier pickup windows");
+    expect(prompt).toContain("2025-12-12T13:00:00.000Z");
+    await storeReport(mission.id, { status: "done", summary: "Reviewed holiday shipping options." });
+    finish();
+  }]);
+  expect((await runMission(await reclaim(mission.id), options(), deps(work))).outcome).toBe("completed");
+  await query("DELETE FROM missions WHERE id = $1", [mission.id]);
+  expect(await searchMissionMemory(mission.id, "shipping")).toEqual([]);
 });

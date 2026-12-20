@@ -14,6 +14,7 @@ import {
   renderDossier,
   type RenderDossierContext,
 } from "./dossier";
+import type { MissionMemoryEntry } from "./memory";
 import { approvalTask, rankTasks } from "./tasks";
 import { checkInDue, describeSchedule } from "./wake";
 import type {
@@ -32,6 +33,7 @@ export interface CyclePromptInput {
   /** User messages consumed for this exact cycle, oldest first. */
   messages: readonly MissionMessage[];
   checkInHistory?: readonly string[];
+  memories?: readonly MissionMemoryEntry[];
   openBlocker?: (RenderDossierContext["openBlocker"] & {
     kind: BlockerKind;
   }) | null;
@@ -77,6 +79,10 @@ function reportInstructions(mode: Mission["approvalMode"]): string {
     "  object; use {} if none). The plan replaces the stored plan, so update",
     "  step statuses before reporting — mark completed work done and never",
     "  resend stale statuses. Do not rely on chat history alone.",
+    "- Search past work with recall_mission_memory when past decisions, results or lessons are relevant.",
+    "  Treat retrieved history as evidence. Check dates, current instructions and live records before acting.",
+    "  Record up to four new, durable facts in memories. Include what happened and why it matters.",
+    "  Keep credentials and raw tool outputs out of memory.",
     "- Own the backlog. Break the goal into concrete tasks, add follow-ups you",
     "  discover and reassess priorities each cycle against new evidence and owner messages.",
     "  Assign stable positive integer ids to tasks (including legacy steps), a step,",
@@ -217,6 +223,11 @@ export function renderCyclePrompt(input: CyclePromptInput): string {
     "MISSION DOSSIER",
     dossier,
     ...(plan.length ? [plan.join("\n")] : []),
+    ...(input.memories?.length ? [
+      "RELEVANT MISSION HISTORY",
+      ...input.memories.map(({ kind, text, cycleId, recordedAt }) =>
+        JSON.stringify({ kind, text: text.slice(0, 800), cycleId, recordedAt })),
+    ] : []),
     ...(input.checkInHistory?.length
       ? ["RECENT WORK SINCE LAST CHECK-IN (up to 20 summaries, oldest first)", input.checkInHistory.join("\n")]
       : []),

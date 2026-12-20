@@ -95,6 +95,7 @@ import {
   redactSecretValues,
 } from "./dossier";
 import { approvalTask, describeTaskChanges, rankTasks } from "./tasks";
+import { archiveMissionReport, searchMissionMemory } from "./memory";
 import { renderCyclePrompt } from "./prompt";
 import { planGateOutcome } from "./gate";
 import { evaluateToolBlocker } from "./resolver";
@@ -482,6 +483,9 @@ function scrubReport(
     summary: redactSecretValues(report.summary, secrets),
     ...(report.handoff ? { handoff: scrubText(report.handoff, secrets, 1500) } : {}),
     ...(report.decision ? { decision: scrubText(report.decision, secrets, 500) } : {}),
+    ...(report.memories ? {
+      memories: report.memories.map((entry) => ({ ...entry, text: scrubText(entry.text, secrets, 600) })),
+    } : {}),
     ...(report.next_step !== undefined
       ? { next_step: redactSecretValues(report.next_step, secrets) }
       : {}),
@@ -1723,6 +1727,7 @@ async function processReport(
         },
       ],
     });
+    if (settled) await archiveMissionReport(client, cycle, report);
     if (settled && blockerDraft) {
       await addMissionMessageTx(client, {
         missionId: mission.id,
@@ -2240,8 +2245,19 @@ async function runMissionInner(
         wakeReason: created.cycle.wakeReason,
         lastCycleStart: created.cycle.startedAt,
       };
+      const latestMessage = created.messages.at(-1)?.content.slice(0, 400);
+      const firstTask = rankTasks(mission.plan, cycle.startedAt.getTime()).find((row) => row.ready)?.task.step;
+      const memoryQuery = [
+        latestMessage, firstTask, mission.dossier.lastReport?.nextStep, mission.goal,
+      ].filter(Boolean).join(" ").slice(0, 1800);
+      const memoryMissionId = mission.id;
+      const memories = await searchMissionMemory(memoryMissionId, memoryQuery).catch((err: unknown) => {
+        logWarn("[missions] automatic memory lookup failed", err, { missionId: memoryMissionId });
+        return [];
+      });
       const prompt = renderCyclePrompt({
         mission: promptMission,
+        memories,
         messages: created.messages,
         openBlocker: created.openBlocker,
         pendingTaskId: created.cycle.pendingTaskId,
@@ -2345,6 +2361,10 @@ async function runMissionInner(
     );
   }
 
+  secretValues.push(token);
+  const memorySecretKeys = resolution.contextItems
+    .filter((item) => item.secret !== false && item.value.length >= 4)
+    .map((item) => item.description);
   const contextItems = [
     ...resolution.contextItems,
     {
@@ -2354,6 +2374,7 @@ async function runMissionInner(
         cycle_id: cycle.id,
         approval_mode: mission.approvalMode,
         risk_tools: riskTools,
+        ...(memorySecretKeys.length ? { memory_secret_keys: memorySecretKeys } : {}),
         ...(cycle.pendingTaskId ? { independent_work: true } : {}),
       }),
     },

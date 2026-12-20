@@ -81,7 +81,7 @@ full table lives in `lib/missions/state-machine.ts`; every status transition
 carries its expected current status, so a transition that lost a race returns
 "no row" rather than corrupting state.
 
-## Schema (migrations 0022, 0023, 0025, 0027–0030)
+## Schema (migrations 0022, 0023, 0025, 0027–0031)
 
 - **`missions`** — the mission row: goal, success criteria, constraints,
   status, budget (`max_cycles` / `cycles_used`), schedule (nullable `schedule` JSONB, `next_wake_at`,
@@ -103,6 +103,9 @@ carries its expected current status, so a transition that lost a race returns
   thread tables. `consumed_at` marks a queued user message as included in a
   cycle prompt; consumption is an atomic claim, so a steer is delivered to
   exactly one prompt.
+- **`mission_memory`** — dated decisions, results and lessons from settled
+  cycles. Each entry references its source cycle. Deleting a mission deletes
+  its archive.
 - **`mission_blockers`** — at most one open blocker per mission, enforced by
   a partial unique index. A pending request stays on its original card.
 - **`mission_commands`** — the durable control plane for a running mission
@@ -222,6 +225,35 @@ working notes (1,500 characters) and `decision` adds a dated entry (500
 characters, consecutive duplicates suppressed, latest 50 retained). Omission
 preserves prior values. Both appear on the Plan tab. The worker supplies the
 previous report time and the current budget in every fresh prompt.
+
+## Long-term memory
+
+Missions archive their decisions and outcomes as reports settle. The agent
+can add up to four new entries per report in `memories`, each with a
+`kind` of `decision`, `result` or `lesson` and up to 600 characters of
+`text`. Entries work best when they identify the situation, the result and
+what to repeat or change. The archive also captures `decision`, `summary`
+and `result` from the report. Exact duplicates of the same kind are skipped.
+
+At the start of a fresh cycle, the worker uses the latest owner message,
+the first ready task, the previous next step and the goal to find up to six
+relevant entries. While working, the agent can call `recall_mission_memory`
+with focused keywords or record IDs and an optional entry kind. PostgreSQL
+ranks keyword matches across the mission's full archive. The search needs
+no embedding provider. Entries carry their date and source cycle so the
+agent can weigh them against current instructions and verify outcomes.
+
+Only a settled report enters the archive. The archive write shares the
+transaction that applies the report and records its settlement. AgentOS
+redacts known per-run credentials from these report fields before they
+reach the callback mailbox. The worker also scrubs them before settlement.
+The recall callback requires the active cycle's mission token and matches
+the mission, organization and owner. The archive excludes raw tool logs,
+merged state and chat transcripts.
+
+The archive starts with reports settled after the upgrade. The existing
+dossier and Chat history remain available. Entries stay with the mission
+until deletion, independently of dossier and journal retention.
 
 ## Claim, lease, and recovery (`lib/missions/scheduler.ts`)
 
@@ -722,7 +754,7 @@ carries it out.
   validates the worker's own environment: `DATABASE_URL`, a ≥32-byte
   `MISSION_CALLBACK_SECRET`, an absolute http(s)
   `MISSION_CALLBACK_BASE_URL`, and `DB_ENCRYPTION_KEY` whenever auth is
-  enabled. It waits (bounded, 60 × 2 s) for migration `0030` to appear and
+  enabled. It waits (bounded, 60 × 2 s) for migration `0031` to appear and
   never runs migrations itself — the app applies them at boot. A missing
   migration fails with an operator-facing message instead of a crash loop.
 - **Loop.** Up to `MISSION_WORKER_CONCURRENCY` cycles run at once. The
@@ -874,8 +906,9 @@ new key will send again).
 The web app and worker are separate processes with the same database.
 Upgrade the app, worker and AgentOS together. Stop older workers before
 using hybrid schedules because older workers can overwrite work wakes.
-The app applies migration 0030 at boot. It adds cycle metadata for the task
-on hold and the original approval cycle. Existing approvals remain readable.
+The app applies migration 0031 at boot to create the mission memory
+archive. Upgrade AgentOS with the app and worker to enable on-demand recall
+and redaction before the report callback.
 
 ```bash
 # Local: app on :3000 (its boot runs migrations)

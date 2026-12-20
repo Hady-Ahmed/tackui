@@ -7,6 +7,7 @@ import {
   missionBudgetSchema,
   missionCreateSchema,
   missionDossierSchema,
+  missionMemorySearchSchema,
   missionReopenSchema,
   missionReportSchema,
   missionReportSubmissionSchema,
@@ -328,4 +329,16 @@ it("allows a task-specific request only for a blocked task in this snapshot", ()
   for (const changed of [{ status: "continue" }, { plan: [] }, { plan: [{ ...report.plan[0], status: "todo" }] }]) {
     expect(missionReportSubmissionSchema.safeParse({ ...report, ...changed }).success).toBe(false);
   }
+});
+
+it("bounds agent-authored memory entries and recall filters", () => {
+  const report = { status: "continue", summary: "Finished research.", plan: [], state: {} };
+  const lesson = { kind: "lesson", text: "  Compare delivery windows. " };
+  expect(missionReportSubmissionSchema.parse({ ...report, memories: [lesson] }).memories)
+    .toEqual([{ kind: "lesson", text: "Compare delivery windows." }]);
+  for (const memories of [
+    Array(5).fill(lesson), [{ ...lesson, kind: "tool_log" }], [{ ...lesson, text: "x".repeat(601) }],
+  ]) expect(missionReportSubmissionSchema.safeParse({ ...report, memories }).success).toBe(false);
+  expect(missionMemorySearchSchema.parse({ query: " shipping " })).toEqual({ query: "shipping" });
+  expect(missionMemorySearchSchema.safeParse({ query: "shipping", kind: "state" }).success).toBe(false);
 });

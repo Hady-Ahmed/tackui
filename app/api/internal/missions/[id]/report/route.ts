@@ -254,6 +254,7 @@ export async function POST(
     summary: parsed.data.summary,
     next_step: "Verify the resumed tool outcome and update the current plan.",
     artifacts: parsed.data.artifacts,
+    memories: parsed.data.memories,
     plan: mission.plan,
     state: {},
   } : parsed.data;

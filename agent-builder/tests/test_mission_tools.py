@@ -103,7 +103,7 @@ def _report_tool() -> Function:
         The mission_report Function.
     """
     tools = mission_tools.build_mission_tools(_mission_deps())
-    assert [fn.name for fn in tools] == ["mission_report", "save_artifact"]
+    assert [fn.name for fn in tools] == ["mission_report", "save_artifact", "recall_mission_memory"]
     return next(fn for fn in tools if fn.name == mission_tools.MISSION_REPORT_TOOL_NAME)
 
 
@@ -133,7 +133,7 @@ def test_both_mission_keys_get_the_mission_tools(monkeypatch):
 
     tools = mission_tools.build_mission_tools(_mission_deps())
 
-    assert [fn.name for fn in tools] == ["mission_report", "save_artifact"]
+    assert [fn.name for fn in tools] == ["mission_report", "save_artifact", "recall_mission_memory"]
     assert tools[0].parameters["required"] == [
         "status",
         "summary",
@@ -152,7 +152,7 @@ def test_json_string_mission_context_is_parsed(monkeypatch):
 
     tools = mission_tools.build_mission_tools(deps)
 
-    assert [fn.name for fn in tools] == ["mission_report", "save_artifact"]
+    assert [fn.name for fn in tools] == ["mission_report", "save_artifact", "recall_mission_memory"]
 
 
 @pytest.mark.parametrize(
@@ -801,7 +801,7 @@ async def test_resume_path_hands_the_mission_tool_to_resume_paused_run(monkeypat
         )
     ]
 
-    assert captured["tools"] == ["mission_report", "save_artifact"]
+    assert captured["tools"] == ["mission_report", "save_artifact", "recall_mission_memory"]
     assert captured["deps"] == deps
     assert events and events[0].type == EventType.RUN_STARTED
 
@@ -973,3 +973,49 @@ def test_independent_work_omits_guarded_writes_and_keeps_safe_tools():
     assert [fn.name for fn in agent.tools] == ["etsy", "mission_report"]
     blocker = mission_tools.MISSION_REPORT_PARAMETERS["properties"]["blocker"]
     assert blocker["properties"]["task_id"]["type"] == "integer"
+
+
+async def test_recall_posts_to_mission_bound_callback(monkeypatch):
+    monkeypatch.setenv(mission_tools.MISSION_CALLBACK_BASE_URL_ENV, BASE_URL)
+    tool = next(fn for fn in mission_tools.build_mission_tools(_mission_deps())
+                if fn.name == "recall_mission_memory")
+
+    def handler(request):
+        assert str(request.url) == f"{BASE_URL}/api/internal/missions/{MISSION_ID}/memory"
+        assert request.headers["authorization"] == f"Bearer {TOKEN}"
+        assert json.loads(request.content) == {"query": "December shipping", "kind": "lesson"}
+        return httpx.Response(200, json={"memories": [{"text": "Check carrier schedules."}]})
+
+    monkeypatch.setattr(mission_tools, "_HTTP_TRANSPORT", httpx.MockTransport(handler))
+    assert await tool.entrypoint(
+        run_context=_run_context(_mission_deps()), query="December shipping", kind="lesson",
+    ) == {"memories": [{"text": "Check carrier schedules."}]}
+    with pytest.raises(RuntimeError, match="only available on mission runs"):
+        await tool.entrypoint(run_context=_run_context({}), query="shipping")
+
+
+async def test_report_scrubs_archive_fields_before_the_mailbox(monkeypatch):
+    monkeypatch.setenv(mission_tools.MISSION_CALLBACK_BASE_URL_ENV, BASE_URL)
+
+    def handler(request):
+        fields = json.loads(request.content)
+        assert fields["summary"] == "Verified with [redacted]."
+        assert fields["decision"] == "Replace [redacted]."
+        assert fields["result"] == "Confirmed [redacted]."
+        assert fields["memories"] == [{"kind": "lesson", "text": "Avoid [redacted]."}]
+        return httpx.Response(200, json={"ok": True, "cycle_id": CYCLE_ID})
+
+    monkeypatch.setattr(mission_tools, "_HTTP_TRANSPORT", httpx.MockTransport(handler))
+    deps = _mission_deps(
+        mission_context=_mission_context(memory_secret_keys=["service_key", "mcp_connectors"]),
+        service_key="test-private-key",
+        mcp_connectors={"shipping": {"token": "connector-key"}},
+    )
+    await _report_tool().entrypoint(
+        run_context=_run_context(deps),
+        status="continue",
+        summary="Verified with test-private-key.",
+        decision="Replace connector-key.",
+        result=f"Confirmed {TOKEN}.",
+        memories=[{"kind": "lesson", "text": "Avoid test-private-key."}],
+    )
