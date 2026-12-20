@@ -84,6 +84,8 @@ import knowledge as knowledge_store
 # monkeypatch, and the dispatcher must see the patched version at run time.
 import mission_tools
 from mission_permissions import enforce_tool_policy
+from mission_spending import active_meter
+from models import PlatformMixin
 
 # Cap for each MCP connector handshake during run attach. A hung endpoint
 # (unreachable host, silent drop) must not hold the run start indefinitely —
@@ -781,6 +783,7 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
     """
     encoder = EventEncoder()
 
+    @app.post("/agui/{agent_id}/mission-spending", name="run_mission_with_spending_limit")
     @app.post("/agui/{agent_id}/mission-policy", name="run_mission_with_tool_policy")
     @app.post("/agui/{agent_id}", name="run_stored_component")
     async def run_stored_component(request: Request, agent_id: str, run_input: RunAgentInput):
@@ -836,6 +839,11 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
             )
             policy = mission_context.get("tool_policy")
             policy_endpoint = request.scope["route"].name == "run_mission_with_tool_policy"
+            spending_enabled = mission_context.get("spending_enabled") is True
+            if request.scope["route"].name == "run_mission_with_spending_limit" and (
+                not spending_enabled or not run_input.run_id
+            ):
+                raise mission_tools.MissionConfigError("This run requires a mission spending limit and run ID.")
             if policy_endpoint and policy is None:
                 raise mission_tools.MissionConfigError("This run requires explicit mission tool permissions.")
         except mission_tools.MissionConfigError as e:
@@ -895,6 +903,21 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
         if agent_and_config is None:
             raise HTTPException(status_code=404, detail="Agent not found")
         agent, stored_config, fresh_fns = agent_and_config
+        if spending_enabled and (
+            not isinstance(agent.model, PlatformMixin)
+            or any(getattr(agent, attr, None) for attr in (
+                "fallback_config", "reasoning_model", "reasoning_agent", "parser_model",
+                "output_model", "followup_model", "followups", "enable_session_summaries",
+                "enable_agentic_memory", "add_knowledge_to_context",
+            ))
+        ):
+            return StreamingResponse(
+                iter([encoder.encode(RunErrorEvent(
+                    type=EventType.RUN_ERROR,
+                    message="Spending limits require a platform model without additional model pipelines.",
+                ))]),
+                media_type="text/event-stream",
+            )
         # Mission tools ride beside the per-run keyed-toolkit Functions. They
         # are attached BEFORE the stream starts, so both a fresh run and an
         # approval resume (which reuses this agent object) can report.
@@ -928,6 +951,7 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
             # Credentials live for exactly this stream: set before the run,
             # reset after — model clients and toolkits resolve keys from here.
             token = set_run_credentials(deps)
+            meter_token = None
             attached_mcp: list = []
             try:
                 # MCP connectors connect per run (inside the stream, where the
@@ -972,11 +996,25 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
                             )
                 # Filter or arm guarded tools after MCP connection tools
                 # have joined the fresh agent's per-run tool list.
-                if policy is None:
+                if policy is None and not spending_enabled:
                     mission_tools.arm_mission_risk_tools(agent, deps)
                     inner = _stream_component_run(agent, run_input, user_id=user_id, deps=deps)
                 else:
-                    inventory = enforce_tool_policy(agent, policy, mission_fns, bool(mission_context.get("independent_work")))
+                    meter = None
+                    if spending_enabled:
+                        meter = mission_tools.mission_spending_meter(deps, run_input.run_id)
+                        meter_token = active_meter.set(meter)
+                    enforced_policy = policy or {
+                        "default": "allow",
+                        "rules": [
+                            {"tool": name, "decision": "approval"}
+                            for name in mission_tools.mission_risk_tools(mission_context)
+                        ] if mission_context.get("approval_mode", "ask_before_risky") == "ask_before_risky" else [],
+                    }
+                    inventory = enforce_tool_policy(
+                        agent, enforced_policy, mission_fns,
+                        bool(mission_context.get("independent_work")), spending_meter=meter,
+                    )
                     inner = _stream_component_run(agent, run_input, user_id=user_id, deps=deps, tool_inventory=inventory)
                 try:
                     async for event in inner:
@@ -1018,6 +1056,8 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
                 # would otherwise skip it and leave the per-run key context
                 # set. Harmless across tasks today (each request task runs in
                 # its own context copy), but the finally is the correct home.
+                if meter_token is not None:
+                    active_meter.reset(meter_token)
                 reset_run_credentials(token)
 
         return CancellableStreamingResponse(

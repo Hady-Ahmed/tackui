@@ -336,3 +336,21 @@ it("sends an explicit default and an override for an MCP tool", async () => {
     rules: expect.arrayContaining([{ tool: "mcp_get_orders", decision: "allow" }]),
   });
 });
+
+it("sends a USD spending cap, model amount and tool amount as integer millionths", async () => {
+  const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ mission: mission() }, 201));
+  vi.stubGlobal("fetch", fetchMock);
+  renderDialog();
+  fireEvent.change(screen.getByLabelText(/Goal/), { target: { value: "Review orders." } });
+  fireEvent.click(screen.getByLabelText("Set a spending limit"));
+  fireEvent.change(screen.getByLabelText("Spending limit (USD)"), { target: { value: "5.25" } });
+  fireEvent.change(screen.getByLabelText("Reserve per model request (USD)"), { target: { value: "0.000125" } });
+  fireEvent.click(screen.getByRole("button", { name: "Add tool amount" }));
+  fireEvent.change(screen.getByLabelText("Tool name"), { target: { value: "mcp_paid" } });
+  fireEvent.change(screen.getByLabelText("USD per call"), { target: { value: "0.05" } });
+  fireEvent.click(screen.getByRole("button", { name: "Start mission" }));
+  await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+  expect(JSON.parse(String(fetchMock.mock.calls[0][1].body)).spendingPolicy).toEqual({
+    limit: 5_250_000, modelRequest: 125, tools: [{ name: "mcp_paid", amount: 50_000 }],
+  });
+});

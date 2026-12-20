@@ -218,6 +218,10 @@ export function renderCyclePrompt(input: CyclePromptInput): string {
   const sections = [
     `You are running the mission "${mission.title}" as a persistent background agent.`,
     reportInstructions(mission.approvalMode),
+    ...(mission.spendingPolicy ? [
+      "This mission has a spending limit. The dispatcher reserves the configured amount before each model request or priced tool call.",
+      "Unpriced tools are unavailable. If a charge is refused, do not try to route around it.",
+    ] : []),
     ...(mission.toolPolicy ? [
       `Tool permissions are enforced by the dispatcher. Unlisted tools: ${mission.toolPolicy.default}.`,
       "Use tools as authorized. If one is unavailable due to permissions, choose a permitted approach.",

@@ -2633,3 +2633,77 @@ it("keeps an oversized approval batch deniable without losing its call IDs", asy
     .rejects.toMatchObject({ code: "MISSION_TOOL_DENIED" });
   expect((await resolveApproval(mission, mission.id, blocker!.id, { accepted: false })).status).toBe("queued");
 });
+
+describe("mission spending limits", () => {
+  it("serializes parallel paid calls and preserves an idempotent reservation", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { reserveMissionSpending } = await import("./spending");
+    const { mission } = await seed({
+      spendingPolicy: { limit: 100, modelRequest: 60, tools: [{ name: "mcp_paid", amount: 60 }] },
+    });
+    const { cycle } = await createMissionCycle({ missionId: mission.id, workerId: WORKER, runId: "paid-run" });
+    const claims = { missionId: mission.id, userId: mission.userId, orgId: mission.orgId, cycleId: cycle.id };
+    const model = { operationId: randomUUID(), runId: "paid-run", kind: "model" as const, name: "model" };
+    const tool = { operationId: randomUUID(), runId: "paid-run", kind: "tool" as const, name: "mcp_paid" };
+    expect(await reserveMissionSpending(claims, { ...tool, name: "unpriced" })).toEqual({ status: "unpriced" });
+    expect(await reserveMissionSpending(claims, { ...tool, runId: "older" })).toEqual({ status: "inactive" });
+    expect(await reserveMissionSpending({ ...claims, orgId: "other" }, tool)).toEqual({ status: "mismatch" });
+
+    const operations = [model, tool];
+    const results = await Promise.all(operations.map((operation) => reserveMissionSpending(claims, operation)));
+    expect(results.map((result) => result.status).sort()).toEqual(["authorized", "limit"]);
+    const authorized = operations[results.findIndex((result) => result.status === "authorized")];
+    expect(await reserveMissionSpending(claims, authorized)).toEqual({ status: "authorized", amount: 60 });
+    expect(await getMission(mission.id)).toMatchObject({ spendingUsed: 60, spendingRequest: { amount: 60 } });
+    const ledger = await query("SELECT id FROM mission_spending WHERE mission_id = $1", [mission.id]);
+    expect(ledger.rows).toEqual([{ id: authorized.operationId }]);
+  });
+
+  it("pauses without another model request, preserves charges, and resumes after an owner top-up", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { reserveMissionSpending } = await import("./spending");
+    const { updateMission, resumeMission } = await import("./actions");
+    const { mission, claimed } = await seed({
+      spendingPolicy: { limit: 100, modelRequest: 60, tools: [{ name: "mcp_paid", amount: 50 }] },
+    });
+    const runner = fakeRunner([async ({ input, emit, finish }) => {
+      const active = await getLatestMissionCycle(mission.id);
+      const reserve = (kind: "model" | "tool", name: string) =>
+        reserveMissionSpending(
+          { missionId: mission.id, userId: mission.userId, orgId: mission.orgId, cycleId: active!.id },
+          { operationId: randomUUID(), runId: input.runId, kind, name },
+        );
+      expect(await reserve("model", "test")).toEqual({ status: "authorized", amount: 60 });
+      expect(await reserve("tool", "mcp_paid")).toEqual({ status: "limit" });
+      emit(event(EventType.RUN_ERROR, { message: "Mock model stopped at spending authorization" }));
+      finish();
+    }]);
+    expect((await runMission(claimed!, options(), deps(runner))).outcome).toBe("paused");
+    expect(runner.calls).toHaveLength(1);
+    expect(await getMission(mission.id)).toMatchObject({
+      pausedReason: "spending", spendingUsed: 60,
+      spendingRequest: { kind: "tool", name: "mcp_paid", amount: 50 },
+    });
+    await expect(resumeMission(mission, mission.id)).rejects.toMatchObject({ code: "MISSION_SPENDING_LIMIT" });
+    await expect(updateMission(mission, mission.id, { spendingPolicy: { ...mission.spendingPolicy!, limit: 59 } }))
+      .rejects.toMatchObject({ code: "MISSION_SPENDING_LIMIT" });
+    expect((await updateMission(mission, mission.id, { spendingPolicy: { ...mission.spendingPolicy!, limit: 109 } })).status)
+      .toBe("paused");
+    expect(await updateMission(mission, mission.id, { spendingPolicy: { ...mission.spendingPolicy!, limit: 170 } }))
+      .toMatchObject({ status: "queued", spendingUsed: 60, spendingRequest: null });
+    const next = fakeRunner([async ({ input, finish }) => {
+      const active = await getLatestMissionCycle(mission.id);
+      const scope = { missionId: mission.id, userId: mission.userId, orgId: mission.orgId, cycleId: active!.id };
+      expect(await reserveMissionSpending(scope, {
+        operationId: randomUUID(), runId: input.runId, kind: "model", name: "test",
+      })).toEqual({ status: "authorized", amount: 60 });
+      expect(await reserveMissionSpending(scope, {
+        operationId: randomUUID(), runId: input.runId, kind: "tool", name: "mcp_paid",
+      })).toEqual({ status: "authorized", amount: 50 });
+      await storeReport(mission.id, { status: "done", summary: "Completed after the approved increase." });
+      finish();
+    }]);
+    expect((await runMission(await reclaim(mission.id), options(), deps(next))).outcome).toBe("completed");
+    expect(await getMission(mission.id)).toMatchObject({ spendingUsed: 170, spendingRequest: null });
+  });
+});

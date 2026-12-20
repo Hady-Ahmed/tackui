@@ -80,6 +80,7 @@ export function missionStatusPillClass(status: MissionStatus): string {
 }
 
 const PAUSED_REASON_LABELS: Record<PausedReason, string> = {
+  spending: "Spending limit",
   user: "Paused by you",
   budget: "Paused — cycle budget reached",
   failures: "Paused after repeated failures",
@@ -129,6 +130,8 @@ export function pausedBannerText(
       return hasBudgetHeadroom
         ? "The cycle budget has headroom again. Resume when you’re ready."
         : "The cycle budget is exhausted. Top up the budget to continue.";
+    case "spending":
+      return "The mission paused at its spending limit. Review the limit in Plan.";
     case "user":
       return "Paused by you. Resume when you’re ready.";
     case "failures":

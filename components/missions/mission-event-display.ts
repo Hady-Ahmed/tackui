@@ -117,6 +117,8 @@ const EVENT_LABELS: Record<string, string> = {
   approval_requested: "Approval requested",
   tool_policy_changed: "Tool permissions changed",
   tool_inventory: "Tools discovered",
+  spending_policy_changed: "Spending limit changed",
+  spending_limit_reached: "Spending approval needed",
   artifact_saved: "Artifact saved",
   notification_sent: "Notification sent",
 };

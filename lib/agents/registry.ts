@@ -77,7 +77,7 @@ export async function getAgents(request?: Request): Promise<AgentsMap> {
  */
 export async function getAgentsForUser(
   user: RequestUser,
-  options: { requireMissionToolPolicy?: boolean } = {},
+  options: { requireMissionToolPolicy?: boolean; requireMissionSpending?: boolean } = {},
 ): Promise<AgentsMap> {
   const entries = await listAgents(user.orgId);
 
@@ -140,7 +140,8 @@ export async function getAgentsForUser(
       map[entry.id] = createAgent(
         {
           ...resolved,
-          endpoint: options.requireMissionToolPolicy ? `${builderUrl}/mission-policy` : builderUrl,
+          endpoint: options.requireMissionSpending ? `${builderUrl}/mission-spending`
+            : options.requireMissionToolPolicy ? `${builderUrl}/mission-policy` : builderUrl,
           authMode: "jwt",
           jwtSecret: AGENTOS_JWT_SECRET,
           jwtScopes: [AGENTOS_USER_SCOPE],

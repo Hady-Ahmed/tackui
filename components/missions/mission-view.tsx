@@ -20,6 +20,8 @@ import { mergeEvents, mergeMessages } from "./mission-merge";
 import { MissionArtifactsTab } from "./mission-artifacts-tab";
 import type { MissionSchedule } from "@/lib/missions/schemas";
 import { describeSchedule } from "@/lib/missions/wake";
+import type { MissionSpendingPolicy } from "@/lib/missions/spending-policy";
+import { formatMissionSpending } from "./mission-spending";
 import type { MissionToolPolicy } from "@/lib/missions/tool-policy";
 import { MissionPlanTab } from "./mission-plan-tab";
 import {
@@ -655,7 +657,8 @@ export function MissionView({
 
   const saveSettings = useCallback(async (
     patch: { emailNotifications: boolean } | { schedule: MissionSchedule | null } |
-      { constraints: string | null } | { toolPolicy: MissionToolPolicy },
+      { constraints: string | null } | { toolPolicy: MissionToolPolicy } |
+      { spendingPolicy: MissionSpendingPolicy },
   ) => {
     if (busy) return false;
     setBusy("emailNotifications" in patch ? "email" : "settings");
@@ -867,7 +870,7 @@ export function MissionView({
   // has headroom (e.g. a top-up whose resume transition lost a race) is
   // resumable, and a budget-exhausted pause never is.
   const hasBudgetHeadroom = mission.cyclesUsed < mission.maxCycles;
-  const canResume = mission.status === "paused" && hasBudgetHeadroom;
+  const canResume = mission.status === "paused" && hasBudgetHeadroom && !mission.spendingRequest;
   const lifetimeBudgetExhausted =
     mission.maxCycles >= MISSION_LIFETIME_BUDGET_CAP && !hasBudgetHeadroom;
   const offerTopUp = shouldOfferBudgetTopUp(mission);
@@ -1183,7 +1186,15 @@ export function MissionView({
             )}
           </div>
         )}
-        {mission.status === "paused" && (
+        {mission.spendingRequest && active && (
+          <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
+            The next operation needs {formatMissionSpending(mission.spendingRequest.amount)} in the spending budget.{" "}
+            <button type="button" className="font-semibold underline" onClick={() => setTab("plan")}>
+              Review spending limit
+            </button>
+          </div>
+        )}
+        {mission.status === "paused" && !mission.spendingRequest && (
           <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
             {pausedBannerText(
               mission.pausedReason,
@@ -1463,6 +1474,7 @@ export function MissionView({
             onScheduleSave={(schedule) => saveSettings({ schedule })}
             onConstraintsSave={(constraints) => saveSettings({ constraints })}
             onToolPolicySave={(toolPolicy) => saveSettings({ toolPolicy })}
+            onSpendingSave={(spendingPolicy) => saveSettings({ spendingPolicy })}
             toolNames={[
               ...(agent?.requirements?.tools.map((tool) => tool.name) ?? []),
               ...(detail.availableToolNames ?? []),

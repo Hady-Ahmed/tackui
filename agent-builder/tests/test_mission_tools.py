@@ -1063,3 +1063,18 @@ async def test_dispatcher_reports_every_call_in_agno_confirmation_pause():
         {"toolCallId": "call-2", "action": "mcp_shop_update", "args": {"name": "Shop"}},
     ]}
     assert events[-1].type == EventType.RUN_FINISHED
+
+
+def test_spending_endpoint_requires_a_budgeted_run(client, monkeypatch):
+    monkeypatch.setenv(mission_tools.MISSION_CALLBACK_BASE_URL_ENV, BASE_URL)
+    component_id = "mission-spending-agent"
+    _create_component(client, component_id)
+    captured = _capture_stream(monkeypatch)
+    response = client.post(
+        f"/agui/{component_id}/mission-spending",
+        headers=user_headers(),
+        json=agui_body(thread_id="spending-thread", context=_mission_wire_context()),
+    )
+    assert response.status_code == 200
+    assert "requires a mission spending limit" in response.text
+    assert captured == []

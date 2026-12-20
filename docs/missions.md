@@ -81,7 +81,7 @@ full table lives in `lib/missions/state-machine.ts`; every status transition
 carries its expected current status, so a transition that lost a race returns
 "no row" rather than corrupting state.
 
-## Schema (migrations 0022, 0023, 0025, 0027–0032)
+## Schema (migrations 0022, 0023, 0025, 0027–0033)
 
 - **`missions`** — the mission row: goal, success criteria, constraints,
   status, budget (`max_cycles` / `cycles_used`), schedule (nullable `schedule` JSONB, `next_wake_at`,
@@ -103,6 +103,8 @@ carries its expected current status, so a transition that lost a race returns
   thread tables. `consumed_at` marks a queued user message as included in a
   cycle prompt; consumption is an atomic claim, so a steer is delivered to
   exactly one prompt.
+- **`mission_spending`** — paid reservations keyed by mission and operation.
+  Each reservation carries its cycle, run, amount and operation name.
 - **`mission_memory`** — dated decisions, results and lessons from settled
   cycles. Each entry references its source cycle. Deleting a mission deletes
   its archive.
@@ -536,6 +538,33 @@ card lists them and asks the author to attach one. Actor names stay
 role-based: the agent snapshot carries no owner identity, so the card names
 the role that can act rather than guessing a person.
 
+## Spending limits
+
+Set a USD limit when creating a mission or in **Plan → Spending limit**.
+Enter the maximum amount to reserve per model request and for each tool
+the mission may call. Tool names are exact, including names discovered
+through MCP. Enter zero for a tool that is free. Unpriced tools stay
+unavailable. Mission reporting and recall of the mission's own archive
+remain available. Tool permissions and action approvals still apply.
+
+Before dispatching a model request or a priced tool call, AgentOS asks
+TackUI to reserve its configured amount. All concurrent calls draw from
+the same mission limit. Failed attempts remain reserved because the service
+may still have charged. The balance carries across wakes and restarts.
+The worker stops before authorizing an operation that would exceed the
+limit. Plan shows the amount needed and offers a higher limit for the owner
+to approve. You can also edit the amounts between runs, leave the mission
+paused, or stop it. Raising the spending limit leaves a user pause in
+effect and does not bypass the cycle budget or a tool approval.
+
+These amounts are owner-configured estimates, not prices fetched from a
+provider. Use upper bounds that cover side effects, internal retries, and
+any additional requests made by a tool. Reservations and provider invoices
+can differ. The spending limit applies to supported platform model
+requests and locally dispatched tools. Provider-hosted tools and additional
+model pipelines that cannot be metered are unavailable in spending-limited
+runs. Missions without a spending limit keep their current behavior.
+
 ## Tool permissions
 
 Enable **Set custom tool permissions** when launching a mission, or open
@@ -779,7 +808,7 @@ carries it out.
   validates the worker's own environment: `DATABASE_URL`, a ≥32-byte
   `MISSION_CALLBACK_SECRET`, an absolute http(s)
   `MISSION_CALLBACK_BASE_URL`, and `DB_ENCRYPTION_KEY` whenever auth is
-  enabled. It waits (bounded, 60 × 2 s) for migration `0032` to appear and
+  enabled. It waits (bounded, 60 × 2 s) for migration `0033` to appear and
   never runs migrations itself — the app applies them at boot. A missing
   migration fails with an operator-facing message instead of a crash loop.
 - **Loop.** Up to `MISSION_WORKER_CONCURRENCY` cycles run at once. The
@@ -931,10 +960,11 @@ new key will send again).
 The web app and worker are separate processes with the same database.
 Upgrade the app, worker and AgentOS together. Stop older workers before
 using hybrid schedules because older workers can overwrite work wakes.
-The app applies migration 0032 at boot to store per-mission permissions.
-Deploy the app, worker and AgentOS together and stop older workers before
-enabling custom permissions. The worker uses a separate AgentOS route for
-policy runs, so an AgentOS version without that route cannot execute them.
+The app applies migration 0033 at boot to store spending limits and
+reservations. Deploy the app, worker and AgentOS together and stop older
+workers before enabling spending limits or custom permissions. The worker
+uses separate AgentOS routes for protected runs. An older dispatcher that
+lacks the required route cannot execute those runs.
 
 ```bash
 # Local: app on :3000 (its boot runs migrations)

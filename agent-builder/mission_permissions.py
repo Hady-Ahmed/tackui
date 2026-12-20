@@ -34,7 +34,9 @@ def _denied_tool_call(**kwargs) -> str:
     return "This tool is unavailable under the mission's current permissions."
 
 
-def enforce_tool_policy(agent, policy: dict, mission_tools: list[Function], independent: bool) -> list[str]:
+def enforce_tool_policy(
+    agent, policy: dict, mission_tools: list[Function], independent: bool, spending_meter=None,
+) -> list[str]:
     """Wrap Agno's final discovery for fresh runs and continuations.
 
     That list includes late MCP functions and Agno's built-in knowledge and
@@ -45,6 +47,11 @@ def enforce_tool_policy(agent, policy: dict, mission_tools: list[Function], inde
     decisions = {rule["tool"]: rule["decision"] for rule in policy["rules"]}
     internal = {tool.name: tool.entrypoint for tool in mission_tools}
     inventory: list[str] = []
+    agent_hooks = getattr(agent, "tool_hooks", None)
+    if spending_meter:
+        # Agno's global agent hooks replace Function hooks. Keep them in
+        # the per-tool chain so the reservation always runs first.
+        agent.tool_hooks = None
 
     async def permission_checked_tools(*args, **kwargs):
         sources = await original(*args, **kwargs)
@@ -78,11 +85,18 @@ def enforce_tool_policy(agent, policy: dict, mission_tools: list[Function], inde
             decision = "allow" if name == "mission_report" else decisions.get(name, policy["default"])
             if decision == "deny" or (decision == "approval" and independent):
                 continue
+            paid_surface = name not in ("mission_report", "recall_mission_memory")
+            if spending_meter and paid_surface and name not in spending_meter.tool_names:
+                continue
             guarded = decision == "approval"
             function = functions[0]._per_run_copy()
             function.requires_confirmation = guarded
             function.approval_type = "required" if guarded else None
             function.cache_results = False
+            if spending_meter and paid_surface:
+                spending_meter.guard_tool(function, agent_hooks)
+            elif spending_meter and agent_hooks:
+                function.tool_hooks = agent_hooks
             allowed.append(function)
         # Re-read the current permitted tool names before Agno executes any
         # previously confirmed requirements. A denied or removed tool has

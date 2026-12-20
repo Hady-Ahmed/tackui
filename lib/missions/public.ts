@@ -45,6 +45,9 @@ export interface PublicMission {
   pausedReason: PausedReason | null;
   approvalMode: Mission["approvalMode"];
   toolPolicy?: Mission["toolPolicy"];
+  spendingPolicy?: Mission["spendingPolicy"];
+  spendingUsed?: number;
+  spendingRequest?: Mission["spendingRequest"];
   maxCycles: number;
   cyclesUsed: number;
   consecutiveFailures: number;
@@ -96,6 +99,11 @@ export function toPublicMission(mission: Mission): PublicMission {
     pausedReason: mission.pausedReason,
     approvalMode: mission.approvalMode,
     ...(mission.toolPolicy ? { toolPolicy: mission.toolPolicy } : {}),
+    ...(mission.spendingPolicy ? {
+      spendingPolicy: mission.spendingPolicy,
+      spendingUsed: mission.spendingUsed ?? 0,
+      spendingRequest: mission.spendingRequest ?? null,
+    } : {}),
     maxCycles: mission.maxCycles,
     cyclesUsed: mission.cyclesUsed,
     consecutiveFailures: mission.consecutiveFailures,

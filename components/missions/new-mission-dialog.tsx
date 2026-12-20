@@ -6,6 +6,7 @@ import type { MissionSchedule } from "@/lib/missions/schemas";
 import { ScheduleFields, browserTimeZone } from "./schedule-fields";
 import type { PublicAgent } from "@/lib/agents/agents.config";
 import type { PublicMission } from "@/lib/missions/public";
+import { MissionSpendingFields, parseSpendingDraft, spendingDraft } from "./mission-spending";
 import { MissionToolPolicyEditor } from "./mission-tool-policy";
 import { DEFAULT_MISSION_TOOL_POLICY, type MissionToolPolicy } from "@/lib/missions/tool-policy";
 import { ModalShell } from "@/components/modal-shell";
@@ -97,6 +98,7 @@ function NewMissionDialogBody({
       (tool) => tool.connection === "etsy",
     ) ?? false;
   const [goal, setGoal] = useState("");
+  const [spending, setSpending] = useState<ReturnType<typeof spendingDraft> | null>(null);
   const [toolPolicy, setToolPolicy] = useState<MissionToolPolicy | null>(null);
   const [successCriteria, setSuccessCriteria] = useState("");
   const [constraints, setConstraints] = useState("");
@@ -196,6 +198,11 @@ function NewMissionDialogBody({
       }
     }
 
+    const spendingPolicy = spending ? parseSpendingDraft(spending) : null;
+    if (spending && !spendingPolicy) {
+      setError("Enter a valid USD limit, model reservation and tool amounts. Use each tool name once.");
+      return;
+    }
     setSubmitting(true);
     setError(null);
     try {
@@ -210,6 +217,7 @@ function NewMissionDialogBody({
           constraints: constraints.trim() || null,
           approvalMode,
           ...(toolPolicy ? { toolPolicy } : {}),
+          ...(spendingPolicy ? { spendingPolicy } : {}),
           maxCycles,
           cycleTimeoutMinutes: timeout,
           minWakeMinutes: DEFAULT_MIN_WAKE_MINUTES,
@@ -416,6 +424,19 @@ function NewMissionDialogBody({
                 onChange={setToolPolicy}
                 toolNames={selectedAgent?.requirements?.tools.map((tool) => tool.name) ?? []}
               />
+            )}
+          </fieldset>
+
+          <fieldset>
+            <legend className="block text-xs font-medium text-zinc-600 dark:text-zinc-300">Spending limit</legend>
+            <label className="my-2 flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={spending !== null}
+                onChange={(event) => setSpending(event.target.checked ? spendingDraft() : null)} />
+              Set a spending limit
+            </label>
+            {spending && (
+              <MissionSpendingFields draft={spending} onChange={setSpending}
+                toolNames={selectedAgent?.requirements?.tools.map((tool) => tool.name)} />
             )}
           </fieldset>
 

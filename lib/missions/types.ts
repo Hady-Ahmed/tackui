@@ -1,3 +1,4 @@
+import type { MissionSpendingPolicy, SpendingRequest } from "./spending-policy";
 import type { MissionToolPolicy } from "./tool-policy";
 /**
  * Mission domain types — the vocabulary shared by the store, the state
@@ -27,6 +28,7 @@ export type MissionStatus = (typeof MISSION_STATUSES)[number];
 export const PAUSED_REASONS = [
   "user",
   "budget",
+  "spending",
   "failures",
   "stalled",
   "quota",
@@ -199,6 +201,9 @@ export interface Mission {
   pausedReason: PausedReason | null;
   approvalMode: ApprovalMode;
   toolPolicy?: MissionToolPolicy | null;
+  spendingPolicy?: MissionSpendingPolicy | null;
+  spendingUsed?: number;
+  spendingRequest?: SpendingRequest | null;
   maxCycles: number;
   cyclesUsed: number;
   consecutiveFailures: number;

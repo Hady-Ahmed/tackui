@@ -47,6 +47,7 @@ from agno.run.base import RunContext
 from agno.tools import Toolkit
 from agno.tools.function import Function
 from mission_permissions import parse_tool_policy
+from mission_spending import SpendingMeter
 
 from local_assets import is_local_asset_url, resolve_local_asset
 
@@ -482,6 +483,12 @@ def parse_mission_context(raw: Any) -> Dict[str, Any]:
                 raise MissionConfigError(
                     f"{MISSION_CONTEXT_ERROR} (invalid 'risk_tools' entry)"
                 )
+    if "spending_enabled" in raw:
+        names = raw.get("spending_tool_names")
+        if raw["spending_enabled"] is not True or not isinstance(names, list) or len(names) > 100 or not all(
+            isinstance(name, str) for name in names
+        ):
+            raise MissionConfigError(f"{MISSION_CONTEXT_ERROR} (invalid spending setting)")
     if "tool_policy" in raw:
         try:
             parse_tool_policy(raw["tool_policy"])
@@ -797,6 +804,15 @@ async def _post_json(
                 "Content-Type": "application/json",
             },
         )
+
+
+def mission_spending_meter(deps: Mapping[str, Any], run_id: str) -> SpendingMeter:
+    context = parse_mission_context(deps.get(MISSION_CONTEXT_KEY))
+    return SpendingMeter(
+        base_url=_callback_base_url(), mission_id=context["mission_id"].strip(),
+        token=_mission_callback_token(deps), run_id=run_id, post_json=_post_json,
+        tool_names=context["spending_tool_names"],
+    )
 
 
 async def _mission_report(run_context: RunContext, **report: Any) -> Dict[str, Any]:

@@ -8,6 +8,8 @@ import { ScheduleFields } from "./schedule-fields";
 import type { PublicMissionDetail } from "@/lib/missions/public";
 import type { MissionPlanStep, MissionStatus } from "@/lib/missions/types";
 import { DEFAULT_MISSION_TOOL_POLICY, type MissionToolPolicy } from "@/lib/missions/tool-policy";
+import type { MissionSpendingPolicy } from "@/lib/missions/spending-policy";
+import { MissionSpendingPanel } from "./mission-spending";
 import { MissionToolPolicyEditor } from "./mission-tool-policy";
 import { formatRelativeTime } from "./mission-display";
 
@@ -150,11 +152,12 @@ function MissionSchedulePanel({ mission, save, busy }: {
 }
 
 export function MissionPlanTab({
-  mission, onScheduleSave, onConstraintsSave, onToolPolicySave, toolNames = [], busy,
+  mission, onScheduleSave, onConstraintsSave, onToolPolicySave, onSpendingSave, toolNames = [], busy,
 }: {
   mission: PublicMissionDetail;
   onScheduleSave?: ScheduleSave;
   onConstraintsSave?: (constraints: string | null) => Promise<boolean>;
+  onSpendingSave?: (policy: MissionSpendingPolicy) => Promise<boolean>;
   onToolPolicySave?: (policy: MissionToolPolicy) => Promise<boolean>;
   toolNames?: readonly string[];
   busy?: boolean;
@@ -175,6 +178,8 @@ export function MissionPlanTab({
     <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5">
       <div className="mx-auto w-full max-w-3xl space-y-4">
         <MissionSchedulePanel key={mission.id} mission={mission} save={onScheduleSave} busy={busy} />
+        {onSpendingSave && <MissionSpendingPanel key={mission.id} mission={mission} busy={busy}
+          onSave={onSpendingSave} toolNames={toolNames} />}
         {onToolPolicySave && (
           <section className="space-y-3 rounded-2xl border border-zinc-200 bg-white p-4 shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
             <div className="flex items-center justify-between gap-2">

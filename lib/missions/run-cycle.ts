@@ -178,7 +178,9 @@ export interface RunMissionOptions {
 
 export interface RunMissionDeps {
   runner?: MissionRunner;
-  resolveAgent?: (user: RequestUser, agentId: string, requireToolPolicy?: boolean) => Promise<AbstractAgent | null>;
+  resolveAgent?: (
+    user: RequestUser, agentId: string, requireToolPolicy?: boolean, requireSpending?: boolean,
+  ) => Promise<AbstractAgent | null>;
   loadAgentEntry?: typeof getAgent;
   checkGate?: typeof checkBuilderRunGate;
   consumeQuota?: typeof consumeBuilderRunQuota;
@@ -903,6 +905,8 @@ function pauseActivity(reason: PausedReason): string {
   switch (reason) {
     case "budget":
       return "Paused: the cycle budget is exhausted";
+    case "spending":
+      return "Needs your approval to raise the spending limit";
     case "quota":
       return "Paused: the platform-key daily quota is exhausted";
     case "agent_config":
@@ -925,6 +929,8 @@ function pauseEmailReason(reason: PausedReason): string | null {
   switch (reason) {
     case "budget":
       return "the cycle budget is exhausted";
+    case "spending":
+      return "the next charge needs a higher spending limit";
     case "quota":
       return "the platform-key daily quota is exhausted";
     case "agent_config":
@@ -1639,6 +1645,14 @@ async function processReport(
     const current = await getMission(mission.id, {}, client);
     if (!current || current.leaseOwner !== input.workerId) return null;
     const open = await getOpenMissionBlocker(mission.id, client);
+    if (current.spendingRequest) {
+      target = "paused";
+      pausedReason = input.pauseRequested ? "user" : "spending";
+      nextWakeAt = undefined;
+      wakeReason = undefined;
+      blockerDraft = null;
+      activity = pauseActivity(pausedReason);
+    }
     if (open && (target === "completed" || target === "waiting" || target === "queued") &&
         report.status !== "failed" &&
         !rankTasks(report.plan ?? current.plan).some((row) => row.ready)) {
@@ -1989,6 +2003,42 @@ export async function runMission(
   }
 }
 
+async function settleSpendingRequest(
+  mission: Mission,
+  cycle: MissionCycle,
+  input: Pick<ProcessReportInput, "now" | "workerId" | "redactValues">,
+): Promise<RunMissionResult | null> {
+  if (!mission.spendingPolicy) return null;
+  const current = await getMission(mission.id);
+  if (!current?.spendingRequest) return null;
+  if (current.leaseOwner !== input.workerId) {
+    return { missionId: mission.id, cycleId: cycle.id, outcome: "lease_lost" };
+  }
+  const commands = await listPendingMissionCommands(mission.id);
+  const stop = commands.find((command) => command.type === "stop" || command.type === "interrupt");
+  if (stop?.type === "stop" || stop?.type === "interrupt") {
+    return settleInterrupted(current, cycle, stop.type, [stop], input.workerId);
+  }
+  const saved = await getMissionCycle(cycle.id);
+  const parsed = missionReportSchema.safeParse(saved?.report);
+  const pauseCommands = commands.filter((command) => command.type === "pause");
+  if (parsed.success) {
+    const result = await processReport({
+      ...input, mission: current, cycle, cycleId: cycle.id, report: parsed.data,
+      pauseRequested: pauseCommands.length > 0, pauseCommands, reconciled: false,
+    });
+    return { missionId: mission.id, cycleId: cycle.id, outcome: result.outcome };
+  }
+  // Earlier operations in this cycle may have succeeded. Preserve steers
+  // and force the next run to verify external state before repeating work.
+  await finishMissionCycle(cycle.id, "interrupted", { uncertain: true, error: "Mission spending limit reached" });
+  await redeliverCycleMessages(cycle.id);
+  const paused = await pauseRunningMission(current, pauseCommands.length ? "user" : "spending", {
+    workerId: input.workerId, cycleId: cycle.id,
+  });
+  return { missionId: mission.id, cycleId: cycle.id, outcome: paused ? "paused" : "lease_lost" };
+}
+
 async function runMissionInner(
   claimed: Mission,
   options: RunMissionOptions,
@@ -2004,8 +2054,10 @@ async function runMissionInner(
   const consumeQuota = deps.consumeQuota ?? consumeBuilderRunQuota;
   const resolveAgent =
     deps.resolveAgent ??
-    (async (user: RequestUser, agentId: string, requireMissionToolPolicy?: boolean) => {
-      const agents = await getAgentsForUser(user, { requireMissionToolPolicy });
+    (async (
+      user: RequestUser, agentId: string, requireMissionToolPolicy?: boolean, requireMissionSpending?: boolean,
+    ) => {
+      const agents = await getAgentsForUser(user, { requireMissionToolPolicy, requireMissionSpending });
       return agents[agentId] ?? null;
     });
 
@@ -2122,6 +2174,11 @@ async function runMissionInner(
         outcome: result.outcome === "lease_lost" ? "lease_lost" : "reconciled",
       };
     }
+  }
+
+  if (mission.spendingRequest) {
+    const paused = await pauseRunningMission(mission, "spending", { workerId: options.workerId });
+    return { missionId: mission.id, cycleId: null, outcome: paused ? "paused" : "lease_lost" };
   }
 
   const parked = await getWaitingApprovalCycle(mission.id);
@@ -2392,7 +2449,8 @@ async function runMissionInner(
 
   secretValues.push(token);
   const requireToolPolicy = !!mission.toolPolicy;
-  const legacyRiskTools = requireToolPolicy ? [] : riskTools;
+  const requireSpending = !!mission.spendingPolicy;
+  const legacyRiskTools = requireToolPolicy || requireSpending ? [] : riskTools;
   const memorySecretKeys = resolution.contextItems
     .filter((item) => item.secret !== false && item.value.length >= 4)
     .map((item) => item.description);
@@ -2406,6 +2464,10 @@ async function runMissionInner(
         approval_mode: mission.approvalMode,
         risk_tools: riskTools,
         ...(mission.toolPolicy ? { tool_policy: mission.toolPolicy } : {}),
+        ...(mission.spendingPolicy ? {
+          spending_enabled: true,
+          spending_tool_names: mission.spendingPolicy.tools.map((tool) => tool.name),
+        } : {}),
         ...(memorySecretKeys.length ? { memory_secret_keys: memorySecretKeys } : {}),
         ...(cycle.pendingTaskId ? { independent_work: true } : {}),
       }),
@@ -2418,7 +2480,7 @@ async function runMissionInner(
     MISSION_CALLBACK_TOKEN_KEY,
   ];
 
-  const agent = await resolveAgent(owner.user, mission.agentId, requireToolPolicy);
+  const agent = await resolveAgent(owner.user, mission.agentId, requireToolPolicy, requireSpending);
   if (!agent) {
     return await recordCycleFailure(
       mission,
@@ -2582,6 +2644,11 @@ async function runMissionInner(
       );
     }
 
+    const spendingPause = await settleSpendingRequest(mission, cycle, {
+      now: now(), workerId: options.workerId, redactValues: secretValues,
+    });
+    if (spendingPause) return spendingPause;
+
     if (attempt.runError) {
       if (attempt.runError === "Thread already running") {
         await journal.close();
@@ -2700,6 +2767,10 @@ async function runMissionInner(
           { timedOut: true },
         );
       }
+      const retrySpendingPause = await settleSpendingRequest(mission, cycle, {
+        now: now(), workerId: options.workerId, redactValues: secretValues,
+      });
+      if (retrySpendingPause) return retrySpendingPause;
       if (retry.runError) {
         await journal.close();
         return await recordCycleFailure(
@@ -2744,7 +2815,7 @@ async function runMissionInner(
 
     // 10. A tool-level approval pause is durable: keep the cycle
     //    waiting_approval and open one approval card.
-    if (approvalPause && (!report?.success || mission.toolPolicy)) {
+    if (approvalPause && (!report?.success || requireToolPolicy || requireSpending)) {
       if (cycle.pendingTaskId) {
         // Defensive fallback for an older dispatcher that still exposes
         // guarded tools. Never replace the original card or resume this call.

@@ -18,6 +18,7 @@ import {
   enqueueMissionCommand,
   getMissionForUser,
   getOpenMissionBlocker,
+  MissionSpendingBelowUsedError,
   hasBudgetHeadroom,
   markMissionCommandSuperseded,
   markMissionSeen,
@@ -78,7 +79,8 @@ export type MissionActionErrorCode =
   | "MISSION_BLOCKER_RESOLUTION_INVALID"
   | "MISSION_RESOLVER_UNAVAILABLE"
   | "MISSION_RETRY_LATER"
-  | "MISSION_TOOL_DENIED";
+  | "MISSION_TOOL_DENIED"
+  | "MISSION_SPENDING_LIMIT";
 
 export class MissionActionError extends Error {
   readonly code: MissionActionErrorCode;
@@ -223,6 +225,9 @@ export async function resumeMission(
 ): Promise<Mission> {
   const mission = await loadMission(actor, id);
   if (mission.status !== "paused") invalidState(mission, "resume");
+  if (mission.spendingRequest) {
+    throw new MissionActionError(409, "MISSION_SPENDING_LIMIT", "Review the spending limit before resuming.");
+  }
   if (!hasBudgetHeadroom(mission)) {
     throw new MissionActionError(
       409,
@@ -484,7 +489,15 @@ export async function updateMission(
   patch: MissionSettingsPatch,
 ): Promise<Mission> {
   await loadMission(actor, id);
-  const updated = await updateMissionSettings(id, patch);
+  const updated = await updateMissionSettings(id, patch).catch((err: unknown) => {
+    if (err instanceof MissionSpendingBelowUsedError) {
+      throw new MissionActionError(400, "MISSION_SPENDING_LIMIT", "The limit must cover the amount already reserved.");
+    }
+    throw err;
+  });
+  if (!updated && patch.spendingPolicy !== undefined) {
+    invalidState(await reload(actor, id), "change the spending limit for");
+  }
   if (!updated && patch.toolPolicy !== undefined) {
     invalidState(await reload(actor, id), "change tool permissions for");
   }

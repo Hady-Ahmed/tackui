@@ -295,6 +295,10 @@ Additional controls on the run path
   after MCP discovery and again for approval continuations. A dedicated
   AgentOS route prevents the current worker from dispatching a protected
   run to a dispatcher that lacks policy support. See [Missions](./missions.md#tool-permissions).
+- **Mission spending reservations** are checked against the current mission
+  lease, cycle and run ID. The dispatcher reserves each configured amount
+  before invoking the model or tool. Owner amounts come from the database.
+  See [Missions](./missions.md#spending-limits).
 - **Destructive runtime endpoints are unreachable** — the CopilotKit
   runtime exposes `POST /threads/clear`, which reaches the runner's
   `clearThreads()`. The runner method itself is a deliberate no-op

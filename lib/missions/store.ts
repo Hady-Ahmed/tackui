@@ -67,6 +67,9 @@ import {
 } from "./schemas";
 import { checkInDue, nextCheckIn } from "./wake";
 import { parseDossier } from "./dossier";
+import {
+  missionSpendingSchema, operationAmount, spendingRequestSchema, type MissionSpendingPolicy,
+} from "./spending-policy";
 import { missionToolPolicySchema, type MissionToolPolicy } from "./tool-policy";
 import { assertMissionTransition } from "./state-machine";
 
@@ -140,6 +143,9 @@ export interface MissionRow {
   paused_reason: string | null;
   approval_mode: string;
   tool_policy: unknown;
+  spending_policy: unknown;
+  spending_used: number;
+  spending_request: unknown;
   max_cycles: number;
   cycles_used: number;
   consecutive_failures: number;
@@ -301,6 +307,11 @@ export function rowToMission(row: MissionRow): Mission {
     toolPolicy: row.tool_policy == null ? null : (
       missionToolPolicySchema.safeParse(asJsonValue(row.tool_policy)).data ?? { default: "deny", rules: [] }
     ),
+    spendingPolicy: row.spending_policy == null ? null : (
+      missionSpendingSchema.safeParse(asJsonValue(row.spending_policy)).data ?? { limit: 0, modelRequest: 1, tools: [] }
+    ),
+    spendingUsed: Number(row.spending_used ?? 0),
+    spendingRequest: spendingRequestSchema.safeParse(asJsonValue(row.spending_request)).data ?? null,
     maxCycles: Number(row.max_cycles),
     cyclesUsed: Number(row.cycles_used),
     consecutiveFailures: Number(row.consecutive_failures),
@@ -416,7 +427,7 @@ function rowToCommand(row: CommandRow): MissionCommand {
 const MISSION_COLUMNS = `
   id, org_id, user_id, user_name, user_email, user_role, agent_id, thread_id,
   title, goal, success_criteria, constraints, status, paused_reason,
-  approval_mode, tool_policy, max_cycles, cycles_used, consecutive_failures, stall_count,
+  approval_mode, tool_policy, spending_policy, spending_used, spending_request, max_cycles, cycles_used, consecutive_failures, stall_count,
   next_wake_at, wake_reason, schedule, next_check_in_at, work_wake_at, last_check_in_at,
   quiet_hours, min_wake_minutes,
   cycle_timeout_minutes, email_notifications, needs_attention,
@@ -443,6 +454,7 @@ export interface CreateMissionInput {
   constraints?: string | null;
   approvalMode: ApprovalMode;
   toolPolicy?: MissionToolPolicy;
+  spendingPolicy?: MissionSpendingPolicy;
   maxCycles: number;
   cycleTimeoutMinutes: number;
   schedule?: MissionSchedule | null;
@@ -492,11 +504,11 @@ export async function createMissionTx(
          consecutive_failures, stall_count, next_wake_at, wake_reason,
          quiet_hours, min_wake_minutes, cycle_timeout_minutes,
          email_notifications, needs_attention, dossier, plan, created_at,
-         updated_at, schedule, next_check_in_at, tool_policy
+         updated_at, schedule, next_check_in_at, tool_policy, spending_policy
        ) VALUES (
          $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$21,NULL,$13,$14,0,
          0,0,$15,'create',$16,$17,$18,$19,FALSE,'{}'::jsonb,'[]'::jsonb,now(),
-         now(),$20::jsonb,$22,$23::jsonb
+         now(),$20::jsonb,$22,$23::jsonb,$24::jsonb
        )
        RETURNING ${MISSION_COLUMNS}`,
       [
@@ -523,6 +535,7 @@ export async function createMissionTx(
         status,
         checkIn,
         input.toolPolicy ? JSON.stringify(missionToolPolicySchema.parse(input.toolPolicy)) : null,
+        input.spendingPolicy ? JSON.stringify(missionSpendingSchema.parse(input.spendingPolicy)) : null,
       ],
     );
     const missionRow = inserted.rows[0];
@@ -1078,6 +1091,7 @@ export async function setMissionTitle(
 
 export interface MissionSettingsPatch {
   toolPolicy?: MissionToolPolicy;
+  spendingPolicy?: MissionSpendingPolicy;
   constraints?: string | null;
   schedule?: MissionSchedule | null;
   title?: string;
@@ -1098,11 +1112,29 @@ export async function updateMissionSettings(
       setClauses.push(`title = $${param++}`);
       values.push(patch.title.trim().slice(0, 120));
     }
-    if (patch.schedule !== undefined || patch.constraints !== undefined || patch.toolPolicy !== undefined) {
+    let resumeSpending = false;
+    if (patch.schedule !== undefined || patch.constraints !== undefined || patch.toolPolicy !== undefined ||
+        patch.spendingPolicy !== undefined) {
       const mission = await getMission(id, {}, client);
       if (!mission || mission.status === "running") return null;
       if ((patch.schedule !== undefined || patch.constraints !== undefined) &&
           !["waiting", "paused", "blocked"].includes(mission.status)) return null;
+      if (patch.spendingPolicy !== undefined) {
+        const policy = missionSpendingSchema.parse(patch.spendingPolicy);
+        const used = mission.spendingUsed ?? 0;
+        if (policy.limit < used) throw new MissionSpendingBelowUsedError();
+        setClauses.push(`spending_policy = $${param++}::jsonb`);
+        values.push(JSON.stringify(policy));
+        const pending = mission.spendingRequest;
+        if (pending) {
+          const price = operationAmount(policy, pending);
+          const covered = price === undefined || used + price <= policy.limit;
+          setClauses.push(`spending_request = $${param++}::jsonb`);
+          values.push(covered ? null : JSON.stringify({ ...pending, amount: price }));
+          resumeSpending = covered && mission.pausedReason === "spending" && hasBudgetHeadroom(mission);
+        }
+        await appendMissionEventTx(client, id, null, "spending_policy_changed", { limit: policy.limit });
+      }
       if (patch.toolPolicy !== undefined) {
         setClauses.push(`tool_policy = $${param++}::jsonb`);
         values.push(JSON.stringify(missionToolPolicySchema.parse(patch.toolPolicy)));
@@ -1157,8 +1189,18 @@ export async function updateMissionSettings(
         [row.thread_id, patch.title.trim().slice(0, 120)],
       );
     }
+    if (resumeSpending) {
+      return transitionMissionTx(client, {
+        id, expected: "paused", to: "queued",
+        patch: { currentActivity: "Queued after spending limit review", needsAttention: false },
+      });
+    }
     return rowToMission(row);
   });
+}
+
+export class MissionSpendingBelowUsedError extends Error {
+  readonly code = "MISSION_SPENDING_BELOW_USED";
 }
 
 /** Clear the needs-attention badge for the launcher. */

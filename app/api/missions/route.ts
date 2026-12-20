@@ -91,6 +91,7 @@ export function POST(request: Request) {
           constraints: body.constraints ?? null,
           approvalMode: body.approvalMode,
           toolPolicy: body.toolPolicy,
+          spendingPolicy: body.spendingPolicy,
           maxCycles: body.maxCycles,
           cycleTimeoutMinutes: body.cycleTimeoutMinutes,
           schedule: body.schedule,
