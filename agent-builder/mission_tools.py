@@ -127,7 +127,7 @@ MISSION RULES
 - End every cycle by calling mission_report. Do not end without it.
 - Every mission_report call MUST include plan (the complete current plan with each step's latest status; use [] if none) and state (an object; use {} if none). The plan replaces the stored plan, so update step statuses before reporting — mark completed work done and never resend stale statuses. State is merged into durable mission state.
 - Do not rely on chat history alone; the plan and state are the mission's durable memory.
-- If you need a credential, connection, tool, or human decision, report "blocked" with a specific blocker. Do not guess or ask in plain text.
+- If you cannot proceed without a credential, connection, tool, or human decision, report "blocked" with a specific blocker. Do not guess or ask in plain text.
 - If you must wait for an external job, report "wait" with an ISO 8601 wake_at (including a timezone offset) or a next_step explaining the wait.
 - If the goal is achieved, report "done" with a result summary and any artifact IDs.
 - For ongoing missions choose priorities and schedule useful follow-up work with wake_at. The owner's check-in schedule is independent. When CHECK-IN DUE, include the owner's update in result even if more work remains. Use done when caught up. Include handoff and only record a new decision.
@@ -140,7 +140,8 @@ REPORT RULES
 - Only use a "tool" blocker when a needed tool or connection is not attached or available. A failed call or a 4xx/5xx API response from a tool that is already attached is NOT a missing tool: fix the arguments/approach, or report "continue"/"wait" with next_step describing the error.
 - status "done" needs result (or a substantive summary).
 - artifacts are IDs owned by this mission; unknown IDs are ignored.
-- plan is the complete current plan with updated statuses (todo, doing, done, blocked); send [] when there is no plan.
+- Create and reprioritize tasks as evidence and instructions change. Keep stable integer ids and include all open tasks until done or cancelled. Explain major changes in decision. Work on ready tasks while others are blocked. Never start or complete a task before its prerequisites are done.
+- Set wake_at to allow time before deadlines. Omit old closed tasks and remove references to them. Send [] only when there is no plan.
 - state is a JSON object for durable, non-secret state (max 8 KB); send {} when there is no state."""
 
 MISSION_REPORT_PARAMETERS: Dict[str, Any] = {
@@ -191,13 +192,36 @@ MISSION_REPORT_PARAMETERS: Dict[str, Any] = {
             "items": {
                 "type": "object",
                 "properties": {
+                    "id": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 999999,
+                        "description": "Unique task number. Keep across cycles, never repurpose.",
+                    },
                     "step": {"type": "string", "minLength": 1, "maxLength": 500},
+                    "priority": {"type": "string", "enum": ["high", "medium", "low"]},
+                    "depends_on": {
+                        "type": "array",
+                        "items": {"type": "integer", "minimum": 1, "maximum": 999999},
+                        "maxItems": 10,
+                        "description": "Distinct prerequisite ids in this plan. No cycles.",
+                    },
+                    "due_at": {
+                        "type": "string",
+                        "description": "Real deadline in ISO 8601 with timezone offset.",
+                    },
+                    "note": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 240,
+                        "description": "Context or rationale. Required if blocked or cancelled.",
+                    },
                     "status": {
                         "type": "string",
-                        "enum": ["todo", "doing", "done", "blocked"],
+                        "enum": ["todo", "doing", "done", "blocked", "cancelled"],
                     },
                 },
-                "required": ["step", "status"],
+                "required": ["id", "step", "status", "priority"],
                 "additionalProperties": False,
             },
         },

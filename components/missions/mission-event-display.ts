@@ -153,7 +153,8 @@ export function missionEventSummary(event: PublicMissionEvent): string | null {
         return text(payload.wakeReason);
       case "report_received":
       case "report_processed":
-        return text(payload.summary) ?? text(payload.status);
+        return [text(payload.summary) ?? text(payload.status), text(payload.taskChanges)]
+          .filter(Boolean).join(" · ");
       case "mission_paused":
         return text(payload.detail) ?? text(payload.reason);
       case "cycle_interrupted":

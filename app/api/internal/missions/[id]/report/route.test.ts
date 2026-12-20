@@ -518,6 +518,26 @@ describe("POST /api/internal/missions/[id]/report — body validation", () => {
     expect((await getMissionCycle(cycleId))?.report).toBeNull();
   });
 
+  it("keeps the mailbox open to correct invalid dependencies, lost tasks and premature completion", async () => {
+    const task = { id: 1, step: "Prepare images", priority: "high", status: "todo" };
+    await query("UPDATE missions SET plan = $2 WHERE id = $1", [missionId, JSON.stringify([task])]);
+    const submit = (plan: unknown[], status = "continue") =>
+      callPost(missionId, reportRequest(missionId, {
+        token: tokenFor(missionId, cycleId),
+        body: { status, summary: "Reviewed the images.", result: "Reviewed", plan, state: {} },
+      }));
+    const invalid = await submit([{ ...task, depends_on: [1] }]);
+    expect(invalid.status).toBe(400);
+    expect((await invalid.json()).details.fieldErrors.plan[0]).toMatch(/circular/i);
+    expect(await (await submit([])).json()).toMatchObject({ code: "MISSING_OPEN_TASKS" });
+    expect(await (await submit([task], "done")).json()).toMatchObject({ code: "UNFINISHED_TASKS" });
+    expect((await getMissionCycle(cycleId))?.report).toBeNull();
+    const revised = [{ ...task, status: "cancelled", note: "Owner supplied images" }];
+    expect((await submit(revised, "done")).status).toBe(200);
+    expect((await getMissionCycle(cycleId))?.report).toMatchObject({ plan: revised });
+    expect(await (await submit([])).json()).toMatchObject({ stored: false });
+  });
+
   it("rejects a report without plan or state so the durable plan cannot go stale", async () => {
     for (const missing of ["plan", "state"] as const) {
       const body: Record<string, unknown> = {
@@ -549,7 +569,7 @@ describe("POST /api/internal/missions/[id]/report — storage", () => {
       status: "continue",
       summary: "Created two drafts.",
       next_step: "Create three more.",
-      plan: [{ step: "Create five drafts", status: "doing" }],
+      plan: [{ id: 1, priority: "high", step: "Create five drafts", status: "doing" }],
       state: { shop: "example" },
     };
 
@@ -599,7 +619,7 @@ describe("POST /api/internal/missions/[id]/report — storage", () => {
         status: "done",
         summary: "Finished after the worker gave up.",
         result: "Finished after the worker gave up on the run.",
-        plan: [{ step: "Finish the task", status: "done" }],
+        plan: [{ id: 1, priority: "high", step: "Finish the task", status: "done" }],
         state: {},
       },
     }));

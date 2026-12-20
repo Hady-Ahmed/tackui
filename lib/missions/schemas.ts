@@ -9,6 +9,7 @@
  */
 
 import { z } from "zod";
+import { taskPlanError } from "./tasks";
 import { MISSION_LIFETIME_BUDGET_CAP } from "./limits";
 import {
   APPROVAL_MODES,
@@ -118,12 +119,33 @@ export const quietHoursSchema = z
 /* Plan                                                                   */
 /* ---------------------------------------------------------------------- */
 
+const taskId = z.number().int().min(1).max(999999);
+
 export const missionPlanStepSchema = z.object({
   step: z.string().min(1).max(500),
-  status: z.enum(["todo", "doing", "done", "blocked"]),
+  status: z.enum(["todo", "doing", "done", "blocked", "cancelled"]),
+  id: taskId.optional(),
+  priority: z.enum(["high", "medium", "low"]).optional(),
+  depends_on: z.array(taskId).max(10).refine(
+    (ids) => new Set(ids).size === ids.length, "Duplicate dependency.",
+  ).optional(),
+  due_at: z.string().datetime({ offset: true }).max(40).optional(),
+  note: z.string().trim().min(1).max(240).optional(),
+}).superRefine((task, ctx) => {
+  if (task.id === undefined && task.priority === undefined &&
+      !task.depends_on && !task.due_at && !task.note && task.status !== "cancelled") return;
+  if (!task.id || !task.priority || !task.step.trim()) {
+    ctx.addIssue({ code: "custom", message: "Each task needs id, priority and a nonblank step." });
+  }
+  if (["blocked", "cancelled"].includes(task.status) && !task.note) {
+    ctx.addIssue({ code: "custom", message: "Explain blocked or cancelled tasks in note." });
+  }
 });
 
-export const missionPlanSchema = z.array(missionPlanStepSchema).max(50);
+export const missionPlanSchema = z.array(missionPlanStepSchema).max(50).superRefine((plan, ctx) => {
+  const message = taskPlanError(plan);
+  if (message) ctx.addIssue({ code: "custom", message });
+});
 
 /* ---------------------------------------------------------------------- */
 /* Dossier                                                                */
@@ -239,14 +261,18 @@ export type MissionReport = z.infer<typeof missionReportSchema>;
 /**
  * Incoming callback reports must refresh the mission's durable memory on
  * every cycle. The base schema keeps `plan`/`state` optional so stored
- * legacy reports still parse on read; new submissions must include both
- * (empty array/object when there is nothing to record) so the Plan tab and
- * the next cycle's prompt cannot silently drift.
+ * legacy reports still parse on read. New submissions must include both
+ * (empty array/object when there is nothing to record) and assign ids
+ * and priorities to any legacy steps carried into the new snapshot.
  */
 export const missionReportSubmissionSchema = missionReportSchema
   .refine((report) => report.plan !== undefined, {
     error:
       "Every report must include plan (the complete current plan; use [] if none).",
+    path: ["plan"],
+  })
+  .refine((report) => report.plan?.every((task) => task.id !== undefined) ?? true, {
+    error: "Assign each task a stable positive integer id and high, medium or low priority.",
     path: ["plan"],
   })
   .refine((report) => report.state !== undefined, {

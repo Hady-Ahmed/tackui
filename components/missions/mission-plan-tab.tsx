@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { rankTasks } from "@/lib/missions/tasks";
 import { describeSchedule } from "@/lib/missions/wake";
 import type { MissionSchedule } from "@/lib/missions/schemas";
 import { ScheduleFields } from "./schedule-fields";
@@ -12,6 +13,7 @@ const STEP_TONES: Record<MissionPlanStep["status"], string> = {
   done: "border-emerald-200/80 bg-emerald-50/70 dark:border-emerald-900/60 dark:bg-emerald-950/30",
   doing: "border-blue-200 bg-blue-50 dark:border-blue-900/60 dark:bg-blue-950/30",
   blocked: "border-amber-200 bg-amber-50 dark:border-amber-900/60 dark:bg-amber-950/30",
+  cancelled: "border-zinc-200 bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-950",
   todo: "border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900/60",
 };
 
@@ -19,6 +21,7 @@ const STEP_BADGES: Record<MissionPlanStep["status"], string> = {
   done: "bg-emerald-500 text-white",
   doing: "bg-blue-500 text-white",
   blocked: "bg-amber-500 text-white",
+  cancelled: "bg-zinc-200 text-zinc-600 dark:bg-zinc-700 dark:text-zinc-300",
   todo: "border border-zinc-300 bg-white text-zinc-400 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-500",
 };
 
@@ -26,6 +29,7 @@ const STEP_STATUS_LABELS: Record<MissionPlanStep["status"], string> = {
   done: "Done",
   doing: "In progress",
   blocked: "Blocked",
+  cancelled: "Cancelled",
   todo: "To do",
 };
 
@@ -33,6 +37,7 @@ const STEP_STATUS_PILLS: Record<MissionPlanStep["status"], string> = {
   done: "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/60 dark:text-emerald-200",
   doing: "bg-blue-100 text-blue-700 dark:bg-blue-900/60 dark:text-blue-200",
   blocked: "bg-amber-100 text-amber-700 dark:bg-amber-900/60 dark:text-amber-200",
+  cancelled: "bg-zinc-100 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400",
   todo: "bg-zinc-100 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400",
 };
 
@@ -40,6 +45,7 @@ const STEP_GLYPHS: Record<MissionPlanStep["status"], string> = {
   done: "✓",
   doing: "●",
   blocked: "!",
+  cancelled: "×",
   todo: "○",
 };
 
@@ -152,10 +158,11 @@ export function MissionPlanTab({ mission, onScheduleSave, onConstraintsSave, bus
   const decisions = mission.dossier.decisions;
   const notes = mission.dossier.notes?.trim();
   const doneCount = mission.plan.filter((step) => step.status === "done").length;
-  const progress =
-    mission.plan.length > 0
-      ? Math.round((doneCount / mission.plan.length) * 100)
-      : 0;
+  const total = mission.plan.filter((step) => step.status !== "cancelled").length;
+  const progress = total ? Math.round((doneCount / total) * 100) : 0;
+  const tasks = rankTasks(mission.plan);
+  const readyCount = tasks.filter((row) => row.ready).length;
+  const active = ["waiting", "queued", "running"].includes(mission.status);
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5">
@@ -221,7 +228,8 @@ export function MissionPlanTab({ mission, onScheduleSave, onConstraintsSave, bus
             <h2 className={SECTION_LABEL}>Plan</h2>
             {mission.plan.length > 0 && (
               <span className="text-xs font-medium tabular-nums text-zinc-500 dark:text-zinc-400">
-                {doneCount} of {mission.plan.length} done
+                {mission.plan[0]?.id && <span>{readyCount} ready · </span>}
+                {doneCount} of {total} done
               </span>
             )}
           </div>
@@ -245,9 +253,9 @@ export function MissionPlanTab({ mission, onScheduleSave, onConstraintsSave, bus
                 />
               </div>
               <ol className="mt-3 space-y-2">
-                {mission.plan.map((step, index) => (
+                {tasks.map(({ task: step, ready, waitingOn, overdue, promotedFor }, index) => (
                   <li
-                    key={`${index}-${step.step}`}
+                    key={step.id ?? index}
                     className={`flex items-start gap-3 rounded-xl border px-3 py-2.5 text-sm ${STEP_TONES[step.status]}`}
                   >
                     <span
@@ -256,9 +264,36 @@ export function MissionPlanTab({ mission, onScheduleSave, onConstraintsSave, bus
                     >
                       {STEP_GLYPHS[step.status]}
                     </span>
-                    <span className="min-w-0 flex-1 whitespace-pre-wrap leading-relaxed text-zinc-800 dark:text-zinc-100">
-                      {step.step}
-                    </span>
+                    <div className="min-w-0 flex-1 space-y-1 wrap-anywhere">
+                      {step.id && (
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-zinc-500 dark:text-zinc-400">
+                          {active && ready && index === 0 && (
+                            <span className="font-semibold text-blue-600 dark:text-blue-300">Up next</span>
+                          )}
+                          <span>#{step.id}</span>
+                          <span className={step.priority === "high" ? "font-semibold text-amber-700 dark:text-amber-300" : ""}>
+                            {step.priority?.[0].toUpperCase()}{step.priority?.slice(1)} priority
+                          </span>
+                          {step.due_at && (
+                            <time dateTime={step.due_at} className={overdue ? "font-semibold text-rose-600 dark:text-rose-300" : ""}>
+                              {overdue ? "Overdue" : "Due"} {new Date(step.due_at).toLocaleString(undefined, {
+                                dateStyle: "medium", timeStyle: "short",
+                              })}
+                            </time>
+                          )}
+                        </div>
+                      )}
+                      <p className="whitespace-pre-wrap leading-relaxed text-zinc-800 dark:text-zinc-100">
+                        {step.step}
+                      </p>
+                      {waitingOn.length > 0 && step.status !== "cancelled" && (
+                        <p className="text-xs text-amber-700 dark:text-amber-300">
+                          Waiting on {waitingOn.map((id) => `#${id}`).join(", ")}
+                        </p>
+                      )}
+                      {promotedFor && <p className="text-xs text-blue-600 dark:text-blue-300">Unlocks #{promotedFor}</p>}
+                      {step.note && <p className="text-xs text-zinc-600 dark:text-zinc-300">{step.note}</p>}
+                    </div>
                     <span
                       className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${STEP_STATUS_PILLS[step.status]}`}
                     >

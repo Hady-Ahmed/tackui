@@ -23,6 +23,7 @@ import {
   getMissionCycle,
   setCycleReportIfAbsent,
 } from "@/lib/missions/store";
+import { isOpenTask } from "@/lib/missions/tasks";
 import { missionReportSubmissionSchema } from "@/lib/missions/schemas";
 import {
   MissionTokenInvalidError,
@@ -247,6 +248,29 @@ export async function POST(
     return invalid;
   }
   const report = parsed.data;
+
+  // Validate before filling the mailbox so the agent can correct its call.
+  // A duplicate may refer to a plan that has already advanced.
+  if (!cycle.report) {
+    const tasks = report.plan ?? [];
+    const ids = new Set(tasks.map((task) => task.id));
+    const missing = mission.plan.filter((task) =>
+      task.id !== undefined && isOpenTask(task) && !ids.has(task.id),
+    );
+    if (missing.length) {
+      return jsonResponse({
+        error: `Keep open tasks in plan or explicitly mark them done or cancelled: ${missing.map((task) => task.id).join(", ")}.`,
+        code: "MISSING_OPEN_TASKS",
+      }, 400);
+    }
+    if (!mission.schedule && report.status === "done" &&
+        tasks.some(isOpenTask)) {
+      return jsonResponse({
+        error: "Resolve open tasks before finishing this mission, or report continue, wait or blocked.",
+        code: "UNFINISHED_TASKS",
+      }, 400);
+    }
+  }
 
   // Idempotent mailbox write: only the FIRST report for a cycle is stored;
   // a late report on a settled cycle is still accepted. Status is never

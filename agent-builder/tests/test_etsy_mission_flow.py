@@ -192,7 +192,12 @@ async def test_five_drafts_and_images_then_one_done_report(monkeypatch):
         status="done",
         summary="Created and illustrated five draft listings.",
         result="Five drafts are ready for review in Etsy.",
-        plan=[{"step": "Create five draft listings with images", "status": "done"}],
+        plan=[{
+            "id": 1,
+            "step": "Create five draft listings with images",
+            "status": "done",
+            "priority": "high",
+        }],
         state={"created": 5},
     )
     assert response == {"ok": True, "cycle_id": CYCLE_ID}

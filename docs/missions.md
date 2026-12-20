@@ -160,13 +160,56 @@ thread and the sidebar hides it from the regular thread list (later PRs).
   (`min_wake_minutes × 2^(failures−1)`, capped at 60 minutes); repeated
   failures pause the mission instead of looping.
 
+## Task planning
+
+Each cycle the agent reviews its backlog against the goal, new messages and
+results. It can create follow-ups, change priorities or deadlines, revisit
+blocked tasks and cancel obsolete work. For example, if a sale depends on
+checking stock, a high-priority sale moves the stock check ahead of routine
+work. If inventory turns out to be low, the agent can lower the sale's
+priority, add a restocking task and explain the change in `decision`.
+
+**Plan** and the worker use the same ordering from `lib/missions/tasks.ts`.
+Ready tasks come first. Overdue tasks take precedence, followed by priority,
+earliest deadline, work in progress and the agent's own order. Prerequisites
+inherit urgency through the dependency chain. The agent can revise this
+suggestion as evidence changes. A deadline guides its choice of `wake_at`.
+Deadlines do not schedule extra wakes. A blocked task leaves independent
+work available. A mission-level `blocked` report still
+stops the whole mission for help.
+
+Each `mission_report.plan` is a complete snapshot of up to 50 tasks stored
+in the existing `missions.plan` JSONB column. The worker supplies the whole
+snapshot separately from the bounded dossier, with ready and overdue IDs.
+The 64 KB callback body limit still applies. Tasks use the following fields.
+
+- A stable positive integer `id` (1–999999), a `step` of up to 500 characters,
+  `priority` of `high`, `medium` or `low`, and a `status` of `todo`, `doing`,
+  `done`, `blocked` or `cancelled`.
+- Optional `depends_on` with up to ten distinct IDs from the snapshot.
+  Prerequisites must be done before work enters `doing` or `done`.
+- Optional `due_at` with an ISO 8601 timestamp and offset. A `note` of up to
+  240 characters is required for blocked and cancelled work.
+
+The callback rejects duplicate IDs, missing or circular dependencies,
+silent removal of open tasks and premature completion of a finite mission.
+The agent can correct the report before the first valid submission wins.
+Closed tasks can be omitted in later reports along with references to them.
+Timeline summarizes changes by ID. Decisions retain the agent's reasoning.
+Progress counts completed tasks in the current snapshot and excludes
+cancellations.
+
+Existing plans and stored reports remain readable. Deploy the AgentOS tool,
+web app and worker together so the next report assigns IDs and priorities
+to legacy steps. No database migration is required.
+
 ## Dossier (`lib/missions/dossier.ts`)
 
 The dossier is the mission's durable memory and is rendered into every cycle
-prompt: goal, success criteria, constraints, plan, decisions, artifacts,
-the open blocker, last report, recent messages, and agent state. It exists
-because a model session can be pruned; the dossier is what makes a mission
-resumable across cycles and worker restarts.
+prompt alongside the plan. It includes the goal, success criteria,
+constraints, decisions, artifacts, the open blocker, last report, recent
+messages and agent state. The mission can resume after session pruning or
+a worker restart.
 
 The agent may merge its own `state` (8 KB per report, 32 KB merged) but can
 never overwrite the user-authored goal/criteria/constraints or the
@@ -575,9 +618,9 @@ existing sidebar and a view in the main pane, not a new route tree.
     action, or the approval card (action, arguments, note, Accept/Deny).
     Accept/Deny is disabled while a request is in flight; a budget error
     leaves the card open for a top-up.
-  - **Plan** shows the goal, success criteria, constraints, the agent's plan
-    steps with human-readable status labels (Done, In progress, Blocked, To
-    do), and the dossier's decisions and notes.
+  - **Plan** shows the goal, success criteria, constraints, the ranked
+    tasks with priorities, dependencies and deadlines, and the dossier's
+    decisions and notes.
   - **Artifacts** lists the mission's saved files from
     `GET /api/missions/:id/artifacts`: raster images render as inline
     previews through the authenticated download route, other MIME types show

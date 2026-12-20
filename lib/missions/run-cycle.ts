@@ -93,6 +93,7 @@ import {
   applyReportToDossier,
   redactSecretValues,
 } from "./dossier";
+import { describeTaskChanges } from "./tasks";
 import { renderCyclePrompt } from "./prompt";
 import { planGateOutcome } from "./gate";
 import { evaluateToolBlocker } from "./resolver";
@@ -493,7 +494,8 @@ function scrubReport(
       ? {
           plan: report.plan.map((step) => ({
             ...step,
-            step: redactSecretValues(step.step, secrets),
+            step: scrubText(step.step, secrets, 500),
+            ...(step.note ? { note: scrubText(step.note, secrets, 240) } : {}),
           })),
         }
       : {}),
@@ -1631,6 +1633,7 @@ async function processReport(
             cycleId: cycle.id,
             status: report.status,
             targetStatus: target,
+            taskChanges: describeTaskChanges(mission.plan, report.plan ?? []),
             ...(recurring ? {
               checkIn: recurring.checkIn,
               summary: report.summary.slice(0, CHAT_SUMMARY_CHARS),

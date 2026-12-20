@@ -14,6 +14,7 @@ import {
   renderDossier,
   type RenderDossierContext,
 } from "./dossier";
+import { rankTasks } from "./tasks";
 import { checkInDue, describeSchedule } from "./wake";
 import type {
   BlockerKind,
@@ -75,7 +76,18 @@ function reportInstructions(mode: Mission["approvalMode"]): string {
     "  object; use {} if none). The plan replaces the stored plan, so update",
     "  step statuses before reporting — mark completed work done and never",
     "  resend stale statuses. Do not rely on chat history alone.",
-    "- If you need a credential, connection, tool, or human decision, report",
+    "- Own the backlog. Break the goal into concrete tasks, add follow-ups you",
+    "  discover and reassess priorities each cycle against new evidence and owner messages.",
+    "  Assign stable positive integer ids to tasks (including legacy steps), a step,",
+    "  status and high/medium/low priority. Use depends_on for prerequisite ids,",
+    "  due_at only for real deadlines. Choose wake_at early enough to meet them.",
+    "  Work on the highest-impact ready task. Reprioritize as needed and record",
+    "  significant changes and why in decision. Identify the next task in next_step.",
+    "  Keep open ids until done or cancelled. Explain blocked/cancelled tasks in note.",
+    "  Leave dependent tasks todo until their prerequisites are done.",
+    "  Omit old closed tasks to stay within 50, removing references to finished work.",
+    "  Revisit blocked tasks and proceed with independent work when safe.",
+    "- If you cannot proceed without a credential, connection, tool, or human decision, report",
     "  `blocked` with the specific request. Do not guess or ask in plain text.",
     "- Input blocker contract: blocker.request = {questions: [{key, label,",
     "  type, options?, placeholder?}]}. type is `text` or `select` (include",
@@ -110,10 +122,29 @@ export function renderCyclePrompt(input: CyclePromptInput): string {
     scheduledFor !== null &&
     now.getTime() - scheduledFor.getTime() > LATE_CYCLE_THRESHOLD_MS;
 
+  // Full snapshots must round-trip. The dossier's short plan preview could
+  // otherwise hide dependencies and make a valid replacement impossible.
   const dossier = renderDossier(
-    { mission, openBlocker: input.openBlocker ?? null },
+    { mission: { ...mission, plan: [] }, openBlocker: input.openBlocker ?? null },
     { redactValues: input.redactValues },
   );
+
+  const plan: string[] = [];
+  if (mission.plan[0]?.id) {
+    const ranked = rankTasks(mission.plan, now.getTime());
+    const ready = ranked.filter((row) => row.ready).map(({ task, promotedFor }) =>
+      promotedFor ? `#${task.id} (unlocks #${promotedFor})` : `#${task.id}`,
+    );
+    const overdue = ranked.filter((row) => row.overdue).map(({ task }) => `#${task.id}`);
+    plan.push(
+      "TASK BACKLOG",
+      JSON.stringify(mission.plan),
+      `Ready in suggested order: ${ready.join(", ") || "none"}`,
+      `Overdue: ${overdue.join(", ") || "none"}`,
+    );
+  } else if (mission.plan.length) {
+    plan.push("PLAN", ...mission.plan.map((task, i) => `${i + 1}. [${task.status}] ${task.step}`));
+  }
 
   const trigger: string[] = [
     "TRIGGER",
@@ -158,7 +189,7 @@ export function renderCyclePrompt(input: CyclePromptInput): string {
         "Use done when caught up. The mission stays active and the worker keeps the check-in schedule and pending future work wake.",
         "Only use blocked when you need help to proceed safely.",
       ].join("\n")
-    : "If the goal is achieved, report `done` with a result summary and artifacts.";
+    : "When the goal is achieved and all tasks are done or cancelled, report `done` with a result summary and artifacts.";
 
   const sections = [
     `You are running the mission "${mission.title}" as a persistent background agent.`,
@@ -167,6 +198,7 @@ export function renderCyclePrompt(input: CyclePromptInput): string {
     `Run ${mission.cyclesUsed} of ${mission.maxCycles}. Previous report: ${mission.lastReportAt?.toISOString() ?? "none"}.`,
     "MISSION DOSSIER",
     dossier,
+    ...(plan.length ? [plan.join("\n")] : []),
     ...(input.checkInHistory?.length
       ? ["RECENT WORK SINCE LAST CHECK-IN (up to 20 summaries, oldest first)", input.checkInHistory.join("\n")]
       : []),

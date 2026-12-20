@@ -113,3 +113,25 @@ describe("MissionPlanTab empty states", () => {
     ).toBeTruthy();
   });
 });
+
+it("shows the ready prerequisite first, deadlines, rationale and progress excluding cancellations", () => {
+  render(<MissionPlanTab mission={missionDetail({
+    status: "waiting",
+    plan: [
+      { id: 1, step: "Publish", priority: "high", status: "todo", depends_on: [3], due_at: "2020-01-01T09:00:00Z" },
+      { id: 2, step: "Read reviews", priority: "medium", status: "doing" },
+      { id: 3, step: "Prepare images", priority: "low", status: "todo" },
+      { id: 4, step: "Order stock", priority: "high", status: "cancelled", note: "Sold out" },
+      { id: 5, step: "Research", priority: "medium", status: "done" },
+    ],
+  })} />);
+  const first = screen.getAllByRole("listitem")[0].textContent;
+  expect(first).toContain("Up next");
+  expect(first).toContain("Prepare images");
+  expect(first).toContain("Unlocks #1");
+  expect(screen.getByText("Waiting on #3")).toBeTruthy();
+  expect(screen.getByText(/Overdue/)).toBeTruthy();
+  expect(screen.getByText("Sold out")).toBeTruthy();
+  expect(screen.getByText("2 ready ·")).toBeTruthy();
+  expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("25");
+});

@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Added autonomous task planning to Missions.** Agents can create tasks,
+  revise priorities, track deadlines and dependencies, and explain why work
+  was blocked or cancelled. Plan highlights the next ready task. Timeline
+  records changes across work sessions.
+
 - **Changed how recurring Missions work.** Daily and weekly schedules set
   when the agent reports to you in Chat. It can choose earlier work sessions
   and keep later follow-ups across a check-in. Plan shows both times,

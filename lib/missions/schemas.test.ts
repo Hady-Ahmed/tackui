@@ -171,12 +171,21 @@ describe("missionReportSubmissionSchema", () => {
     expect(result.success).toBe(true);
   });
 
+  it("loads historical steps but requires task ids and priorities in new reports", () => {
+    const legacy = {
+      status: "continue", summary: "Started.", state: {},
+      plan: [{ step: "Create draft", status: "doing" }],
+    };
+    expect(missionReportSchema.parse(legacy)).toEqual(legacy);
+    expect(missionReportSubmissionSchema.safeParse(legacy).success).toBe(false);
+  });
+
   it("accepts an updated done plan", () => {
     const result = missionReportSubmissionSchema.safeParse({
       status: "done",
       summary: "Finished.",
       result: "Draft created.",
-      plan: [{ step: "Create draft", status: "done" }],
+      plan: [{ id: 1, priority: "high", step: "Create draft", status: "done" }],
       state: { draftId: "123" },
     });
     expect(result.success).toBe(true);

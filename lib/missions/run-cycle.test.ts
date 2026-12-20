@@ -491,6 +491,7 @@ describe("runMission — fresh cycle", () => {
           title: `Draft ${secret}`,
           handoff: `Baseline ${secret}`,
           decision: `Decision ${secret}`,
+          plan: [{ id: 1, step: `Draft ${secret}`, status: "done", priority: "high", note: secret }],
           state: { apiKey: `key ${secret}`, note: secret },
         });
         emit(event(EventType.RUN_FINISHED));
@@ -515,6 +516,7 @@ describe("runMission — fresh cycle", () => {
     expect(result.outcome).toBe("completed");
     const mission = await getMission(created.id);
     expect(mission?.title).not.toContain(secret);
+    expect(mission?.plan[0]).toMatchObject({ step: "Draft [redacted]", note: "[redacted]" });
     expect(mission?.dossier.notes).toBe("Baseline [redacted]");
     expect(mission?.dossier.decisions[0].text).toBe("Decision [redacted]");
     expect(mission?.dossier.lastReport?.summary).not.toContain(secret);
@@ -2281,4 +2283,51 @@ it("runs independent work, sends a due owner check-in once, and keeps the next w
   });
   expect(notifyMissionTransition).toHaveBeenCalledTimes(1);
   expect(notifyMissionTransition).toHaveBeenCalledWith(expect.objectContaining({ kind: "check_in" }));
+});
+
+it("persists agent-created tasks and revises priorities across independent claims", async (ctx) => {
+  ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+  const { mission, claimed } = await seed();
+  const plan: NonNullable<MissionReport["plan"]> = [
+    { id: 1, step: "Review orders", priority: "low", status: "todo" },
+    { id: 2, step: "Check stock", priority: "high", status: "todo" },
+    { id: 3, step: "Prepare sale", priority: "high", status: "todo", depends_on: [2] },
+  ];
+  const create = fakeRunner([async ({ finish }) => {
+    await storeReport(mission.id, { status: "continue", summary: "Planned shop review.", plan, state: {} });
+    finish();
+  }]);
+  await runMission(claimed!, options(), deps(create));
+  expect((await getMission(mission.id))?.plan).toEqual(plan);
+  const revised: typeof plan = [
+    { ...plan[0], priority: "high" },
+    { ...plan[1], status: "done" },
+    { ...plan[2], priority: "low" },
+    { id: 4, step: "Check returns", priority: "medium", status: "todo" },
+  ];
+  const adjust = fakeRunner([async ({ input, finish }) => {
+    expect(input.messages[0].content).toContain("Ready in suggested order: #2, #1");
+    await storeReport(mission.id, {
+      status: "continue", summary: "Checked stock.", plan: revised, state: {},
+      decision: "Low stock. Review orders before preparing a sale.",
+    });
+    finish();
+  }]);
+  await query("UPDATE missions SET next_wake_at = now() WHERE id = $1", [mission.id]);
+  await runMission(await reclaim(mission.id), options(), deps(adjust));
+  expect((await getMission(mission.id))?.plan).toEqual(revised);
+  expect((await listMissionEvents(mission.id)).some((e) =>
+    e.type === "report_processed" && String(e.payload.taskChanges).includes("#1 low → high"),
+  )).toBe(true);
+  const check = fakeRunner([async ({ input, finish }) => {
+    expect(input.messages[0].content).toContain("Ready in suggested order: #1, #4, #3");
+    expect(input.messages[0].content).toContain("Review orders before preparing a sale.");
+    await storeReport(mission.id, {
+      status: "done", summary: "Reviewed orders, checked returns and prepared the sale.",
+      plan: revised.map((task) => ({ ...task, status: "done" })), state: {},
+    });
+    finish();
+  }]);
+  await query("UPDATE missions SET next_wake_at = now() WHERE id = $1", [mission.id]);
+  expect((await runMission(await reclaim(mission.id), options(), deps(check))).outcome).toBe("completed");
 });

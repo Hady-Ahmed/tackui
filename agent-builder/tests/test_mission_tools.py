@@ -284,6 +284,14 @@ def test_schema_requires_status_and_summary_and_leaks_nothing(monkeypatch):
     assert params["properties"]["handoff"]["maxLength"] == 1500
     assert params["properties"]["decision"]["maxLength"] == 500
     assert "complete current plan" in params["properties"]["plan"]["description"]
+    task = params["properties"]["plan"]["items"]
+    assert task["required"] == ["id", "step", "status", "priority"]
+    fields = task["properties"]
+    assert fields["priority"]["enum"] == ["high", "medium", "low"]
+    assert "cancelled" in fields["status"]["enum"]
+    assert fields["depends_on"]["maxItems"] == 10
+    assert fields["note"]["maxLength"] == 240
+    assert "due_at" in fields
     assert "Required on every report" in params["properties"]["state"]["description"]
     request_description = params["properties"]["blocker"]["properties"]["request"][
         "description"
@@ -308,7 +316,13 @@ async def test_report_posts_the_exact_callback_request(monkeypatch):
         "status": "continue",
         "summary": "Drafted the first three listings.",
         "next_step": "Publish after approval.",
-        "plan": [{"step": "Draft listings", "status": "doing"}],
+        "plan": [
+            {"id": 1, "step": "Research", "status": "done", "priority": "medium"},
+            {
+                "id": 2, "step": "Draft listings", "status": "doing", "priority": "high",
+                "depends_on": [1], "due_at": "2026-06-01T12:00:00Z", "note": "Summer sale",
+            },
+        ],
         "state": {"created": 3},
     }
 

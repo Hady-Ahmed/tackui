@@ -109,6 +109,9 @@ describe("mission event display", () => {
     expect(missionEventSummary(event({
       type: "report_processed", payload: { summary: "Saved two drafts", status: "wait" },
     }))).toBe("Saved two drafts");
+    expect(missionEventSummary(event({
+      type: "report_processed", payload: { status: "continue", taskChanges: "#1 low → high" },
+    }))).toBe("continue · #1 low → high");
     expect(missionEventLabel("tool_call", { name: "mission_report" })).toBe(
       "Tool call — mission_report",
     );

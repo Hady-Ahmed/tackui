@@ -178,3 +178,20 @@ describe("renderCyclePrompt", () => {
     expect(prompt).toContain("[redacted]");
   });
 });
+
+it("delivers every task, prioritizes prerequisites and scrubs notes", () => {
+  const plan: Mission["plan"] = Array.from({ length: 50 }, (_, i) => ({
+    id: i + 1, step: `Review ${i + 1} ${"x".repeat(150)}`, priority: "medium", status: "todo",
+  }));
+  plan[0] = { ...plan[0], depends_on: [50], due_at: "2026-01-01T10:00:00Z", note: "Use key-to-redact" };
+  const prompt = renderCyclePrompt({
+    mission: mission({ plan }), now: new Date("2026-01-02T10:00:00Z"),
+    messages: [], redactValues: ["key-to-redact"],
+  });
+  expect(prompt).toContain("Ready in suggested order: #50 (unlocks #1), #2");
+  expect(prompt).toContain("Overdue: #1");
+  expect(prompt).not.toContain("key-to-redact");
+  expect(prompt).toContain("Use [redacted]");
+  expect(prompt.match(/Review 50 /g)).toHaveLength(1);
+  expect(prompt).toContain("reassess priorities");
+});

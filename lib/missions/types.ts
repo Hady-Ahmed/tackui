@@ -138,7 +138,13 @@ export interface QuietHours {
 
 export interface MissionPlanStep {
   step: string;
-  status: "todo" | "doing" | "done" | "blocked";
+  status: "todo" | "doing" | "done" | "blocked" | "cancelled";
+  /** Pre-task snapshots only had step and status. */
+  id?: number;
+  priority?: "high" | "medium" | "low";
+  depends_on?: number[];
+  due_at?: string;
+  note?: string;
 }
 
 export interface MissionDecision {
