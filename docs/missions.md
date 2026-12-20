@@ -66,7 +66,7 @@ asks for immediate work on a sleeping mission.
 | `queued` | Due (or will be due) and waiting for a worker. |
 | `running` | A worker holds the lease and a cycle is in flight. |
 | `waiting` | A future check-in or agent wake is scheduled. |
-| `blocked` | One open blocker needs the user (input, secret, connection, tool, approval). |
+| `blocked` | The mission needs an answer before it can do more work. |
 | `paused` | Stopped by the user, budget, repeated failures, quota, or an owner/agent configuration problem. |
 | `completed` | A finite mission reported `done`. Only a reopen (`completed → queued`) revives it. |
 | `failed` | Terminal failure: the mission's agent was deleted before a cycle could run. Retry is `failed → queued` (it fails again while the agent is gone). |
@@ -81,7 +81,7 @@ full table lives in `lib/missions/state-machine.ts`; every status transition
 carries its expected current status, so a transition that lost a race returns
 "no row" rather than corrupting state.
 
-## Schema (migrations 0022, 0023, 0025, 0027, 0028 and 0029)
+## Schema (migrations 0022, 0023, 0025, 0027–0030)
 
 - **`missions`** — the mission row: goal, success criteria, constraints,
   status, budget (`max_cycles` / `cycles_used`), schedule (nullable `schedule` JSONB, `next_wake_at`,
@@ -104,8 +104,7 @@ carries its expected current status, so a transition that lost a race returns
   cycle prompt; consumption is an atomic claim, so a steer is delivered to
   exactly one prompt.
 - **`mission_blockers`** — at most one open blocker per mission, enforced by
-  a partial unique index. Opening a second blocked request updates the open
-  row rather than stacking cards.
+  a partial unique index. A pending request stays on its original card.
 - **`mission_commands`** — the durable control plane for a running mission
   (pause, stop, interrupt, steer, approve, resolve, budget, retry, reopen).
   The web process cannot abort a run living in the worker, so it records the
@@ -147,7 +146,7 @@ thread and the sidebar hides it from the regular thread list (later PRs).
   progress report in `result` even when more work remains. Chat falls back
   to the summary and next step. The message, calendar advancement, work
   wake and report marker commit together under the lease. A failed or
-  blocked cycle leaves the check-in outstanding for the next successful run.
+  mission-wide blocker leaves the check-in outstanding for the next successful run.
 - An agent-supplied `wake_at` is never sooner than
   `last_cycle_start + min_wake_minutes`. Measuring from the cycle start (not
   the report time) means a long cycle has already satisfied the interval,
@@ -273,7 +272,7 @@ the surface instead of showing a list that can never progress.
 | POST | `/api/missions/:id/reopen` | `{message?}`; completed → queued | `missionMutate` |
 | POST | `/api/missions/:id/retry` | failed → queued | `missionMutate` |
 | POST | `/api/missions/:id/budget` | absolute `{maxCycles}`; +500/request, lifetime 2000 | `missionMutate` |
-| POST | `/api/missions/:id/blockers/:bid/resolve` | resolve the open input/tool/connection blocker; blocked → queued synchronously | `missionMutate` |
+| POST | `/api/missions/:id/blockers/:bid/resolve` | resolve the open input, tool or connection request | `missionMutate` |
 | POST | `/api/missions/:id/blockers/:bid/secret` | write-only credential save, then resolve the secret blocker | `missionMutate` |
 
 `POST` and `PATCH` accept a nullable `schedule`. A daily example is
@@ -310,11 +309,10 @@ model that calls `mission_report` twice in one cycle cannot rewrite the
 outcome — the first report wins.
 
 Two planes keep control deadlock-free (plan §6.3). A mission with no worker
-lease is transitioned synchronously by the route — pause/stop cancel an open
-blocker, resolving a blocker cancels it and queues the mission in the same
-transaction, steer/reopen queue the message in the same transaction, and
-reopen/retry re-check the active cap under the same per-user advisory lock a
-worker claim uses. A `running` mission is controlled through
+lease is transitioned synchronously by the route. Stop closes open
+requests. A task request can stay open when paused. Steering and reopening
+queue their messages as part of the transition. Reopen and retry check the
+active cap under the same per-user advisory lock as a worker claim. A `running` mission is controlled through
 `mission_commands`: pause/stop/interrupt/steer are applied by the worker on
 its command poll or at the cycle boundary, and a lost worker never consumes a
 command it cannot apply. Steering and report settlement serialize on
@@ -403,13 +401,19 @@ signed link.
 
 ## Blockers and the resolver (`lib/missions/blockers.ts`, `lib/missions/resolver.ts`)
 
-A blocked mission has at most one open `mission_blockers` row; the detail
-response carries it as `blocker` (payload redacted and bounded by the same
-dossier sanitizer), and the view replaces the card whenever the detail is
-refreshed. Two producers write blockers with different payload nesting — the
-builder run gate stores fields at the top level, an agent report stores them
-under `request` — so `normalizeMissionBlocker` merges both shapes and
-re-reads every field defensively instead of trusting either.
+A mission can have one open request. Its card stays in Chat while the mission
+is queued, working, waiting or blocked. A report can open a task request by
+setting `blocker.task_id` to the ID of a task marked `blocked` in its plan.
+The worker schedules a follow-up if a separate task is ready. The pending
+task and tasks that depend on it stay on hold. Other work uses the usual
+budget, wake interval and quiet hours. When no independent work remains,
+the mission waits for your answer. Mission-wide requests, including missing
+run-gate credentials, still stop work.
+
+The detail response carries the open request as `blocker`. A report puts
+provider fields under `request`, while the run gate stores them at the top
+level. `normalizeMissionBlocker` handles both shapes. Additional obstacles
+can be noted in the task plan while a request is open.
 
 - **Input.** The canonical question shape is
   `{key, label, type: "text"|"select", options?, placeholder?}`; the
@@ -458,17 +462,13 @@ re-reads every field defensively instead of trusting either.
   blockers for the user/provider. See [connections.md](./connections.md).
 - **Approval.** The card names the risky action and its arguments and records
   accept/deny with an optional note through
-  `POST /api/missions/:id/approvals/:bid`. The route is an executor, not a
-  worker command: it records the decision on the blocker and moves the
-  mission `blocked → queued` with `wake_reason='approval_resolved'`, so the
-  next claim resumes from the durable decision. With no budget headroom it
-  returns 409 `MISSION_BUDGET_EXHAUSTED` and leaves the card open for a
-  top-up. See "Tool approvals" below.
+  `POST /api/missions/:id/approvals/:bid`. With no budget headroom it returns
+  409 `MISSION_BUDGET_EXHAUSTED` and leaves the card open for a top-up.
 
-Resolution is synchronous and lease-free: a blocked mission holds no lease,
-so the blocker write and `blocked → queued` commit together with
-`wake_reason='blocker_resolved'`. No worker command is enqueued; the next
-claim picks the mission up like any scheduled wake.
+The answer and its delivery are recorded together. A waiting or blocked
+mission queues immediately. When a cycle is running, it finishes with its
+original task restrictions and the next cycle receives the answer. A user
+pause stays in effect when an answer arrives.
 
 `lib/missions/resolver.ts` answers "who can actually fix this?" in order: the
 agent snapshot's attached tools (already attached → `add_to_agent` with
@@ -517,13 +517,14 @@ deliberately safe and stay unguarded.
 
 - **Tool-level (Agno pause).** A run that finishes with a risk tool call and
   no `TOOL_CALL_RESULT` for it is a confirmation pause. The worker marks the
-  cycle `waiting_approval`, keeps the mission `blocked`, and opens one
-  `approval` blocker carrying `{action, args?, toolCallId,
-  pauseType:"confirmation"}`. A dispatcher-emitted
-  `mission.approval_required` custom event wins when present. The cycle does
-  not consume another budget unit while it waits.
-- **Resume.** The approval route records `{accepted, note?}` on the blocker
-  and queues the mission. The next claim reads the resolved decision and
+  cycle `waiting_approval` and opens an approval card in the same transaction.
+  A dispatcher-emitted `mission.approval_required` event takes precedence.
+  With a saved backlog the worker identifies the focus task before the cycle.
+  It uses the single task in progress or the first ready task. If the focus
+  is ambiguous or the backlog is unavailable, the whole mission waits.
+  During independent cycles AgentOS withholds the guarded tools.
+- **Resume.** The approval route records `{accepted, note?}` on the blocker.
+  The next claim reads the resolved decision and
   re-runs the full run gate (credentials, connection readiness, owner/agent
   revalidation); a blocked gate surfaces a fresh blocker instead of resuming
   a run that cannot proceed. The resume is a new AG-UI run on the same
@@ -531,9 +532,11 @@ deliberately safe and stay unguarded.
   `{"accepted":false,"note":"…"}` — which the dispatcher routes to
   `resume_paused_run`. Accept continues the paused call; denial returns a
   tool result the model can react to, so it can propose a safe alternative
-  rather than retrying the write. The resume charges budget once and flips
-  the existing cycle `waiting_approval → running`; it never creates a second
-  cycle or charges twice. A missing decision is never guessed: the cycle
+  rather than retrying the write. The resume charges budget once. If other
+  cycles ran in the meantime, the continuation is linked to the original
+  cycle and recorded after them. The callback retains the tool outcome and
+  leaves changes to the current plan and durable state for a fresh cycle.
+  Without intervening work the worker resumes the original cycle. If the decision is missing, the cycle
   settles as a failure and requeues. A note submitted with **Approve** is
   stored as a queued user message for the mission's next cycle — the paused
   tool call itself re-executes with its original arguments, and Agno only
@@ -645,7 +648,7 @@ existing sidebar and a view in the main pane, not a new route tree.
   Resume without headroom), and at the lifetime cap neither is offered — the
   banner explains the cap and suggests a new mission. A queued mission past
   its wake time reads "waiting for a slot" rather than implying a dead
-  worker. A "Needs you" banner appears while the mission is blocked.
+  worker. The request banner links back to Chat while a request is open.
 - **Budget top-up.** The dialog takes a number of cycles to add, shows the
   resulting `used / cap`, and submits the absolute cap (replay-safe) to
   `POST /budget`. It enforces the +500-per-request and 2,000-lifetime limits
@@ -657,10 +660,9 @@ existing sidebar and a view in the main pane, not a new route tree.
 - **Composer.** Sending steers the mission (`POST /steer`); while a cycle
   is running an **Interrupt now** checkbox sends `{interrupt: true}`. On a
   completed mission the send action is Reopen (with the message queued for
-  the new cycle). While a blocker is open, the composer is replaced by a
-  notice naming what the blocker card needs — messages typed into chat do
-  not resolve a blocker, and the agent's next cycle only starts after the
-  card submits. Failed and cancelled missions show Retry/stop copy instead
+  the new cycle). When the mission is blocked, the composer gives way to a
+  notice pointing to the request card. During independent work, Chat still
+  accepts steering messages. Answer the request through its card. Failed and cancelled missions show Retry/stop copy instead
   of a composer. Enter-to-send follows the same pointer contract as the
   chat composer: coarse pointer inserts a newline, fine pointer sends.
 - **Live activity in Chat.** While a cycle runs, the bottom of the Chat
@@ -720,7 +722,7 @@ carries it out.
   validates the worker's own environment: `DATABASE_URL`, a ≥32-byte
   `MISSION_CALLBACK_SECRET`, an absolute http(s)
   `MISSION_CALLBACK_BASE_URL`, and `DB_ENCRYPTION_KEY` whenever auth is
-  enabled. It waits (bounded, 60 × 2 s) for migration `0029` to appear and
+  enabled. It waits (bounded, 60 × 2 s) for migration `0030` to appear and
   never runs migrations itself — the app applies them at boot. A missing
   migration fails with an operator-facing message instead of a crash loop.
 - **Loop.** Up to `MISSION_WORKER_CONCURRENCY` cycles run at once. The
@@ -772,7 +774,7 @@ carries it out.
 - **Approval pauses (plan §7.5).** A run that ends with a tool call from the
   risk list unanswered by `TOOL_CALL_RESULT` is a confirmation pause: the
   cycle becomes `waiting_approval` (it does not consume another budget unit),
-  the mission becomes `blocked`, and an `approval` blocker carries
+  the active task waits for approval, and an `approval` blocker carries
   `{action, args?, toolCallId, pauseType: "confirmation"}`. The dispatcher's
   `mission.approval_required` custom event wins when present. The risk list is
   code-owned in `lib/missions/run-cycle.ts` and mirrored in the dispatcher's
@@ -835,7 +837,7 @@ flags the worker uses.
 ## Notifications
 
 In-app attention is independent of email. `needs_attention` is set on
-scheduled check-ins, `blocked`, `completed`, `failed`, and every system pause (budget, quota,
+scheduled check-ins, new requests, `completed`, `failed`, and system pauses (budget, quota,
 failures, stalled, agent/owner configuration, worker error), and cleared when
 the mission view opens through `POST /api/missions/:id/seen` (immediately,
 when a poll brings in attention-worthy state while open, and when a hidden
@@ -851,7 +853,7 @@ PATCH `emailNotifications`). When enabled, `notifyMissionTransition`
 (`lib/missions/notifications.ts`) sends on the same transitions except a
 user-initiated pause. Ordinary work sessions do not trigger email.
 Scheduled check-ins use `check_in:<scheduled timestamp>` for deduplication.
-If the same run exhausts the budget, the pause email takes precedence.
+If the same run exhausts the budget, the pause or open-request email takes precedence.
 Dedupe is a unique
 `notification_sent` mission event claimed with `ON CONFLICT DO NOTHING`:
 `blocked:<blocker id>` for a card (a mission can block again after a
@@ -872,8 +874,8 @@ new key will send again).
 The web app and worker are separate processes with the same database.
 Upgrade the app, worker and AgentOS together. Stop older workers before
 using hybrid schedules because older workers can overwrite work wakes.
-The app applies migration 0029 at boot. Existing finite missions remain
-finite. Waiting recurring missions retain their next check-in.
+The app applies migration 0030 at boot. It adds cycle metadata for the task
+on hold and the original approval cycle. Existing approvals remain readable.
 
 ```bash
 # Local: app on :3000 (its boot runs migrations)

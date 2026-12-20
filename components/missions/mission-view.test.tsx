@@ -411,6 +411,17 @@ describe("MissionView — header and chat", () => {
     expect(link.getAttribute("href")).toBe("https://example.com");
   });
 
+  it("keeps a task request and the composer available during independent work", async () => {
+    stubMissionFetch({
+      initial: mission({ status: "running" }),
+      blocker: blocker({ payload: { ...blocker().payload, taskId: 4 } }),
+    });
+    render(<MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />);
+    expect(await screen.findByText(/Task #4 needs your input. Other work can continue/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Send answers" })).toBeTruthy();
+    expect(document.querySelector("textarea:not([disabled])")).toBeTruthy();
+  });
+
   it("renders the open blocker above the chat and clears it on resolve", async () => {
     const { fetchMock } = stubMissionFetch({
       initial: mission({ status: "blocked", needsAttention: true }),

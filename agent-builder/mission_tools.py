@@ -127,6 +127,7 @@ MISSION RULES
 - End every cycle by calling mission_report. Do not end without it.
 - Every mission_report call MUST include plan (the complete current plan with each step's latest status; use [] if none) and state (an object; use {} if none). The plan replaces the stored plan, so update step statuses before reporting — mark completed work done and never resend stale statuses. State is merged into durable mission state.
 - Do not rely on chat history alone; the plan and state are the mission's durable memory.
+- For help on one task, mark it blocked and include blocker.task_id in a blocked report. Other ready tasks can continue. Omit task_id for a mission-wide issue. With a pending request, keep it and dependents unchanged, work independently and report continue when ready work runs out.
 - If you cannot proceed without a credential, connection, tool, or human decision, report "blocked" with a specific blocker. Do not guess or ask in plain text.
 - If you must wait for an external job, report "wait" with an ISO 8601 wake_at (including a timezone offset) or a next_step explaining the wait.
 - If the goal is achieved, report "done" with a result summary and any artifact IDs.
@@ -232,6 +233,10 @@ MISSION_REPORT_PARAMETERS: Dict[str, Any] = {
                 "or the platform must resolve before another cycle can proceed."
             ),
             "properties": {
+                "task_id": {
+                    "type": "integer", "minimum": 1, "maximum": 999999,
+                    "description": "The blocked task id. Omit if the entire mission must wait.",
+                },
                 "kind": {
                     "type": "string",
                     "enum": ["input", "secret", "connection", "tool", "approval"],
@@ -482,7 +487,7 @@ def mission_risk_tools(context: Mapping[str, Any]) -> List[str]:
 
 
 def arm_mission_risk_tools(agent: Any, deps: Optional[Mapping[str, Any]]) -> int:
-    """Arm the mission's risky tools with Agno's confirmation gate.
+    """Arm risky tools or withhold them during independent mission work.
 
     Agno reads ``Function.requires_confirmation`` at tool-execution time, so
     setting it on the per-run Function objects (after keyed toolkits and the
@@ -509,6 +514,22 @@ def arm_mission_risk_tools(agent: Any, deps: Optional[Mapping[str, Any]]) -> int
     if context is None:
         return 0
     parsed = _parse_mission_context(context)
+    if parsed.get("independent_work") is True:
+        # One open owner request per mission. Do not start another paused
+        # write or retry the original while its confirmation is outstanding.
+        wanted = set(mission_risk_tools(parsed))
+        available = []
+        for tool in getattr(agent, "tools", None) or []:
+            if isinstance(tool, Toolkit):
+                for functions in (tool.functions, tool.async_functions):
+                    for name in list(functions):
+                        if functions[name].name in wanted:
+                            del functions[name]
+            elif isinstance(tool, Function) and tool.name in wanted:
+                continue
+            available.append(tool)
+        agent.tools = available
+        return 0
     if parsed.get("approval_mode", APPROVAL_MODE_ASK) != APPROVAL_MODE_ASK:
         return 0
 
@@ -519,7 +540,7 @@ def arm_mission_risk_tools(agent: Any, deps: Optional[Mapping[str, Any]]) -> int
     armed = 0
     for tool in getattr(agent, "tools", None) or []:
         if isinstance(tool, Toolkit):
-            candidates = list(tool.get_functions().values())
+            candidates = [*tool.functions.values(), *tool.async_functions.values()]
         else:
             candidates = [tool]
         for function in candidates:

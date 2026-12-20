@@ -11,6 +11,7 @@
 
 import {
   addMissionMessageTx,
+  appendMissionEventTx,
   getMission,
   countActiveMissionsTx,
   deleteMissionForUser,
@@ -177,8 +178,8 @@ function idleOrRunning(
 }
 
 /**
- * Pause. An idle mission pauses synchronously (and its blocker is cancelled);
- * a running mission gets a command and finishes its current cycle normally.
+ * Pause. Task requests survive a pause so the owner can still reply.
+ * A running mission gets a command and finishes its current cycle normally.
  */
 export async function pauseMission(
   actor: MissionActor,
@@ -201,7 +202,7 @@ export async function pauseMission(
       currentActivity: "Paused by you",
       currentActivityAt: new Date(),
     },
-    cancelOpenBlocker: true,
+    cancelOpenBlocker: mission.status === "blocked" && !(await getOpenMissionBlocker(id))?.payload.taskId,
   });
   if (updated) return updated;
   // A worker may have claimed the mission between the read and the write.
@@ -560,57 +561,64 @@ function resolveTransition(
   resolution: Record<string, unknown>,
   resolvedBy: string,
   message: string | null,
+  approval?: { action: string; accepted: boolean; toolLevel: boolean },
 ) {
   return async (client: PgQueryable): Promise<Mission> => {
+    // Serialize with cycle start and settlement. Never release a worker's
+    // lease or resume a user pause just because the answer arrived.
+    const current = await getMission(missionId, { userId: resolvedBy }, client);
+    if (!current) notFound();
+    const taskId = blocker.payload.taskId;
+    const scoped = typeof taskId === "number";
+    const pausedTool = current.status === "paused" && approval?.toolLevel;
+    if (current.status !== "blocked" && !pausedTool &&
+        (!scoped || TERMINAL_MISSION_STATUSES.includes(current.status))) {
+      invalidState(current, "resolve a request on");
+    }
+    if (approval && !hasBudgetHeadroom(current)) {
+      throw new MissionActionError(409, "MISSION_BUDGET_EXHAUSTED",
+        "The mission's cycle budget is exhausted. Top up before deciding.");
+    }
     const resolved = await resolveMissionBlockerTx(
-      client,
-      missionId,
-      blocker.id,
-      resolution,
-      resolvedBy,
+      client, missionId, blocker.id, resolution, resolvedBy,
     );
     if (!resolved) blockerNotFound();
-    const updated = await transitionMissionTx(client, {
-      id: missionId,
-      expected: "blocked",
-      to: "queued",
-      patch: {
-        wakeReason: "blocker_resolved",
-        nextWakeAt: new Date(),
-        needsAttention: false,
-        currentActivity: "Queued after you resolved a blocker",
-        currentActivityAt: new Date(),
-        lastActivityAt: new Date(),
-      },
-      events: [
-        {
-          type: "blocker_resolved",
-          cycleId: blocker.cycleId,
-          payload: { blockerId: blocker.id, kind: blocker.kind },
-        },
-      ],
-      ...(message
-        ? { message: { role: "user" as const, kind: "message" as const, content: message } }
-        : {}),
+    const reason = approval ? "approval_resolved" : "blocker_resolved";
+    await appendMissionEventTx(client, missionId, blocker.cycleId, reason, {
+      blockerId: blocker.id, ...(approval ?? { kind: blocker.kind }),
+      ...(scoped ? { taskId } : {}),
     });
-    if (!updated) {
-      // Another tab already moved the mission; the resolve above rolled back
-      // with this transaction.
-      throw new MissionActionError(
-        409,
-        "MISSION_INVALID_STATE",
-        "The mission already left the blocked state.",
-      );
+    // Pending user messages force a follow-up even when the independent
+    // cycle was about to go to sleep. Tool decisions still travel only via
+    // the authenticated approval row and the original tool call id.
+    if (message || scoped) {
+      const body = message ?? (approval?.toolLevel
+        ? "A tool decision was recorded. Verify its outcome before continuing."
+        : "The request was resolved. Recheck the task.");
+      await addMissionMessageTx(client, {
+        missionId, role: "user", kind: "message", consumed: false,
+        content: scoped ? `Task #${taskId}: ${body}` : body,
+      });
     }
+    if (current.status === "running" || current.status === "paused") return current;
+    const updated = await transitionMissionTx(client, {
+      id: missionId, expected: current.status, to: "queued",
+      patch: {
+        wakeReason: reason, nextWakeAt: new Date(), needsAttention: false,
+        currentActivity: approval
+          ? approval.toolLevel ? "Queued to deliver your decision"
+            : approval.accepted ? "Queued after your approval" : "Queued after your denial"
+          : "Queued after you resolved a blocker",
+        currentActivityAt: new Date(), lastActivityAt: new Date(),
+      },
+    });
+    if (!updated) invalidState(current, "resolve a request on");
     return updated;
   };
 }
 
 /**
- * Resolve the mission's open blocker from an idle state. No worker is
- * involved: a blocked mission holds no lease, so the blocker write and the
- * blocked → queued transition commit together and the next claim wakes it
- * with `wake_reason='blocker_resolved'`.
+ * Resolve the mission's open request. Independent work may still be running.
  *
  * `needs_secret` blockers cannot be resolved through this route — the
  * write-only secret route saves the value and then resolves. `needs_tool`
@@ -624,7 +632,7 @@ export async function resolveBlocker(
   resolution: Record<string, unknown>,
 ): Promise<Mission> {
   const mission = await loadMission(actor, id);
-  if (mission.status !== "blocked") invalidState(mission, "resolve a blocker on");
+  if (TERMINAL_MISSION_STATUSES.includes(mission.status)) invalidState(mission, "resolve a blocker on");
   const blocker = await loadOpenBlocker(id, blockerId);
   const normalized = normalizeMissionBlocker({
     kind: blocker.kind,
@@ -770,8 +778,8 @@ export interface ApprovalDecisionInput {
  * card, and queue the mission. The route is the executor, not the worker:
  *
  * - **tool-level** (payload carries `toolCallId`): the worker's next claim
- *   sees `waiting_approval` on the latest cycle and resumes the paused run
- *   with a trailing `ToolMessage` — no new cycle, no new prompt.
+ *   finds the parked cycle even after independent work and resumes that
+ *   call with a trailing `ToolMessage`.
  * - **protocol-level** (no `toolCallId`): the decision is written as a user
  *   message so the next cycle's prompt receives it.
  *
@@ -786,7 +794,7 @@ export async function resolveApproval(
   decision: ApprovalDecisionInput,
 ): Promise<Mission> {
   const mission = await loadMission(actor, id);
-  if (mission.status !== "blocked") invalidState(mission, "approve a tool on");
+  if (TERMINAL_MISSION_STATUSES.includes(mission.status)) invalidState(mission, "approve a tool on");
   const blocker = await loadOpenBlocker(id, blockerId);
   if (blocker.kind !== "approval") {
     throw new MissionActionError(
@@ -835,59 +843,9 @@ export async function resolveApproval(
             note ? `\nNote: ${note}` : ""
           }`;
 
-  return withTransaction(async (client) => {
-    const resolved = await resolveMissionBlockerTx(
-      client,
-      id,
-      blocker.id,
-      resolution,
-      actor.userId,
-    );
-    if (!resolved) blockerNotFound();
-    const updated = await transitionMissionTx(client, {
-      id,
-      expected: "blocked",
-      to: "queued",
-      patch: {
-        wakeReason: "approval_resolved",
-        nextWakeAt: new Date(),
-        needsAttention: false,
-        currentActivity:
-          toolCallId !== null
-            ? "Queued to resume the approved tool call"
-            : decision.accepted
-              ? "Queued after your approval"
-              : "Queued after your denial",
-        currentActivityAt: new Date(),
-        lastActivityAt: new Date(),
-      },
-      events: [
-        {
-          type: "approval_resolved",
-          cycleId: blocker.cycleId,
-          payload: {
-            blockerId: blocker.id,
-            accepted: decision.accepted,
-            action,
-            toolLevel: toolCallId !== null,
-          },
-        },
-      ],
-      ...(message
-        ? { message: { role: "user" as const, kind: "message" as const, content: message } }
-        : {}),
-    });
-    if (!updated) {
-      // Another tab already moved the mission; the decision write above
-      // rolled back with this transaction.
-      throw new MissionActionError(
-        409,
-        "MISSION_INVALID_STATE",
-        "The mission already left the blocked state.",
-      );
-    }
-    return updated;
-  });
+  return withTransaction(resolveTransition(id, blocker, resolution, actor.userId, message, {
+    action, accepted: decision.accepted, toolLevel: toolCallId !== null,
+  }));
 }
 
 export interface SaveBlockerSecretInput {
@@ -918,7 +876,7 @@ export async function saveBlockerSecret(
   input: SaveBlockerSecretInput,
 ): Promise<SaveBlockerSecretResult> {
   const mission = await loadMission(actor, id);
-  if (mission.status !== "blocked") invalidState(mission, "save a credential for");
+  if (TERMINAL_MISSION_STATUSES.includes(mission.status)) invalidState(mission, "save a credential for");
   const blocker = await loadOpenBlocker(id, blockerId);
   if (blocker.kind !== "secret") {
     throw new MissionActionError(
@@ -1079,7 +1037,7 @@ export async function saveBlockerSecret(
     const current = await getMissionForUser(id, actor.userId, actor.orgId);
     if (!current) notFound();
     const open = await getOpenMissionBlocker(id);
-    if (current.status !== "blocked") {
+    if (TERMINAL_MISSION_STATUSES.includes(current.status)) {
       return {
         mission: current,
         blocker: null,
@@ -1166,7 +1124,8 @@ export async function resolveConnectionBlockers(
      JOIN mission_blockers b
        ON b.mission_id = m.id AND b.status = 'open'
      WHERE m.user_id = $1
-       AND m.status = 'blocked'
+       AND (m.status = 'blocked' OR (m.status IN ('waiting','running','queued','paused')
+            AND b.payload->>'taskId' IS NOT NULL))
        AND b.kind = 'connection'
        AND COALESCE(b.payload->>'provider', b.payload->'request'->>'provider') = $2`,
     [userId, provider],

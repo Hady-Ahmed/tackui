@@ -236,6 +236,8 @@ export interface MissionCycle {
   status: MissionCycleStatus;
   wakeReason: WakeReason;
   platformKeyRun: boolean;
+  pendingTaskId?: number | null;
+  resumedFrom?: string | null;
   report: unknown | null;
   error: string | null;
   uncertain: boolean;

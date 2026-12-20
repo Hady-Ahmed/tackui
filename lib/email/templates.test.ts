@@ -97,6 +97,7 @@ describe("missionNotificationEmail", () => {
     expect(blocked.subject).toBe("Your mission needs you: Five drafts");
     expect(blocked.html).toContain(url);
     expect(blocked.text).toContain(url);
+    expect(blocked.text).toContain("request for you in Chat");
 
     expect(
       missionNotificationEmail({

@@ -62,6 +62,7 @@ import {
   getMission,
   getMissionCycle,
   getOpenMissionBlocker,
+  getWaitingApprovalCycle,
   hasBudgetHeadroom,
   listPendingMissionCommands,
   markMissionCommandApplied,
@@ -93,7 +94,7 @@ import {
   applyReportToDossier,
   redactSecretValues,
 } from "./dossier";
-import { describeTaskChanges } from "./tasks";
+import { approvalTask, describeTaskChanges, rankTasks } from "./tasks";
 import { renderCyclePrompt } from "./prompt";
 import { planGateOutcome } from "./gate";
 import { evaluateToolBlocker } from "./resolver";
@@ -1044,6 +1045,8 @@ async function blockRunningMission(
     payload: Record<string, unknown>;
   },
   workerId: string,
+  taskId?: number,
+  userPaused = false,
 ): Promise<Mission | null> {
   // Enrich before the transaction (the resolver reads the catalog/DB). The
   // lease-guarded transition, blocker card, message, and event all commit in
@@ -1053,14 +1056,33 @@ async function blockRunningMission(
     draft.kind === "tool"
       ? await enrichToolPayload(mission, draft.payload)
       : draft.payload;
+  const plan = mission.plan.map((task) => taskId && task.id === taskId
+    ? { ...task, status: "blocked" as const, note: draft.title.slice(0, 240) }
+    : task);
+  const now = new Date();
+  const canWork = !userPaused && taskId && hasBudgetHeadroom(mission) &&
+    rankTasks(plan).some((row) => row.ready);
+  const workAt = canWork ? computeWake({
+    now, lastCycleStart: mission.lastCycleStart, minWakeMinutes: mission.minWakeMinutes,
+    quietHours: mission.quietHours,
+  }).at : null;
+  const next = workAt && mission.nextCheckInAt && mission.nextCheckInAt < workAt
+    ? computeWake({ now, wakeAt: mission.nextCheckInAt, minWakeMinutes: 0, quietHours: mission.quietHours }).at
+    : workAt;
   const updated = await transitionMission({
     id: mission.id,
     expected: "running",
-    to: "blocked",
+    to: userPaused ? "paused" : next ? "waiting" : "blocked",
     leaseOwner: workerId,
+    ...(cycleId && draft.kind === "approval" ? { parkApprovalCycleId: cycleId } : {}),
     patch: {
+      ...(taskId ? { plan } : {}),
+      ...(userPaused ? { pausedReason: "user" as const } : {}),
+      ...(workAt && mission.schedule ? { workWakeAt: workAt } : {}),
+      ...(next ? { nextWakeAt: next, wakeReason: "wake" as const } : {}),
       needsAttention: true,
-      currentActivity: `Needs you: ${draft.title}`,
+      currentActivity: userPaused ? pauseActivity("user")
+        : next ? "Other work can continue while you review" : `Needs you: ${draft.title}`,
       lastActivityAt: new Date(),
     },
     blocker: {
@@ -1068,7 +1090,7 @@ async function blockRunningMission(
       kind: draft.kind,
       title: draft.title,
       detail: draft.detail,
-      payload,
+      payload: taskId ? { ...payload, taskId } : payload,
     },
     message: {
       cycleId,
@@ -1097,6 +1119,26 @@ async function blockRunningMission(
     key: `blocked:${blocker?.id ?? cycleId ?? "approval"}`,
   });
   return updated;
+}
+
+async function waitForOwnerRequest(id: string, workerId: string): Promise<RunMissionResult> {
+  const held = await withTransaction(async (client) => {
+    const current = await getMission(id, {}, client);
+    if (!current || current.leaseOwner !== workerId) return null;
+    const open = await getOpenMissionBlocker(id, client);
+    return transitionMissionTx(client, {
+      id, expected: "running", leaseOwner: workerId,
+      to: open ? "blocked" : "queued",
+      patch: {
+        needsAttention: !!open,
+        currentActivity: open ? `Needs you: ${open.title}` : "Queued after your response",
+      },
+    });
+  });
+  return {
+    missionId: id, cycleId: null,
+    outcome: !held ? "lease_lost" : held.status === "blocked" ? "blocked" : "queued",
+  };
 }
 
 async function settleInterrupted(
@@ -1360,17 +1402,20 @@ async function processReport(
     payload: Record<string, unknown>;
   } | null = null;
 
-  switch (report.status) {
+  // Done on a side task cannot finish the assignment. Re-evaluate
+  // remaining work against the open card under the settlement lock.
+  const workStatus = cycle.pendingTaskId && report.status === "done" ? "continue" : report.status;
+  switch (workStatus) {
     case "continue":
     case "wait":
     case "done": {
       failures = 0;
-      if (report.status === "done" && !mission.schedule) {
+      if (workStatus === "done" && !mission.schedule) {
         target = "completed";
         activity = "Completed";
         break;
       }
-      if (report.status === "continue") {
+      if (workStatus === "continue") {
         fingerprint = computeReportFingerprint(report);
         // Compare with the immediately previous processed report: a `wait` or
         // `blocked` cycle in between breaks the "consecutive continues" run.
@@ -1399,7 +1444,7 @@ async function processReport(
 
       if (mission.schedule) {
         recurring = planRecurringWake(
-          { ...mission, schedule: mission.schedule }, report, cycle.startedAt, now,
+          { ...mission, schedule: mission.schedule }, { ...report, status: workStatus }, cycle.startedAt, now,
         );
         nextWakeAt = recurring.nextWakeAt;
       } else {
@@ -1442,6 +1487,7 @@ async function processReport(
       const reportPayload: Record<string, unknown> = {
         request: blocker.request,
         reportStatus: report.status,
+        ...(blocker.task_id ? { taskId: blocker.task_id } : {}),
       };
       const payload = scrubValue(
         blocker.kind === "tool"
@@ -1456,6 +1502,22 @@ async function processReport(
       failures = 0;
       stallCount = 0;
       activity = `Needs you: ${title || "Input needed"}`;
+      if (blocker.task_id && rankTasks(report.plan ?? []).some((row) => row.ready)) {
+        if (mission.schedule) {
+          recurring = planRecurringWake(
+            { ...mission, schedule: mission.schedule }, { ...report, status: "continue" },
+            cycle.startedAt, now,
+          );
+        }
+        nextWakeAt = recurring?.nextWakeAt ?? computeWake({
+          now, wakeAt: report.wake_at ? new Date(report.wake_at) : now,
+          lastCycleStart: mission.lastCycleStart ?? cycle.startedAt,
+          minWakeMinutes: mission.minWakeMinutes, quietHours: mission.quietHours,
+        }).at;
+        target = nextWakeAt <= now ? "queued" : "waiting";
+        wakeReason = "wake";
+        activity = "Other work can continue while you review";
+      }
       break;
     }
     case "failed": {
@@ -1487,9 +1549,8 @@ async function processReport(
     pausedReason = "user";
     activity = pauseActivity("user");
   }
-  // Only a mission that actually settles blocked gets the card/message; a
-  // user pause that won the race must not leave an orphaned blocker behind.
-  if (target !== "blocked") blockerDraft = null;
+  // A user pause wins over opening a new card.
+  if (target === "paused") blockerDraft = null;
 
   let settlementMessage: Omit<AddMissionMessageInput, "missionId">;
   if (recurring?.checkIn) {
@@ -1500,7 +1561,7 @@ async function processReport(
       content: report.result?.trim() || [report.summary, report.next_step].filter(Boolean).join("\n\n"),
       metadata: { reportStatus: report.status, scheduledFor: mission.nextCheckInAt?.toISOString() },
     };
-  } else if (report.status === "done") {
+  } else if (workStatus === "done") {
     settlementMessage = {
       cycleId: cycle.id,
       role: "assistant",
@@ -1547,6 +1608,16 @@ async function processReport(
     // failure backoff or the budget to answer a steer.
     const current = await getMission(mission.id, {}, client);
     if (!current || current.leaseOwner !== input.workerId) return null;
+    const open = await getOpenMissionBlocker(mission.id, client);
+    if (open && (target === "completed" || target === "waiting" || target === "queued") &&
+        report.status !== "failed" &&
+        !rankTasks(report.plan ?? current.plan).some((row) => row.ready)) {
+      // No idle polling and no terminal success while an answer is pending.
+      target = "blocked";
+      nextWakeAt = undefined;
+      wakeReason = undefined;
+      activity = `Needs you: ${open.title}`;
+    }
     // Use the locked budget. A user may have topped up during this run.
     if (report.status !== "failed" &&
         (target === "waiting" || target === "completed" || target === "queued")) {
@@ -1595,10 +1666,10 @@ async function processReport(
           workWakeAt: recurring.workWakeAt,
           ...(recurring.checkIn ? { lastCheckInAt: now } : {}),
         } : {}),
-        needsAttention: target === "paused"
+        needsAttention: !!blockerDraft || !!open || (target === "paused"
           ? pausedReason !== "user"
           : target === "blocked" || target === "completed" ||
-            !!recurring?.checkIn || (!!mission.schedule && current.needsAttention),
+            !!recurring?.checkIn || (!!mission.schedule && current.needsAttention)),
         currentActivity: activity,
         currentActivityAt: now,
         lastActivityAt: now,
@@ -1611,7 +1682,7 @@ async function processReport(
       // Title and summary commit with the transition and its marker, so the
       // report is either fully settled or not settled at all.
       ...(report.title && !mission.schedule ? { title: report.title } : {}),
-      ...(target === "blocked" && blockerDraft
+      ...(blockerDraft
         ? {
             blocker: {
               cycleId: cycle.id,
@@ -1631,8 +1702,10 @@ async function processReport(
           cycleId: cycle.id,
           payload: {
             cycleId: cycle.id,
-            status: report.status,
+            status: workStatus,
             targetStatus: target,
+            ...(cycle.pendingTaskId ? { pendingTaskId: cycle.pendingTaskId } : {}),
+            ...(cycle.resumedFrom ? { resumedFrom: cycle.resumedFrom } : {}),
             taskChanges: describeTaskChanges(mission.plan, report.plan ?? []),
             ...(recurring ? {
               checkIn: recurring.checkIn,
@@ -1650,7 +1723,7 @@ async function processReport(
         },
       ],
     });
-    if (settled && target === "blocked" && blockerDraft) {
+    if (settled && blockerDraft) {
       await addMissionMessageTx(client, {
         missionId: mission.id,
         cycleId: cycle.id,
@@ -1668,7 +1741,7 @@ ${blockerDraft.detail}`.slice(0, 2000),
 
   target = updated.status;
   pausedReason = updated.pausedReason;
-  if (target === "blocked") {
+  if (blockerDraft) {
     const open = await getOpenMissionBlocker(mission.id);
     openedBlockerId = open?.id ?? null;
   }
@@ -1684,7 +1757,7 @@ ${blockerDraft.detail}`.slice(0, 2000),
 
   // Notification is best-effort and deduped by the transition that caused it;
   // it never changes the cycle outcome.
-  if (target === "blocked") {
+  if (blockerDraft) {
     await notifyMissionTransition({
       mission: updated,
       kind: "blocked",
@@ -1703,7 +1776,8 @@ ${blockerDraft.detail}`.slice(0, 2000),
       key: `paused:${cycle.id}`,
       reason: pausedReason ? pauseEmailReason(pausedReason) : null,
     });
-  } else if (recurring?.checkIn && target !== "paused") {
+  }
+  if (recurring?.checkIn && target !== "paused") {
     await notifyMissionTransition({
       mission: updated,
       kind: "check_in",
@@ -2019,7 +2093,13 @@ async function runMissionInner(
     }
   }
 
-  const resumeCycle = latest?.status === "waiting_approval" ? latest : null;
+  const parked = await getWaitingApprovalCycle(mission.id);
+  const pending = await getOpenMissionBlocker(mission.id);
+  const resumeCycle = pending ? null : parked;
+  if (pending && (typeof pending.payload.taskId !== "number" ||
+      !rankTasks(mission.plan).some((row) => row.ready))) {
+    return waitForOwnerRequest(mission.id, options.workerId);
+  }
 
   // 4. Budget. An approval resume is another model run and is charged when it
   //    actually starts (below).
@@ -2054,6 +2134,9 @@ async function runMissionInner(
     };
   }
   if (gate.action === "blocker") {
+    // Never replace an open request if a global prerequisite becomes
+    // unavailable. Re-run the gate once the original request is answered.
+    if (pending) return waitForOwnerRequest(mission.id, options.workerId);
     const blocked = await blockRunningMission(
       mission,
       resumeCycle?.id ?? null,
@@ -2115,12 +2198,15 @@ async function runMissionInner(
         );
       }
       runId = randomUUID();
-      const resumed = await resumeMissionCycleForApproval({
-        missionId: mission.id,
-        cycleId: resumeCycle.id,
-        workerId: options.workerId,
-        runId,
-      });
+      const resume = { missionId: mission.id, workerId: options.workerId, runId };
+      // Agno matches the original toolCallId across the session. When
+      // other work intervened, append the continuation to the journal
+      // instead of making an older cycle authoritative over newer work.
+      const resumed = latest?.id === resumeCycle.id
+        ? await resumeMissionCycleForApproval({ ...resume, cycleId: resumeCycle.id })
+        : await createMissionCycle({
+            ...resume, resumeFrom: resumeCycle.id, platformKeyRun: resolution.platformKeyRun,
+          });
       cycle = resumed.cycle;
       mission = resumed.mission;
       const decisionContent = decision.accepted
@@ -2157,6 +2243,8 @@ async function runMissionInner(
       const prompt = renderCyclePrompt({
         mission: promptMission,
         messages: created.messages,
+        openBlocker: created.openBlocker,
+        pendingTaskId: created.cycle.pendingTaskId,
         checkInHistory: created.checkInHistory,
         previousCycle: latest
           ? { status: latest.status, uncertain: latest.uncertain }
@@ -2185,6 +2273,14 @@ async function runMissionInner(
       };
     }
     if (err instanceof MissionCycleInFlightError) {
+      if (parked) {
+        // The decision arrived after preflight but before cycle creation.
+        // Never interrupt the paused call. Reclaim to read the decision.
+        const queued = await transitionMission({
+          id: mission.id, expected: "running", to: "queued", leaseOwner: options.workerId,
+        });
+        return { missionId: mission.id, cycleId: null, outcome: queued ? "queued" : "lease_lost" };
+      }
       if (latest) {
         return await retryAfterThreadLock(mission, latest, options.workerId);
       }
@@ -2258,6 +2354,7 @@ async function runMissionInner(
         cycle_id: cycle.id,
         approval_mode: mission.approvalMode,
         risk_tools: riskTools,
+        ...(cycle.pendingTaskId ? { independent_work: true } : {}),
       }),
     },
     { description: MISSION_CALLBACK_TOKEN_KEY, value: token },
@@ -2569,61 +2666,7 @@ async function runMissionInner(
         : null;
     }
 
-    // 9. A tool-level approval pause is durable: keep the cycle
-    //    waiting_approval and open one approval card.
-    if (!report?.success && approvalPause) {
-      await finishMissionCycle(cycle.id, "waiting_approval");
-      const detail =
-        approvalPause.risk ??
-        `The agent wants to run ${approvalPause.action} and is waiting for your approval.`;
-      const blocked = await blockRunningMission(
-        mission,
-        cycle.id,
-        {
-          kind: "approval",
-          title: `Approve ${approvalPause.action}`,
-          detail,
-          payload: {
-            action: approvalPause.action,
-            ...(approvalPause.args !== undefined
-              ? { args: approvalPause.args }
-              : {}),
-            toolCallId: approvalPause.toolCallId,
-            pauseType: "confirmation",
-          },
-        },
-        options.workerId,
-      );
-      await journal.close();
-      if (!blocked) {
-        // The lease moved while the cycle was settling: leave the approval
-        // decision to the new owner/recovery rather than reporting a pause
-        // nobody can resolve.
-        return {
-          missionId: mission.id,
-          cycleId: cycle.id,
-          outcome: "lease_lost",
-        };
-      }
-      return {
-        missionId: mission.id,
-        cycleId: cycle.id,
-        outcome: "waiting_approval",
-      };
-    }
-
-    if (!report?.success) {
-      await journal.close();
-      return await recordCycleFailure(
-        mission,
-        cycle,
-        "The agent ended without a valid mission_report.",
-        secretValues,
-        options.workerId,
-      );
-    }
-
-    // 10. Final boundary command sweep: stop/interrupt/pause arriving just
+    // 9. Final boundary command sweep: stop/interrupt/pause arriving just
     //     after the last poll must still be honored.
     const boundary = await listPendingMissionCommands(mission.id);
     for (const command of boundary) {
@@ -2644,6 +2687,75 @@ async function runMissionInner(
           pauseCommands.push(command);
         }
       }
+    }
+
+    // 10. A tool-level approval pause is durable: keep the cycle
+    //    waiting_approval and open one approval card.
+    if (!report?.success && approvalPause) {
+      if (cycle.pendingTaskId) {
+        // Defensive fallback for an older dispatcher that still exposes
+        // guarded tools. Never replace the original card or resume this call.
+        await journal.close();
+        return recordCycleFailure(mission, cycle,
+          "Another action requires approval while a request is pending.", secretValues, options.workerId);
+      }
+      const action = scrubText(approvalPause.action, secretValues, 160);
+      const detail = scrubText(
+        approvalPause.risk ?? `The agent wants to run ${action} and is waiting for your approval.`,
+        secretValues, 4000,
+      );
+      const blocked = await blockRunningMission(
+        mission,
+        cycle.id,
+        {
+          kind: "approval",
+          title: `Approve ${action}`,
+          detail,
+          payload: {
+            action,
+            ...(approvalPause.args !== undefined
+              ? { args: scrubValue(approvalPause.args, secretValues) }
+              : {}),
+            toolCallId: approvalPause.toolCallId,
+            pauseType: "confirmation",
+          },
+        },
+        options.workerId,
+        resumeCycle ? undefined : approvalTask(mission.plan, cycle.startedAt.getTime()),
+        pauseRequested,
+      );
+      if (blocked) {
+        for (const command of pauseCommands) {
+          await markMissionCommandApplied(command.id, { supersededByTransition: true });
+        }
+      }
+      await journal.close();
+      if (!blocked) {
+        // The lease moved while the cycle was settling: leave the approval
+        // decision to the new owner/recovery rather than reporting a pause
+        // nobody can resolve.
+        return {
+          missionId: mission.id,
+          cycleId: cycle.id,
+          outcome: "lease_lost",
+        };
+      }
+      return {
+        missionId: mission.id,
+        cycleId: cycle.id,
+        outcome: blocked.status === "paused" ? "paused" : "waiting_approval",
+      };
+    }
+
+    if (!report?.success) {
+      await journal.close();
+      return await recordCycleFailure(
+        mission,
+        cycle,
+        "The agent ended without a valid mission_report.",
+        secretValues,
+        options.workerId,
+      );
     }
 
     // Re-check the lease before the terminal status write. The report is

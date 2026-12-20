@@ -147,7 +147,7 @@ export function missionNotificationEmail(data: {
   const lead = data.kind === "check_in"
     ? "Your scheduled update is ready to read in Chat."
     : data.kind === "blocked"
-      ? "Your mission is waiting for you to unblock it."
+      ? "Your agent has a request for you in Chat."
       : data.kind === "completed"
         ? "Your mission finished."
         : data.kind === "failed"

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { missionPlanSchema } from "./schemas";
-import { describeTaskChanges, rankTasks } from "./tasks";
+import { approvalTask, describeTaskChanges, heldTaskError, rankTasks } from "./tasks";
 import type { MissionPlanStep } from "./types";
 
 const now = Date.parse("2026-06-01T12:00:00Z");
@@ -68,4 +68,17 @@ describe("mission tasks", () => {
     expect(describeTaskChanges([first], [{ ...first, priority: "high", note: "Private" }, second]))
       .toBe("#1 low → high · #2 added (medium)");
   });
+});
+
+it("binds guarded work to one focus and falls back to global for ambiguous work", () => {
+  expect(approvalTask([first, second], now)).toBe(2);
+  expect(approvalTask([{ ...first, status: "doing" }, second], now)).toBe(1);
+  expect(approvalTask([first, second].map((task) => ({ ...task, status: "doing" })), now)).toBeUndefined();
+  expect(approvalTask([], now)).toBeUndefined();
+});
+
+it("holds transitive dependencies behind the pending request", () => {
+  const plan = [{ ...first, status: "blocked" as const }, { ...second, depends_on: [1] }, urgent];
+  expect(heldTaskError(plan, plan, 1)).toBeNull();
+  expect(heldTaskError(plan, [plan[0], plan[1], { ...urgent, depends_on: [] }], 1)).toContain("#3");
 });

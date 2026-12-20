@@ -23,7 +23,7 @@ import {
   getMissionCycle,
   setCycleReportIfAbsent,
 } from "@/lib/missions/store";
-import { isOpenTask } from "@/lib/missions/tasks";
+import { heldTaskError, isOpenTask } from "@/lib/missions/tasks";
 import { missionReportSubmissionSchema } from "@/lib/missions/schemas";
 import {
   MissionTokenInvalidError,
@@ -247,12 +247,27 @@ export async function POST(
     invalid.headers.set("Cache-Control", "no-store");
     return invalid;
   }
-  const report = parsed.data;
+  // A paused model resumes with the old prompt. Keep its tool outcome,
+  // never its stale snapshot. A fresh cycle reconciles the current backlog.
+  const report = cycle.resumedFrom ? {
+    status: "continue" as const,
+    summary: parsed.data.summary,
+    next_step: "Verify the resumed tool outcome and update the current plan.",
+    artifacts: parsed.data.artifacts,
+    plan: mission.plan,
+    state: {},
+  } : parsed.data;
 
   // Validate before filling the mailbox so the agent can correct its call.
   // A duplicate may refer to a plan that has already advanced.
   if (!cycle.report) {
     const tasks = report.plan ?? [];
+    if (cycle.pendingTaskId) {
+      const error = report.status === "blocked"
+        ? "A request is already open. Leave new obstacles in task notes and report continue."
+        : heldTaskError(mission.plan, tasks, cycle.pendingTaskId);
+      if (error) return jsonResponse({ error, code: "TASK_PENDING" }, 400);
+    }
     const ids = new Set(tasks.map((task) => task.id));
     const missing = mission.plan.filter((task) =>
       task.id !== undefined && isOpenTask(task) && !ids.has(task.id),
@@ -263,7 +278,7 @@ export async function POST(
         code: "MISSING_OPEN_TASKS",
       }, 400);
     }
-    if (!mission.schedule && report.status === "done" &&
+    if (!cycle.pendingTaskId && !mission.schedule && report.status === "done" &&
         tasks.some(isOpenTask)) {
       return jsonResponse({
         error: "Resolve open tasks before finishing this mission, or report continue, wait or blocked.",

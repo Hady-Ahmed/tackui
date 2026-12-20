@@ -2331,3 +2331,191 @@ it("persists agent-created tasks and revises priorities across independent claim
   await query("UPDATE missions SET next_wake_at = now() WHERE id = $1", [mission.id]);
   expect((await runMission(await reclaim(mission.id), options(), deps(check))).outcome).toBe("completed");
 });
+
+describe("independent work during owner requests", () => {
+  const plan: NonNullable<MissionReport["plan"]> = [
+    { id: 1, step: "Publish", status: "blocked", priority: "high", note: "Needs approval" },
+    { id: 2, step: "Promote listing", status: "todo", priority: "high", depends_on: [1] },
+    { id: 3, step: "Research", status: "todo", priority: "medium" },
+  ];
+  const finished = plan.map((task) => task.id === 3 ? { ...task, status: "done" as const } : task);
+  const request: MissionReport = {
+    status: "blocked", summary: "Need a title.", state: {}, plan,
+    blocker: {
+      kind: "input", task_id: 1, title: "Which title?", detail: "Choose a title.",
+      request: { questions: [{ key: "title", label: "Title", type: "text" }] },
+    },
+  };
+
+  async function wake(id: string) {
+    await query("UPDATE missions SET next_wake_at = now() WHERE id = $1", [id]);
+    return reclaim(id);
+  }
+
+  it.for([true, false])("delivers an answer once (during work = %s) and parks without idle polling", async (during, ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { resolveBlocker } = await import("./actions");
+    const { mission, claimed } = await seed();
+    const ask = fakeRunner([async ({ finish }) => {
+      await storeReport(mission.id, request);
+      finish();
+    }]);
+    expect((await runMission(claimed!, options(), deps(ask))).outcome).toBe("waiting");
+    const card = await getOpenMissionBlocker(mission.id);
+    expect(card?.payload.taskId).toBe(1);
+    expect((await getMission(mission.id))?.needsAttention).toBe(true);
+    const answer = () => resolveBlocker(mission, mission.id, card!.id, { values: { title: "Summer" } });
+    const work = fakeRunner([async ({ input, finish }) => {
+      expect(input.messages[0].content).toContain("PENDING OWNER REQUEST for task #1");
+      expect(input.messages[0].content).toContain("Ready in suggested order: #3");
+      expect(input.messages[0].content).toContain("Which title?");
+      expect((await getLatestMissionCycle(mission.id))?.pendingTaskId).toBe(1);
+      if (during) expect(await answer()).toMatchObject({ status: "running", leaseOwner: WORKER });
+      await storeReport(mission.id, {
+        status: "continue", summary: "Research complete.", state: {}, plan: finished,
+      });
+      finish();
+    }]);
+    const outcome = await runMission(await wake(mission.id), options(), deps(work));
+    expect(outcome.outcome).toBe(during ? "queued" : "blocked");
+    if (!during) {
+      expect((await getOpenMissionBlocker(mission.id))?.id).toBe(card?.id);
+      expect((await answer()).status).toBe("queued");
+    }
+    expect(notifyMissionTransition).toHaveBeenCalledTimes(1);
+    expect(await getOpenMissionBlocker(mission.id)).toBeNull();
+    const follow = fakeRunner([async ({ input, finish }) => {
+      expect(input.messages[0].content).toContain("Task #1: Answers to your questions:");
+      expect(input.messages[0].content).toContain("Title: Summer");
+      expect(input.messages[0].content).not.toContain("PENDING OWNER REQUEST");
+      await storeReport(mission.id, {
+        status: "done", summary: "All three tasks complete.", state: {},
+        plan: finished.map((task) => ({ ...task, status: "done" })),
+      });
+      finish();
+    }]);
+    expect((await runMission(await reclaim(mission.id), options(), deps(follow))).outcome).toBe("completed");
+    expect((await listMissionMessages(mission.id)).filter((m) => m.content.includes("Title: Summer"))).toHaveLength(1);
+  });
+
+  it("honors pause at a guarded call and waits if resumed before a decision", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { resumeMission, resolveApproval } = await import("./actions");
+    const { mission, claimed } = await seed();
+    const runner = fakeRunner([async ({ emit, finish }) => {
+      emit(event(EventType.TOOL_CALL_START, { toolCallId: "parked", toolCallName: "publish_listing" }));
+      emit(event(EventType.TOOL_CALL_END, { toolCallId: "parked" }));
+      await enqueueMissionCommand(mission.id, "pause");
+      emit(event(EventType.RUN_FINISHED));
+      finish();
+    }]);
+    const opts = options({ limits: { riskTools: ["publish_listing"] } });
+    expect((await runMission(claimed!, opts, deps(runner))).outcome).toBe("paused");
+    const card = await getOpenMissionBlocker(mission.id);
+    const parked = await getLatestMissionCycle(mission.id);
+    expect(card?.cycleId).toBe(parked?.id);
+    expect(parked?.status).toBe("waiting_approval");
+    expect(await setCycleReportIfAbsent(parked!.id, { status: "continue", summary: "Late" })).toBe(false);
+    await resumeMission(mission, mission.id);
+    expect((await runMission(await reclaim(mission.id), opts, deps(runner))).outcome).toBe("blocked");
+    expect(runner.calls).toHaveLength(1);
+    expect((await getOpenMissionBlocker(mission.id))?.id).toBe(card?.id);
+    expect((await resolveApproval(mission, mission.id, card!.id, { accepted: false })).status).toBe("queued");
+  });
+
+  it("keeps a task approval open through a user pause and saves denial without waking", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { resolveApproval, pauseMission, resumeMission } = await import("./actions");
+    const { mission, claimed } = await seed();
+    const runner = fakeRunner([async ({ finish }) => {
+      await storeReport(mission.id, {
+        ...request,
+        blocker: { task_id: 1, kind: "approval", title: "Publish?", detail: "Review", request: { action: "Publish" } },
+      });
+      finish();
+    }]);
+    expect((await runMission(claimed!, options(), deps(runner))).outcome).toBe("waiting");
+    const card = await getOpenMissionBlocker(mission.id);
+    expect((await pauseMission(mission, mission.id)).status).toBe("paused");
+    expect((await getOpenMissionBlocker(mission.id))?.id).toEqual(card?.id);
+    expect((await resolveApproval(mission, mission.id, card!.id, { accepted: false })).status).toBe("paused");
+    expect(await getOpenMissionBlocker(mission.id)).toBeNull();
+    expect((await listMissionMessages(mission.id)).at(-1)?.content).toContain("Task #1: Denied");
+    expect((await resumeMission(mission, mission.id)).status).toBe("queued");
+  });
+
+  it("keeps the upcoming check-in and stops once only dependent tasks remain", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission, claimed } = await seed({
+      schedule: { frequency: "daily", time: "09:00", tz: "UTC" },
+    });
+    const check = new Date(Date.now() + 3600_000);
+    await query("UPDATE missions SET next_check_in_at = $2 WHERE id = $1", [mission.id, check]);
+    const work = new Date(Date.now() + 7200_000);
+    const runner = fakeRunner([async ({ finish }) => {
+      await storeReport(mission.id, { ...request, wake_at: work.toISOString() });
+      finish();
+    }]);
+    await runMission(claimed!, options(), deps(runner));
+    expect(await getMission(mission.id)).toMatchObject({
+      status: "waiting", nextWakeAt: check, workWakeAt: work,
+    });
+    const other = fakeRunner([async ({ finish }) => {
+      await storeReport(mission.id, { status: "done", summary: "All independent work finished.", plan: finished });
+      finish();
+    }]);
+    expect((await runMission(await wake(mission.id), options(), deps(other))).outcome).toBe("blocked");
+    expect(await getOpenMissionBlocker(mission.id)).toMatchObject({ payload: { taskId: 1 } });
+  });
+
+  it.for([true, false])("preserves the exact paused call across work, accepted = %s", async (accepted, ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { resolveApproval } = await import("./actions");
+    const { getWaitingApprovalCycle } = await import("./store");
+    const { mission, claimed } = await seed();
+    const active = plan.map((task) => task.id === 1 ? { ...task, status: "doing" as const } : task);
+    await query("UPDATE missions SET plan = $2 WHERE id = $1", [mission.id, JSON.stringify(active)]);
+    const pause = fakeRunner([({ emit, finish }) => {
+      emit(event(EventType.TOOL_CALL_START, { toolCallId: "original", toolCallName: "publish_listing" }));
+      emit(event(EventType.TOOL_CALL_END, { toolCallId: "original" }));
+      emit(event(EventType.RUN_FINISHED));
+      finish();
+    }]);
+    const opts = options({ limits: { riskTools: ["publish_listing"] } });
+    const paused = await runMission(claimed!, opts, deps(pause));
+    expect(paused.outcome).toBe("waiting_approval");
+    expect((await getMission(mission.id))?.status).toBe("waiting");
+    const card = await getOpenMissionBlocker(mission.id);
+    expect(card?.payload).toMatchObject({ taskId: 1, toolCallId: "original" });
+    const work = fakeRunner([async ({ input, finish }) => {
+      expect(input.messages[0].role).toBe("user");
+      const context = getRunContextItems().find((item) => item.description === "mission_context");
+      expect(JSON.parse(context!.value).independent_work).toBe(true);
+      expect((await getWaitingApprovalCycle(mission.id))?.id).toBe(paused.cycleId);
+      if (accepted) {
+        expect((await resolveApproval(mission, mission.id, card!.id, { accepted })).status).toBe("running");
+      }
+      await storeReport(mission.id, {
+        status: "continue", summary: "Independent work complete.", state: { researched: true }, plan: finished,
+      });
+      finish();
+    }]);
+    const independent = await runMission(await wake(mission.id), opts, deps(work));
+    expect(independent.outcome).toBe(accepted ? "queued" : "blocked");
+    if (!accepted) await resolveApproval(mission, mission.id, card!.id, { accepted, note: "Change title" });
+    const resume = fakeRunner([async ({ input, finish }) => {
+      expect(input.messages[0]).toMatchObject({ role: "tool", toolCallId: "original" });
+      expect(JSON.parse(String(input.messages[0].content))).toEqual(accepted
+        ? { accepted: true } : { accepted: false, note: "Change title" });
+      expect((await getLatestMissionCycle(mission.id))?.resumedFrom).toBe(paused.cycleId);
+      await storeReport(mission.id, { status: "continue", summary: "Processed decision.", plan: finished, state: {} });
+      finish();
+    }]);
+    const resumed = await runMission(await reclaim(mission.id), opts, deps(resume));
+    expect(resumed.outcome).toBe("queued");
+    expect(resumed.cycleId).not.toBe(paused.cycleId);
+    expect(await getWaitingApprovalCycle(mission.id)).toBeNull();
+    expect(await getMission(mission.id)).toMatchObject({ cyclesUsed: 3, dossier: { state: { researched: true } } });
+    expect(await getOpenMissionBlocker(mission.id)).toBeNull();
+  });
+});

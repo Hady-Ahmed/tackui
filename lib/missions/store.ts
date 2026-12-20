@@ -177,6 +177,8 @@ interface CycleRow {
   status: string;
   wake_reason: string;
   platform_key_run: boolean;
+  pending_task_id: number | null;
+  resumed_from: string | null;
   report: unknown;
   error: string | null;
   uncertain: boolean;
@@ -336,6 +338,8 @@ function rowToCycle(row: CycleRow): MissionCycle {
     status: missionCycleStatusSchema.parse(row.status),
     wakeReason: wakeReasonSchema.parse(row.wake_reason),
     platformKeyRun: Boolean(row.platform_key_run),
+    pendingTaskId: row.pending_task_id,
+    resumedFrom: row.resumed_from,
     report: asJsonValue(row.report),
     error: row.error,
     uncertain: Boolean(row.uncertain),
@@ -724,9 +728,11 @@ export interface TransitionMissionInput {
   /** One chat-facing message appended in the same transaction. */
   message?: Omit<AddMissionMessageInput, "missionId">;
   /** The mission's single open blocker, opened in the same transaction as the
-   *  blocked transition (so a crash or lost lease cannot leave a blocked
+   *  status transition (so a crash or lost lease cannot leave a blocked
    *  mission with no card, or a paused one with an orphan card). */
   blocker?: Omit<OpenBlockerInput, "missionId">;
+  /** Park the live tool call atomically with its approval card. */
+  parkApprovalCycleId?: string;
 }
 
 const NEEDS_ATTENTION_STATUSES: readonly MissionStatus[] = [
@@ -772,6 +778,15 @@ export async function transitionMissionTx(
   );
   const current = locked.rows[0];
   if (!current) return null;
+
+  if (input.parkApprovalCycleId) {
+    const parked = await client.query(
+      `UPDATE mission_cycles SET status = 'waiting_approval', report = NULL, report_discarded = TRUE
+       WHERE id = $1 AND mission_id = $2 AND status = 'running' RETURNING id`,
+      [input.parkApprovalCycleId, input.id],
+    );
+    if (!parked.rows.length) return null;
+  }
 
   const from = missionStatusSchema.parse(current.status);
   assertMissionTransition(from, input.to);
@@ -919,7 +934,8 @@ export async function transitionMissionTx(
     });
   }
 
-  if (input.cancelOpenBlocker) {
+  const terminal = ["completed", "failed", "cancelled"].includes(input.to);
+  if (input.cancelOpenBlocker || terminal) {
     await client.query(
       `UPDATE mission_blockers SET status = 'cancelled', resolved_at = now()
        WHERE mission_id = $1 AND status = 'open'`,
@@ -927,9 +943,23 @@ export async function transitionMissionTx(
     );
   }
 
+  if (terminal) {
+    await client.query(
+      `UPDATE mission_cycles SET status = 'interrupted', ended_at = now(), report_discarded = TRUE
+       WHERE mission_id = $1 AND status = 'waiting_approval'`,
+      [input.id],
+    );
+  }
+
   if (input.blocker) {
-    if (input.to !== "blocked") {
-      throw new Error("A mission blocker can only be opened on a blocked transition");
+    const scoped = typeof input.blocker.payload?.taskId === "number";
+    const pausedApproval = input.to === "paused" && input.parkApprovalCycleId;
+    if (input.to !== "blocked" && !pausedApproval &&
+        !(scoped && ["queued", "waiting", "paused"].includes(input.to))) {
+      throw new Error("Only task-specific requests can stay open during other work");
+    }
+    if (await getOpenMissionBlocker(input.id, client)) {
+      throw new Error("Cannot replace an unanswered mission request");
     }
     await openMissionBlockerTx(client, {
       ...input.blocker,
@@ -943,7 +973,7 @@ export async function transitionMissionTx(
   // after a later resume or blocker resolve.
   const supersede =
     input.supersedePendingCommands ??
-    (["completed", "failed", "cancelled"].includes(input.to) ||
+    (terminal ||
       (from === "running" &&
         (input.to === "paused" || input.to === "blocked")));
   if (supersede) {
@@ -1261,12 +1291,15 @@ export interface CreateCycleInput {
   workerId: string;
   runId: string;
   platformKeyRun?: boolean;
+  /** Resume a parked tool after intervening cycles, preserving sequence order. */
+  resumeFrom?: string;
   /** Maximum queued messages to consume for this prompt. */
   maxMessages?: number;
 }
 
 export interface CreatedCycle {
   cycle: MissionCycle;
+  openBlocker: MissionBlocker | null;
   /** Messages consumed for this cycle's prompt, oldest first. */
   messages: MissionMessage[];
   /** Bounded, already settled progress since the last owner report. */
@@ -1308,14 +1341,29 @@ export async function createMissionCycle(
     if (mission.cyclesUsed >= mission.maxCycles) {
       throw new MissionBudgetExhaustedError();
     }
-    const inFlight = await client.query<{ id: string }>(
-      `SELECT id FROM mission_cycles
+    const openBlocker = await getOpenMissionBlocker(input.missionId, client);
+    const held = openBlocker?.payload.taskId;
+    const pendingTaskId = typeof held === "number" ? held : null;
+    const inFlight = await client.query<{ id: string; status: string }>(
+      `SELECT id, status FROM mission_cycles
        WHERE mission_id = $1 AND status IN ('running','waiting_approval')
-       LIMIT 1`,
+       FOR UPDATE`,
       [input.missionId],
     );
-    if (inFlight.rows[0]) {
-      throw new MissionCycleInFlightError(input.missionId, inFlight.rows[0].id);
+    for (const row of inFlight.rows) {
+      if (row.status === "waiting_approval" && (
+        (pendingTaskId && openBlocker?.cycleId === row.id && openBlocker.kind === "approval") ||
+        (input.resumeFrom === row.id && !openBlocker)
+      )) continue;
+      throw new MissionCycleInFlightError(input.missionId, row.id);
+    }
+    if (input.resumeFrom) {
+      const parked = await client.query(
+        `UPDATE mission_cycles SET status = 'completed', ended_at = now()
+         WHERE id = $1 AND mission_id = $2 AND status = 'waiting_approval'
+         RETURNING id`, [input.resumeFrom, input.missionId],
+      );
+      if (!parked.rows.length) throw new Error("Approval is no longer waiting");
     }
 
     const seqResult = await client.query<{ seq: number | string }>(
@@ -1326,17 +1374,20 @@ export async function createMissionCycle(
     const cycleId = randomUUID();
     const cycleRow = await client.query<CycleRow>(
       `INSERT INTO mission_cycles (
-         id, mission_id, seq, run_id, status, wake_reason, platform_key_run
-       ) VALUES ($1,$2,$3,$4,'running',$5,$6)
+         id, mission_id, seq, run_id, status, wake_reason, platform_key_run,
+         pending_task_id, resumed_from
+       ) VALUES ($1,$2,$3,$4,'running',$5,$6,$7,$8)
        RETURNING id, mission_id, seq, run_id, status, wake_reason,
-                 platform_key_run, report, error, uncertain, started_at, ended_at`,
+                 platform_key_run, pending_task_id, resumed_from, report, error, uncertain, started_at, ended_at`,
       [
         cycleId,
         input.missionId,
         seq,
         input.runId,
-        mission.wakeReason,
+        input.resumeFrom ? "approval_resolved" : mission.wakeReason,
         input.platformKeyRun ?? false,
+        pendingTaskId,
+        input.resumeFrom ?? null,
       ],
     );
 
@@ -1355,7 +1406,7 @@ export async function createMissionCycle(
       [input.missionId, "Starting a cycle"],
     );
 
-    const messages = await claimPendingMessagesTx(
+    const messages = input.resumeFrom ? [] : await claimPendingMessagesTx(
       client,
       input.missionId,
       cycleId,
@@ -1365,7 +1416,7 @@ export async function createMissionCycle(
     await appendMissionEventTx(client, input.missionId, cycleId, "cycle_started", {
       cycleId,
       seq,
-      wakeReason: mission.wakeReason,
+      wakeReason: input.resumeFrom ? "approval_resolved" : mission.wakeReason,
       platformKeyRun: input.platformKeyRun ?? false,
     });
 
@@ -1393,6 +1444,7 @@ export async function createMissionCycle(
     }
     return {
       cycle,
+      openBlocker,
       messages,
       checkInHistory,
       mission: rowToMission(updated.rows[0]),
@@ -1405,9 +1457,20 @@ export async function getMissionCycle(
 ): Promise<MissionCycle | null> {
   const result = await query<CycleRow>(
     `SELECT id, mission_id, seq, run_id, status, wake_reason, platform_key_run,
-            report, error, uncertain, started_at, ended_at
+            pending_task_id, resumed_from, report, error, uncertain, started_at, ended_at
      FROM mission_cycles WHERE id = $1`,
     [cycleId],
+  );
+  return result.rows[0] ? rowToCycle(result.rows[0]) : null;
+}
+
+/** Independent work can put other completed cycles after a paused call. */
+export async function getWaitingApprovalCycle(missionId: string): Promise<MissionCycle | null> {
+  const result = await query<CycleRow>(
+    `SELECT id, mission_id, seq, run_id, status, wake_reason, platform_key_run,
+            pending_task_id, resumed_from, report, error, uncertain, started_at, ended_at
+     FROM mission_cycles WHERE mission_id = $1 AND status = 'waiting_approval'
+     ORDER BY seq DESC LIMIT 1`, [missionId],
   );
   return result.rows[0] ? rowToCycle(result.rows[0]) : null;
 }
@@ -1417,7 +1480,7 @@ export async function getLatestMissionCycle(
 ): Promise<MissionCycle | null> {
   const result = await query<CycleRow>(
     `SELECT id, mission_id, seq, run_id, status, wake_reason, platform_key_run,
-            report, error, uncertain, started_at, ended_at
+            pending_task_id, resumed_from, report, error, uncertain, started_at, ended_at
      FROM mission_cycles WHERE mission_id = $1
      ORDER BY seq DESC LIMIT 1`,
     [missionId],
@@ -1432,7 +1495,7 @@ export async function getLatestReportedCycle(
 ): Promise<MissionCycle | null> {
   const result = await query<CycleRow>(
     `SELECT id, mission_id, seq, run_id, status, wake_reason, platform_key_run,
-            report, error, uncertain, started_at, ended_at
+            pending_task_id, resumed_from, report, error, uncertain, started_at, ended_at
      FROM mission_cycles
      WHERE mission_id = $1 AND report IS NOT NULL AND report_discarded = FALSE
      ORDER BY seq DESC LIMIT 1`,
@@ -1447,7 +1510,7 @@ export async function listMissionCycles(
 ): Promise<MissionCycle[]> {
   const result = await query<CycleRow>(
     `SELECT id, mission_id, seq, run_id, status, wake_reason, platform_key_run,
-            report, error, uncertain, started_at, ended_at
+            pending_task_id, resumed_from, report, error, uncertain, started_at, ended_at
      FROM mission_cycles WHERE mission_id = $1
      ORDER BY seq DESC LIMIT $2`,
     [missionId, limit],
@@ -1629,10 +1692,10 @@ export async function resumeMissionCycleForApproval(
     const resumed = await client.query<CycleRow>(
       `UPDATE mission_cycles SET
          status = 'running', run_id = $3, wake_reason = 'approval_resolved',
-         ended_at = NULL, error = NULL
+         ended_at = NULL, error = NULL, report_discarded = FALSE
        WHERE id = $1 AND mission_id = $2 AND status = 'waiting_approval'
        RETURNING id, mission_id, seq, run_id, status, wake_reason,
-                 platform_key_run, report, error, uncertain, started_at, ended_at`,
+                 platform_key_run, pending_task_id, resumed_from, report, error, uncertain, started_at, ended_at`,
       [input.cycleId, input.missionId, input.runId],
     );
     const cycleRow = resumed.rows[0];
@@ -2088,8 +2151,9 @@ export async function openMissionBlockerTx(
 
 export async function getOpenMissionBlocker(
   missionId: string,
+  client: PgQueryable = getPoolOrTestClient(),
 ): Promise<MissionBlocker | null> {
-  const result = await query<BlockerRow>(
+  const result = await client.query<BlockerRow>(
     `SELECT id, mission_id, cycle_id, kind, status, title, detail, payload,
             resolution, resolved_by, resolved_at, created_at
      FROM mission_blockers WHERE mission_id = $1 AND status = 'open'`,

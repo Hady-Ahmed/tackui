@@ -295,7 +295,7 @@ export function createMissionWorker(
 /* ---------------------------------------------------------------------- */
 
 /** The migration the worker needs before its first claim (plan §8.1). */
-export const MISSION_SCHEMA_MIGRATION_ID = "0029";
+export const MISSION_SCHEMA_MIGRATION_ID = "0030";
 
 export interface WaitForMissionSchemaOptions {
   attempts?: number;
@@ -308,7 +308,7 @@ export interface WaitForMissionSchemaOptions {
 /**
  * Wait for the app's boot migration to land. The worker must never run
  * migrations itself: two processes racing DDL is a duplicate-key hazard, and
- * the app already applies `0029` at boot (`instrumentation.ts`). A bounded
+ * the app already applies `0030` at boot (`instrumentation.ts`). A bounded
  * wait turns "the app has not started yet" into a clear operator error instead
  * of a worker that crash-loops on missing tables.
  */
@@ -344,7 +344,7 @@ export async function waitForMissionSchema(
       ? ` Last error: ${lastError.message.slice(0, TEXT_LIMIT)}`
       : "";
   throw new Error(
-    `Migration ${MISSION_SCHEMA_MIGRATION_ID}_hybrid_wakes.sql was not applied after ${attempts} attempt(s). ` +
+    `Migration ${MISSION_SCHEMA_MIGRATION_ID}_task_blockers.sql was not applied after ${attempts} attempt(s). ` +
       "Start the app once so it runs migrations at boot (or run `npm run migrate`), then start the worker." +
       detail,
   );

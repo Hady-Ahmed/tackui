@@ -14,7 +14,7 @@ import {
   renderDossier,
   type RenderDossierContext,
 } from "./dossier";
-import { rankTasks } from "./tasks";
+import { approvalTask, rankTasks } from "./tasks";
 import { checkInDue, describeSchedule } from "./wake";
 import type {
   BlockerKind,
@@ -40,6 +40,7 @@ export interface CyclePromptInput {
     status: MissionCycleStatus;
     uncertain: boolean;
   } | null;
+  pendingTaskId?: number | null;
   now?: Date;
   /** The time the mission was due; defaults to the mission's next wake. */
   scheduledFor?: Date | null;
@@ -87,6 +88,12 @@ function reportInstructions(mode: Mission["approvalMode"]): string {
     "  Leave dependent tasks todo until their prerequisites are done.",
     "  Omit old closed tasks to stay within 50, removing references to finished work.",
     "  Revisit blocked tasks and proceed with independent work when safe.",
+    "  If several tasks exist, save the backlog before calling a guarded tool",
+    "  so the other tasks can proceed during confirmation.",
+    "- If one task needs help, mark it blocked with a note and report blocked",
+    "  with blocker.task_id, even if other work is ready. Leave independent tasks",
+    "  ready and set wake_at for the next useful session. Omit task_id only for",
+    "  a mission-wide issue. After a response, revisit that task and its dependencies.",
     "- If you cannot proceed without a credential, connection, tool, or human decision, report",
     "  `blocked` with the specific request. Do not guess or ask in plain text.",
     "- Input blocker contract: blocker.request = {questions: [{key, label,",
@@ -136,6 +143,17 @@ export function renderCyclePrompt(input: CyclePromptInput): string {
       promotedFor ? `#${task.id} (unlocks #${promotedFor})` : `#${task.id}`,
     );
     const overdue = ranked.filter((row) => row.overdue).map(({ task }) => `#${task.id}`);
+    const focus = approvalTask(mission.plan, (mission.lastCycleStart ?? now).getTime());
+    if (input.pendingTaskId) {
+      plan.push(
+        `PENDING OWNER REQUEST for task #${input.pendingTaskId}. Work only on independent tasks.`,
+        "Keep this task and dependent tasks unchanged. Never infer consent, repeat the request,",
+        "perform the pending action or call guarded tools. Record additional obstacles in notes.",
+        "Report continue when independent work runs out. The worker will wait for the owner.",
+      );
+    } else if (focus && mission.approvalMode === "ask_before_risky") {
+      plan.push(`Use guarded tools only for task #${focus} this cycle. Save a changed focus in plan first.`);
+    }
     plan.push(
       "TASK BACKLOG",
       JSON.stringify(mission.plan),

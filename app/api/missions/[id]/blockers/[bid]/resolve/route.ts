@@ -14,9 +14,7 @@ import { validationFailedResponse } from "@/lib/api/validation";
 
 /**
  * POST /api/missions/:id/blockers/:bid/resolve — resolve one open blocker
- * from an idle (blocked) mission. The transition is synchronous: blocked
- * missions hold no worker lease, so the route cancels the blocker and queues
- * the mission in one transaction.
+ * and deliver the answer at the next cycle boundary.
  */
 export function POST(
   request: Request,

@@ -317,3 +317,15 @@ it("rejects invalid schedules and deferral without a calendar", () => {
     expect(missionUpdateSchema.safeParse({ schedule }).success).toBe(false);
   }
 });
+
+it("allows a task-specific request only for a blocked task in this snapshot", () => {
+  const report = {
+    status: "blocked", summary: "Approval needed.", state: {},
+    blocker: { task_id: 2, kind: "approval", title: "Publish?", detail: "Check", request: {} },
+    plan: [{ id: 2, step: "Publish", status: "blocked", note: "Wait for approval", priority: "high" }],
+  };
+  expect(missionReportSubmissionSchema.parse(report).blocker?.task_id).toBe(2);
+  for (const changed of [{ status: "continue" }, { plan: [] }, { plan: [{ ...report.plan[0], status: "todo" }] }]) {
+    expect(missionReportSubmissionSchema.safeParse({ ...report, ...changed }).success).toBe(false);
+  }
+});

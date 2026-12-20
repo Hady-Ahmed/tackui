@@ -859,12 +859,6 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
         # approval resume (which reuses this agent object) can report.
         if fresh_fns or mission_fns:
             agent.tools = (agent.tools or []) + fresh_fns + mission_fns
-        # Arm AFTER every per-run Function is attached: the risk list names
-        # write tools that may live in a keyed toolkit built above. Agno reads
-        # requires_confirmation at execution time, not construction time, so
-        # the fresh per-run agent is the right (and isolated) place to set it.
-        mission_tools.arm_mission_risk_tools(agent, deps)
-
         # The thread id is client-supplied and becomes the session id — refuse
         # a run into another user's session before streaming starts.
         await assert_session_writable(
@@ -935,6 +929,9 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
                                     catalog.connector_index if catalog is not None else {}
                                 ),
                             )
+                # Filter or arm guarded tools after MCP connection tools
+                # have joined the fresh agent's per-run tool list.
+                mission_tools.arm_mission_risk_tools(agent, deps)
                 inner = _stream_component_run(agent, run_input, user_id=user_id, deps=deps)
                 try:
                     async for event in inner:

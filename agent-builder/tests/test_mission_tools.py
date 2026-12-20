@@ -955,3 +955,21 @@ def test_wire_malformed_mission_context_is_refused_before_streaming(client, monk
     assert mission_tools.MISSION_CONTEXT_ERROR in res.text
     assert captured == []
     assert TOKEN not in res.text
+
+
+def test_independent_work_omits_guarded_writes_and_keeps_safe_tools():
+    from agno.tools import Toolkit
+
+    toolkit = Toolkit(name="etsy", tools=[_risk_function("publish_listing"), _risk_function("get_shop")])
+    toolkit.async_functions["publish_listing"] = _risk_function("publish_listing")
+    agent = SimpleNamespace(tools=[toolkit, _risk_function("update_listing"), _risk_function("mission_report")])
+    deps = _mission_deps(
+        **{mission_tools.MISSION_CONTEXT_KEY: _mission_context(
+            independent_work=True, risk_tools=["publish_listing", "update_listing"]
+        )}
+    )
+    assert mission_tools.arm_mission_risk_tools(agent, deps) == 0
+    assert list(toolkit.get_async_functions()) == ["get_shop"]
+    assert [fn.name for fn in agent.tools] == ["etsy", "mission_report"]
+    blocker = mission_tools.MISSION_REPORT_PARAMETERS["properties"]["blocker"]
+    assert blocker["properties"]["task_id"]["type"] == "integer"

@@ -878,6 +878,7 @@ export function MissionView({
   const canRetry = mission.status === "failed" && !failedAgentMissing;
   const blockingBlocker =
     mission.status === "blocked" ? (detail.blocker ?? null) : null;
+  const requestTask = detail.blocker?.payload.taskId;
   const blockedByBlocker = blockingBlocker !== null;
   const composerDisabled =
     sending ||
@@ -1158,11 +1159,16 @@ export function MissionView({
           )}
         </dl>
 
-        {mission.status === "blocked" && (
+        {(mission.status === "blocked" || detail.blocker) && (
           <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
             <p>
-              This mission is waiting on you. Open Chat to review and resolve
-              the blocker.
+              {mission.status === "blocked"
+                ? "This mission is waiting on you. Open Chat to review and resolve the blocker."
+                : mission.status === "paused"
+                  ? "Your request is still open in Chat. Answering will keep the mission paused."
+                  : typeof requestTask === "number"
+                    ? `Task #${requestTask} needs your input. Other work can continue. Review the request in Chat.`
+                    : "An open request needs your attention in Chat."}
             </p>
             {tab !== "chat" && (
               <button
@@ -1295,6 +1301,7 @@ export function MissionView({
               <MissionChatActivity
                 mission={mission}
                 events={timeline}
+                hasRequest={!!detail.blocker}
                 now={pollClock || Date.parse(mission.updatedAt)}
               />
               <div ref={bottomRef} />
@@ -1626,11 +1633,13 @@ function chatActivityEvents(events: PublicMissionEvent[]): PublicMissionEvent[] 
  */
 function MissionChatActivity({
   mission,
+  hasRequest,
   events,
   now,
 }: {
   mission: PublicMission;
   events: PublicMissionEvent[];
+  hasRequest: boolean;
   now: number;
 }) {
   const status = mission.status;
@@ -1683,7 +1692,9 @@ function MissionChatActivity({
                       : `Next cycle ${wake}`}
               </p>
               <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-                {wakeDue
+                {hasRequest
+                  ? "You can answer the open request while the agent works on other tasks."
+                  : wakeDue
                   ? "The worker picks this up automatically. No action needed."
                   : mission.schedule && mission.nextCheckInAt && Date.parse(mission.nextCheckInAt) > dueAt
                     ? `Your update is due ${nextWakeLabel(mission.nextCheckInAt, now)}. See Timeline for ongoing work.`

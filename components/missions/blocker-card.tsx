@@ -607,7 +607,7 @@ export function MissionBlockerCard({
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-800 dark:bg-amber-900/60 dark:text-amber-200">
-              {kindLabel}
+              {kindLabel}{typeof blocker.payload.taskId === "number" && ` · Task #${blocker.payload.taskId}`}
             </span>
             <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-50">
               {blocker.title}

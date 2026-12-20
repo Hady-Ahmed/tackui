@@ -196,6 +196,7 @@ export const missionReportSchema = z
     blocker: z
       .object({
         kind: blockerKindSchema,
+        task_id: taskId.optional(),
         title: z.string().max(200),
         detail: z.string().max(4000),
         request: z.record(z.string(), z.unknown()),
@@ -210,6 +211,14 @@ export const missionReportSchema = z
     result: z.string().max(4000).optional(),
   })
   .superRefine((report, ctx) => {
+    if (report.blocker?.task_id !== undefined &&
+        (report.status !== "blocked" || !report.plan?.some((task) =>
+          task.id === report.blocker?.task_id && task.status === "blocked"))) {
+      ctx.addIssue({
+        code: "custom", path: ["blocker", "task_id"],
+        message: "Use task_id only for a blocked report and mark that task blocked with a note.",
+      });
+    }
     if (report.status === "blocked" && !report.blocker) {
       ctx.addIssue({
         code: "custom",

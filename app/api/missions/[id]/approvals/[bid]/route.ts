@@ -15,7 +15,7 @@ import { validationFailedResponse } from "@/lib/api/validation";
 /**
  * POST /api/missions/:id/approvals/:bid — accept or deny a tool-level or
  * protocol-level approval. The route is the executor: it checks budget
- * headroom, records the decision on the blocker, and queues the mission.
+ * headroom and records the decision for the next claim.
  * The worker's next claim resumes a `waiting_approval` cycle (tool-level) or
  * starts a fresh cycle with the decision message (protocol-level).
  */

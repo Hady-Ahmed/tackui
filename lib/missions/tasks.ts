@@ -122,3 +122,33 @@ export function describeTaskChanges(before: MissionPlanStep[], after: MissionPla
   const extra = changes.length > 4 ? ` +${changes.length - 4} more` : "";
   return changes.slice(0, 4).join(" · ") + extra;
 }
+
+/** The active task is the only one a guarded tool call may belong to.
+ * No structured backlog or ambiguous concurrent work means a global pause. */
+export function approvalTask(plan: MissionPlanStep[], now: number): number | undefined {
+  const doing = plan.filter((task) => task.status === "doing");
+  if (doing.length > 1) return undefined;
+  return doing[0]?.id ?? rankTasks(plan, now).find((row) => row.ready)?.task.id;
+}
+
+/** Freeze the pending request and the dependency paths behind it. A late
+ * owner response cannot authorize work in a cycle that never saw it. */
+export function heldTaskError(before: MissionPlanStep[], after: MissionPlanStep[], id: number): string | null {
+  const protectedIds = new Set([id]);
+  for (let i = 0; i < before.length; i++) {
+    const size = protectedIds.size;
+    for (const task of before) {
+      if (task.id && task.depends_on?.some((dep) => protectedIds.has(dep))) protectedIds.add(task.id);
+    }
+    if (protectedIds.size === size) break;
+  }
+  for (const task of before) {
+    if (!task.id || !protectedIds.has(task.id)) continue;
+    const next = after.find((item) => item.id === task.id);
+    if (!next || next.status !== task.status || next.step !== task.step ||
+        String(next.depends_on ?? []) !== String(task.depends_on ?? [])) {
+      return `Keep task #${task.id} and its dependencies unchanged while #${id} awaits an answer.`;
+    }
+  }
+  return null;
+}

@@ -518,6 +518,42 @@ describe("POST /api/internal/missions/[id]/report — body validation", () => {
     expect((await getMissionCycle(cycleId))?.report).toBeNull();
   });
 
+  it("protects pending tasks and dependents even if the answer arrived mid-run", async () => {
+    const held = { id: 1, step: "Publish", priority: "high", status: "blocked", note: "Approval" };
+    const child = { id: 2, step: "Promote", priority: "high", status: "todo", depends_on: [1] };
+    const other = { id: 3, step: "Research", priority: "low", status: "todo" };
+    const plan = [held, child, other];
+    await query("UPDATE missions SET plan = $2 WHERE id = $1", [missionId, JSON.stringify(plan)]);
+    await query("UPDATE mission_cycles SET pending_task_id = 1 WHERE id = $1", [cycleId]);
+    const submit = (tasks: unknown[], blocked = false) =>
+      callPost(missionId, reportRequest(missionId, {
+        token: tokenFor(missionId, cycleId),
+        body: { status: blocked ? "blocked" : "continue", summary: "Research.", plan: tasks, state: {},
+          ...(blocked ? { blocker: { kind: "input", title: "Another", detail: "Question", request: {} } } : {}),
+        },
+      }));
+    expect((await submit([{ ...held, status: "done" }, child, other])).status).toBe(400);
+    expect((await submit([held, { ...child, depends_on: [], status: "doing" }, other])).status).toBe(400);
+    expect((await submit(plan, true)).status).toBe(400);
+    expect((await getMissionCycle(cycleId))?.report).toBeNull();
+    expect((await submit([held, child, { ...other, status: "done" }])).status).toBe(200);
+  });
+
+  it("retains current work when a resumed tool reports against an older plan", async () => {
+    const plan = [{ id: 3, step: "Research", priority: "high", status: "done" }];
+    await query("UPDATE missions SET plan = $2 WHERE id = $1", [missionId, JSON.stringify(plan)]);
+    await query("UPDATE mission_cycles SET resumed_from = 'paused-call' WHERE id = $1", [cycleId]);
+    const res = await callPost(missionId, reportRequest(missionId, {
+      token: tokenFor(missionId, cycleId),
+      body: { status: "done", summary: "Published as approved.", result: "Published", plan: [],
+        state: { stale: true }, handoff: "old snapshot" },
+    }));
+    expect(res.status).toBe(200);
+    const saved = (await getMissionCycle(cycleId))?.report;
+    expect(saved).toMatchObject({ status: "continue", summary: "Published as approved.", state: {}, plan });
+    expect(saved).not.toHaveProperty("handoff");
+  });
+
   it("keeps the mailbox open to correct invalid dependencies, lost tasks and premature completion", async () => {
     const task = { id: 1, step: "Prepare images", priority: "high", status: "todo" };
     await query("UPDATE missions SET plan = $2 WHERE id = $1", [missionId, JSON.stringify([task])]);
