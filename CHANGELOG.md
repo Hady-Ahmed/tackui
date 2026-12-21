@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: Run Missions in source-built Docker Compose deployments.** The
+  web app and worker use the same locally built image, with the shared Mission
+  settings and AgentOS callback URL.
+
 - **Pause Missions whose builder agent has gone missing.** Chat explains
   what to restore before resuming.
 

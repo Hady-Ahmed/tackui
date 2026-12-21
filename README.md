@@ -40,35 +40,41 @@ A unified frontend for custom agents speaking the [AG-UI protocol](https://docs.
 
 > A hosted instance is available at [tackui.com](https://tackui.com).
 
-### Option A: Prebuilt image (no clone)
+### Option A: Prebuilt web app and worker
 
-```bash
-mkdir tackui && cd tackui
-curl -fsSL https://raw.githubusercontent.com/Hady-Ahmed/tackui/main/docker-compose.yml -o docker-compose.yml
-docker compose up -d
-```
-
-Pulls the published image from GHCR — no source checkout, no local build.
-To update later: `docker compose pull && docker compose up -d`.
-
-> Note: `NEXT_PUBLIC_*` vars (Sentry client, Umami analytics) are baked at build time — the prebuilt image can't enable them. See [Build-time vs runtime](#build-time-vs-runtime-environment-variables) below.
-
-### Option B: Build from source (development / patches)
+Clone the repository so Compose has the AgentOS build context. Generate the
+shared secret once for a fresh checkout and save it in the Compose `.env`
+file. Reuse that file on subsequent starts.
 
 ```bash
 git clone https://github.com/Hady-Ahmed/tackui.git
 cd tackui
+(umask 077 && printf 'AGENTOS_JWT_SECRET=%s\n' "$(openssl rand -hex 32)" > .env)
+docker compose up -d
+```
+
+Compose pulls the web app and worker from GHCR and builds AgentOS from
+`agent-builder/`. To update later, check out the matching release source and
+run `docker compose pull && docker compose up -d --build`.
+
+Client monitoring variables are baked into the web image. See
+[Build-time vs runtime](#build-time-vs-runtime-environment-variables) to
+enable them.
+
+### Option B: Build from source (development / patches)
+
+Follow the clone and secret setup in Option A, then run:
+
+```bash
 docker compose -f docker-compose.dev.yml up --build
 ```
 
-Same stack, but builds the app image locally from your checkout — changes
-to the code show up on rebuild. Plain `docker compose up` in a cloned repo
-pulls the *released* image, not your local changes; use `-f docker-compose.dev.yml`
-whenever you're working on the source.
+This uses the same service configuration, with the web app and worker
+running the same locally built image.
 
-Either way, open [http://localhost:3000](http://localhost:3000) — Postgres,
-migrations, and the app all start automatically. Auth is disabled by default
-(solo mode); see [Self-hosting](#self-hosting-with-docker) to enable it.
+Either way, open [http://localhost:3000](http://localhost:3000). Postgres,
+migrations, and the app start automatically. Auth is disabled by default.
+See [Self-hosting](#self-hosting-with-docker) to enable it.
 
 ### Option C: Manual setup
 
@@ -91,6 +97,7 @@ Create a `.env.local` file:
 DATABASE_URL=postgres://postgres:postgres@localhost:5432/postgres
 BETTER_AUTH_SECRET=<generate with: openssl rand -hex 32>
 BETTER_AUTH_URL=http://localhost:3000
+DB_ENCRYPTION_KEY=<generate a separate value with: openssl rand -hex 32>
 
 # Optional: skip login entirely (solo mode)
 # AUTH_DISABLED=true
@@ -130,38 +137,34 @@ local dev, trying the app, or single-user self-hosted deployments.
 
 ### With auth enabled
 
-```bash
-BETTER_AUTH_SECRET=$(openssl rand -hex 32) \
-AUTH_DISABLED=false \
-docker compose up
+Add these values to the Compose `.env` file created during Quick Start.
+Generate each secret independently with `openssl rand -hex 32` and keep
+the values when you restart or update. Set `BETTER_AUTH_URL` to the origin
+users will actually visit.
+
+```dotenv
+AUTH_DISABLED=false
+BETTER_AUTH_SECRET=<generated secret>
+BETTER_AUTH_URL=http://localhost:3000
+DB_ENCRYPTION_KEY=<generated encryption key>
 ```
 
-The first user to sign up becomes the admin. Configure social login providers
-by passing their env vars:
-
-```bash
-BETTER_AUTH_SECRET=$(openssl rand -hex 32) \
-AUTH_DISABLED=false \
-GITHUB_CLIENT_ID=your_id \
-GITHUB_CLIENT_SECRET=your_secret \
-docker compose up
-```
+Run `docker compose up -d`. The first user to sign up becomes the admin.
+Set the provider variables under [Authentication](#authentication) to
+enable social login.
 
 ### Data persistence
 
-Postgres data is stored in a named Docker volume (`pg_data`) and persists
-across `docker compose down` + `up`. To wipe all data:
-
-```bash
-docker compose down -v
-```
+Compose persists app Postgres data in `pg_data`, AgentOS Postgres data in
+`pg_data_builder`, and Mission artifacts in `minio_data`. Keep all three
+volumes and the corresponding secrets when backing up a full deployment.
 
 ### Updating
 
 Prebuilt image (default):
 
 ```bash
-docker compose pull && docker compose up -d
+docker compose pull && docker compose up -d --build
 ```
 
 From source:

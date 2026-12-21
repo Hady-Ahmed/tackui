@@ -1097,6 +1097,9 @@ npm run worker
 
 # Bundled stack: app + worker + Postgres + MinIO/Silo + AgentOS
 docker compose up -d
+
+# Build that same stack from the checkout
+docker compose -f docker-compose.dev.yml up -d --build
 ```
 
 `npm run build:worker` produces `dist/mission-worker.cjs`; the production image
