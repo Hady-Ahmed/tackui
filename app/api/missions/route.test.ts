@@ -53,6 +53,10 @@ import { POST as budgetPOST } from "./[id]/budget/route";
 import { POST as resolvePOST } from "./[id]/blockers/[bid]/resolve/route";
 import { POST as secretPOST } from "./[id]/blockers/[bid]/secret/route";
 import { POST as approvalPOST } from "./[id]/approvals/[bid]/route";
+import { GET as triggersGET, POST as triggersPOST } from "./[id]/triggers/route";
+import { DELETE as triggersDELETE, PATCH as triggersPATCH } from "./[id]/triggers/[triggerId]/route";
+import { enqueueTriggerEvent, findIncomingTrigger, verifyTriggerDelivery } from "@/lib/missions/trigger-store";
+import { saveConnectionApp, storeConnectionTokens } from "@/lib/integrations/connections";
 import { getCurrentUser } from "@/lib/auth/context";
 import { getAgent } from "@/lib/agents/agent-store";
 import { fetchPlatformCatalog } from "@/lib/agents/builder";
@@ -1967,5 +1971,94 @@ describe("mission tool permission settings", () => {
     );
     expect(refused.status).toBe(409);
     expect((await getMission(mission.id))?.toolPolicy).toEqual(nextPolicy);
+  });
+});
+
+describe("mission event trigger management", () => {
+  const url = "/api/missions/triggers";
+
+  itPg("creates, lists, rotates, and removes a webhook using one-time tokens", async () => {
+    const mission = await seedMission();
+    const created = await triggersPOST(post(url, { source: "webhook", label: "New orders" }), params(mission.id));
+    expect(created.status).toBe(201);
+    expect(created.headers.get("cache-control")).toBe("no-store");
+    const { token, trigger } = await created.json();
+    expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+
+    const list = await triggersGET(new Request("http://localhost" + url), params(mission.id));
+    expect(await list.json()).toEqual({
+      triggers: [{ id: trigger.id, source: "webhook", label: "New orders",
+        configured: true, etsyShopId: null, lastReceivedAt: null }],
+    });
+
+    const context = { params: Promise.resolve({ id: mission.id, triggerId: trigger.id }) };
+    const previous = (await findIncomingTrigger(trigger.id))!;
+    const rotated = await triggersPATCH(patch(url, { action: "rotate" }), context);
+    expect(rotated.status).toBe(200);
+    const updated = (await findIncomingTrigger(trigger.id))!;
+    const rotatedToken = (await rotated.json()).token;
+    expect(verifyTriggerDelivery(updated, new Headers({ Authorization: "Bearer " + token }), Buffer.alloc(0))).toBe(false);
+    expect(verifyTriggerDelivery(updated, new Headers({ Authorization: "Bearer " + rotatedToken }), Buffer.alloc(0))).toBe(true);
+    await expect(enqueueTriggerEvent(previous, "delivery", "order", {})).rejects.toHaveProperty("status", 401);
+    await enqueueTriggerEvent(updated, "delivery", "order", { orderId: "1" });
+
+    const removed = await triggersDELETE(new Request("http://localhost" + url), context);
+    expect(removed.status).toBe(204);
+    expect(await findIncomingTrigger(trigger.id)).toBeNull();
+    const pending = await query("SELECT id FROM mission_trigger_deliveries WHERE trigger_id = $1", [trigger.id]);
+    expect(pending.rows).toEqual([]);
+  });
+
+  itPg("rejects malformed forms, missing IDs, and another user's trigger access", async () => {
+    const mission = await seedMission();
+    const created = await triggersPOST(post(url, { source: "webhook", label: "Orders" }), params(mission.id));
+    const { trigger } = await created.json();
+    const context = { params: Promise.resolve({ id: mission.id, triggerId: trigger.id }) };
+    const missing = { params: Promise.resolve({ id: mission.id, triggerId: randomUUID() }) };
+    const request = new Request("http://localhost" + url);
+    expect((await triggersPOST(post(url, { source: "unknown", label: "" }), params(mission.id))).status).toBe(400);
+    expect((await triggersPATCH(patch(url, { action: "set_etsy_secret", secret: "bad" }), context)).status).toBe(400);
+    expect((await triggersPATCH(patch(url, { action: "rotate" }), missing)).status).toBe(404);
+    expect((await triggersDELETE(request, missing)).status).toBe(404);
+
+    vi.mocked(getCurrentUser).mockResolvedValue(OTHER);
+    expect((await triggersGET(request, params(mission.id))).status).toBe(404);
+    expect((await triggersPOST(post(url, { source: "webhook", label: "Orders" }), params(mission.id))).status).toBe(404);
+    expect((await triggersPATCH(patch(url, { action: "rotate" }), context)).status).toBe(404);
+    expect((await triggersDELETE(request, context)).status).toBe(404);
+  });
+
+  itPg("binds Etsy triggers to the current connected shop and refuses a different shop", async () => {
+    const mission = await seedMission();
+    const payload = { source: "etsy_order_paid", label: "Paid orders" };
+    expect((await triggersPOST(post(url, payload), params(mission.id))).status).toBe(409);
+    const app = { orgId: USER.orgId, userId: USER.id, provider: "etsy" as const,
+      appKey: "app-key", appSecret: "app-secret", appName: null };
+    await saveConnectionApp(app);
+    const grant = { userId: USER.id, provider: "etsy" as const, accessToken: "access-token",
+      refreshToken: "refresh-token", accessExpiresAt: new Date(Date.now() + 60_000),
+      scopes: ["shops_r"], accountId: "12", accountName: "Original shop" };
+    await storeConnectionTokens(grant);
+
+    const created = await triggersPOST(post(url, payload), params(mission.id));
+    expect(created.status).toBe(201);
+    const { trigger } = await created.json();
+    expect(trigger).toMatchObject({ configured: false, etsyShopId: "12" });
+
+    const secret = "whsec_" + Buffer.alloc(32, 7).toString("base64");
+    const context = { params: Promise.resolve({ id: mission.id, triggerId: trigger.id }) };
+    const saved = await triggersPATCH(patch(url, { action: "set_etsy_secret", secret }), context);
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toEqual({ trigger: { ...trigger, configured: true } });
+
+    const incoming = (await findIncomingTrigger(trigger.id))!;
+    await expect(enqueueTriggerEvent(incoming, "wrong-shop", "order.paid", { shopId: "99" }))
+      .rejects.toHaveProperty("status", 403);
+    await expect(enqueueTriggerEvent(incoming, "right-shop", "order.paid", { shopId: "12" }))
+      .resolves.toMatchObject({ accepted: true });
+
+    await storeConnectionTokens({ ...grant, accountId: "99" });
+    await expect(enqueueTriggerEvent(incoming, "previous-shop", "order.paid", { shopId: "12" }))
+      .rejects.toHaveProperty("status", 403);
   });
 });

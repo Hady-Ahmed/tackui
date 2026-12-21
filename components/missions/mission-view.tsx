@@ -1470,6 +1470,7 @@ export function MissionView({
         >
           <MissionPlanTab
             mission={mission}
+            showEventTriggers
             busy={!!busy}
             onScheduleSave={(schedule) => saveSettings({ schedule })}
             onConstraintsSave={(constraints) => saveSettings({ constraints })}

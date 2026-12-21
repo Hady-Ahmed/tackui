@@ -76,6 +76,7 @@ import {
 } from "./token";
 import type { MissionReport } from "./schemas";
 import { searchMissionMemory } from "./memory";
+import { createMissionTrigger, enqueueTriggerEvent, findIncomingTrigger } from "./trigger-store";
 
 const ORG = "org-missions";
 const WORKER = "worker-test";
@@ -2289,6 +2290,120 @@ it("runs independent work, sends a due owner check-in once, and keeps the next w
   });
   expect(notifyMissionTransition).toHaveBeenCalledTimes(1);
   expect(notifyMissionTransition).toHaveBeenCalledWith(expect.objectContaining({ kind: "check_in" }));
+});
+
+it("claims a webhook event before the check-in and acknowledges it once", async (ctx) => {
+  ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+  const mission = await createMission(missionInput({
+    schedule: { frequency: "weekly", time: "09:00", weekday: 1, tz: "UTC" },
+    startOnSchedule: true,
+  }));
+  const checkAt = mission.nextCheckInAt;
+  expect(checkAt?.getTime()).toBeGreaterThan(Date.now());
+  const { trigger } = await createMissionTrigger(mission.id, mission, "webhook", "Orders");
+  const incoming = (await findIncomingTrigger(trigger.id))!;
+  await expect(enqueueTriggerEvent(incoming, "order-2", "order.created", {
+    orderId: "2", api_key: "private-token", note: "sender-provided text",
+  })).resolves.toEqual({ accepted: true, duplicate: false });
+  await expect(enqueueTriggerEvent(incoming, "order-2", "order.created", {}))
+    .resolves.toEqual({ accepted: false, duplicate: true });
+  expect(await getMission(mission.id)).toMatchObject({
+    status: "queued", wakeReason: "event", nextCheckInAt: checkAt,
+  });
+
+  const runner = fakeRunner([async ({ input, finish }) => {
+    const prompt = input.messages[0].content;
+    expect(prompt).toContain("WORK SESSION");
+    expect(prompt).toContain("INCOMING EVENTS");
+    expect(prompt).toContain('"orderId":"2"');
+    expect(prompt).toContain('"deliveryId":"order-2"');
+    expect(prompt).not.toContain("private-token");
+    expect(prompt).not.toContain("CHECK-IN DUE");
+    await storeReport(mission.id, { status: "done", summary: "Handled the new order." });
+    finish();
+  }]);
+  expect((await runMission(await reclaim(mission.id), options(), deps(runner))).outcome).toBe("waiting");
+  expect(await getMission(mission.id)).toMatchObject({ nextWakeAt: checkAt, nextCheckInAt: checkAt, lastCheckInAt: null });
+  const deliveries = await query("SELECT data, processed_at FROM mission_trigger_deliveries WHERE trigger_id = $1", [trigger.id]);
+  expect(deliveries.rows).toEqual([{ data: {}, processed_at: expect.any(Date) }]);
+  await expect(enqueueTriggerEvent(incoming, "order-2", "order.created", {}))
+    .resolves.toEqual({ accepted: false, duplicate: true });
+  expect((await listMissionEvents(mission.id)).filter((entry) => entry.type === "trigger_received")).toHaveLength(1);
+  expect(notifyMissionTransition).not.toHaveBeenCalled();
+});
+
+it("dispatches an event received during a run after the minimum wake interval", async (ctx) => {
+  ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+  const { mission, claimed } = await seed({
+    schedule: { frequency: "weekly", time: "09:00", weekday: 1, tz: "UTC" },
+    minWakeMinutes: 5,
+  });
+  const { trigger } = await createMissionTrigger(mission.id, mission, "webhook", "Orders");
+  const incoming = (await findIncomingTrigger(trigger.id))!;
+  const runner = fakeRunner([async ({ input, finish }) => {
+    expect(input.messages[0].content).not.toContain("INCOMING EVENTS");
+    await enqueueTriggerEvent(incoming, "order-3", "order.created", {});
+    expect(await getMission(mission.id)).toMatchObject({ status: "running" });
+    await storeReport(mission.id, { status: "done", summary: "Finished the previous work." });
+    finish();
+  }]);
+  expect((await runMission(claimed!, options(), deps(runner))).outcome).toBe("waiting");
+  const updated = (await getMission(mission.id))!;
+  expect(updated.wakeReason).toBe("event");
+  expect(updated.nextWakeAt.getTime()).toBe(updated.lastCycleStart!.getTime() + 5 * 60_000);
+  expect(updated.nextCheckInAt).toEqual(mission.nextCheckInAt);
+});
+
+it("defers an event to the end of quiet hours while preserving the scheduled check-in", async (ctx) => {
+  ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+  const mission = await createMission(missionInput({
+    quietHours: { start: "22:00", end: "06:00", tz: "UTC" },
+    schedule: { frequency: "weekly", time: "09:00", weekday: 1, tz: "UTC" },
+    startOnSchedule: true,
+  }));
+  const { trigger } = await createMissionTrigger(mission.id, mission, "webhook", "Orders");
+  const incoming = (await findIncomingTrigger(trigger.id))!;
+  const quietDelivery = new Date(mission.nextCheckInAt!);
+  quietDelivery.setUTCHours(-1, 0, 0, 0);
+  const quietEnd = new Date(mission.nextCheckInAt!);
+  quietEnd.setUTCHours(6, 0, 0, 0);
+  await enqueueTriggerEvent(incoming, "overnight-order", "order.created", {}, quietDelivery);
+  expect(await getMission(mission.id)).toMatchObject({
+    status: "waiting", wakeReason: "event", nextWakeAt: quietEnd,
+    nextCheckInAt: mission.nextCheckInAt,
+  });
+});
+
+it("holds events through a user pause and redelivers them after a worker failure", async (ctx) => {
+  ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+  const mission = await createMission(missionInput());
+  await transitionMission({ id: mission.id, expected: "queued", to: "paused", patch: { pausedReason: "user" } });
+  const { trigger } = await createMissionTrigger(mission.id, mission, "webhook", "Orders");
+  const incoming = (await findIncomingTrigger(trigger.id))!;
+  await enqueueTriggerEvent(incoming, "durable-order", "order.created", {});
+  expect(await getMission(mission.id)).toMatchObject({ status: "paused", pausedReason: "user" });
+  await transitionMission({ id: mission.id, expected: "paused", to: "queued" });
+  const first = fakeRunner([({ input, fail }) => {
+    expect(input.messages[0].content).toContain('"deliveryId":"durable-order"');
+    fail("Temporary transport issue");
+  }]);
+  await runMission(await reclaim(mission.id), options(), deps(first));
+  const deliveries = await query(
+    "SELECT cycle_id, processed_at FROM mission_trigger_deliveries WHERE trigger_id = $1",
+    [trigger.id],
+  );
+  expect(deliveries.rows).toEqual([{ cycle_id: null, processed_at: null }]);
+  await query("UPDATE missions SET next_wake_at = now() WHERE id = $1", [mission.id]);
+  const retry = fakeRunner([async ({ input, finish }) => {
+    expect(input.messages[0].content).toContain('"deliveryId":"durable-order"');
+    await storeReport(mission.id, { status: "done", summary: "Handled the order.", result: "Order recorded in the fulfillment backlog." });
+    finish();
+  }]);
+  const result = await runMission(await reclaim(mission.id), options(), deps(retry));
+  const retriedCycle = await getLatestMissionCycle(mission.id);
+  expect(result.outcome, retriedCycle?.error ?? undefined).toBe("completed");
+  await expect(enqueueTriggerEvent(incoming, "late-order", "order.created", {}))
+    .rejects.toHaveProperty("status", 410);
 });
 
 it("persists agent-created tasks and revises priorities across independent claims", async (ctx) => {

@@ -24,13 +24,9 @@ const PUBLIC_ROUTES = SAAS_MODE
   : AUTH_ROUTES;
 const AUTH_API_PREFIX = "/api/auth";
 const HEALTH_PREFIX = "/api/health";
-// Dispatcher → app machine callbacks (mission reports/artifacts) carry no
-// session cookie; they authenticate with a mission token inside the route
-// itself. The cookie-gate bypass must come AFTER the `/api/*` global IP
-// flood check (the health/webhook early-return is BEFORE it — copying that
-// placement would silently drop the IP cap). Only routes that verify a
-// mission token may live under this prefix: never widen the bypass to an
-// internal route without its own token validation.
+// Machine callbacks authenticate within the route. Dispatcher callbacks
+// verify a mission token; event triggers verify their own credential or
+// provider signature. Keep this session bypass after the global IP flood check.
 const INTERNAL_API_PREFIX = "/api/internal/";
 // Artifact downloads are reached by the mission token from the Etsy toolkit
 // (no session cookie) as well as by the owner's browser session. The route
@@ -145,10 +141,9 @@ export async function proxy(request: NextRequest) {
     if (blocked) return blocked;
   }
 
-  // Token-authenticated internal callbacks (missions) and artifact
-  // downloads: each route verifies its own bearer token, so the cookie gate
-  // does not apply. Placed after the flood check on purpose — these remain
-  // under the per-IP cap.
+  // Internal callbacks, artifact downloads and OAuth callbacks have
+  // route-specific authentication. Run the IP flood check before bypassing
+  // the cookie gate.
   if (
     pathname.startsWith(INTERNAL_API_PREFIX) ||
     pathname.startsWith(ARTIFACT_DOWNLOAD_PREFIX) ||

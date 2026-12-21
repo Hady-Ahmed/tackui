@@ -48,6 +48,7 @@ export const WAKE_REASONS = [
   "wake",
   "steer",
   "blocker_resolved",
+  "event",
   "approval_resolved",
   "reopen",
   "retry",

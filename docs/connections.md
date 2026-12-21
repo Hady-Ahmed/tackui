@@ -319,6 +319,12 @@ badge linking to `/app/connections`.
   expects. Etsy's own OAuth helpers (`lib/integrations/etsy/oauth.ts`)
   remain the HTTP boundary the adapter calls.
 
+A mission owner can bind a paid-order trigger to their connected Etsy shop.
+The Etsy developer portal sends a signed `order.paid` event with the receipt
+identifier. This setup uses the existing connection and does not request
+additional OAuth scopes. See [mission event triggers](missions.md#event-triggers)
+for setup.
+
 ## Environment
 
 - `DB_ENCRYPTION_KEY` — required for the encrypted app/token/state rows.

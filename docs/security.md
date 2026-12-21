@@ -452,12 +452,14 @@ Enforced in route handlers, post-auth, keyed by `user.id`. Limits (see
 | `/api/admin/platform/catalog` PUT + `/api/admin/platform/test-model` POST | 30/min per user (`adminMutate`) — separate from `agentMutate`: admin configuration legitimately bursts (fix-and-resave loops, model testing) and must not compete with the member-facing mutation budget | — |
 | `/api/billing/checkout` POST + `/api/billing/portal` POST | 10/min per user (`billingMutate`) — each creates an outbound Stripe session | — |
 | `/api/billing/subscription` GET + `/api/org` GET | 60/min per user (`accountRead`) | — |
+| `/api/internal/mission-triggers/:triggerId` POST | 60/min per owner (`missionTrigger`), after delivery authentication. The global per-IP flood cap also applies. | — |
 | `/api/internal/missions/*` POST | 120/min per token's user (`missionCallback`, `MISSION_CALLBACK_RATE_MAX`-overridable) — dispatcher report/artifact callbacks; keyed by the token's user after verification, and the per-IP flood cap still applies | — |
 | `/api/artifacts/[id]` GET | 180/min per token's user (mission token) or session user (`missionRead`, `MISSION_READ_RATE_MAX`-overridable) — owner-only; a token for another mission is 403 | — |
 | `/api/connections` GET + `/api/connections/[provider]` GET | 60/min per user (shares `agentRead`) — status reads never expose a secret | — |
 | `/api/connections/[provider]` GET/DELETE + `/app` PUT + `/authorize` GET + `/callback` GET + `/test` POST | 20/min per user (`connectionMutate`; the callback is keyed by the state row's user) — every one of these encrypts/decrypts secrets or makes an outbound provider call | — |
 | `/api/missions` GET + `/api/missions/[id]` GET + `/api/missions/[id]/messages` + `/api/missions/[id]/timeline` | 180/min per user (`missionRead`, `MISSION_READ_RATE_MAX`-overridable) — the combined detail poll is one request every 2s per open mission; the budget leaves headroom for two tabs | — |
 | `/api/missions` POST | 10/min per user (`missionCreate`, `MISSION_CREATE_RATE_MAX`-overridable); also capped by `MISSION_ACTIVE_LIMIT` active missions (default 5) | — |
+| `/api/missions/[id]/triggers` GET / POST + `/triggers/:triggerId` PATCH / DELETE | 180/min per user (`missionRead`) for GET, 30/min (`missionMutate`) for writes | — |
 | `/api/missions/[id]` PATCH/DELETE + `/seen` + `/steer` + `/pause` + `/resume` + `/stop` + `/reopen` + `/retry` + `/budget` | 30/min per user (`missionMutate`, `MISSION_MUTATE_RATE_MAX`-overridable) | — |
 
 Org member mutations (create workspace, invites, role changes) have no

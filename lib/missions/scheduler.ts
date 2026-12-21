@@ -20,6 +20,7 @@
  * use the real Postgres harness (lib/db/test-postgres.ts).
  */
 
+import { releaseTriggerEvents } from "./trigger-events";
 import { logError } from "@/lib/log/error";
 import { query, withTransaction } from "@/lib/db/pg";
 import type { Mission } from "./types";
@@ -210,6 +211,9 @@ export async function recoverExpiredLeases(
         // have landed between `finishMissionCycle` and the mission transition.
         const hadReport = Boolean(latestCycle?.has_report);
         const wasRunning = latestCycle?.status === "running";
+        if (cycleId && !hadReport && latestCycle?.status !== "waiting_approval") {
+          await releaseTriggerEvents(cycleId, client);
+        }
         if (cycleId && wasRunning) {
           await client.query(
             `UPDATE mission_cycles SET

@@ -81,7 +81,7 @@ full table lives in `lib/missions/state-machine.ts`; every status transition
 carries its expected current status, so a transition that lost a race returns
 "no row" rather than corrupting state.
 
-## Schema (migrations 0022, 0023, 0025, 0027–0033)
+## Schema (migrations 0022, 0023, 0025, 0027–0034)
 
 - **`missions`** — the mission row: goal, success criteria, constraints,
   status, budget (`max_cycles` / `cycles_used`), schedule (nullable `schedule` JSONB, `next_wake_at`,
@@ -299,6 +299,9 @@ the surface instead of showing a list that can never progress.
 | GET | `/api/missions/:id/messages` | curated chat history (`before`, `limit`) | `missionRead` |
 | GET | `/api/missions/:id/timeline` | journal events (`after`, `order=asc\|desc`) | `missionRead` |
 | GET | `/api/missions/:id/artifacts` | artifact metadata, newest first (no storage keys) | `missionRead` |
+| GET / POST | `/api/missions/:id/triggers` | list or create event triggers with `{source, label}` | `missionRead` / `missionMutate` |
+| PATCH / DELETE | `/api/missions/:id/triggers/:triggerId` | rotate a bearer token, save an Etsy signing secret, or remove the trigger | `missionMutate` |
+| POST | `/api/internal/mission-triggers/:triggerId` | receive a signed Etsy webhook or a bearer-authenticated generic webhook | `missionTrigger` |
 | POST | `/api/missions/:id/steer` | `{message, interrupt?}` | `missionMutate` |
 | POST | `/api/missions/:id/pause` | pause now, or queue the command while running | `missionMutate` |
 | POST | `/api/missions/:id/resume` | resume a paused mission (budget pauses need headroom) | `missionMutate` |
@@ -808,7 +811,7 @@ carries it out.
   validates the worker's own environment: `DATABASE_URL`, a ≥32-byte
   `MISSION_CALLBACK_SECRET`, an absolute http(s)
   `MISSION_CALLBACK_BASE_URL`, and `DB_ENCRYPTION_KEY` whenever auth is
-  enabled. It waits (bounded, 60 × 2 s) for migration `0033` to appear and
+  enabled. It waits (bounded, 60 × 2 s) for migration `0034` to appear and
   never runs migrations itself — the app applies them at boot. A missing
   migration fails with an operator-facing message instead of a crash loop.
 - **Loop.** Up to `MISSION_WORKER_CONCURRENCY` cycles run at once. The
@@ -954,6 +957,44 @@ no-op; a send or marker failure is logged and never changes the cycle
 outcome. Delivery is at-most-once: the marker is claimed before the provider
 call, so a transient send failure is not retried (a later transition with a
 new key will send again).
+
+## Event triggers
+
+Open an existing mission and choose **Plan → Event triggers**. Add a trigger
+and tell the agent in its goal or standing instructions what to do when the
+event arrives. A mission can have up to ten triggers. Keep ongoing work on a
+daily or weekly schedule for owner check-ins. A finite mission accepts events
+while active and returns HTTP 410 for new deliveries after it ends.
+
+- **Generic webhook.** Save the endpoint URL and the bearer token shown on
+  creation. Configure the sender to POST JSON with
+  `Authorization: Bearer <token>` and an `Idempotency-Key` unique to the
+  event. Reuse the same key when retrying. For example, send
+  `{"type":"order.created","data":{"orderId":"123"}}`. The body limit is 8 KB.
+  Rotate the token in Plan if you lose it or need to replace it.
+- **Etsy paid order.** Connect your shop in **Connections**, then add an
+  **Etsy paid order** trigger. In the Etsy developer Webhook Portal, register
+  the public HTTPS endpoint for `order.paid` and paste its signing secret
+  into Plan. TackUI verifies the signature, timestamp, and connected shop.
+  The agent receives the shop and receipt IDs. Fetching order details
+  requires an attached tool with the appropriate Etsy permissions.
+  [Etsy webhook documentation](https://developers.etsy.com/documentation/essentials/webhooks/)
+
+A new delivery returns HTTP 202 and a duplicate returns HTTP 200. A full queue
+returns HTTP 429 with `Retry-After`. The worker takes up to eight events per
+cycle from a queue of 50 per mission. Events can advance the next work wake
+while leaving the owner check-in on its schedule. They wait through quiet
+hours, the minimum wake interval, retry backoff, and mission pauses or
+blockers. The normal cycle budget, spending limits, and tool permissions
+still apply. Pending events that arrive during a run can schedule a follow-up.
+
+The cycle prompt presents event payloads as external data. Timeline records
+receipt and event type. A worker failure can redeliver an event under the
+same ID. Successful settlement clears its original payload. Processed
+delivery IDs are kept for deduplication for at least 14 days and pruned on
+subsequent arrivals. Removing a trigger discards its pending deliveries.
+The app and worker use migration `0034` for trigger configuration and
+queued deliveries.
 
 ## Running and dogfooding
 

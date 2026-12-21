@@ -65,6 +65,7 @@ import {
   serializedBytes,
   wakeReasonSchema,
 } from "./schemas";
+import { claimTriggerEventsTx, releaseTriggerEvents, type MissionTriggerEvent } from "./trigger-events";
 import { checkInDue, nextCheckIn } from "./wake";
 import { parseDossier } from "./dossier";
 import {
@@ -1163,7 +1164,9 @@ export async function updateMissionSettings(
         values.push(checkIn ? work : null);
         if (mission.status === "waiting") {
           setClauses.push(`next_wake_at = $${param++}`, "current_activity = NULL");
-          values.push(work && (!checkIn || work < checkIn) ? work : checkIn ?? mission.nextWakeAt);
+          const revisedWake = work && (!checkIn || work < checkIn) ? work : checkIn ?? mission.nextWakeAt;
+          values.push(mission.wakeReason === "event" && mission.nextWakeAt < revisedWake
+            ? mission.nextWakeAt : revisedWake);
         }
       }
       await appendMissionEventTx(client, id, null, "mission_settings_updated", {
@@ -1361,6 +1364,7 @@ export interface CreatedCycle {
   messages: MissionMessage[];
   /** Bounded, already settled progress since the last owner report. */
   checkInHistory: string[];
+  triggerEvents: MissionTriggerEvent[];
   mission: Mission;
 }
 
@@ -1463,6 +1467,14 @@ export async function createMissionCycle(
       [input.missionId, "Starting a cycle"],
     );
 
+    if (input.resumeFrom) {
+      await client.query(
+        `UPDATE mission_trigger_deliveries SET cycle_id = $2
+         WHERE cycle_id = $1 AND processed_at IS NULL`,
+        [input.resumeFrom, cycleId],
+      );
+    }
+    const triggerEvents = input.resumeFrom ? [] : await claimTriggerEventsTx(client, input.missionId, cycleId);
     const messages = input.resumeFrom ? [] : await claimPendingMessagesTx(
       client,
       input.missionId,
@@ -1503,6 +1515,7 @@ export async function createMissionCycle(
       cycle,
       openBlocker,
       messages,
+      triggerEvents,
       checkInHistory,
       mission: rowToMission(updated.rows[0]),
     };
@@ -1958,14 +1971,15 @@ export async function claimPendingMessages(
 /** Recovery: make this cycle's consumed USER messages pending again so the
  *  next prompt redelivers them (at-least-once beats losing a steer). */
 export async function redeliverCycleMessages(cycleId: string): Promise<number> {
-  const result = await query(
-    `UPDATE mission_messages SET consumed_at = NULL, cycle_id = NULL
-     WHERE cycle_id = $1
-       AND role = 'user'
-       AND kind IN ('steer','message')`,
-    [cycleId],
-  );
-  return result.rowCount ?? 0;
+  return withTransaction(async (client) => {
+    const result = await client.query(
+      `UPDATE mission_messages SET consumed_at = NULL, cycle_id = NULL
+       WHERE cycle_id = $1 AND role = 'user' AND kind IN ('steer','message')`,
+      [cycleId],
+    );
+    await releaseTriggerEvents(cycleId, client);
+    return result.rowCount ?? 0;
+  });
 }
 
 /* ---------------------------------------------------------------------- */

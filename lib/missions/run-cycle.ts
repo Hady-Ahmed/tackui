@@ -96,6 +96,7 @@ import {
 } from "./dossier";
 import { approvalTask, describeTaskChanges, rankTasks } from "./tasks";
 import { archiveMissionReport, searchMissionMemory } from "./memory";
+import { completeTriggerEvents, eventWake, hasPendingTriggerEvents, releaseTriggerEvents } from "./trigger-events";
 import { renderCyclePrompt } from "./prompt";
 import { planGateOutcome } from "./gate";
 import { evaluateToolBlocker } from "./resolver";
@@ -1280,9 +1281,10 @@ async function recordCycleFailure(
 ): Promise<RunMissionResult> {
   const safeError = scrubText(error, redactValues, 1000);
   const timedOut = options.timedOut === true;
-  await finishMissionCycle(cycle.id, timedOut ? "timed_out" : "failed", {
+  const settled = await finishMissionCycle(cycle.id, timedOut ? "timed_out" : "failed", {
     error: safeError,
   });
+  if (settled) await releaseTriggerEvents(cycle.id);
   const failures = mission.consecutiveFailures + 1;
   const paused = failures >= 3;
   const updated = await transitionMission({
@@ -1344,10 +1346,11 @@ async function retryAfterThreadLock(
   cycle: MissionCycle,
   workerId: string,
 ): Promise<RunMissionResult> {
-  await finishMissionCycle(cycle.id, "interrupted", {
+  const interrupted = await finishMissionCycle(cycle.id, "interrupted", {
     error: "Thread was still running; retrying shortly",
     uncertain: false,
   });
+  if (interrupted) await releaseTriggerEvents(cycle.id);
   const updated = await transitionMission({
     id: mission.id,
     expected: "running",
@@ -1427,7 +1430,7 @@ async function processReport(
   let pausedReason: PausedReason | null = null;
   let nextWakeAt: Date | undefined;
   let recurring: ReturnType<typeof planRecurringWake> | undefined;
-  let wakeReason: "wake" | "steer" | undefined;
+  let wakeReason: "wake" | "steer" | "event" | undefined;
   let fingerprint: string | null = null;
   let activity = "Working";
   let openedBlockerId: string | null = null;
@@ -1678,6 +1681,17 @@ async function processReport(
         activity = input.pauseRequested ? pauseActivity("user") : "Queued for your message";
       }
     }
+    if (report.status !== "failed" && (
+      target === "completed" || target === "queued" || target === "waiting"
+    ) && await hasPendingTriggerEvents(client, mission.id)) {
+      const wake = eventWake(current, now);
+      if (target === "completed" || !nextWakeAt || wake < nextWakeAt) {
+        target = wake <= now ? "queued" : "waiting";
+        nextWakeAt = wake;
+        wakeReason = "event";
+        activity = "New event received";
+      }
+    }
     if (!hasBudgetHeadroom(current) && (target === "queued" || target === "waiting")) {
       target = "paused";
       pausedReason = "budget";
@@ -1767,7 +1781,14 @@ async function processReport(
         },
       ],
     });
-    if (settled) await archiveMissionReport(client, cycle, report);
+    if (settled) {
+      await archiveMissionReport(client, cycle, report);
+      if (report.status === "failed" || current.spendingRequest) {
+        await releaseTriggerEvents(cycle.id, client);
+      } else {
+        await completeTriggerEvents(client, cycle.id);
+      }
+    }
     if (settled && blockerDraft) {
       await addMissionMessageTx(client, {
         missionId: mission.id,
@@ -2345,6 +2366,7 @@ async function runMissionInner(
         mission: promptMission,
         memories,
         messages: created.messages,
+        triggerEvents: created.triggerEvents,
         openBlocker: created.openBlocker,
         pendingTaskId: created.cycle.pendingTaskId,
         checkInHistory: created.checkInHistory,
@@ -2927,7 +2949,8 @@ async function runMissionInner(
       err instanceof MissionCycleInFlightError
     ) {
       const reason = err.message;
-      await finishMissionCycle(cycle.id, "interrupted", { error: reason });
+      const interrupted = await finishMissionCycle(cycle.id, "interrupted", { error: reason });
+      if (interrupted) await releaseTriggerEvents(cycle.id);
       const requeued = await transitionMission({
         id: mission.id,
         expected: "running",

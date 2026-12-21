@@ -106,6 +106,8 @@ export const LIMITS = {
    *  session), so the deep branch rate-limits itself per IP: liveness
    *  stays free, but the DB-touching readiness probe can't be flooded. */
   healthDeep: { max: 30, windowMs: 60_000 },
+  /** Authenticated event deliveries, keyed by mission owner. */
+  missionTrigger: { max: 60, windowMs: 60_000 },
   /** Token-authenticated machine callbacks (POST /api/internal/missions/
    *  :id/report, and the artifact callback in PR 3), keyed by the token's
    *  user. 120/min covers a 50-artifact cycle; the global IP flood check

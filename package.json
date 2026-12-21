@@ -48,6 +48,7 @@
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
     "resend": "^6.37.0",
+    "standardwebhooks": "1.1.1",
     "stripe": "^22.4.0",
     "zod": "^4.6.7"
   },

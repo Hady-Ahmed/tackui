@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Wake a Mission when an event arrives.** Add a generic webhook or a signed
+  Etsy paid-order trigger in Plan. Events queue work between owner check-ins
+  and follow the mission's quiet hours, minimum wake interval, and limits.
+
 - **Set a spending limit per Mission.** Reserve owner-configured amounts
   before model requests and paid tool calls, including MCP. When the next
   reservation exceeds the limit, review and approve a higher limit in Plan.

@@ -119,6 +119,7 @@ const EVENT_LABELS: Record<string, string> = {
   tool_inventory: "Tools discovered",
   spending_policy_changed: "Spending limit changed",
   spending_limit_reached: "Spending approval needed",
+  trigger_received: "Incoming event",
   artifact_saved: "Artifact saved",
   notification_sent: "Notification sent",
 };
@@ -155,6 +156,8 @@ export function missionEventSummary(event: PublicMissionEvent): string | null {
         return text(payload.error);
       case "cycle_started":
         return text(payload.wakeReason);
+      case "trigger_received":
+        return text(payload.eventType);
       case "report_received":
       case "report_processed":
         return [text(payload.summary) ?? text(payload.status), text(payload.taskChanges)]
