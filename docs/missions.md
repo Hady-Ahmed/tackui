@@ -987,6 +987,10 @@ new key will send again).
 
 ## Failure recovery
 
+If AgentOS no longer has the Mission's builder agent, the Mission pauses
+with a configuration error. Restore the agent before resuming or launch
+another Mission with an available agent.
+
 The dispatcher records an attempt before calling a tool that may have
 external effects. A tool exception ends the run before the next model request,
 including when the run is continuing from an approval. If a

@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Pause Missions whose builder agent has gone missing.** Chat explains
+  what to restore before resuming.
+
 - **Make Mission event and approval setup clearer.** Plan includes an example
   webhook request, and the agent requests guarded tool approval through the
   actual tool call.

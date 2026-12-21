@@ -362,6 +362,7 @@ interface AttemptResult {
   timedOut: boolean;
   stopReason: AttemptStopReason | null;
   runError: string | null;
+  agentUnavailable: boolean;
   approvalPause: ApprovalPause | null;
   pauseRequested: boolean;
   stopCommands: MissionCommand[];
@@ -550,6 +551,7 @@ function runAttempt(params: AttemptParams): Promise<AttemptResult> {
     timedOut: false,
     stopReason: null,
     runError: null,
+    agentUnavailable: false,
     approvalPause: null,
     pauseRequested: false,
     stopCommands: [],
@@ -694,12 +696,13 @@ function runAttempt(params: AttemptParams): Promise<AttemptResult> {
           break;
         }
         case EventType.RUN_ERROR: {
-          const { message: rawMessage } = event as { message?: unknown };
+          const { message: rawMessage, code } = event as { message?: unknown; code?: unknown };
           const message =
             typeof rawMessage === "string"
               ? scrubText(rawMessage, params.redactValues, 500)
               : "Run failed";
           result.runError = message || "Run failed";
+          result.agentUnavailable = code === "MISSION_AGENT_UNAVAILABLE";
           params.journal.push("run_error", { message: result.runError });
           break;
         }
@@ -1240,7 +1243,7 @@ async function recordCycleFailure(
   error: string,
   redactValues: readonly string[],
   workerId: string,
-  options: { timedOut?: boolean } = {},
+  options: { timedOut?: boolean; agentUnavailable?: boolean } = {},
 ): Promise<RunMissionResult> {
   const safeError = scrubText(error, redactValues, 1000);
   const settled = await withTransaction(async (client) => {
@@ -1248,17 +1251,18 @@ async function recordCycleFailure(
     if (current?.leaseOwner !== workerId) return null;
     const stored = await getMissionCycle(cycle.id, client);
     if (stored?.status !== "running") return null;
-    const failures = current.consecutiveFailures + 1;
-    const review = reviewAfterFailure(cycle.id, stored.recoveryTools ?? [], failures);
+    const failures = current.consecutiveFailures + (options.agentUnavailable ? 0 : 1);
+    const review = reviewAfterFailure(cycle.id, stored.recoveryTools ?? [], options.agentUnavailable ? 0 : failures);
+    const pauseReason = review ? "failures" : options.agentUnavailable ? "agent_config" : null;
     const updated = await transitionMissionTx(client, {
       id: mission.id,
       expected: "running",
-      to: review ? "paused" : "queued",
+      to: pauseReason ? "paused" : "queued",
       leaseOwner: workerId,
       patch: {
         consecutiveFailures: failures,
         lastActivityAt: new Date(),
-        ...(review ? { pausedReason: "failures", recoveryReview: review, needsAttention: true } : {
+        ...(pauseReason ? { pausedReason: pauseReason, recoveryReview: review, needsAttention: true } : {
           wakeReason: "wake" as const,
           nextWakeAt: retryWake(current, failures, new Date()),
           currentActivity: "Queued after a failed cycle",
@@ -1268,7 +1272,7 @@ async function recordCycleFailure(
       message: { cycleId: cycle.id, role: "system", kind: "system", content: `Cycle failed: ${safeError}` },
       events: [{
         cycleId: cycle.id, type: options.timedOut ? "cycle_timed_out" : "cycle_failed",
-        payload: { cycleId: cycle.id, error: safeError, failures, paused: !!review },
+        payload: { cycleId: cycle.id, error: safeError, failures, paused: !!pauseReason },
       }],
     });
     if (!updated) return null;
@@ -1282,6 +1286,10 @@ async function recordCycleFailure(
   });
   if (settled?.recoveryReview) {
     await notifyMissionTransition({ mission: settled, kind: "blocked", key: `recovery:${settled.recoveryReview.id}` });
+  } else if (settled?.pausedReason === "agent_config") {
+    await notifyMissionTransition({
+      mission: settled, kind: "paused", key: `paused:agent_config:${cycle.id}`, reason: pauseEmailReason("agent_config"),
+    });
   }
   return {
     missionId: mission.id,
@@ -2663,6 +2671,7 @@ async function runMissionInner(
         attempt.runError,
         secretValues,
         options.workerId,
+        { agentUnavailable: attempt.agentUnavailable },
       );
     }
 
@@ -2782,6 +2791,7 @@ async function runMissionInner(
           retry.runError,
           secretValues,
           options.workerId,
+          { agentUnavailable: retry.agentUnavailable },
         );
       }
       approvalPause = retry.approvalPause;

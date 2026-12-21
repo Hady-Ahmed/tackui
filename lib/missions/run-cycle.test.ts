@@ -1863,6 +1863,27 @@ describe("runMission — gates and revalidation", () => {
     );
   });
 
+  it("pauses without retrying when AgentOS no longer has the builder agent", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission, claimed } = await seed();
+    const runner = fakeRunner([({ emit, finish }) => {
+      emit(event(EventType.RUN_ERROR, {
+        code: "MISSION_AGENT_UNAVAILABLE",
+        message: "This Mission's builder agent is unavailable.",
+      }));
+      finish();
+    }]);
+
+    expect((await runMission(claimed!, options(), deps(runner))).outcome).toBe("paused");
+    expect(await getMission(mission.id)).toMatchObject({
+      status: "paused", pausedReason: "agent_config", consecutiveFailures: 0, recoveryReview: null,
+    });
+    expect(await getLatestMissionCycle(mission.id)).toMatchObject({
+      status: "failed", error: "This Mission's builder agent is unavailable.",
+    });
+    expect(runner.calls).toHaveLength(1);
+  });
+
   it("opens a blocker for gate blockers without creating a cycle", async (ctx) => {
     ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
     const { mission: created, claimed } = await seed();

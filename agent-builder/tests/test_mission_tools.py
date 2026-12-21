@@ -892,6 +892,21 @@ def test_wire_mission_run_injects_the_tool_and_normal_run_does_not(client, monke
     assert "save_artifact" not in captured[-1]
 
 
+def test_recovery_route_reports_a_missing_builder_agent_to_the_worker(client, monkeypatch):
+    monkeypatch.setenv(mission_tools.MISSION_CALLBACK_BASE_URL_ENV, BASE_URL)
+    context = _mission_wire_context()
+    context[0]["value"] = json.dumps(_mission_context(recovery_mode="normal"))
+    response = client.post(
+        "/agui/missing-mission-agent/mission-recovery",
+        headers=user_headers(),
+        json=agui_body(thread_id="missing-mission-component", context=context),
+    )
+
+    assert response.status_code == 200
+    assert "RUN_ERROR" in response.text
+    assert "MISSION_AGENT_UNAVAILABLE" in response.text
+
+
 def test_wire_mission_run_without_callback_url_is_refused_before_streaming(
     client, monkeypatch, caplog
 ):

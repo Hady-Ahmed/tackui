@@ -915,6 +915,15 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
                 media_type="text/event-stream",
             )
         if agent_and_config is None:
+            if recovery_enabled:
+                return StreamingResponse(
+                    iter([encoder.encode(RunErrorEvent(
+                        type=EventType.RUN_ERROR,
+                        code="MISSION_AGENT_UNAVAILABLE",
+                        message="This Mission's builder agent is unavailable. Restore it in Agents or start a new Mission with another agent.",
+                    ))]),
+                    media_type="text/event-stream",
+                )
             raise HTTPException(status_code=404, detail="Agent not found")
         agent, stored_config, fresh_fns = agent_and_config
         if spending_enabled and (
