@@ -235,6 +235,13 @@ describe("copy helpers", () => {
 
 describe("nextCheckIn", () => {
   const daily = { frequency: "daily", time: "09:00", tz: "America/New_York" } as const;
+  it("uses permanent Alberta Time even if the runtime timezone data predates the change", () => {
+    const schedule = { ...daily, tz: "America/Edmonton" };
+    const next = nextCheckIn(schedule, new Date("2026-12-21T14:00:00Z"));
+    expect(next.toISOString()).toBe("2026-12-21T15:00:00.000Z");
+    expect(getZonedParts(next, schedule.tz)).toMatchObject({ hour: 9, minute: 0 });
+  });
+
   it("keeps local wall time across DST and never reuses the current slot", () => {
     expect(describeSchedule(daily)).toBe("Daily at 09:00 (America/New_York)");
     expect(nextCheckIn(daily, new Date("2026-03-07T14:00Z")).toISOString())

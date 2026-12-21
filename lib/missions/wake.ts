@@ -1,7 +1,7 @@
 /**
  * Wake-time arithmetic — minimum interval, quiet hours, and the failure
- * backoff. Deliberately small and IANA-timezone based (Intl, no date
- * library): the only nontrivial cases are a wake inside an overnight quiet
+ * backoff. The app, worker, and browser share the same IANA data; the
+ * nontrivial cases are a wake inside an overnight quiet
  * window and a quiet-window end that lands on a DST transition day.
  *
  * Rules (plan §6.5):
@@ -17,6 +17,7 @@
  *   tests agree.
  */
 
+import moment from "moment-timezone";
 import type { MissionReport, MissionSchedule } from "./schemas";
 import type { Mission, QuietHours } from "./types";
 
@@ -56,10 +57,24 @@ interface ZonedParts {
   second: number;
 }
 
+/** Pin known IANA offsets to the bundled data while preserving Intl support
+ * for explicit offsets and timezones added by a newer runtime. */
+function timeZoneAt(date: Date, timeZone: string): string {
+  return moment.tz.zone(timeZone) ? moment.tz(date, timeZone).format("Z") : timeZone;
+}
+
+export function formatMissionScheduleTime(
+  date: Date,
+  timeZone: string,
+  options: Intl.DateTimeFormatOptions,
+): string {
+  return date.toLocaleString(undefined, { ...options, timeZone: timeZoneAt(date, timeZone) });
+}
+
 /** The wall-clock parts of `date` in `timeZone` (IANA). */
 export function getZonedParts(date: Date, timeZone: string): ZonedParts {
   const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone,
+    timeZone: timeZoneAt(date, timeZone),
     hourCycle: "h23",
     year: "numeric",
     month: "2-digit",

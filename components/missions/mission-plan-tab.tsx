@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { rankTasks } from "@/lib/missions/tasks";
-import { describeSchedule } from "@/lib/missions/wake";
+import { describeSchedule, formatMissionScheduleTime } from "@/lib/missions/wake";
 import type { MissionSchedule } from "@/lib/missions/schemas";
 import { ScheduleFields } from "./schedule-fields";
 import type { PublicMissionDetail } from "@/lib/missions/public";
@@ -77,6 +77,7 @@ function MissionSchedulePanel({ mission, save, busy }: {
   save?: ScheduleSave;
   busy?: boolean;
 }) {
+  const schedule = mission.schedule;
   const [draft, setDraft] = useState<MissionSchedule | null | undefined>();
   const editable = save && ["waiting", "paused", "blocked"].includes(mission.status);
   return (
@@ -104,7 +105,7 @@ function MissionSchedulePanel({ mission, save, busy }: {
         <div className="flex items-center justify-between gap-3">
           <div>
             <h2 className={SECTION_LABEL}>Check-in schedule</h2>
-            <p className="mt-1">{mission.schedule ? describeSchedule(mission.schedule) : "Until done"}</p>
+            <p className="mt-1">{schedule ? describeSchedule(schedule) : "Until done"}</p>
             {mission.quietHours && (
               <p className="text-xs text-zinc-500">
                 Quiet hours {mission.quietHours.start}–{mission.quietHours.end} ({mission.quietHours.tz})
@@ -112,14 +113,14 @@ function MissionSchedulePanel({ mission, save, busy }: {
             )}
           </div>
           {editable && (
-            <button type="button" disabled={busy} onClick={() => setDraft(mission.schedule ?? null)}
+            <button type="button" disabled={busy} onClick={() => setDraft(schedule)}
               className="shrink-0 rounded-lg border border-zinc-300 px-3 py-1.5 text-xs dark:border-zinc-700">
               Edit schedule
             </button>
           )}
         </div>
       )}
-      {draft === undefined && mission.schedule && mission.status === "waiting" && (
+      {draft === undefined && schedule && mission.status === "waiting" && (
         <div className="mt-3 border-t border-zinc-100 pt-3 dark:border-zinc-800">
           <dl className="grid gap-2 sm:grid-cols-2">
             {([
@@ -131,8 +132,8 @@ function MissionSchedulePanel({ mission, save, busy }: {
                 <dd className="mt-1">
                   {date ? (
                     <time dateTime={date}>
-                      {new Date(date).toLocaleString(undefined, {
-                        timeZone: mission.schedule?.tz, month: "short", day: "numeric",
+                      {formatMissionScheduleTime(new Date(date), schedule.tz, {
+                        month: "short", day: "numeric",
                         hour: "numeric", minute: "2-digit", timeZoneName: "short",
                       })}
                     </time>

@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Keep Mission check-in previews and schedules on the same clock.** The
+  browser and worker now share timezone rules for check-ins and quiet hours.
+
 - **Stop a Mission run when an approved tool has an uncertain outcome.**
   The agent waits for your recovery review before making another model request.
 

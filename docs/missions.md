@@ -143,6 +143,7 @@ thread and the sidebar hides it from the regular thread list (later PRs).
   If an earlier work session crosses the deadline, the check-in remains due.
   Equal times share one cycle. A successful check-in advances the calendar
   to the next local slot after settlement, coalescing missed check-ins.
+  The preview, app, and worker use the timezone data bundled with the app.
   Daylight saving changes preserve local time. A skipped time moves to the
   first valid minute and a repeated time gets one slot. Quiet hours apply
   to both times. The minimum interval applies to autonomous work requests.

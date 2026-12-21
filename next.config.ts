@@ -56,6 +56,8 @@ const nextConfig: NextConfig = {
   // server.js — smaller Docker image, no need to copy all of node_modules.
   // Migration SQL files are copied separately in the Dockerfile.
   output: "standalone",
+  // The separately bundled Mission worker resolves this package at runtime.
+  serverExternalPackages: ["moment-timezone"],
   // Don't advertise the framework via X-Powered-By header
   poweredByHeader: false,
   async headers() {

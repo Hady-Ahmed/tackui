@@ -3,7 +3,7 @@
 import { useState } from "react";
 import type { MissionSchedule } from "@/lib/missions/schemas";
 import type { QuietHours } from "@/lib/missions/types";
-import { nextCheckIn, WEEKDAYS } from "@/lib/missions/wake";
+import { formatMissionScheduleTime, nextCheckIn, WEEKDAYS } from "@/lib/missions/wake";
 
 const FIELD =
   "mt-1 block w-full min-w-0 rounded-lg border border-zinc-300 bg-white px-2 py-1.5 text-sm text-zinc-800 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100";
@@ -16,8 +16,8 @@ function preview(schedule: MissionSchedule, now: Date, quiet?: QuietHours | null
   if (!schedule.time || !schedule.tz.trim()) return null;
   try {
     const at = nextCheckIn(schedule, now, quiet);
-    return at.toLocaleString(undefined, {
-      timeZone: schedule.tz, weekday: "short", month: "short", day: "numeric",
+    return formatMissionScheduleTime(at, schedule.tz, {
+      weekday: "short", month: "short", day: "numeric",
       hour: "numeric", minute: "2-digit", timeZoneName: "short",
     });
   } catch {
