@@ -24,7 +24,7 @@ import { releaseTriggerEvents } from "./trigger-events";
 import { logError } from "@/lib/log/error";
 import { query, withTransaction } from "@/lib/db/pg";
 import type { Mission } from "./types";
-import { rowToMission, type MissionRow } from "./store";
+import { redeliverCycleMessagesTx, rowToMission, transitionMissionTx, type MissionRow } from "./store";
 
 export interface ClaimOptions {
   /** Stable worker id for the lease owner column. */
@@ -84,6 +84,7 @@ async function tryClaimOnce(
       `SELECT m.id, m.user_id
        FROM missions m
        WHERE m.status IN ('queued','waiting')
+         AND m.takeover_requested_at IS NULL
          AND m.next_wake_at <= now()
          AND (m.lease_owner IS NULL OR m.lease_expires_at < now())
          ${triedClause}
@@ -245,6 +246,24 @@ export async function recoverExpiredLeases(
              WHERE thread_id = $1`,
             [thread.rows[0].thread_id],
           );
+        }
+
+        if (row.takeover_requested_at) {
+          // A takeover request survives a crashed or unresponsive worker.
+          // Close any interrupted cycle's mailbox before handing over.
+          if (cycleId && (wasRunning || latestCycle?.status === "interrupted")) {
+            await client.query(
+              `UPDATE mission_cycles SET status = 'interrupted', uncertain = TRUE,
+                 report = NULL, report_discarded = TRUE, ended_at = COALESCE(ended_at, now())
+               WHERE id = $1`, [cycleId],
+            );
+            await redeliverCycleMessagesTx(client, cycleId);
+          }
+          await transitionMissionTx(client, {
+            id: row.id, expected: "running", to: "paused",
+            patch: { pausedReason: "user", needsAttention: true },
+          });
+          return { missionId: row.id, cycleId, hadReport, failures: row.consecutive_failures, paused: true };
         }
 
         const failures = hadReport

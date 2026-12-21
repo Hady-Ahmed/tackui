@@ -222,6 +222,7 @@ export interface Mission {
   emailNotifications: boolean;
   needsAttention: boolean;
   hasUnreadAlert?: boolean;
+  takeover?: { requestedAt: Date; activity: string | null } | null;
   currentActivity: string | null;
   currentActivityAt: Date | null;
   lastActivityAt: Date | null;

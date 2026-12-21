@@ -303,6 +303,34 @@ afterEach(() => {
 });
 
 describe("MissionView — header and chat", () => {
+  it("shows the checkpoint during takeover and returns the owner's notes with the current request", async () => {
+    const takeover = { requestedAt: "2026-12-20T19:00:00.000Z", activity: "Saving a draft…" };
+    const { fetchMock } = stubMissionFetch({
+      initial: mission({ status: "waiting" }),
+      dossier: { ...DOSSIER, notes: "Draft 123 is ready.", lastReport: { status: "wait", summary: "Saved listing images." } },
+      onAction: (action, body, state) => {
+        if (action === "takeover") return {
+          mission: { ...state.mission, status: "paused", takeover, updatedAt: new Date().toISOString() },
+        };
+        if (action === "return") {
+          expect(body).toEqual({ note: "I corrected the images.", requestedAt: takeover.requestedAt });
+          return { mission: { ...state.mission, status: "queued", takeover: null, updatedAt: new Date().toISOString() } };
+        }
+        return { mission: state.mission };
+      },
+    });
+    render(<MissionView missionId="m1" agents={[agent]} onMissionChanged={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Take over" }));
+    expect(await screen.findByText("Last saved checkpoint")).toBeTruthy();
+    expect(screen.getByText("Draft 123 is ready.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+
+    fireEvent.change(screen.getByRole("textbox", { name: "Handoff notes" }), { target: { value: "I corrected the images." } });
+    fireEvent.click(screen.getByRole("button", { name: "Hand back to agent" }));
+    await waitFor(() => expect(screen.queryByText("Last saved checkpoint")).toBeNull());
+    expect(fetchMock).toHaveBeenCalledWith("/api/missions/m1/takeover/return", expect.objectContaining({ method: "POST" }));
+  });
+
   it("labels important alerts and renders their content as plain text", async () => {
     stubMissionFetch({
       initial: mission({ needsAttention: true, hasUnreadAlert: true }),

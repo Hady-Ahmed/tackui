@@ -122,6 +122,9 @@ const EVENT_LABELS: Record<string, string> = {
   trigger_received: "Incoming event",
   artifact_saved: "Artifact saved",
   alert_posted: "Important update posted",
+  takeover_requested: "Owner requested control",
+  takeover_started: "Owner took control",
+  mission_handed_back: "Owner handed control back",
   notification_sent: "Notification sent",
 };
 

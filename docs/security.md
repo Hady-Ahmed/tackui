@@ -460,7 +460,7 @@ Enforced in route handlers, post-auth, keyed by `user.id`. Limits (see
 | `/api/missions` GET + `/api/missions/[id]` GET + `/api/missions/[id]/messages` + `/api/missions/[id]/timeline` | 180/min per user (`missionRead`, `MISSION_READ_RATE_MAX`-overridable) — the combined detail poll is one request every 2s per open mission; the budget leaves headroom for two tabs | — |
 | `/api/missions` POST | 10/min per user (`missionCreate`, `MISSION_CREATE_RATE_MAX`-overridable); also capped by `MISSION_ACTIVE_LIMIT` active missions (default 5) | — |
 | `/api/missions/[id]/triggers` GET / POST + `/triggers/:triggerId` PATCH / DELETE | 180/min per user (`missionRead`) for GET, 30/min (`missionMutate`) for writes | — |
-| `/api/missions/[id]` PATCH/DELETE + `/seen` + `/steer` + `/pause` + `/resume` + `/stop` + `/reopen` + `/retry` + `/budget` | 30/min per user (`missionMutate`, `MISSION_MUTATE_RATE_MAX`-overridable) | — |
+| `/api/missions/[id]` PATCH/DELETE + `/seen` + `/steer` + `/pause` + `/resume` + `/stop` + `/reopen` + `/retry` + `/budget` + `/takeover` + `/takeover/return` | 30/min per user (`missionMutate`, `MISSION_MUTATE_RATE_MAX`-overridable) | — |
 
 Org member mutations (create workspace, invites, role changes) have no
 custom route to limit — they go through Better Auth's own endpoints

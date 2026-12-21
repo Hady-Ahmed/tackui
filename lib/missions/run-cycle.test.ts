@@ -47,7 +47,8 @@ import {
 
 const notifyMissionTransition = vi.hoisted(() => vi.fn());
 vi.mock("./notifications", () => ({ notifyMissionTransition }));
-import { claimDueMission } from "./scheduler";
+import { claimDueMission, recoverExpiredLeases } from "./scheduler";
+import { handBackMission, takeOverMission } from "./actions";
 import {
   addMissionMessage,
   appendMissionEvent,
@@ -2821,5 +2822,91 @@ describe("mission spending limits", () => {
     }]);
     expect((await runMission(await reclaim(mission.id), options(), deps(next))).outcome).toBe("completed");
     expect(await getMission(mission.id)).toMatchObject({ spendingUsed: 170, spendingRequest: null });
+  });
+});
+
+
+describe("owner takeover", () => {
+  it("stops an active run and resumes from a fresh prompt with the checkpoint and owner notes", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission, claimed } = await seed({ minWakeMinutes: 1 });
+    const initial = fakeRunner([async ({ finish }) => {
+      await storeReport(mission.id, {
+        status: "continue", summary: "Two drafts are ready.",
+        handoff: "Draft #123 has images. Draft #124 needs images.",
+        plan: [{ id: 1, step: "Verify draft #124", status: "todo", priority: "high" }],
+      });
+      finish();
+    }]);
+    await runMission(claimed!, options(), deps(initial));
+    await query("UPDATE missions SET next_wake_at = now() WHERE id = $1", [mission.id]);
+    const second = fakeRunner([() => undefined], { finishOnStop: true });
+    const running = runMission(await reclaim(mission.id), options(), deps(second));
+    await second.waitForRun();
+    const request = await takeOverMission(mission, mission.id);
+    expect(request).toMatchObject({ status: "running", takeover: expect.any(Object) });
+    expect((await running).outcome).toBe("paused");
+    expect(second.stops).toHaveLength(1);
+    const held = (await getMission(mission.id))!;
+    expect(held).toMatchObject({
+      status: "paused", leaseOwner: null,
+      dossier: { notes: "Draft #123 has images. Draft #124 needs images." },
+      plan: [{ id: 1, step: "Verify draft #124" }],
+    });
+    expect(await getLatestMissionCycle(mission.id)).toMatchObject({ status: "interrupted", uncertain: true });
+    expect(await claimDueMission({ workerId: WORKER, leaseTtlMs: 120_000, maxConcurrentPerUser: 3 })).toBeNull();
+
+    const returned = await handBackMission(mission, mission.id, {
+      requestedAt: held.takeover!.requestedAt.toISOString(), note: "I uploaded images to draft #124.",
+    });
+    expect(returned).toMatchObject({ status: "queued", takeover: null });
+    const resumed = fakeRunner([async ({ input, finish }) => {
+      const prompt = input.messages[0].content;
+      expect(prompt).toContain("Draft #123 has images. Draft #124 needs images.");
+      expect(prompt).toContain("I uploaded images to draft #124.");
+      expect(prompt).toContain("verify external state before acting");
+      await storeReport(mission.id, {
+        status: "done", summary: "Verified both drafts and checked their images.",
+        result: "Both draft listings are ready for review.",
+      });
+      finish();
+    }]);
+    expect((await runMission(await reclaim(mission.id), options(), deps(resumed))).outcome).toBe("completed");
+  });
+
+  it("waits for lease recovery when a run ignores cancellation", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission, claimed } = await seed();
+    const runner = fakeRunner([() => undefined]);
+    const running = runMission(claimed!, options({ limits: { stopGraceMs: 20 } }), deps(runner));
+    await runner.waitForRun();
+    const pending = await takeOverMission(mission, mission.id);
+    expect((await running).outcome).toBe("uncertain");
+    expect(await getMission(mission.id)).toMatchObject({ status: "running", leaseOwner: WORKER });
+    await expect(handBackMission(mission, mission.id, {
+      requestedAt: pending.takeover!.requestedAt.toISOString(),
+    })).rejects.toHaveProperty("status", 409);
+    await query("UPDATE missions SET lease_expires_at = now() - interval '1 minute' WHERE id = $1", [mission.id]);
+    expect(await recoverExpiredLeases()).toMatchObject([{ missionId: mission.id, paused: true, failures: 0 }]);
+    expect(await getMission(mission.id)).toMatchObject({ status: "paused", leaseOwner: null, takeover: expect.any(Object) });
+  });
+
+  it("retires stale tool confirmation before the fresh handback cycle", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission, claimed } = await seed();
+    const runner = fakeRunner([({ emit, finish }) => {
+      emit(event(EventType.TOOL_CALL_START, { toolCallId: "write-1", toolCallName: "publish_listing" }));
+      emit(event(EventType.RUN_FINISHED));
+      finish();
+    }]);
+    expect((await runMission(claimed!, options({ limits: { riskTools: ["publish_listing"] } }), deps(runner))).outcome)
+      .toBe("waiting_approval");
+    const held = await takeOverMission(mission, mission.id);
+    expect(held.status).toBe("paused");
+    expect(await getOpenMissionBlocker(mission.id)).toMatchObject({ kind: "approval" });
+    await handBackMission(mission, mission.id, { requestedAt: held.takeover!.requestedAt.toISOString() });
+    expect(await getOpenMissionBlocker(mission.id)).toBeNull();
+    expect(await getLatestMissionCycle(mission.id)).toMatchObject({ status: "interrupted", uncertain: true });
+    expect((await listMissionMessages(mission.id)).at(-1)?.content).toContain("Request a fresh approval");
   });
 });

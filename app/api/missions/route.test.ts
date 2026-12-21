@@ -47,6 +47,8 @@ import { POST as steerPOST } from "./[id]/steer/route";
 import { POST as pausePOST } from "./[id]/pause/route";
 import { POST as resumePOST } from "./[id]/resume/route";
 import { POST as stopPOST } from "./[id]/stop/route";
+import { POST as takeoverPOST } from "./[id]/takeover/route";
+import { POST as handBackPOST } from "./[id]/takeover/return/route";
 import { POST as reopenPOST } from "./[id]/reopen/route";
 import { POST as retryPOST } from "./[id]/retry/route";
 import { POST as budgetPOST } from "./[id]/budget/route";
@@ -2060,5 +2062,47 @@ describe("mission event trigger management", () => {
     await storeConnectionTokens({ ...grant, accountId: "99" });
     await expect(enqueueTriggerEvent(incoming, "previous-shop", "order.paid", { shopId: "12" }))
       .rejects.toHaveProperty("status", 403);
+  });
+});
+
+
+describe("human takeover routes", () => {
+  itPg("enters owner control once and hands back with a durable note", async () => {
+    const mission = await seedMission();
+    const first = await takeoverPOST(post("/takeover"), params(mission.id));
+    expect(first.status).toBe(200);
+    const { mission: held } = await first.json();
+    expect(held).toMatchObject({ status: "paused", takeover: expect.any(Object) });
+    const repeated = await takeoverPOST(post("/takeover"), params(mission.id));
+    expect((await repeated.json()).mission.takeover).toEqual(held.takeover);
+    expect((await resumePOST(post("/resume"), params(mission.id))).status).toBe(409);
+    expect((await handBackPOST(post("/takeover/return", { requestedAt: "invalid" }), params(mission.id))).status)
+      .toBe(400);
+    expect((await handBackPOST(post("/takeover/return", {
+      requestedAt: "2026-01-01T01:00:00.000Z",
+    }), params(mission.id))).status).toBe(409);
+
+    const res = await handBackPOST(post("/takeover/return", {
+      requestedAt: held.takeover.requestedAt,
+      note: "Updated the description myself.",
+    }), params(mission.id));
+    expect((await res.json()).mission).toMatchObject({ status: "queued", takeover: null });
+    expect((await listMissionMessages(mission.id)).at(-1)).toMatchObject({
+      role: "user", kind: "message", consumedAt: null,
+      content: expect.stringContaining("Updated the description myself."),
+    });
+  });
+
+  itPg("keeps a live takeover pending and hides both actions from other owners", async () => {
+    const mission = await seedMission();
+    await makeRunning(mission);
+    const res = await takeoverPOST(post("/takeover"), params(mission.id));
+    const { mission: pending } = await res.json();
+    expect(pending).toMatchObject({ status: "running", takeover: expect.any(Object) });
+    const body = { requestedAt: pending.takeover.requestedAt };
+    expect((await handBackPOST(post("/takeover/return", body), params(mission.id))).status).toBe(409);
+    vi.mocked(getCurrentUser).mockResolvedValue(OTHER);
+    expect((await takeoverPOST(post("/takeover"), params(mission.id))).status).toBe(404);
+    expect((await handBackPOST(post("/takeover/return", body), params(mission.id))).status).toBe(404);
   });
 });

@@ -79,6 +79,7 @@ import {
   updateMissionActivity,
   MissionBudgetExhaustedError,
   MissionCycleInFlightError,
+  MissionTakeoverRequestedError,
   MissionLeaseLostError,
 } from "./store";
 import { notifyMissionTransition } from "./notifications";
@@ -1087,6 +1088,7 @@ async function blockRunningMission(
     ],
   });
   if (!updated) return null;
+  if (updated.takeover && draft.kind === "approval") return updated;
   const blocker = await getOpenMissionBlocker(mission.id);
   await notifyMissionTransition({
     mission: updated,
@@ -1123,6 +1125,8 @@ async function settleInterrupted(
   commands: MissionCommand[],
   workerId: string,
 ): Promise<RunMissionResult> {
+  const takeover = reason === "interrupt" &&
+    (commands.some((command) => command.payload.takeover === true) || !!(await getMission(mission.id))?.takeover);
   // A graceful shutdown is not an agent failure: mark the cycle uncertain and
   // requeue immediately so another worker reconciles it (§8.2).
   await finishMissionCycle(cycle.id, "interrupted", {
@@ -1131,8 +1135,8 @@ async function settleInterrupted(
         ? "Worker shut down during the cycle"
         : reason === "stop"
           ? "Stopped by the user"
-          : "Interrupted by the user",
-    uncertain: reason === "shutdown",
+          : takeover ? "Interrupted for owner takeover" : "Interrupted by the user",
+    uncertain: reason === "shutdown" || takeover,
   });
   if (reason === "stop" || reason === "interrupt") {
     // The user explicitly ended this cycle: a report that landed before the
@@ -1198,14 +1202,14 @@ async function settleInterrupted(
     await appendMissionEvent(
       mission.id,
       "cycle_interrupted",
-      { cycleId: cycle.id, reason, uncertain: reason === "shutdown" },
+      { cycleId: cycle.id, reason: takeover ? "takeover" : reason, uncertain: reason === "shutdown" || takeover },
       cycle.id,
     );
   }
   return {
     missionId: mission.id,
     cycleId: cycle.id,
-    outcome: updated ? "interrupted" : "lease_lost",
+    outcome: updated ? updated.status === "paused" ? "paused" : "interrupted" : "lease_lost",
   };
 }
 
@@ -1637,6 +1641,11 @@ async function processReport(
       wakeReason = undefined;
       activity = pauseActivity("budget");
     }
+    if (current.takeover) {
+      target = "paused";
+      pausedReason = "user";
+      activity = "You’re in control";
+    }
     // Background progress belongs in Timeline. Always surface replies to
     // consumed user messages, including messages queued during a pause.
     let showMessage = !recurring || recurring.checkIn;
@@ -1890,7 +1899,7 @@ async function applyStartCommands(
           reason: "interrupt",
           phase: "start",
         });
-        return { mission: current, halted: "interrupt" };
+        return { mission: current, halted: current.status === "paused" ? "pause" : "interrupt" };
       }
       case "steer":
         await markMissionCommandApplied(command.id);
@@ -2323,6 +2332,10 @@ async function runMissionInner(
     if (err instanceof MissionLeaseLostError) {
       return { missionId: mission.id, cycleId: null, outcome: "lease_lost" };
     }
+    if (err instanceof MissionTakeoverRequestedError) {
+      const paused = await pauseRunningMission(mission, "user", { workerId: options.workerId });
+      return { missionId: mission.id, cycleId: null, outcome: paused ? "paused" : "lease_lost" };
+    }
     if (err instanceof MissionBudgetExhaustedError) {
       const paused = await pauseRunningMission(mission, "budget", {
         workerId: options.workerId,
@@ -2495,6 +2508,28 @@ async function runMissionInner(
   };
   let leaseLost = false;
   let holdLease = false;
+  const settleUserStop = async (
+    reason: "stop" | "interrupt", commands: MissionCommand[], truncated = false,
+  ): Promise<RunMissionResult> => {
+    await journal.close();
+    if (reason === "interrupt" && truncated && (await getMission(cycleMission.id))?.takeover) {
+      // Keep the lease when the runner ignores cancellation. Recovery hands
+      // control over after expiry, with the last tool outcome marked uncertain.
+      holdLease = true;
+      try {
+        await finishMissionCycle(cycle.id, "interrupted", {
+          error: "The run did not stop within the grace window during takeover",
+          uncertain: true,
+        });
+        await discardMissionCycleReport(cycle.id);
+        await redeliverCycleMessages(cycle.id);
+      } catch (err) {
+        logWarn("[missions] could not record an interrupted takeover", err, { missionId: cycleMission.id });
+      }
+      return { missionId: cycleMission.id, cycleId: cycle.id, outcome: "uncertain" };
+    }
+    return settleInterrupted(cycleMission, cycle, reason, commands, options.workerId);
+  };
   let abortCurrent: ((reason: AttemptStopReason) => void) | null = null;
 
   const heartbeat: LeaseHeartbeatHandle = startLeaseHeartbeat({
@@ -2554,14 +2589,7 @@ async function runMissionInner(
     // cycle. Mark the command applied before the terminal transition
     // supersedes remaining pending rows.
     if (attempt.stopReason === "stop" || attempt.stopReason === "interrupt") {
-      const outcome = await settleInterrupted(
-        mission,
-        cycle,
-        attempt.stopReason,
-        attempt.stopCommands,
-        options.workerId,
-      );
-      return outcome;
+      return await settleUserStop(attempt.stopReason, attempt.stopCommands, attempt.truncated);
     }
     if (attempt.stopReason === "shutdown" || options.signal?.aborted) {
       return await settleInterrupted(
@@ -2682,13 +2710,7 @@ async function runMissionInner(
         return { missionId: mission.id, cycleId: cycle.id, outcome: "lease_lost" };
       }
       if (retry.stopReason === "stop" || retry.stopReason === "interrupt") {
-        return await settleInterrupted(
-          mission,
-          cycle,
-          retry.stopReason,
-          [...attempt.stopCommands, ...retry.stopCommands],
-          options.workerId,
-        );
+        return await settleUserStop(retry.stopReason, [...attempt.stopCommands, ...retry.stopCommands], retry.truncated);
       }
       if (retry.stopReason === "shutdown" || options.signal?.aborted) {
         return await settleInterrupted(

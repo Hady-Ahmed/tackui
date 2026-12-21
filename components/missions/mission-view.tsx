@@ -507,7 +507,9 @@ export function MissionView({
   // view (OAuth callback auto-resolve, another tab, an inbound grant), and a
   // steer sent while blocked is stored for the next cycle. Stopping the timer
   // made those updates appear only after leaving and reopening the mission.
+  const ownerHeld = status === "paused" && !!detail?.mission.takeover;
   const polling =
+    ownerHeld ||
     status === "queued" ||
     status === "running" ||
     status === "waiting" ||
@@ -584,7 +586,7 @@ export function MissionView({
       timer = window.setTimeout(() => {
         void run();
         schedulePoll();
-      }, remaining > 30_000 ? Math.min(30_000, remaining - 10_000) : POLL_MS);
+      }, ownerHeld ? 15_000 : remaining > 30_000 ? Math.min(30_000, remaining - 10_000) : POLL_MS);
     };
     schedulePoll();
     const onVisibility = () => {
@@ -597,7 +599,7 @@ export function MissionView({
       window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [applyPoll, markSeen, missionId, polling, timelineSeeded, waitingUntil]);
+  }, [applyPoll, markSeen, missionId, ownerHeld, polling, timelineSeeded, waitingUntil]);
 
   // Only follow the bottom when the reader is already there. Loading older
   // history or scrolling up to read must not yank the viewport on the next
@@ -610,7 +612,7 @@ export function MissionView({
   }, [messages.length, tab]);
 
   const control = useCallback(
-    async (action: string): Promise<boolean> => {
+    async (action: string, input?: { note: string; requestedAt: string }): Promise<boolean> => {
       if (busy) return false;
       setBusy(action);
       setActionError(null);
@@ -618,6 +620,7 @@ export function MissionView({
         const res = await fetch(`/api/missions/${missionId}/${action}`, {
           method: "POST",
           signal: requestTimeoutSignal(),
+          ...(input ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) } : {}),
         });
         const body: unknown = await res.json().catch(() => null);
         if (!res.ok) {
@@ -640,6 +643,9 @@ export function MissionView({
             setPendingControl(mission.status === "running" ? action : null);
           } else {
             setPendingControl(null);
+          }
+          if (action.startsWith("takeover")) {
+            setDetail((previous) => previous ? { ...previous, mission: { ...previous.mission, ...mission } } : previous);
           }
           syncMission(mission);
         }
@@ -859,18 +865,15 @@ export function MissionView({
   const agent = missionAgent(agents, mission.agentId);
   const artifactIds = reportArtifactIds(detail.latestReport);
   const active = !TERMINAL_MISSION_STATUSES.includes(mission.status);
-  const canPause =
-    mission.status === "queued" ||
-    mission.status === "running" ||
-    mission.status === "waiting" ||
-    mission.status === "blocked";
+  const canPause = !mission.takeover && ["queued", "running", "waiting", "blocked"].includes(mission.status);
   // The server refuses Resume without headroom; a budget pause is resumed by
   // the top-up itself, so offering Resume there would only produce a 409.
   // Gate on headroom, not on the pause reason: a budget pause that already
   // has headroom (e.g. a top-up whose resume transition lost a race) is
   // resumable, and a budget-exhausted pause never is.
   const hasBudgetHeadroom = mission.cyclesUsed < mission.maxCycles;
-  const canResume = mission.status === "paused" && hasBudgetHeadroom && !mission.spendingRequest;
+  const canResume = !mission.takeover && mission.status === "paused" && hasBudgetHeadroom && !mission.spendingRequest;
+  const showBlocker = detail.blocker && (!mission.takeover || typeof detail.blocker.payload.toolCallId !== "string");
   const lifetimeBudgetExhausted =
     mission.maxCycles >= MISSION_LIFETIME_BUDGET_CAP && !hasBudgetHeadroom;
   const offerTopUp = shouldOfferBudgetTopUp(mission);
@@ -1011,7 +1014,7 @@ export function MissionView({
                   className={`h-1.5 w-1.5 rounded-full ${missionStatusDotClass(mission.status)}`}
                   aria-hidden="true"
                 />
-                {missionStatusLabel(mission.status)}
+                {mission.takeover ? mission.status === "running" ? "Taking over" : "Owner control" : missionStatusLabel(mission.status)}
               </span>
             </div>
             <p
@@ -1029,6 +1032,22 @@ export function MissionView({
             </p>
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            {active && !mission.takeover && (
+              <button
+                type="button"
+                onClick={() => { setTab("chat"); void control("takeover"); }}
+                disabled={busy !== null || pendingControl !== null}
+                className="rounded-lg border border-blue-300 px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-50 dark:border-blue-800 dark:text-blue-300 dark:hover:bg-blue-950"
+              >
+                {busy === "takeover" ? "Taking over…" : "Take over"}
+              </button>
+            )}
+            {mission.takeover && tab !== "chat" && (
+              <button type="button" onClick={() => setTab("chat")}
+                className="rounded-lg border border-blue-300 px-2.5 py-1 text-xs font-medium text-blue-700 dark:border-blue-800 dark:text-blue-300">
+                Open handoff
+              </button>
+            )}
             {canPause && (
               <button
                 type="button"
@@ -1194,7 +1213,7 @@ export function MissionView({
             </button>
           </div>
         )}
-        {mission.status === "paused" && !mission.spendingRequest && (
+        {mission.status === "paused" && !mission.takeover && !mission.spendingRequest && (
           <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
             {pausedBannerText(
               mission.pausedReason,
@@ -1212,8 +1231,9 @@ export function MissionView({
         )}
         {workerStalled && (
           <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
-            The worker is temporarily unavailable. We&apos;ll retry
-            automatically — no action is needed.
+            {mission.takeover
+              ? "The worker is temporarily unavailable. Wait for control to be confirmed."
+              : "The worker is temporarily unavailable. The mission will retry automatically."}
           </div>
         )}
         {actionError && (
@@ -1262,7 +1282,7 @@ export function MissionView({
         hidden={tab !== "chat"}
         className={tab === "chat" ? "flex min-h-0 flex-1 flex-col" : "hidden"}
       >
-          {detail?.blocker && (
+          {showBlocker && detail.blocker && (
             <div className="max-h-[45dvh] shrink-0 overflow-y-auto border-b border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-black">
               <div className="mx-auto w-full max-w-3xl">
                 <MissionBlockerCard
@@ -1311,6 +1331,18 @@ export function MissionView({
                 messages.map((message) => (
                   <MissionMessageBubble key={message.id} message={message} />
                 ))
+              )}
+              {mission.takeover && (
+                <MissionTakeoverPanel
+                  key={mission.takeover.requestedAt}
+                  mission={mission}
+                  interrupted={detail.latestCycle?.status === "interrupted"}
+                  parkedApproval={!!detail.blocker && !showBlocker}
+                  busy={busy !== null}
+                  canReturn={hasBudgetHeadroom && !mission.spendingRequest}
+                  onTimeline={() => setTab("timeline")}
+                  onHandBack={(note) => control("takeover/return", { note, requestedAt: mission.takeover!.requestedAt })}
+                />
               )}
               <MissionChatActivity
                 mission={mission}
@@ -1386,7 +1418,7 @@ export function MissionView({
                         ? "Reply to reopen this mission…"
                         : mission.status === "blocked"
                           ? "Add context for the agent…"
-                          : "Steer the mission — sent with its next cycle…"
+                          : mission.takeover ? "Leave a note for the agent…" : "Steer the mission — sent with its next cycle…"
                     }
                     aria-label="Message the mission"
                     className="max-h-40 min-h-[48px] flex-1 resize-none bg-transparent px-3 py-3 text-[16px] leading-6 text-zinc-900 outline-none placeholder:text-zinc-500 dark:text-zinc-100 dark:placeholder:text-white/60"
@@ -1446,7 +1478,7 @@ export function MissionView({
                           ? "Resolve the blocker above to continue — this message is saved for the next cycle."
                           : "Messages are picked up at the next cycle."}
                   </span>
-                  {mission.status === "running" && (
+                  {mission.status === "running" && !mission.takeover && (
                     <label className="flex items-center gap-1.5 text-zinc-500 dark:text-zinc-400">
                       <input
                         type="checkbox"
@@ -1574,8 +1606,81 @@ export function MissionView({
   );
 }
 
+function MissionTakeoverPanel({ mission, interrupted, parkedApproval, busy, canReturn, onTimeline, onHandBack }: {
+  mission: MissionDetailResponse["mission"];
+  interrupted: boolean;
+  parkedApproval: boolean;
+  busy: boolean;
+  canReturn: boolean;
+  onTimeline: () => void;
+  onHandBack: (note: string) => Promise<boolean>;
+}) {
+  const [note, setNote] = useState("");
+  const held = mission.status === "paused";
+  const report = mission.dossier.lastReport;
+  return (
+    <section className="space-y-3 rounded-xl border border-blue-200 bg-white p-4 text-sm text-zinc-800 dark:border-blue-900 dark:bg-zinc-900 dark:text-zinc-100">
+      <div>
+        <h2 className="font-semibold">{held ? "You’re in control" : "Stopping the agent…"}</h2>
+        <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
+          {held
+            ? "Make changes in your connected apps and record what the agent should pick up."
+            : "Wait for the mission to confirm you have control before making changes."}
+        </p>
+      </div>
+      {mission.takeover?.activity && (
+        <p className="break-words text-xs"><strong>Activity when requested</strong> · {mission.takeover.activity}</p>
+      )}
+      {interrupted && (
+        <p className="rounded-lg bg-amber-50 p-2 text-xs text-amber-900 dark:bg-amber-950 dark:text-amber-200">
+          The run was interrupted. Verify the outcome of any in-flight action before repeating it.
+        </p>
+      )}
+      {parkedApproval && (
+        <p className="text-xs text-zinc-600 dark:text-zinc-400">
+          The agent will need fresh approval if the pending tool action is still needed after handoff.
+        </p>
+      )}
+      {(report || mission.dossier.notes) && (
+        <details open className="space-y-1">
+          <summary className="cursor-pointer font-medium">Last saved checkpoint</summary>
+          {report && <p className="whitespace-pre-wrap break-words text-xs">{report.summary}</p>}
+          {report?.nextStep && <p className="break-words text-xs"><strong>Next step</strong> · {report.nextStep}</p>}
+          {mission.dossier.notes && <p className="whitespace-pre-wrap break-words text-xs">{mission.dossier.notes}</p>}
+        </details>
+      )}
+      <button type="button" onClick={onTimeline} className="text-xs font-medium text-blue-700 underline dark:text-blue-300">
+        Review recent activity
+      </button>
+      {held && (
+        <form className="space-y-2" onSubmit={(event) => {
+          event.preventDefault();
+          void onHandBack(note);
+        }}>
+          <label className="block font-medium">
+            Handoff notes
+            <textarea
+              value={note}
+              onChange={(event) => setNote(event.target.value)}
+              placeholder="What changed, what’s finished, and what to do next"
+              maxLength={4000}
+              rows={3}
+              className="mt-1 block w-full rounded-lg border border-zinc-300 bg-white p-2 text-base font-normal dark:border-zinc-700 dark:bg-zinc-950"
+            />
+          </label>
+          <button type="submit" disabled={busy || !canReturn}
+            className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50">
+            Hand back to agent
+          </button>
+          {!canReturn && <p className="text-xs text-amber-700 dark:text-amber-300">Review the mission’s budget before handing back control.</p>}
+        </form>
+      )}
+    </section>
+  );
+}
+
 function MissionMessageBubble({ message }: { message: PublicMissionMessage }) {
-  const label = missionMessageLabel(message.kind);
+  const label = message.metadata.handoff === true ? "Owner handoff" : missionMessageLabel(message.kind);
   if (message.role === "system") {
     return (
       <div className="flex justify-center">

@@ -23,6 +23,7 @@ import {
   markMissionCommandSuperseded,
   markMissionSeen,
   resolveMissionBlockerTx,
+  redeliverCycleMessagesTx,
   topUpMissionBudget,
   transitionMission,
   transitionMissionTx,
@@ -223,39 +224,111 @@ export async function resumeMission(
   actor: MissionActor,
   id: string,
 ): Promise<Mission> {
-  const mission = await loadMission(actor, id);
-  if (mission.status !== "paused") invalidState(mission, "resume");
+  return withTransaction(async (client) => {
+    const mission = await getMission(id, actor, client);
+    if (!mission) notFound();
+    if (mission.status !== "paused" || mission.takeover) {
+      if (mission.takeover) {
+        throw new MissionActionError(409, "MISSION_INVALID_STATE", "Use Hand back to return control to the agent.");
+      }
+      invalidState(mission, "resume");
+    }
+    checkResumeBudget(mission);
+    return (await transitionMissionTx(client, {
+      id,
+      expected: "paused",
+      to: "queued",
+      patch: {
+        wakeReason: "wake",
+        needsAttention: false,
+        consecutiveFailures: mission.pausedReason === "failures" ? 0 : mission.consecutiveFailures,
+        stallCount: mission.pausedReason === "stalled" ? 0 : mission.stallCount,
+        currentActivity: "Queued to resume",
+        currentActivityAt: new Date(),
+      },
+    }))!;
+  });
+}
+
+function checkResumeBudget(mission: Mission) {
   if (mission.spendingRequest) {
     throw new MissionActionError(409, "MISSION_SPENDING_LIMIT", "Review the spending limit before resuming.");
   }
   if (!hasBudgetHeadroom(mission)) {
-    throw new MissionActionError(
-      409,
-      "MISSION_BUDGET_EXHAUSTED",
-      "The mission's cycle budget is exhausted. Top up the budget first.",
-    );
+    throw new MissionActionError(409, "MISSION_BUDGET_EXHAUSTED", "The mission's cycle budget is exhausted. Top up the budget first.");
   }
-  const updated = await transitionMission({
-    id,
-    expected: "paused",
-    to: "queued",
-    patch: {
-      wakeReason: "wake",
-      needsAttention: false,
-      consecutiveFailures:
-        mission.pausedReason === "failures"
-          ? 0
-          : mission.consecutiveFailures,
-      stallCount:
-        mission.pausedReason === "stalled" ? 0 : mission.stallCount,
-      currentActivity: "Queued to resume",
-      currentActivityAt: new Date(),
-    },
+}
+
+/** Hold dispatch immediately. Let the worker wind down a running cycle. */
+export async function takeOverMission(actor: MissionActor, id: string): Promise<Mission> {
+  return withTransaction(async (client) => {
+    const mission = await getMission(id, actor, client);
+    if (!mission) notFound();
+    if (TERMINAL_MISSION_STATUSES.includes(mission.status)) invalidState(mission, "take over");
+    if (mission.takeover) return mission;
+
+    await client.query(
+      `UPDATE missions SET takeover_requested_at = now(), takeover_activity = current_activity,
+         updated_at = now()
+       WHERE id = $1`, [id],
+    );
+    await appendMissionEventTx(client, id, null, "takeover_requested", {});
+    if (mission.status === "running") {
+      await enqueueMissionCommand(id, "interrupt", { takeover: true }, client);
+    } else {
+      if (mission.status === "paused") await appendMissionEventTx(client, id, null, "takeover_started", {});
+      return (await transitionMissionTx(client, {
+        id, expected: mission.status, to: "paused", patch: { pausedReason: "user" },
+      }))!;
+    }
+    // The caller already holds the row lock.
+    return (await getMission(id, actor, client))!;
   });
-  if (updated) return updated;
-  const current = await reload(actor, id);
-  if (current.status === "queued") return current;
-  invalidState(current, "resume");
+}
+
+/** Resume with a fresh prompt so manual changes are seen before any tool call. */
+export async function handBackMission(
+  actor: MissionActor, id: string, handoff: { requestedAt: string; note?: string },
+): Promise<Mission> {
+  return withTransaction(async (client) => {
+    const mission = await getMission(id, actor, client);
+    if (!mission) notFound();
+    if (!mission.takeover || mission.status !== "paused") invalidState(mission, "hand back");
+    if (mission.takeover.requestedAt.toISOString() !== handoff.requestedAt) {
+      throw new MissionActionError(409, "MISSION_INVALID_STATE", "Control changed. Review the current takeover before handing it back.");
+    }
+    checkResumeBudget(mission);
+
+    // A confirmation parked before manual work refers to stale arguments.
+    // Preserve the audit trail and let the next fresh cycle propose the action again.
+    const parked = await client.query<{ id: string }>(
+      `UPDATE mission_cycles SET status = 'interrupted', ended_at = now(),
+         uncertain = TRUE, report = NULL, report_discarded = TRUE
+       WHERE mission_id = $1 AND status = 'waiting_approval' RETURNING id`, [id],
+    );
+    for (const cycle of parked.rows) {
+      await client.query(
+        `UPDATE mission_blockers SET status = 'cancelled', resolved_at = now()
+         WHERE mission_id = $1 AND cycle_id = $2 AND kind = 'approval' AND status = 'open'`,
+        [id, cycle.id],
+      );
+      await redeliverCycleMessagesTx(client, cycle.id);
+    }
+    await client.query("UPDATE missions SET takeover_requested_at = NULL, takeover_activity = NULL WHERE id = $1", [id]);
+    return (await transitionMissionTx(client, {
+      id, expected: "paused", to: "queued",
+      patch: { wakeReason: "steer", currentActivity: "Queued after your handoff", needsAttention: false },
+      message: {
+        role: "user", kind: "message", consumed: false, metadata: { handoff: true },
+        content: [
+          "Owner handoff. Review my updates and verify external state before acting. Reconcile the plan and avoid repeating work already completed.",
+          ...(parked.rows.length ? ["A previous tool confirmation was retired. Request a fresh approval if that action is still needed."] : []),
+          ...(handoff.note ? [handoff.note] : []),
+        ].join("\n\n"),
+      },
+      events: [{ type: "mission_handed_back", payload: { retiredApprovals: parked.rows.length } }],
+    }))!;
+  });
 }
 
 /**
@@ -343,7 +416,7 @@ export async function steerMission(
       if (!updated) invalidState(mission, "steer");
       return updated;
     }
-    if (mission.status === "running" && input.interrupt) {
+    if (mission.status === "running" && input.interrupt && !mission.takeover) {
       await enqueueMissionCommand(id, "interrupt", {}, client);
     }
     return mission;
@@ -588,8 +661,11 @@ function resolveTransition(
     if (!current) notFound();
     const taskId = blocker.payload.taskId;
     const scoped = typeof taskId === "number";
-    const pausedTool = current.status === "paused" && approval?.toolLevel;
-    if (current.status !== "blocked" && !pausedTool &&
+    if (current.takeover && approval?.toolLevel) {
+      throw new MissionActionError(409, "MISSION_INVALID_STATE", "Hand back control before approving a new tool call.");
+    }
+    const pausedInput = current.status === "paused" && (approval?.toolLevel || current.takeover);
+    if (current.status !== "blocked" && !pausedInput &&
         (!scoped || TERMINAL_MISSION_STATUSES.includes(current.status))) {
       invalidState(current, "resolve a request on");
     }

@@ -205,6 +205,7 @@ export function missionSubtitle(
   mission: PublicMission,
   now = Date.now(),
 ): string {
+  if (mission.takeover) return mission.status === "running" ? "Taking over…" : "Under your control";
   if (mission.hasUnreadAlert && mission.status !== "blocked") return "Important update";
   switch (mission.status) {
     case "running":

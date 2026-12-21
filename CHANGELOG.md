@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Take control of a Mission and hand it back.** Interrupt an active run,
+  review the last checkpoint and activity, and leave notes for a fresh
+  agent cycle when you return control.
+
 - **Get important Mission updates between check-ins.** An agent can post an
   alert while it works. Alerts appear in Chat and flag the mission in the
   sidebar. Enable mission emails to get a link to the update.

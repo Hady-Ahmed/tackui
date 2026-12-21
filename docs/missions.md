@@ -81,7 +81,7 @@ full table lives in `lib/missions/state-machine.ts`; every status transition
 carries its expected current status, so a transition that lost a race returns
 "no row" rather than corrupting state.
 
-## Schema (migrations 0022, 0023, 0025, 0027–0035)
+## Schema (migrations 0022, 0023, 0025, 0027–0036)
 
 - **`missions`** — the mission row: goal, success criteria, constraints,
   status, budget (`max_cycles` / `cycles_used`), schedule (nullable `schedule` JSONB, `next_wake_at`,
@@ -304,6 +304,8 @@ the surface instead of showing a list that can never progress.
 | POST | `/api/internal/mission-triggers/:triggerId` | receive a signed Etsy webhook or a bearer-authenticated generic webhook | `missionTrigger` |
 | POST | `/api/missions/:id/steer` | `{message, interrupt?}` | `missionMutate` |
 | POST | `/api/missions/:id/pause` | pause now, or queue the command while running | `missionMutate` |
+| POST | `/api/missions/:id/takeover` | request owner control, interrupting an active run | `missionMutate` |
+| POST | `/api/missions/:id/takeover/return` | return control with `{requestedAt, note?}` from the current takeover | `missionMutate` |
 | POST | `/api/missions/:id/resume` | resume a paused mission (budget pauses need headroom) | `missionMutate` |
 | POST | `/api/missions/:id/stop` | cancel; a running mission gets a stop command | `missionMutate` |
 | POST | `/api/missions/:id/reopen` | `{message?}`; completed → queued | `missionMutate` |
@@ -811,7 +813,7 @@ carries it out.
   validates the worker's own environment: `DATABASE_URL`, a ≥32-byte
   `MISSION_CALLBACK_SECRET`, an absolute http(s)
   `MISSION_CALLBACK_BASE_URL`, and `DB_ENCRYPTION_KEY` whenever auth is
-  enabled. It waits (bounded, 60 × 2 s) for migration `0035` to appear and
+  enabled. It waits (bounded, 60 × 2 s) for migration `0036` to appear and
   never runs migrations itself — the app applies them at boot. A missing
   migration fails with an operator-facing message instead of a crash loop.
 - **Loop.** Up to `MISSION_WORKER_CONCURRENCY` cycles run at once. The
@@ -980,6 +982,29 @@ outcome. Delivery is at-most-once: the marker is claimed before the provider
 call, so a transient send failure is not retried (a later transition with a
 new key will send again).
 
+## Human takeover
+
+Choose **Take over** on an active mission. If it is running, wait for
+**You’re in control** before modifying the same records. The worker requests
+cancellation. If cancellation times out, the worker retains the lease until
+recovery, and the mission shows that takeover is pending. An interrupted
+tool may already have changed an external record, so verify its outcome.
+
+Chat shows the last saved checkpoint and the activity at the time of the
+request. Review the plan, artifacts, and Timeline for more context. Make
+your changes in the connected apps and leave notes in Chat or in the handoff
+form. Owner control holds future runs while new events can still queue.
+Open a mission on another tab or after a restart to see the same control
+state.
+
+**Hand back to agent** queues a fresh cycle with your notes and the retained
+plan and checkpoint. The agent checks external state and reconciles its
+plan before continuing. Queued messages and events from an interrupted
+cycle are redelivered. A tool call awaiting confirmation is retired at
+handoff, and any action still needed goes through the current tool
+permissions. Other open requests and budget limits still apply. The agent's
+check-in schedule continues from its existing calendar.
+
 ## Event triggers
 
 Open an existing mission and choose **Plan → Event triggers**. Add a trigger
@@ -1021,7 +1046,8 @@ queued deliveries.
 ## Running and dogfooding
 
 The web app and worker are separate processes with the same database.
-Upgrade the app, worker and AgentOS together. Stop older workers before
+Upgrade the app, worker and AgentOS together. Restart the worker on the
+updated code before using takeover. Stop older workers before
 using hybrid schedules because older workers can overwrite work wakes.
 The app applies migration 0033 at boot to store spending limits and
 reservations. Deploy the app, worker and AgentOS together and stop older

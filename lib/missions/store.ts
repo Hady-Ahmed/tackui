@@ -113,6 +113,13 @@ export class MissionPauseReasonRequiredError extends Error {
   }
 }
 
+export class MissionTakeoverRequestedError extends Error {
+  constructor() {
+    super("The mission owner requested control.");
+    this.name = "MissionTakeoverRequestedError";
+  }
+}
+
 /** A mission has at most one cycle in flight. A retry must settle the
  *  existing cycle (or resume a waiting_approval one), never start a second. */
 export class MissionCycleInFlightError extends Error {
@@ -163,6 +170,8 @@ export interface MissionRow {
   email_notifications: boolean;
   needs_attention: boolean;
   has_unread_alert: boolean;
+  takeover_requested_at: Date | string | null;
+  takeover_activity: string | null;
   current_activity: string | null;
   current_activity_at: Date | string | null;
   last_activity_at: Date | string | null;
@@ -331,6 +340,10 @@ export function rowToMission(row: MissionRow): Mission {
     emailNotifications: Boolean(row.email_notifications),
     needsAttention: Boolean(row.needs_attention),
     hasUnreadAlert: Boolean(row.has_unread_alert),
+    takeover: row.takeover_requested_at ? {
+      requestedAt: new Date(row.takeover_requested_at),
+      activity: row.takeover_activity,
+    } : null,
     currentActivity: row.current_activity,
     currentActivityAt: asNullableDate(row.current_activity_at),
     lastActivityAt: asNullableDate(row.last_activity_at),
@@ -434,6 +447,7 @@ const MISSION_COLUMNS = `
   next_wake_at, wake_reason, schedule, next_check_in_at, work_wake_at, last_check_in_at,
   quiet_hours, min_wake_minutes,
   cycle_timeout_minutes, email_notifications, needs_attention, has_unread_alert,
+  takeover_requested_at, takeover_activity,
   current_activity, current_activity_at, last_activity_at, last_cycle_start,
   last_report_at, last_notified_status, last_notified_at, dossier, plan,
   lease_owner, lease_expires_at, lease_heartbeat_at, created_at, updated_at
@@ -793,8 +807,8 @@ export async function transitionMissionTx(
     selectLeaseClause = ` AND lease_owner = $${selectValues.length}
        AND lease_expires_at > now()`;
   }
-  const locked = await client.query<{ id: string; status: string }>(
-    `SELECT id, status FROM missions
+  const locked = await client.query<{ id: string; status: string; takeover_requested_at: Date | null }>(
+    `SELECT id, status, takeover_requested_at FROM missions
      WHERE id = $1 AND status IN (${placeholders})${selectLeaseClause}
      FOR UPDATE`,
     selectValues,
@@ -802,6 +816,18 @@ export async function transitionMissionTx(
   const current = locked.rows[0];
   if (!current) return null;
 
+  const ownerControl = !!current.takeover_requested_at && input.to !== "cancelled";
+  if (ownerControl) {
+    input = {
+      ...input,
+      to: "paused",
+      patch: {
+        ...input.patch,
+        pausedReason: "user",
+        currentActivity: "You’re in control",
+      },
+    };
+  }
   if (input.parkApprovalCycleId) {
     const parked = await client.query(
       `UPDATE mission_cycles SET status = 'waiting_approval', report = NULL, report_discarded = TRUE
@@ -821,6 +847,7 @@ export async function transitionMissionTx(
     throw new MissionPauseReasonRequiredError();
   }
   const setClauses = ["status = $2", "updated_at = now()"];
+  if (input.to === "cancelled") setClauses.push("takeover_requested_at = NULL", "takeover_activity = NULL");
   const values: unknown[] = [input.id, input.to];
   let param = 3;
 
@@ -921,6 +948,9 @@ export async function transitionMissionTx(
   const updated = result.rows[0];
   if (!updated) return null;
 
+  if (ownerControl && from !== "paused") {
+    await appendMissionEventTx(client, input.id, null, "takeover_started", {});
+  }
   for (const event of input.events ?? []) {
     await appendMissionEventTx(
       client,
@@ -977,7 +1007,7 @@ export async function transitionMissionTx(
   if (input.blocker) {
     const scoped = typeof input.blocker.payload?.taskId === "number";
     const pausedApproval = input.to === "paused" && input.parkApprovalCycleId;
-    if (input.to !== "blocked" && !pausedApproval &&
+    if (input.to !== "blocked" && !pausedApproval && !ownerControl &&
         !(scoped && ["queued", "waiting", "paused"].includes(input.to))) {
       throw new Error("Only task-specific requests can stay open during other work");
     }
@@ -1401,6 +1431,7 @@ export async function createMissionCycle(
     if (!missionRow.lease_live) {
       throw new MissionLeaseLostError(input.missionId);
     }
+    if (mission.takeover) throw new MissionTakeoverRequestedError();
     if (mission.cyclesUsed >= mission.maxCycles) {
       throw new MissionBudgetExhaustedError();
     }
@@ -1757,6 +1788,7 @@ export async function resumeMissionCycleForApproval(
     ) {
       throw new MissionLeaseLostError(input.missionId);
     }
+    if (mission.takeover) throw new MissionTakeoverRequestedError();
     if (mission.cyclesUsed >= mission.maxCycles) {
       throw new MissionBudgetExhaustedError();
     }
@@ -1945,7 +1977,7 @@ async function claimPendingMessagesTx(
          AND consumed_at IS NULL
          AND role = 'user'
          AND kind IN ('steer','message')
-       ORDER BY seq ASC
+       ORDER BY CASE WHEN metadata->>'handoff' = 'true' THEN 0 ELSE 1 END, seq ASC
        LIMIT $3
      )
      AND consumed_at IS NULL
@@ -1973,15 +2005,17 @@ export async function claimPendingMessages(
 /** Recovery: make this cycle's consumed USER messages pending again so the
  *  next prompt redelivers them (at-least-once beats losing a steer). */
 export async function redeliverCycleMessages(cycleId: string): Promise<number> {
-  return withTransaction(async (client) => {
-    const result = await client.query(
-      `UPDATE mission_messages SET consumed_at = NULL, cycle_id = NULL
-       WHERE cycle_id = $1 AND role = 'user' AND kind IN ('steer','message')`,
-      [cycleId],
-    );
-    await releaseTriggerEvents(cycleId, client);
-    return result.rowCount ?? 0;
-  });
+  return withTransaction((client) => redeliverCycleMessagesTx(client, cycleId));
+}
+
+export async function redeliverCycleMessagesTx(client: PgQueryable, cycleId: string): Promise<number> {
+  const result = await client.query(
+    `UPDATE mission_messages SET consumed_at = NULL, cycle_id = NULL
+     WHERE cycle_id = $1 AND role = 'user' AND kind IN ('steer','message')`,
+    [cycleId],
+  );
+  await releaseTriggerEvents(cycleId, client);
+  return result.rowCount ?? 0;
 }
 
 /* ---------------------------------------------------------------------- */
