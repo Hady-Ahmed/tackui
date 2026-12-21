@@ -51,6 +51,9 @@ import { POST as takeoverPOST } from "./[id]/takeover/route";
 import { POST as handBackPOST } from "./[id]/takeover/return/route";
 import { POST as reopenPOST } from "./[id]/reopen/route";
 import { POST as retryPOST } from "./[id]/retry/route";
+import { POST as recoveryPOST } from "./[id]/recovery/route";
+import { POST as toolAttemptPOST } from "@/app/api/internal/missions/[id]/tool-attempts/route";
+import { createMissionCallbackToken } from "@/lib/missions/token";
 import { POST as budgetPOST } from "./[id]/budget/route";
 import { POST as resolvePOST } from "./[id]/blockers/[bid]/resolve/route";
 import { POST as secretPOST } from "./[id]/blockers/[bid]/secret/route";
@@ -2104,5 +2107,49 @@ describe("human takeover routes", () => {
     vi.mocked(getCurrentUser).mockResolvedValue(OTHER);
     expect((await takeoverPOST(post("/takeover"), params(mission.id))).status).toBe(404);
     expect((await handBackPOST(post("/takeover/return", body), params(mission.id))).status).toBe(404);
+  });
+});
+
+
+describe("mission failure recovery routes", () => {
+  itPg("requires the active tool-authorized run and rejects unsolicited receipt fields", async () => {
+    const mission = await seedMission();
+    await makeRunning(mission);
+    const runId = randomUUID();
+    const { cycle } = await createMissionCycle({ missionId: mission.id, workerId: "worker-a", runId });
+    const claims = { missionId: mission.id, cycleId: cycle.id, runId, orgId: USER.orgId, userId: USER.id, ttlSeconds: 300 };
+    const signed = createMissionCallbackToken({ ...claims, allowMissionTools: true });
+    function attempt(token: string | null, body = { tool: "update_listing" }) {
+      return toolAttemptPOST(new Request("http://localhost/tool-attempts", {
+        method: "POST", headers: token ? { Authorization: "Bearer " + token } : {}, body: JSON.stringify(body),
+      }), params(mission.id));
+    }
+    expect((await attempt(null)).status).toBe(401);
+    expect((await attempt(createMissionCallbackToken(claims))).status).toBe(403);
+    expect((await attempt(createMissionCallbackToken({ ...claims, runId: "old", allowMissionTools: true }))).status).toBe(409);
+    expect((await attempt(signed, { tool: "invalid name" })).status).toBe(400);
+    expect((await attempt(signed)).status).toBe(200);
+    expect(vi.mocked(checkUserLimit)).toHaveBeenCalledWith(USER.id, "missionToolAttempt");
+    await setCycleReportIfAbsent(cycle.id, { status: "continue", summary: "Checked the listing." });
+    expect((await attempt(signed)).status).toBe(409);
+  });
+
+  itPg("requires owner notes and the current review before requeuing the mission", async () => {
+    const mission = await seedMission();
+    const cycleId = randomUUID();
+    const reviewId = randomUUID();
+    await query("UPDATE missions SET status='paused', paused_reason='failures', recovery_review=$2::jsonb WHERE id=$1",
+      [mission.id, JSON.stringify({ id: reviewId, cycleId, reason: "tool_effects", tools: ["update_listing"] })]);
+    expect((await resumePOST(post("/resume"), params(mission.id))).status).toBe(409);
+    const notes = { reviewId, note: "The inventory change applied. Continue with the next SKU." };
+    expect((await recoveryPOST(post("/recovery", { ...notes, note: "" }), params(mission.id))).status).toBe(400);
+    expect((await recoveryPOST(post("/recovery", { ...notes, reviewId: randomUUID() }), params(mission.id))).status).toBe(409);
+    vi.mocked(getCurrentUser).mockResolvedValue(OTHER);
+    expect((await recoveryPOST(post("/recovery", notes), params(mission.id))).status).toBe(404);
+    vi.mocked(getCurrentUser).mockResolvedValue(USER);
+    const res = await recoveryPOST(post("/recovery", notes), params(mission.id));
+    expect((await res.json()).mission).toMatchObject({ status: "queued", recoveryReview: null });
+    expect((await recoveryPOST(post("/recovery", notes), params(mission.id))).status).toBe(409);
+    expect((await listMissionMessages(mission.id)).at(-1)?.content).toContain(notes.note);
   });
 });

@@ -233,6 +233,7 @@ export async function resumeMission(
       }
       invalidState(mission, "resume");
     }
+    checkRecoveryReview(mission);
     checkResumeBudget(mission);
     return (await transitionMissionTx(client, {
       id,
@@ -248,6 +249,12 @@ export async function resumeMission(
       },
     }))!;
   });
+}
+
+function checkRecoveryReview(mission: Mission) {
+  if (mission.recoveryReview) {
+    throw new MissionActionError(409, "MISSION_INVALID_STATE", "Review the failed work before returning control to the agent.");
+  }
 }
 
 function checkResumeBudget(mission: Mission) {
@@ -297,23 +304,10 @@ export async function handBackMission(
     if (mission.takeover.requestedAt.toISOString() !== handoff.requestedAt) {
       throw new MissionActionError(409, "MISSION_INVALID_STATE", "Control changed. Review the current takeover before handing it back.");
     }
+    checkRecoveryReview(mission);
     checkResumeBudget(mission);
 
-    // A confirmation parked before manual work refers to stale arguments.
-    // Preserve the audit trail and let the next fresh cycle propose the action again.
-    const parked = await client.query<{ id: string }>(
-      `UPDATE mission_cycles SET status = 'interrupted', ended_at = now(),
-         uncertain = TRUE, report = NULL, report_discarded = TRUE
-       WHERE mission_id = $1 AND status = 'waiting_approval' RETURNING id`, [id],
-    );
-    for (const cycle of parked.rows) {
-      await client.query(
-        `UPDATE mission_blockers SET status = 'cancelled', resolved_at = now()
-         WHERE mission_id = $1 AND cycle_id = $2 AND kind = 'approval' AND status = 'open'`,
-        [id, cycle.id],
-      );
-      await redeliverCycleMessagesTx(client, cycle.id);
-    }
+    const retiredApprovals = await retireParkedApprovals(client, id);
     await client.query("UPDATE missions SET takeover_requested_at = NULL, takeover_activity = NULL WHERE id = $1", [id]);
     return (await transitionMissionTx(client, {
       id, expected: "paused", to: "queued",
@@ -322,11 +316,72 @@ export async function handBackMission(
         role: "user", kind: "message", consumed: false, metadata: { handoff: true },
         content: [
           "Owner handoff. Review my updates and verify external state before acting. Reconcile the plan and avoid repeating work already completed.",
-          ...(parked.rows.length ? ["A previous tool confirmation was retired. Request a fresh approval if that action is still needed."] : []),
+          ...(retiredApprovals ? ["A previous tool confirmation was retired. Request a fresh approval if that action is still needed."] : []),
           ...(handoff.note ? [handoff.note] : []),
         ].join("\n\n"),
       },
-      events: [{ type: "mission_handed_back", payload: { retiredApprovals: parked.rows.length } }],
+      events: [{ type: "mission_handed_back", payload: { retiredApprovals } }],
+    }))!;
+  });
+}
+
+async function retireParkedApprovals(client: PgQueryable, id: string): Promise<number> {
+  // A confirmation parked before manual work refers to stale arguments.
+  // Preserve the audit trail and let the next fresh cycle propose the action again.
+  const parked = await client.query<{ id: string }>(
+    `UPDATE mission_cycles SET status = 'interrupted', ended_at = now(),
+       uncertain = TRUE, report = NULL, report_discarded = TRUE
+     WHERE mission_id = $1 AND status = 'waiting_approval' RETURNING id`, [id],
+  );
+  for (const cycle of parked.rows) {
+    await client.query(
+      `UPDATE mission_blockers SET status = 'cancelled', resolved_at = now()
+       WHERE mission_id = $1 AND cycle_id = $2 AND kind = 'approval' AND status = 'open'`,
+      [id, cycle.id],
+    );
+    await redeliverCycleMessagesTx(client, cycle.id);
+  }
+  return parked.rows.length;
+}
+
+/** Resolve exactly the review the owner saw. A stale tab cannot clear a later failure. */
+export async function reviewMissionFailure(
+  actor: MissionActor, id: string, review: { reviewId: string; note: string },
+): Promise<Mission> {
+  return withTransaction(async (client) => {
+    const mission = await getMission(id, actor, client);
+    if (!mission) notFound();
+    if (mission.status !== "paused" || mission.recoveryReview?.id !== review.reviewId) {
+      throw new MissionActionError(409, "MISSION_INVALID_STATE", "This recovery review is no longer open.");
+    }
+    const retiredApprovals = await retireParkedApprovals(client, id);
+    await client.query(
+      "UPDATE mission_cycles SET recovery_resolved_at = now() WHERE id = $1 AND mission_id = $2",
+      [mission.recoveryReview.cycleId, id],
+    );
+    await client.query("UPDATE missions SET recovery_review = NULL WHERE id = $1", [id]);
+
+    const pausedReason = mission.takeover ? "user" : mission.spendingRequest ? "spending"
+      : hasBudgetHeadroom(mission) ? null : "budget";
+    return (await transitionMissionTx(client, {
+      id, expected: "paused", to: pausedReason ? "paused" : "queued",
+      patch: {
+        ...(pausedReason ? { pausedReason } : {}),
+        wakeReason: "steer",
+        consecutiveFailures: 0, stallCount: 0,
+        needsAttention: !!pausedReason && pausedReason !== "user",
+        currentActivity: pausedReason === "user" ? "You’re in control"
+          : pausedReason ? "Waiting for budget approval" : "Queued after your recovery review",
+      },
+      message: {
+        role: "user", kind: "message", consumed: false, metadata: { handoff: true, recovery: true },
+        content: [
+          "Owner recovery review. Check the current external state and the verified outcomes below. Do not repeat completed actions.",
+          ...(retiredApprovals ? ["Request fresh approval if a previous tool confirmation is still needed."] : []),
+          review.note,
+        ].join("\n\n"),
+      },
+      events: [{ type: "recovery_reviewed", cycleId: mission.recoveryReview.cycleId, payload: { reviewId: review.reviewId, retiredApprovals } }],
     }))!;
   });
 }
@@ -661,7 +716,7 @@ function resolveTransition(
     if (!current) notFound();
     const taskId = blocker.payload.taskId;
     const scoped = typeof taskId === "number";
-    if (current.takeover && approval?.toolLevel) {
+    if ((current.takeover || current.recoveryReview) && approval?.toolLevel) {
       throw new MissionActionError(409, "MISSION_INVALID_STATE", "Hand back control before approving a new tool call.");
     }
     const pausedInput = current.status === "paused" && (approval?.toolLevel || current.takeover);

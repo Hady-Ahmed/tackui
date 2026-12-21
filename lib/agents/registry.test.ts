@@ -838,7 +838,9 @@ describe("getAgents", () => {
         aguiEntry({ id: "b1", origin: "builder", remoteAgentId: "r1" }),
       ]);
       const protectedRun = await getAgentsForUser(testUser, { requireMissionToolPolicy: true });
+      const guardedRun = await getAgentsForUser(testUser, { requireMissionRecovery: true, requireMissionToolPolicy: true, requireMissionSpending: true });
       const ordinary = await getAgentsForUser(testUser);
+      expect((guardedRun.b1 as { url?: string }).url).toMatch(/\/agui\/r1\/mission-recovery$/);
       expect((protectedRun.b1 as { url?: string }).url).toMatch(/\/agui\/r1\/mission-policy$/);
       expect((ordinary.b1 as { url?: string }).url).toMatch(/\/agui\/r1$/);
     });

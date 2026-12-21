@@ -303,6 +303,33 @@ afterEach(() => {
 });
 
 describe("MissionView — header and chat", () => {
+  it("asks the owner to verify tool effects before retrying", async () => {
+    const { fetchMock } = stubMissionFetch({
+      initial: mission({
+        status: "paused", pausedReason: "failures",
+        recoveryReview: { id: "first-review", cycleId: "cycle-review", reason: "tool_effects", tools: ["update_listing"] },
+      }),
+      onAction: (action, _body, state) => ({
+        mission: action === "recovery"
+          ? { ...state.mission, status: "queued", recoveryReview: null, updatedAt: new Date().toISOString() }
+          : state.mission,
+      }),
+    });
+    render(<MissionView missionId="m1" agents={[agent]} onMissionChanged={vi.fn()} />);
+    expect(await screen.findByText("Mission needs a recovery review")).toBeTruthy();
+    expect(screen.getByText(/update_listing/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+    const confirm = screen.getByRole("button", { name: "Confirm recovery review" }) as HTMLButtonElement;
+    expect(confirm.disabled).toBe(true);
+    fireEvent.change(screen.getByRole("textbox", { name: "Recovery notes" }), { target: { value: "Listing update already applied." } });
+    fireEvent.click(confirm);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      "/api/missions/m1/recovery",
+      expect.objectContaining({ body: JSON.stringify({ reviewId: "first-review", note: "Listing update already applied." }) }),
+    ));
+    await waitFor(() => expect(screen.queryByText("Mission needs a recovery review")).toBeNull());
+  });
+
   it("shows the checkpoint during takeover and returns the owner's notes with the current request", async () => {
     const takeover = { requestedAt: "2026-12-20T19:00:00.000Z", activity: "Saving a draft…" };
     const { fetchMock } = stubMissionFetch({

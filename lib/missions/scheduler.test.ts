@@ -468,7 +468,7 @@ describe("recoverExpiredLeases", () => {
     expect(after?.pausedReason).toBe("failures");
     expect(after?.needsAttention).toBe(true);
     expect(after?.leaseOwner).toBeNull();
-    expect(after?.currentActivity).toContain("Paused");
+    expect(after?.recoveryReview?.reason).toBe("retry_limit");
   });
 
   it("ignores a live lease and recovers a running mission with no owner", async (ctx) => {

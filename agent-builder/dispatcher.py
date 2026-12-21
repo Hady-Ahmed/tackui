@@ -783,6 +783,7 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
     """
     encoder = EventEncoder()
 
+    @app.post("/agui/{agent_id}/mission-recovery", name="run_mission_with_recovery")
     @app.post("/agui/{agent_id}/mission-spending", name="run_mission_with_spending_limit")
     @app.post("/agui/{agent_id}/mission-policy", name="run_mission_with_tool_policy")
     @app.post("/agui/{agent_id}", name="run_stored_component")
@@ -840,6 +841,11 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
             policy = mission_context.get("tool_policy")
             policy_endpoint = request.scope["route"].name == "run_mission_with_tool_policy"
             spending_enabled = mission_context.get("spending_enabled") is True
+            recovery_enabled = mission_context.get("recovery_mode") is not None
+            if request.scope["route"].name == "run_mission_with_recovery" and (
+                not recovery_enabled or not run_input.run_id
+            ):
+                raise mission_tools.MissionConfigError("This run requires mission recovery and a run ID.")
             if request.scope["route"].name == "run_mission_with_spending_limit" and (
                 not spending_enabled or not run_input.run_id
             ):
@@ -996,7 +1002,7 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
                             )
                 # Filter or arm guarded tools after MCP connection tools
                 # have joined the fresh agent's per-run tool list.
-                if policy is None and not spending_enabled:
+                if policy is None and not spending_enabled and not recovery_enabled:
                     mission_tools.arm_mission_risk_tools(agent, deps)
                     inner = _stream_component_run(agent, run_input, user_id=user_id, deps=deps)
                 else:
@@ -1014,6 +1020,7 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
                     inventory = enforce_tool_policy(
                         agent, enforced_policy, mission_fns,
                         bool(mission_context.get("independent_work")), spending_meter=meter,
+                        recovery=mission_tools.mission_recovery_guard(deps) if recovery_enabled else None,
                     )
                     inner = _stream_component_run(agent, run_input, user_id=user_id, deps=deps, tool_inventory=inventory)
                 try:

@@ -64,6 +64,7 @@ export interface PublicMission {
   emailNotifications: boolean;
   needsAttention: boolean;
   hasUnreadAlert?: boolean;
+  recoveryReview?: Mission["recoveryReview"];
   takeover?: { requestedAt: string; activity: string | null } | null;
   currentActivity: string | null;
   currentActivityAt: string | null;
@@ -122,6 +123,7 @@ export function toPublicMission(mission: Mission): PublicMission {
     emailNotifications: mission.emailNotifications,
     needsAttention: mission.needsAttention || !!mission.hasUnreadAlert,
     hasUnreadAlert: !!mission.hasUnreadAlert,
+    recoveryReview: mission.recoveryReview ?? null,
     takeover: mission.takeover ? {
       requestedAt: mission.takeover.requestedAt.toISOString(),
       activity: mission.takeover.activity,

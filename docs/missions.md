@@ -81,7 +81,7 @@ full table lives in `lib/missions/state-machine.ts`; every status transition
 carries its expected current status, so a transition that lost a race returns
 "no row" rather than corrupting state.
 
-## Schema (migrations 0022, 0023, 0025, 0027–0036)
+## Schema (migrations 0022, 0023, 0025, 0027–0037)
 
 - **`missions`** — the mission row: goal, success criteria, constraints,
   status, budget (`max_cycles` / `cycles_used`), schedule (nullable `schedule` JSONB, `next_wake_at`,
@@ -271,10 +271,10 @@ until deletion, independently of dossier and journal retention.
   `interrupted`, and clears the thread's stale `run_state` lock. If no report
   landed, the cycle is also `uncertain`, its consumed messages become pending
   again (at-least-once delivery of a steer), and the failure counts toward the
-  pause threshold. If a report did land before the crash — even on a cycle that
-  already settled — the cycle is left as-is and its messages are not replayed;
-  the next cycle reads the authoritative report with `getLatestReportedCycle`
-  and reconciles it. Repeated interruptions eventually pause the mission. A
+  pause threshold. If a report landed before the crash and the cycle has no
+  unresolved tool attempts, the next claim reconciles it with
+  `getLatestReportedCycle`. An unresolved tool attempt puts the mission into
+  owner review. Repeated interruptions also ask for a recovery review. A
   report on a cycle the user explicitly stopped or interrupted is the one
   exception: it is discarded rather than reconciled, because the user ended
   that cycle and (for interrupt) expects the queued steer to run next.
@@ -309,6 +309,7 @@ the surface instead of showing a list that can never progress.
 | POST | `/api/missions/:id/resume` | resume a paused mission (budget pauses need headroom) | `missionMutate` |
 | POST | `/api/missions/:id/stop` | cancel; a running mission gets a stop command | `missionMutate` |
 | POST | `/api/missions/:id/reopen` | `{message?}`; completed → queued | `missionMutate` |
+| POST | `/api/missions/:id/recovery` | review failed work with `{reviewId, note}` and queue a fresh cycle when permitted | `missionMutate` |
 | POST | `/api/missions/:id/retry` | failed → queued | `missionMutate` |
 | POST | `/api/missions/:id/budget` | absolute `{maxCycles}`; +500/request, lifetime 2000 | `missionMutate` |
 | POST | `/api/missions/:id/blockers/:bid/resolve` | resolve the open input, tool or connection request | `missionMutate` |
@@ -813,7 +814,7 @@ carries it out.
   validates the worker's own environment: `DATABASE_URL`, a ≥32-byte
   `MISSION_CALLBACK_SECRET`, an absolute http(s)
   `MISSION_CALLBACK_BASE_URL`, and `DB_ENCRYPTION_KEY` whenever auth is
-  enabled. It waits (bounded, 60 × 2 s) for migration `0036` to appear and
+  enabled. It waits (bounded, 60 × 2 s) for migration `0037` to appear and
   never runs migrations itself — the app applies them at boot. A missing
   migration fails with an operator-facing message instead of a crash loop.
 - **Loop.** Up to `MISSION_WORKER_CONCURRENCY` cycles run at once. The
@@ -982,6 +983,30 @@ outcome. Delivery is at-most-once: the marker is claimed before the provider
 call, so a transient send failure is not retried (a later transition with a
 new key will send again).
 
+## Failure recovery
+
+The dispatcher records an attempt before calling a tool that may have
+external effects. A tool exception ends the run for recovery review. If a
+cycle fails or its lease expires after an attempt,
+the mission asks for a recovery review in Chat. It lists up to sixteen
+tool names from the cycle. Tool arguments and responses stay out of that
+record. Attached tools and MCP tools are treated conservatively because
+TackUI cannot verify how their services handle repeated requests.
+
+Check the connected service for the outcome and write down what completed,
+what remains, and which actions are safe to try again. **Confirm recovery
+review** passes those notes, the pending messages and events, and the last
+settled checkpoint to a fresh cycle. Spending limits, open requests, and
+owner control can keep the mission on hold. A tool confirmation parked
+before recovery is retired so a fresh cycle can review its arguments.
+
+A failure before a tracked tool attempt gets a retry with backoff.
+Repeated failures and repeated reports without progress open a recovery
+review. A corrective attempt for a missing report exposes only the report
+tool. A failed cycle re-delivers its inputs and preserves the last settled
+plan. The browser badge and opt-in mission email draw attention to new
+reviews.
+
 ## Human takeover
 
 Choose **Take over** on an active mission. If it is running, wait for
@@ -1047,7 +1072,7 @@ queued deliveries.
 
 The web app and worker are separate processes with the same database.
 Upgrade the app, worker and AgentOS together. Restart the worker on the
-updated code before using takeover. Stop older workers before
+updated code before using takeover. Update AgentOS alongside the worker for the recovery-enabled run endpoint. Stop older workers before
 using hybrid schedules because older workers can overwrite work wakes.
 The app applies migration 0033 at boot to store spending limits and
 reservations. Deploy the app, worker and AgentOS together and stop older

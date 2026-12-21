@@ -107,6 +107,8 @@ export const LIMITS = {
    *  stays free, but the DB-touching readiness probe can't be flooded. */
   healthDeep: { max: 30, windowMs: 60_000 },
   /** Authenticated event deliveries, keyed by mission owner. */
+  /** Tool receipts have a separate bucket from end-of-cycle reports. */
+  missionToolAttempt: { max: 240, windowMs: 60_000 },
   missionTrigger: { max: 60, windowMs: 60_000 },
   /** Token-authenticated machine callbacks (POST /api/internal/missions/
    *  :id/report, and the artifact callback in PR 3), keyed by the token's

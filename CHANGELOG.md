@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Recover from Mission failures safely.** Retry work on backoff when no
+  external tool attempt was recorded. Review uncertain tool outcomes,
+  repeated failures, and stalled work in Chat before the agent continues
+  with your notes and its original inputs.
+
 - **Take control of a Mission and hand it back.** Interrupt an active run,
   review the last checkpoint and activity, and leave notes for a fresh
   agent cycle when you return control.

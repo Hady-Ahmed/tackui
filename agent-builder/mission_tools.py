@@ -49,6 +49,7 @@ from agno.run.base import RunContext
 from agno.tools import Toolkit
 from agno.tools.function import Function
 from mission_permissions import parse_tool_policy
+from mission_recovery import RecoveryGuard
 from mission_spending import SpendingMeter
 
 from local_assets import is_local_asset_url, resolve_local_asset
@@ -487,6 +488,8 @@ def parse_mission_context(raw: Any) -> Dict[str, Any]:
                 raise MissionConfigError(
                     f"{MISSION_CONTEXT_ERROR} (invalid 'risk_tools' entry)"
                 )
+    if "recovery_mode" in raw and raw["recovery_mode"] not in ("normal", "report_only"):
+        raise MissionConfigError(f"{MISSION_CONTEXT_ERROR} (invalid recovery mode)")
     if "spending_enabled" in raw:
         names = raw.get("spending_tool_names")
         if raw["spending_enabled"] is not True or not isinstance(names, list) or len(names) > 100 or not all(
@@ -831,6 +834,14 @@ async def _post_json(
                 "Content-Type": "application/json",
             },
         )
+
+
+def mission_recovery_guard(deps: Mapping[str, Any]) -> RecoveryGuard:
+    context = parse_mission_context(deps.get(MISSION_CONTEXT_KEY))
+    return RecoveryGuard(
+        base_url=_callback_base_url(), mission_id=context["mission_id"].strip(),
+        token=_mission_callback_token(deps), mode=context["recovery_mode"], post_json=_post_json,
+    )
 
 
 def mission_spending_meter(deps: Mapping[str, Any], run_id: str) -> SpendingMeter:

@@ -158,9 +158,9 @@ export function pausedBannerText(
  * resolved rather than letting the indicator vanish on click.
  */
 export function missionNeedsYou(
-  mission: Pick<PublicMission, "status" | "needsAttention">,
+  mission: Pick<PublicMission, "status" | "needsAttention" | "recoveryReview">,
 ): boolean {
-  return mission.needsAttention || mission.status === "blocked";
+  return mission.needsAttention || mission.status === "blocked" || !!mission.recoveryReview;
 }
 
 /** Sort rank: needs-attention first, then the plan's status order. */
@@ -205,6 +205,7 @@ export function missionSubtitle(
   mission: PublicMission,
   now = Date.now(),
 ): string {
+  if (mission.recoveryReview) return "Recovery review needed";
   if (mission.takeover) return mission.status === "running" ? "Taking over…" : "Under your control";
   if (mission.hasUnreadAlert && mission.status !== "blocked") return "Important update";
   switch (mission.status) {

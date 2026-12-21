@@ -186,6 +186,13 @@ export interface MissionDossier {
   recentMessages: string[];
 }
 
+export interface MissionRecoveryReview {
+  id: string;
+  cycleId: string;
+  reason: "tool_effects" | "retry_limit" | "stalled";
+  tools: string[];
+}
+
 export interface Mission {
   id: string;
   orgId: string;
@@ -222,6 +229,7 @@ export interface Mission {
   emailNotifications: boolean;
   needsAttention: boolean;
   hasUnreadAlert?: boolean;
+  recoveryReview?: MissionRecoveryReview | null;
   takeover?: { requestedAt: Date; activity: string | null } | null;
   currentActivity: string | null;
   currentActivityAt: Date | null;
@@ -252,6 +260,8 @@ export interface MissionCycle {
   report: unknown | null;
   error: string | null;
   uncertain: boolean;
+  recoveryTools?: string[];
+  recoveryResolvedAt?: Date | null;
   startedAt: Date;
   endedAt: Date | null;
 }

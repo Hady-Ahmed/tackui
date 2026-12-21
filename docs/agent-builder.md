@@ -1158,7 +1158,10 @@ For mission runs, the dispatcher adds the mission toolset to the per-run
 agent. The owner alert tool uses the live callback token and the server's
 callback origin. It scrubs credentials delivered with the run before
 posting to TackUI. Custom mission tool permissions govern its availability.
-See [mission notifications](missions.md#notifications).
+The recovery-enabled Mission dispatcher applies those permissions before
+recording tool attempts. It can also run a report-only correction after
+a missing cycle report. See [mission failure recovery](missions.md#failure-recovery)
+and [mission notifications](missions.md#notifications).
 
 ## Platform-key quota — `lib/ratelimit/platform-quota.ts`
 

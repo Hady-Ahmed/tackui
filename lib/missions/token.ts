@@ -66,6 +66,7 @@ export interface MissionCallbackClaims {
   cycleId: string;
   /** Old tokens remain valid for existing callbacks. Alerts require a run id. */
   runId?: string;
+  allowMissionTools?: true;
   orgId: string;
   userId: string;
 }
@@ -128,6 +129,7 @@ export function createMissionCallbackToken(
       missionId: input.missionId,
       cycleId: input.cycleId,
       ...(input.runId === undefined ? {} : { runId: input.runId }),
+      ...(input.allowMissionTools ? { allowMissionTools: true } : {}),
       orgId: input.orgId,
       userId: input.userId,
     },
@@ -202,6 +204,7 @@ export function verifyMissionCallbackToken(
     missionId: requireStringClaim(payload, "missionId"),
     cycleId: requireStringClaim(payload, "cycleId"),
     ...(payload.runId === undefined ? {} : { runId: requireStringClaim(payload, "runId") }),
+    ...(payload.allowMissionTools === true ? { allowMissionTools: true } : {}),
     orgId: requireStringClaim(payload, "orgId"),
     userId: requireStringClaim(payload, "userId"),
   };

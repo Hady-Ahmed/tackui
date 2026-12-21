@@ -67,6 +67,7 @@ import {
   markMissionCommandApplied,
   markMissionCommandSuperseded,
   redeliverCycleMessages,
+  redeliverCycleMessagesTx,
   refreshMissionOwnerSnapshot,
   releaseMissionLease,
   replaceMissionCycleReport,
@@ -83,6 +84,7 @@ import {
   MissionLeaseLostError,
 } from "./store";
 import { notifyMissionTransition } from "./notifications";
+import { reviewAfterFailure } from "./recovery-policy";
 import { resolveMissionOwner } from "./owner";
 import {
   failureBackoffMs,
@@ -97,7 +99,7 @@ import {
 } from "./dossier";
 import { approvalTask, describeTaskChanges, rankTasks } from "./tasks";
 import { archiveMissionReport, searchMissionMemory } from "./memory";
-import { completeTriggerEvents, eventWake, hasPendingTriggerEvents, releaseTriggerEvents } from "./trigger-events";
+import { completeTriggerEvents, eventWake, hasPendingTriggerEvents } from "./trigger-events";
 import { renderCyclePrompt } from "./prompt";
 import { planGateOutcome } from "./gate";
 import { evaluateToolBlocker } from "./resolver";
@@ -893,7 +895,7 @@ function pauseEmailReason(reason: PausedReason): string | null {
 async function pauseRunningMission(
   mission: Mission,
   reason: PausedReason,
-  options: { workerId: string; cycleId?: string | null; detail?: string },
+  options: { workerId: string; cycleId?: string | null; detail?: string; recoveryReview?: Mission["recoveryReview"] },
 ): Promise<Mission | null> {
   const activity = pauseActivity(reason);
   const updated = await transitionMission({
@@ -903,7 +905,8 @@ async function pauseRunningMission(
     leaseOwner: options.workerId,
     patch: {
       pausedReason: reason,
-      needsAttention: reason !== "user",
+      recoveryReview: options.recoveryReview,
+      needsAttention: reason !== "user" || !!options.recoveryReview,
       currentActivity: activity,
       lastActivityAt: new Date(),
     },
@@ -923,7 +926,11 @@ async function pauseRunningMission(
       { reason, ...(options.detail ? { detail: options.detail } : {}) },
       options.cycleId ?? null,
     );
-    if (reason !== "user") {
+    if (updated.recoveryReview) {
+      await notifyMissionTransition({
+        mission: updated, kind: "blocked", key: `recovery:${updated.recoveryReview.id}`,
+      });
+    } else if (reason !== "user") {
       const dedupe =
         options.cycleId ??
         mission.lastCycleStart?.toISOString() ??
@@ -1138,7 +1145,9 @@ async function settleInterrupted(
           : takeover ? "Interrupted for owner takeover" : "Interrupted by the user",
     uncertain: reason === "shutdown" || takeover,
   });
-  if (reason === "stop" || reason === "interrupt") {
+  const effects = reason === "stop" ? [] : (await getMissionCycle(cycle.id))?.recoveryTools ?? [];
+  const review = reviewAfterFailure(cycle.id, effects, 0);
+  if (reason === "stop" || reason === "interrupt" || review) {
     // The user explicitly ended this cycle: a report that landed before the
     // signal (or arrives late) must not settle the mission on reconciliation.
     // For interrupt this also keeps the immediate steer wake intact.
@@ -1182,12 +1191,13 @@ async function settleInterrupted(
   const updated = await transitionMission({
     id: mission.id,
     expected: "running",
-    to: "queued",
+    to: review ? "paused" : "queued",
     leaseOwner: workerId,
     patch: {
+      ...(review ? { recoveryReview: review, pausedReason: "failures" as const } : {}),
       wakeReason: reason === "interrupt" ? "steer" : "wake",
       nextWakeAt: new Date(),
-      needsAttention: false,
+      needsAttention: !!review,
       currentActivity:
         reason === "interrupt"
           ? "Interrupted by the user"
@@ -1202,15 +1212,26 @@ async function settleInterrupted(
     await appendMissionEvent(
       mission.id,
       "cycle_interrupted",
-      { cycleId: cycle.id, reason: takeover ? "takeover" : reason, uncertain: reason === "shutdown" || takeover },
+      { cycleId: cycle.id, reason: takeover ? "takeover" : reason, uncertain: reason === "shutdown" || takeover || !!review },
       cycle.id,
     );
+    if (review) await notifyMissionTransition({ mission: updated, kind: "blocked", key: `recovery:${review.id}` });
   }
   return {
     missionId: mission.id,
     cycleId: cycle.id,
     outcome: updated ? updated.status === "paused" ? "paused" : "interrupted" : "lease_lost",
   };
+}
+
+function retryWake(mission: Mission, failures: number, now: Date) {
+  return computeWake({
+    now,
+    wakeAt: new Date(now.getTime() + failureBackoffMs(failures, mission.minWakeMinutes)),
+    minWakeMinutes: mission.minWakeMinutes,
+    lastCycleStart: mission.lastCycleStart,
+    quietHours: mission.quietHours,
+  }).at;
 }
 
 async function recordCycleFailure(
@@ -1222,64 +1243,50 @@ async function recordCycleFailure(
   options: { timedOut?: boolean } = {},
 ): Promise<RunMissionResult> {
   const safeError = scrubText(error, redactValues, 1000);
-  const timedOut = options.timedOut === true;
-  const settled = await finishMissionCycle(cycle.id, timedOut ? "timed_out" : "failed", {
-    error: safeError,
-  });
-  if (settled) await releaseTriggerEvents(cycle.id);
-  const failures = mission.consecutiveFailures + 1;
-  const paused = failures >= 3;
-  const updated = await transitionMission({
-    id: mission.id,
-    expected: "running",
-    to: paused ? "paused" : "queued",
-    leaseOwner: workerId,
-    patch: paused
-      ? {
-          pausedReason: "failures",
-          needsAttention: true,
-          consecutiveFailures: failures,
-          currentActivity: "Paused after repeated cycle failures",
-          lastActivityAt: new Date(),
-        }
-      : {
-          wakeReason: "wake",
-          nextWakeAt: new Date(
-            Date.now() + failureBackoffMs(failures, mission.minWakeMinutes),
-          ),
-          needsAttention: false,
-          consecutiveFailures: failures,
+  const settled = await withTransaction(async (client) => {
+    const current = await getMission(mission.id, {}, client);
+    if (current?.leaseOwner !== workerId) return null;
+    const stored = await getMissionCycle(cycle.id, client);
+    if (stored?.status !== "running") return null;
+    const failures = current.consecutiveFailures + 1;
+    const review = reviewAfterFailure(cycle.id, stored.recoveryTools ?? [], failures);
+    const updated = await transitionMissionTx(client, {
+      id: mission.id,
+      expected: "running",
+      to: review ? "paused" : "queued",
+      leaseOwner: workerId,
+      patch: {
+        consecutiveFailures: failures,
+        lastActivityAt: new Date(),
+        ...(review ? { pausedReason: "failures", recoveryReview: review, needsAttention: true } : {
+          wakeReason: "wake" as const,
+          nextWakeAt: retryWake(current, failures, new Date()),
           currentActivity: "Queued after a failed cycle",
-          lastActivityAt: new Date(),
-        },
-  });
-  if (updated) {
-    await addMissionMessage({
-      missionId: mission.id,
-      cycleId: cycle.id,
-      role: "system",
-      kind: "system",
-      content: `Cycle failed: ${safeError}`.slice(0, 2000),
+          needsAttention: false,
+        }),
+      },
+      message: { cycleId: cycle.id, role: "system", kind: "system", content: `Cycle failed: ${safeError}` },
+      events: [{
+        cycleId: cycle.id, type: options.timedOut ? "cycle_timed_out" : "cycle_failed",
+        payload: { cycleId: cycle.id, error: safeError, failures, paused: !!review },
+      }],
     });
-    await appendMissionEvent(
-      mission.id,
-      timedOut ? "cycle_timed_out" : "cycle_failed",
-      { cycleId: cycle.id, error: safeError, failures, paused },
-      cycle.id,
-    );
-    if (paused) {
-      await notifyMissionTransition({
-        mission: updated,
-        kind: "paused",
-        key: `paused:${cycle.id}`,
-        reason: pauseEmailReason("failures"),
-      });
-    }
+    if (!updated) return null;
+    await finishMissionCycle(cycle.id, options.timedOut ? "timed_out" : "failed", {
+      error: safeError,
+      uncertain: (stored.recoveryTools?.length ?? 0) > 0,
+    }, client);
+    if (review) await discardMissionCycleReport(cycle.id, client);
+    await redeliverCycleMessagesTx(client, cycle.id);
+    return updated;
+  });
+  if (settled?.recoveryReview) {
+    await notifyMissionTransition({ mission: settled, kind: "blocked", key: `recovery:${settled.recoveryReview.id}` });
   }
   return {
     missionId: mission.id,
     cycleId: cycle.id,
-    outcome: updated ? (paused ? "paused" : "failed") : "lease_lost",
+    outcome: settled ? settled.status === "paused" ? "paused" : "failed" : "lease_lost",
   };
 }
 
@@ -1292,7 +1299,7 @@ async function retryAfterThreadLock(
     error: "Thread was still running; retrying shortly",
     uncertain: false,
   });
-  if (interrupted) await releaseTriggerEvents(cycle.id);
+  if (interrupted) await redeliverCycleMessages(cycle.id);
   const updated = await transitionMission({
     id: mission.id,
     expected: "running",
@@ -1504,18 +1511,10 @@ async function processReport(
     case "failed": {
       failures = mission.consecutiveFailures + 1;
       stallCount = 0;
-      if (failures >= 3) {
-        target = "paused";
-        pausedReason = "failures";
-        activity = pauseActivity("failures");
-      } else {
-        target = "queued";
-        wakeReason = "wake";
-        nextWakeAt = new Date(
-          now.getTime() + failureBackoffMs(failures, mission.minWakeMinutes),
-        );
-        activity = "Queued after a failed report";
-      }
+      target = "queued";
+      wakeReason = "wake";
+      nextWakeAt = retryWake(mission, failures, now);
+      activity = "Queued after a failed report";
       break;
     }
   }
@@ -1590,6 +1589,9 @@ async function processReport(
     const current = await getMission(mission.id, {}, client);
     if (!current || current.leaseOwner !== input.workerId) return null;
     const open = await getOpenMissionBlocker(mission.id, client);
+    const stored = report.status === "failed" ? await getMissionCycle(cycle.id, client) : null;
+    const review = stored ? reviewAfterFailure(cycle.id, stored.recoveryTools ?? [], failures)
+      : pausedReason === "stalled" ? { id: randomUUID(), cycleId: cycle.id, reason: "stalled" as const, tools: [] } : null;
     if (current.spendingRequest) {
       target = "paused";
       pausedReason = input.pauseRequested ? "user" : "spending";
@@ -1641,6 +1643,11 @@ async function processReport(
       wakeReason = undefined;
       activity = pauseActivity("budget");
     }
+    if (review) {
+      target = "paused";
+      pausedReason = review.reason === "stalled" ? "stalled" : "failures";
+      activity = "Waiting for your recovery review";
+    }
     if (current.takeover) {
       target = "paused";
       pausedReason = "user";
@@ -1681,8 +1688,8 @@ async function processReport(
         lastReportAt: now,
         consecutiveFailures: failures,
         stallCount,
-        dossier,
-        ...(report.plan ? { plan: report.plan } : {}),
+        ...(review ? { recoveryReview: review } : {}),
+        ...(report.status === "failed" ? {} : { dossier, ...(report.plan ? { plan: report.plan } : {}) }),
       },
       // Title and summary commit with the transition and its marker, so the
       // report is either fully settled or not settled at all.
@@ -1729,9 +1736,11 @@ async function processReport(
       ],
     });
     if (settled) {
-      await archiveMissionReport(client, cycle, report);
+      if (report.status !== "failed") await archiveMissionReport(client, cycle, report);
+      // Durable settlement marker, independent of Timeline retention.
+      await client.query("UPDATE mission_cycles SET recovery_resolved_at = now() WHERE id = $1", [cycle.id]);
       if (report.status === "failed" || current.spendingRequest) {
-        await releaseTriggerEvents(cycle.id, client);
+        await redeliverCycleMessagesTx(client, cycle.id);
       } else {
         await completeTriggerEvents(client, cycle.id);
       }
@@ -1782,6 +1791,8 @@ ${blockerDraft.detail}`.slice(0, 2000),
       kind: "completed",
       key: `completed:${cycle.id}`,
     });
+  } else if (updated.recoveryReview) {
+    await notifyMissionTransition({ mission: updated, kind: "blocked", key: `recovery:${updated.recoveryReview.id}` });
   } else if (target === "paused" && pausedReason !== "user") {
     await notifyMissionTransition({
       mission: updated,
@@ -2001,8 +2012,10 @@ async function settleSpendingRequest(
   // and force the next run to verify external state before repeating work.
   await finishMissionCycle(cycle.id, "interrupted", { uncertain: true, error: "Mission spending limit reached" });
   await redeliverCycleMessages(cycle.id);
+  const review = reviewAfterFailure(cycle.id, (await getMissionCycle(cycle.id))?.recoveryTools ?? [], 0);
+  if (review) await discardMissionCycleReport(cycle.id);
   const paused = await pauseRunningMission(current, pauseCommands.length ? "user" : "spending", {
-    workerId: input.workerId, cycleId: cycle.id,
+    workerId: input.workerId, cycleId: cycle.id, recoveryReview: review,
   });
   return { missionId: mission.id, cycleId: cycle.id, outcome: paused ? "paused" : "lease_lost" };
 }
@@ -2025,7 +2038,7 @@ async function runMissionInner(
     (async (
       user: RequestUser, agentId: string, requireMissionToolPolicy?: boolean, requireMissionSpending?: boolean,
     ) => {
-      const agents = await getAgentsForUser(user, { requireMissionToolPolicy, requireMissionSpending });
+      const agents = await getAgentsForUser(user, { requireMissionToolPolicy, requireMissionSpending, requireMissionRecovery: true });
       return agents[agentId] ?? null;
     });
 
@@ -2120,6 +2133,7 @@ async function runMissionInner(
   if (
     reported &&
     isTerminalCycle(reported.status) &&
+    !reported.recoveryResolvedAt &&
     !(await wasReportProcessed(mission.id, reported.id))
   ) {
     const parsed = missionReportSchema.safeParse(reported.report);
@@ -2401,16 +2415,16 @@ async function runMissionInner(
 
   // 6. Callback token + reserved mission context. The token is a context item
   //    delivered through ALS, never part of the persisted RunAgentInput.
+  const tokenInput = {
+    missionId: mission.id,
+    cycleId: cycle.id,
+    orgId: mission.orgId,
+    userId: mission.userId,
+    ttlSeconds: (mission.cycleTimeoutMinutes + 15) * 60,
+  };
   let token: string;
   try {
-    token = createMissionCallbackToken({
-      missionId: mission.id,
-      cycleId: cycle.id,
-      orgId: mission.orgId,
-      userId: mission.userId,
-      runId,
-      ttlSeconds: (mission.cycleTimeoutMinutes + 15) * 60,
-    });
+    token = createMissionCallbackToken({ ...tokenInput, runId, allowMissionTools: true });
   } catch (err) {
     return await recordCycleFailure(
       mission,
@@ -2428,24 +2442,23 @@ async function runMissionInner(
   const memorySecretKeys = resolution.contextItems
     .filter((item) => item.secret !== false && item.value.length >= 4)
     .map((item) => item.description);
+  const missionContext = {
+    recovery_mode: "normal",
+    mission_id: mission.id,
+    cycle_id: cycle.id,
+    approval_mode: mission.approvalMode,
+    risk_tools: riskTools,
+    ...(mission.toolPolicy ? { tool_policy: mission.toolPolicy } : {}),
+    ...(mission.spendingPolicy ? {
+      spending_enabled: true,
+      spending_tool_names: mission.spendingPolicy.tools.map((tool) => tool.name),
+    } : {}),
+    ...(memorySecretKeys.length ? { memory_secret_keys: memorySecretKeys } : {}),
+    ...(cycle.pendingTaskId ? { independent_work: true } : {}),
+  };
   const contextItems = [
     ...resolution.contextItems,
-    {
-      description: MISSION_CONTEXT_KEY,
-      value: JSON.stringify({
-        mission_id: mission.id,
-        cycle_id: cycle.id,
-        approval_mode: mission.approvalMode,
-        risk_tools: riskTools,
-        ...(mission.toolPolicy ? { tool_policy: mission.toolPolicy } : {}),
-        ...(mission.spendingPolicy ? {
-          spending_enabled: true,
-          spending_tool_names: mission.spendingPolicy.tools.map((tool) => tool.name),
-        } : {}),
-        ...(memorySecretKeys.length ? { memory_secret_keys: memorySecretKeys } : {}),
-        ...(cycle.pendingTaskId ? { independent_work: true } : {}),
-      }),
-    },
+    { description: MISSION_CONTEXT_KEY, value: JSON.stringify(missionContext) },
     { description: MISSION_CALLBACK_TOKEN_KEY, value: token },
   ];
   const reservedDepKeys = [
@@ -2664,8 +2677,15 @@ async function runMissionInner(
 
     // 8. One corrective retry within the same cycle attempt: no budget
     //    increment and no second platform-key charge.
-    if (!report?.success && !approvalPause) {
+    if (!report?.success && !approvalPause && !stored?.recoveryTools?.length) {
       const retryRunId = randomUUID();
+      const retryToken = createMissionCallbackToken({ ...tokenInput, runId: retryRunId });
+      secretValues.push(retryToken);
+      const retryContext = [
+        ...resolution.contextItems,
+        { description: MISSION_CONTEXT_KEY, value: JSON.stringify({ ...missionContext, recovery_mode: "report_only" }) },
+        { description: MISSION_CALLBACK_TOKEN_KEY, value: retryToken },
+      ];
       await updateCycleRunId(cycle.id, retryRunId);
       cycle = { ...cycle, runId: retryRunId };
       const retryInput: RunAgentInput = {
@@ -2683,7 +2703,7 @@ async function runMissionInner(
       setActivity("Finishing the cycle…");
       const retry = await runWithRunnerContext(
         owner.user,
-        contextItems,
+        retryContext,
         reservedDepKeys,
         () =>
           runAttempt({
@@ -2911,7 +2931,7 @@ async function runMissionInner(
     ) {
       const reason = err.message;
       const interrupted = await finishMissionCycle(cycle.id, "interrupted", { error: reason });
-      if (interrupted) await releaseTriggerEvents(cycle.id);
+      if (interrupted) await redeliverCycleMessages(cycle.id);
       const requeued = await transitionMission({
         id: mission.id,
         expected: "running",

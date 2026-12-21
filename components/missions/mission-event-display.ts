@@ -125,6 +125,8 @@ const EVENT_LABELS: Record<string, string> = {
   takeover_requested: "Owner requested control",
   takeover_started: "Owner took control",
   mission_handed_back: "Owner handed control back",
+  recovery_needs_owner: "Recovery review requested",
+  recovery_reviewed: "Owner reviewed recovery",
   notification_sent: "Notification sent",
 };
 

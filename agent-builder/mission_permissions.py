@@ -35,7 +35,7 @@ def _denied_tool_call(**kwargs) -> str:
 
 
 def enforce_tool_policy(
-    agent, policy: dict, mission_tools: list[Function], independent: bool, spending_meter=None,
+    agent, policy: dict, mission_tools: list[Function], independent: bool, spending_meter=None, recovery=None,
 ) -> list[str]:
     """Wrap Agno's final discovery for fresh runs and continuations.
 
@@ -48,9 +48,9 @@ def enforce_tool_policy(
     internal = {tool.name: tool.entrypoint for tool in mission_tools}
     inventory: list[str] = []
     agent_hooks = getattr(agent, "tool_hooks", None)
-    if spending_meter:
-        # Agno's global agent hooks replace Function hooks. Keep them in
-        # the per-tool chain so the reservation always runs first.
+    if spending_meter or recovery:
+        # The global hooks replace Function hooks in Agno. Carry them into
+        # the per-tool chain so authorization still runs first.
         agent.tool_hooks = None
 
     async def permission_checked_tools(*args, **kwargs):
@@ -80,7 +80,7 @@ def enforce_tool_policy(
         for name, functions in candidates.items():
             # Two attached services may publish the same name. Refuse to
             # select one by incidental attachment order.
-            if len(functions) != 1:
+            if len(functions) != 1 or (recovery and recovery.report_only and name != "mission_report"):
                 continue
             decision = "allow" if name == "mission_report" else decisions.get(name, policy["default"])
             if decision == "deny" or (decision == "approval" and independent):
@@ -95,10 +95,19 @@ def enforce_tool_policy(
             function.requires_confirmation = guarded
             function.approval_type = "required" if guarded else None
             function.cache_results = False
-            if spending_meter and paid_surface:
+            spending_guarded = bool(spending_meter and paid_surface)
+            recovery_guarded = bool(recovery and (
+                name not in ("mission_report", "recall_mission_memory", "notify_mission_owner")
+                or name not in internal
+            ))
+            if recovery_guarded:
+                recovery.guard_tool(function)
+            if spending_guarded:
                 spending_meter.guard_tool(function, agent_hooks)
-            elif spending_meter and agent_hooks:
+            elif (spending_meter or recovery) and agent_hooks:
                 function.tool_hooks = agent_hooks
+            if recovery_guarded:
+                recovery.hold_on_tool_error(function)
             allowed.append(function)
         # Re-read the current permitted tool names before Agno executes any
         # previously confirmed requirements. A denied or removed tool has

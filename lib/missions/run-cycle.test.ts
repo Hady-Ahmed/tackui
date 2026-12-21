@@ -48,7 +48,8 @@ import {
 const notifyMissionTransition = vi.hoisted(() => vi.fn());
 vi.mock("./notifications", () => ({ notifyMissionTransition }));
 import { claimDueMission, recoverExpiredLeases } from "./scheduler";
-import { handBackMission, takeOverMission } from "./actions";
+import { handBackMission, reviewMissionFailure, takeOverMission } from "./actions";
+import { recordMissionToolAttempt } from "./recovery";
 import {
   addMissionMessage,
   appendMissionEvent,
@@ -448,6 +449,7 @@ describe("runMission — fresh cycle", () => {
         ?.value ?? "{}",
     );
     expect(missionContext).toEqual({
+      recovery_mode: "normal",
       mission_id: created.id,
       cycle_id: cycle?.id,
       approval_mode: "ask_before_risky",
@@ -455,6 +457,7 @@ describe("runMission — fresh cycle", () => {
       memory_secret_keys: ["openai_api_key"],
     });
     expect(claims).toEqual({
+      allowMissionTools: true,
       missionId: created.id,
       cycleId: cycle?.id,
       runId: cycle?.runId,
@@ -956,8 +959,8 @@ describe("runMission — fresh cycle", () => {
     expect(mission?.stallCount).toBe(3);
     expect(notifyMissionTransition).toHaveBeenCalledWith(
       expect.objectContaining({
-        kind: "paused",
-        reason: "it stopped making progress",
+        kind: "blocked",
+        key: expect.stringMatching(/^recovery:/),
       }),
     );
   });
@@ -1300,7 +1303,13 @@ describe("runMission — missing report", () => {
         emit(event(EventType.RUN_FINISHED));
         finish();
       },
-      async ({ emit, finish }) => {
+      async ({ input, emit, finish }) => {
+        const items = getRunContextItems();
+        const context = JSON.parse(items.find((item) => item.description === "mission_context")!.value);
+        expect(context.recovery_mode).toBe("report_only");
+        const token = items.find((item) => item.description === "mission_callback_token")!.value;
+        expect(verifyMissionCallbackToken(token)).toMatchObject({ runId: input.runId });
+        expect(verifyMissionCallbackToken(token).allowMissionTools).toBeUndefined();
         await storeReport(created.id, {
           status: "done",
           summary: "Reported after the corrective retry.",
@@ -2908,5 +2917,71 @@ describe("owner takeover", () => {
     expect(await getOpenMissionBlocker(mission.id)).toBeNull();
     expect(await getLatestMissionCycle(mission.id)).toMatchObject({ status: "interrupted", uncertain: true });
     expect((await listMissionMessages(mission.id)).at(-1)?.content).toContain("Request a fresh approval");
+  });
+});
+
+
+describe("safe failure recovery", () => {
+  it("holds an attempted external action for owner review and replays inputs into a fresh cycle", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission, claimed } = await seed({ minWakeMinutes: 1 });
+    await addMissionMessage({
+      missionId: mission.id, role: "user", kind: "steer", content: "Use the existing draft.",
+    });
+    const runner = fakeRunner([async ({ input, fail }) => {
+      expect(input.messages[0].content).toContain("Use the existing draft.");
+      const token = getRunContextItems().find((item) => item.description === "mission_callback_token")!;
+      const claims = verifyMissionCallbackToken(token.value);
+      expect(await recordMissionToolAttempt(claims, "create_draft_listing")).toBe(200);
+      fail("Connection dropped during the tool call.");
+    }]);
+    const failed = await runMission(claimed!, options(), deps(runner));
+    expect(failed.outcome).toBe("paused");
+    const held = await getMission(mission.id);
+    expect(held?.recoveryReview).toMatchObject({
+      cycleId: failed.cycleId,
+      reason: "tool_effects",
+      tools: ["create_draft_listing"],
+    });
+    expect(notifyMissionTransition).toHaveBeenCalledWith(expect.objectContaining({
+      kind: "blocked", key: "recovery:" + held?.recoveryReview?.id,
+    }));
+    expect(await claimDueMission({ workerId: WORKER, leaseTtlMs: 120_000, maxConcurrentPerUser: 3 })).toBeNull();
+
+    await reviewMissionFailure(mission, mission.id, {
+      reviewId: held!.recoveryReview!.id,
+      note: "Verified that draft 012 was created. Update it in place.",
+    });
+    const next = fakeRunner([async ({ input, finish }) => {
+      expect(input.messages[0].content).toContain("Verified that draft 012 was created.");
+      expect(input.messages[0].content).toContain("Do not repeat completed actions.");
+      expect(input.messages[0].content).toContain("Use the existing draft.");
+      await storeReport(mission.id, {
+        status: "done", summary: "Updated the existing draft.", result: "Draft 012 is ready.",
+      });
+      finish();
+    }]);
+    expect((await runMission(await reclaim(mission.id), options(), deps(next))).outcome).toBe("completed");
+  });
+
+  it("reviews a recorded tool attempt after lease loss even if the cycle sent a report", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission } = await seed();
+    const runId = randomUUID();
+    const { cycle } = await createMissionCycle({ missionId: mission.id, workerId: WORKER, runId });
+    expect(await recordMissionToolAttempt({
+      missionId: mission.id, orgId: mission.orgId, userId: mission.userId,
+      cycleId: cycle.id, runId, allowMissionTools: true,
+    }, "update_listing")).toBe(200);
+    await storeReport(mission.id, {
+      status: "done", summary: "Attempted the listing update.", result: "Check the listing.",
+    });
+    await query("UPDATE missions SET lease_expires_at = now() - interval '1 minute' WHERE id = $1", [mission.id]);
+
+    expect(await recoverExpiredLeases()).toMatchObject([{ missionId: mission.id, paused: true }]);
+    expect(await getMission(mission.id)).toMatchObject({
+      recoveryReview: { cycleId: cycle.id, tools: ["update_listing"] }, status: "paused",
+    });
+    expect(await getLatestMissionCycle(mission.id)).toMatchObject({ uncertain: true, report: null });
   });
 });

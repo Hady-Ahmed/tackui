@@ -24,7 +24,9 @@ import { releaseTriggerEvents } from "./trigger-events";
 import { logError } from "@/lib/log/error";
 import { query, withTransaction } from "@/lib/db/pg";
 import type { Mission } from "./types";
-import { redeliverCycleMessagesTx, rowToMission, transitionMissionTx, type MissionRow } from "./store";
+import { appendMissionEventTx, getMission, redeliverCycleMessagesTx, rowToMission, transitionMissionTx, type MissionRow } from "./store";
+import { notifyMissionTransition } from "./notifications";
+import { recoveryToolsSchema, reviewAfterFailure } from "./recovery-policy";
 
 export interface ClaimOptions {
   /** Stable worker id for the lease owner column. */
@@ -84,7 +86,7 @@ async function tryClaimOnce(
       `SELECT m.id, m.user_id
        FROM missions m
        WHERE m.status IN ('queued','waiting')
-         AND m.takeover_requested_at IS NULL
+         AND m.takeover_requested_at IS NULL AND m.recovery_review IS NULL
          AND m.next_wake_at <= now()
          AND (m.lease_owner IS NULL OR m.lease_expires_at < now())
          ${triedClause}
@@ -197,11 +199,19 @@ export async function recoverExpiredLeases(
           id: string;
           status: string;
           has_report: boolean;
+          recovery_tools: unknown;
+          recovery_resolved_at: Date | null;
+          report_processed: boolean;
         }>(
-          `SELECT id, status, report IS NOT NULL AS has_report FROM mission_cycles
-           WHERE mission_id = $1
-           ORDER BY seq DESC LIMIT 1
-           FOR UPDATE`,
+          `SELECT c.id, c.status, c.report IS NOT NULL AS has_report,
+                  c.recovery_tools, c.recovery_resolved_at,
+                  EXISTS (SELECT 1 FROM mission_events e
+                          WHERE e.mission_id = c.mission_id AND e.cycle_id = c.id
+                            AND e.type = 'report_processed') AS report_processed
+           FROM mission_cycles c
+           WHERE c.mission_id = $1
+           ORDER BY c.seq DESC LIMIT 1
+           FOR UPDATE OF c`,
           [row.id],
         );
         const latestCycle = cycle.rows[0];
@@ -212,9 +222,14 @@ export async function recoverExpiredLeases(
         // have landed between `finishMissionCycle` and the mission transition.
         const hadReport = Boolean(latestCycle?.has_report);
         const wasRunning = latestCycle?.status === "running";
-        if (cycleId && !hadReport && latestCycle?.status !== "waiting_approval") {
-          await releaseTriggerEvents(cycleId, client);
-        }
+        const tools = latestCycle && !latestCycle.recovery_resolved_at &&
+          !latestCycle.report_processed && latestCycle.status !== "waiting_approval"
+          ? recoveryToolsSchema.parse(latestCycle.recovery_tools) : [];
+        const failures = hadReport && !tools.length
+          ? Number(row.consecutive_failures)
+          : Number(row.consecutive_failures) + 1;
+        const review = cycleId ? reviewAfterFailure(cycleId, tools,
+          hadReport || row.takeover_requested_at ? 0 : failures, maxFailures) : null;
         if (cycleId && wasRunning) {
           await client.query(
             `UPDATE mission_cycles SET
@@ -222,15 +237,12 @@ export async function recoverExpiredLeases(
              WHERE id = $1`,
             [cycleId, !hadReport],
           );
-          if (!hadReport) {
-            // Redeliver this cycle's consumed user messages (at-least-once).
-            await client.query(
-              `UPDATE mission_messages SET consumed_at = NULL, cycle_id = NULL
-               WHERE cycle_id = $1
-                 AND role = 'user'
-                 AND kind IN ('steer','message')`,
-              [cycleId],
-            );
+        }
+        if (cycleId && !hadReport && latestCycle?.status !== "waiting_approval") {
+          if (wasRunning || latestCycle?.status === "interrupted") {
+            await redeliverCycleMessagesTx(client, cycleId);
+          } else {
+            await releaseTriggerEvents(cycleId, client);
           }
         }
 
@@ -248,10 +260,10 @@ export async function recoverExpiredLeases(
           );
         }
 
-        if (row.takeover_requested_at) {
-          // A takeover request survives a crashed or unresponsive worker.
-          // Close any interrupted cycle's mailbox before handing over.
-          if (cycleId && (wasRunning || latestCycle?.status === "interrupted")) {
+        if (row.takeover_requested_at || review) {
+          // Hold an uncertain external attempt even if the dispatcher wrote
+          // a report before losing its lease.
+          if (cycleId && (review?.reason === "tool_effects" || wasRunning || latestCycle?.status === "interrupted")) {
             await client.query(
               `UPDATE mission_cycles SET status = 'interrupted', uncertain = TRUE,
                  report = NULL, report_discarded = TRUE, ended_at = COALESCE(ended_at, now())
@@ -259,16 +271,20 @@ export async function recoverExpiredLeases(
             );
             await redeliverCycleMessagesTx(client, cycleId);
           }
+          const counted = row.takeover_requested_at ? row.consecutive_failures : failures;
           await transitionMissionTx(client, {
             id: row.id, expected: "running", to: "paused",
-            patch: { pausedReason: "user", needsAttention: true },
+            patch: {
+              pausedReason: row.takeover_requested_at ? "user" : "failures",
+              recoveryReview: review, needsAttention: true, consecutiveFailures: counted,
+            },
           });
-          return { missionId: row.id, cycleId, hadReport, failures: row.consecutive_failures, paused: true };
+          await appendMissionEventTx(client, row.id, cycleId, "cycle_interrupted", {
+            cycleId, hadReport, failures: counted, paused: true, wasRunning,
+          });
+          return { missionId: row.id, cycleId, hadReport, failures: counted, paused: true };
         }
 
-        const failures = hadReport
-          ? Number(row.consecutive_failures)
-          : Number(row.consecutive_failures) + 1;
         const pause = !hadReport && failures >= maxFailures;
         if (hadReport) {
           await client.query(
@@ -342,7 +358,15 @@ export async function recoverExpiredLeases(
 
         return { missionId: row.id, cycleId, hadReport, failures, paused: pause };
       });
-      if (result) recovered.push(result);
+      if (result) {
+        recovered.push(result);
+        if (result.paused && result.cycleId) {
+          const mission = await getMission(result.missionId);
+          if (mission?.recoveryReview) {
+            await notifyMissionTransition({ mission, kind: "blocked", key: `recovery:${mission.recoveryReview.id}` });
+          }
+        }
+      }
     } catch (err) {
       logError("[missions] lease recovery failed for mission", err, {
         missionId: candidate.id.slice(0, 64),

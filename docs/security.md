@@ -453,6 +453,7 @@ Enforced in route handlers, post-auth, keyed by `user.id`. Limits (see
 | `/api/billing/checkout` POST + `/api/billing/portal` POST | 10/min per user (`billingMutate`) — each creates an outbound Stripe session | — |
 | `/api/billing/subscription` GET + `/api/org` GET | 60/min per user (`accountRead`) | — |
 | `/api/internal/mission-triggers/:triggerId` POST | 60/min per owner (`missionTrigger`), after delivery authentication. The global per-IP flood cap also applies. | — |
+| `/api/internal/missions/:id/tool-attempts` POST | 240/min per token’s user (`missionToolAttempt`). Receipts use a separate bucket from end-of-cycle reports. | — |
 | `/api/internal/missions/*` POST | 120/min per token's user (`missionCallback`, `MISSION_CALLBACK_RATE_MAX`-overridable) — dispatcher report, artifact, and alert callbacks; keyed by the token's user after verification, and the per-IP flood cap still applies | — |
 | `/api/artifacts/[id]` GET | 180/min per token's user (mission token) or session user (`missionRead`, `MISSION_READ_RATE_MAX`-overridable) — owner-only; a token for another mission is 403 | — |
 | `/api/connections` GET + `/api/connections/[provider]` GET | 60/min per user (shares `agentRead`) — status reads never expose a secret | — |
@@ -460,7 +461,7 @@ Enforced in route handlers, post-auth, keyed by `user.id`. Limits (see
 | `/api/missions` GET + `/api/missions/[id]` GET + `/api/missions/[id]/messages` + `/api/missions/[id]/timeline` | 180/min per user (`missionRead`, `MISSION_READ_RATE_MAX`-overridable) — the combined detail poll is one request every 2s per open mission; the budget leaves headroom for two tabs | — |
 | `/api/missions` POST | 10/min per user (`missionCreate`, `MISSION_CREATE_RATE_MAX`-overridable); also capped by `MISSION_ACTIVE_LIMIT` active missions (default 5) | — |
 | `/api/missions/[id]/triggers` GET / POST + `/triggers/:triggerId` PATCH / DELETE | 180/min per user (`missionRead`) for GET, 30/min (`missionMutate`) for writes | — |
-| `/api/missions/[id]` PATCH/DELETE + `/seen` + `/steer` + `/pause` + `/resume` + `/stop` + `/reopen` + `/retry` + `/budget` + `/takeover` + `/takeover/return` | 30/min per user (`missionMutate`, `MISSION_MUTATE_RATE_MAX`-overridable) | — |
+| `/api/missions/[id]` PATCH/DELETE + `/seen` + `/steer` + `/pause` + `/resume` + `/stop` + `/reopen` + `/retry` + `/budget` + `/takeover` + `/takeover/return` + `/recovery` | 30/min per user (`missionMutate`, `MISSION_MUTATE_RATE_MAX`-overridable) | — |
 
 Org member mutations (create workspace, invites, role changes) have no
 custom route to limit — they go through Better Auth's own endpoints
@@ -599,6 +600,13 @@ is deliberately narrow:
   returns 503 `MISSIONS_NOT_CONFIGURED`; app boot never depends on it.
 
 ### Artifact callback and downloads
+
+Before executing an attached or MCP tool on a mission, the dispatcher
+requires a committed receipt from `POST /api/internal/missions/:id/tool-attempts`.
+The callback checks the signed run, cycle, mission, org, owner, tool
+authorization claim and live lease before storing the tool name. A failed
+receipt prevents tool execution. The corrective run uses a token scoped
+to reporting and exposes the report tool only.
 
 `notify_mission_owner` posts to `POST /api/internal/missions/:id/alerts`.
 It requires the signed run ID in addition to the mission, org, owner, and

@@ -65,6 +65,7 @@ import {
   serializedBytes,
   wakeReasonSchema,
 } from "./schemas";
+import { missionRecoveryReviewSchema, recoveryToolsSchema } from "./recovery-policy";
 import { claimTriggerEventsTx, releaseTriggerEvents, type MissionTriggerEvent } from "./trigger-events";
 import { checkInDue, nextCheckIn } from "./wake";
 import { parseDossier } from "./dossier";
@@ -170,6 +171,7 @@ export interface MissionRow {
   email_notifications: boolean;
   needs_attention: boolean;
   has_unread_alert: boolean;
+  recovery_review: unknown | null;
   takeover_requested_at: Date | string | null;
   takeover_activity: string | null;
   current_activity: string | null;
@@ -201,6 +203,8 @@ interface CycleRow {
   report: unknown;
   error: string | null;
   uncertain: boolean;
+  recovery_tools: unknown;
+  recovery_resolved_at: Date | string | null;
   started_at: Date | string;
   ended_at: Date | string | null;
 }
@@ -340,6 +344,7 @@ export function rowToMission(row: MissionRow): Mission {
     emailNotifications: Boolean(row.email_notifications),
     needsAttention: Boolean(row.needs_attention),
     hasUnreadAlert: Boolean(row.has_unread_alert),
+    recoveryReview: missionRecoveryReviewSchema.safeParse(asJsonValue(row.recovery_review)).data ?? null,
     takeover: row.takeover_requested_at ? {
       requestedAt: new Date(row.takeover_requested_at),
       activity: row.takeover_activity,
@@ -375,6 +380,8 @@ function rowToCycle(row: CycleRow): MissionCycle {
     report: asJsonValue(row.report),
     error: row.error,
     uncertain: Boolean(row.uncertain),
+    recoveryTools: recoveryToolsSchema.safeParse(asJsonValue(row.recovery_tools)).data ?? [],
+    recoveryResolvedAt: asNullableDate(row.recovery_resolved_at),
     startedAt: asDate(row.started_at),
     endedAt: asNullableDate(row.ended_at),
   };
@@ -447,7 +454,7 @@ const MISSION_COLUMNS = `
   next_wake_at, wake_reason, schedule, next_check_in_at, work_wake_at, last_check_in_at,
   quiet_hours, min_wake_minutes,
   cycle_timeout_minutes, email_notifications, needs_attention, has_unread_alert,
-  takeover_requested_at, takeover_activity,
+  takeover_requested_at, takeover_activity, recovery_review,
   current_activity, current_activity_at, last_activity_at, last_cycle_start,
   last_report_at, last_notified_status, last_notified_at, dossier, plan,
   lease_owner, lease_expires_at, lease_heartbeat_at, created_at, updated_at
@@ -721,6 +728,7 @@ export interface MissionTransitionPatch {
   lastCheckInAt?: Date | null;
   wakeReason?: WakeReason;
   needsAttention?: boolean;
+  recoveryReview?: Mission["recoveryReview"];
   currentActivity?: string | null;
   currentActivityAt?: Date | null;
   lastActivityAt?: Date | null;
@@ -807,8 +815,8 @@ export async function transitionMissionTx(
     selectLeaseClause = ` AND lease_owner = $${selectValues.length}
        AND lease_expires_at > now()`;
   }
-  const locked = await client.query<{ id: string; status: string; takeover_requested_at: Date | null }>(
-    `SELECT id, status, takeover_requested_at FROM missions
+  const locked = await client.query<{ id: string; status: string; takeover_requested_at: Date | null; recovery_review: unknown }>(
+    `SELECT id, status, takeover_requested_at, recovery_review FROM missions
      WHERE id = $1 AND status IN (${placeholders})${selectLeaseClause}
      FOR UPDATE`,
     selectValues,
@@ -817,14 +825,15 @@ export async function transitionMissionTx(
   if (!current) return null;
 
   const ownerControl = !!current.takeover_requested_at && input.to !== "cancelled";
-  if (ownerControl) {
+  const recoveryHold = (current.recovery_review || input.patch?.recoveryReview) && input.to !== "cancelled";
+  if (ownerControl || recoveryHold) {
     input = {
       ...input,
       to: "paused",
       patch: {
         ...input.patch,
-        pausedReason: "user",
-        currentActivity: "You’re in control",
+        pausedReason: ownerControl ? "user" : input.patch?.pausedReason === "stalled" ? "stalled" : "failures",
+        currentActivity: ownerControl ? "You’re in control" : "Waiting for your recovery review",
       },
     };
   }
@@ -847,7 +856,7 @@ export async function transitionMissionTx(
     throw new MissionPauseReasonRequiredError();
   }
   const setClauses = ["status = $2", "updated_at = now()"];
-  if (input.to === "cancelled") setClauses.push("takeover_requested_at = NULL", "takeover_activity = NULL");
+  if (input.to === "cancelled") setClauses.push("takeover_requested_at = NULL", "takeover_activity = NULL", "recovery_review = NULL");
   const values: unknown[] = [input.id, input.to];
   let param = 3;
 
@@ -862,6 +871,10 @@ export async function transitionMissionTx(
         : patch.pausedReason,
   );
 
+  if (patch.recoveryReview && input.to !== "cancelled") {
+    setClauses.push(`recovery_review = $${param++}::jsonb`);
+    values.push(JSON.stringify(missionRecoveryReviewSchema.parse(patch.recoveryReview)));
+  }
   if (patch.nextWakeAt !== undefined) {
     setClauses.push(`next_wake_at = $${param++}`);
     values.push(patch.nextWakeAt);
@@ -948,6 +961,11 @@ export async function transitionMissionTx(
   const updated = result.rows[0];
   if (!updated) return null;
 
+  if (!current.recovery_review && recoveryHold && patch.recoveryReview) {
+    await appendMissionEventTx(client, input.id, patch.recoveryReview.cycleId, "recovery_needs_owner", {
+      reviewId: patch.recoveryReview.id, reason: patch.recoveryReview.reason, tools: patch.recoveryReview.tools,
+    });
+  }
   if (ownerControl && from !== "paused") {
     await appendMissionEventTx(client, input.id, null, "takeover_started", {});
   }
@@ -1007,7 +1025,7 @@ export async function transitionMissionTx(
   if (input.blocker) {
     const scoped = typeof input.blocker.payload?.taskId === "number";
     const pausedApproval = input.to === "paused" && input.parkApprovalCycleId;
-    if (input.to !== "blocked" && !pausedApproval && !ownerControl &&
+    if (input.to !== "blocked" && !pausedApproval && !ownerControl && !recoveryHold &&
         !(scoped && ["queued", "waiting", "paused"].includes(input.to))) {
       throw new Error("Only task-specific requests can stay open during other work");
     }
@@ -1431,7 +1449,7 @@ export async function createMissionCycle(
     if (!missionRow.lease_live) {
       throw new MissionLeaseLostError(input.missionId);
     }
-    if (mission.takeover) throw new MissionTakeoverRequestedError();
+    if (mission.takeover || mission.recoveryReview) throw new MissionTakeoverRequestedError();
     if (mission.cyclesUsed >= mission.maxCycles) {
       throw new MissionBudgetExhaustedError();
     }
@@ -1451,13 +1469,15 @@ export async function createMissionCycle(
       )) continue;
       throw new MissionCycleInFlightError(input.missionId, row.id);
     }
+    let resumedRecoveryTools: unknown = [];
     if (input.resumeFrom) {
-      const parked = await client.query(
+      const parked = await client.query<{ recovery_tools: unknown }>(
         `UPDATE mission_cycles SET status = 'completed', ended_at = now()
          WHERE id = $1 AND mission_id = $2 AND status = 'waiting_approval'
-         RETURNING id`, [input.resumeFrom, input.missionId],
+         RETURNING recovery_tools`, [input.resumeFrom, input.missionId],
       );
-      if (!parked.rows.length) throw new Error("Approval is no longer waiting");
+      if (!parked.rows[0]) throw new Error("Approval is no longer waiting");
+      resumedRecoveryTools = parked.rows[0].recovery_tools;
     }
 
     const seqResult = await client.query<{ seq: number | string }>(
@@ -1469,10 +1489,10 @@ export async function createMissionCycle(
     const cycleRow = await client.query<CycleRow>(
       `INSERT INTO mission_cycles (
          id, mission_id, seq, run_id, status, wake_reason, platform_key_run,
-         pending_task_id, resumed_from
-       ) VALUES ($1,$2,$3,$4,'running',$5,$6,$7,$8)
+         pending_task_id, resumed_from, recovery_tools
+       ) VALUES ($1,$2,$3,$4,'running',$5,$6,$7,$8,$9::jsonb)
        RETURNING id, mission_id, seq, run_id, status, wake_reason,
-                 platform_key_run, pending_task_id, resumed_from, report, error, uncertain, started_at, ended_at`,
+                 platform_key_run, pending_task_id, resumed_from, report, error, uncertain, recovery_tools, recovery_resolved_at, started_at, ended_at`,
       [
         cycleId,
         input.missionId,
@@ -1482,6 +1502,7 @@ export async function createMissionCycle(
         input.platformKeyRun ?? false,
         pendingTaskId,
         input.resumeFrom ?? null,
+        JSON.stringify(resumedRecoveryTools),
       ],
     );
 
@@ -1557,10 +1578,11 @@ export async function createMissionCycle(
 
 export async function getMissionCycle(
   cycleId: string,
+  client: PgQueryable = getPoolOrTestClient(),
 ): Promise<MissionCycle | null> {
-  const result = await query<CycleRow>(
+  const result = await client.query<CycleRow>(
     `SELECT id, mission_id, seq, run_id, status, wake_reason, platform_key_run,
-            pending_task_id, resumed_from, report, error, uncertain, started_at, ended_at
+            pending_task_id, resumed_from, report, error, uncertain, recovery_tools, recovery_resolved_at, started_at, ended_at
      FROM mission_cycles WHERE id = $1`,
     [cycleId],
   );
@@ -1571,7 +1593,7 @@ export async function getMissionCycle(
 export async function getWaitingApprovalCycle(missionId: string): Promise<MissionCycle | null> {
   const result = await query<CycleRow>(
     `SELECT id, mission_id, seq, run_id, status, wake_reason, platform_key_run,
-            pending_task_id, resumed_from, report, error, uncertain, started_at, ended_at
+            pending_task_id, resumed_from, report, error, uncertain, recovery_tools, recovery_resolved_at, started_at, ended_at
      FROM mission_cycles WHERE mission_id = $1 AND status = 'waiting_approval'
      ORDER BY seq DESC LIMIT 1`, [missionId],
   );
@@ -1583,7 +1605,7 @@ export async function getLatestMissionCycle(
 ): Promise<MissionCycle | null> {
   const result = await query<CycleRow>(
     `SELECT id, mission_id, seq, run_id, status, wake_reason, platform_key_run,
-            pending_task_id, resumed_from, report, error, uncertain, started_at, ended_at
+            pending_task_id, resumed_from, report, error, uncertain, recovery_tools, recovery_resolved_at, started_at, ended_at
      FROM mission_cycles WHERE mission_id = $1
      ORDER BY seq DESC LIMIT 1`,
     [missionId],
@@ -1598,7 +1620,7 @@ export async function getLatestReportedCycle(
 ): Promise<MissionCycle | null> {
   const result = await query<CycleRow>(
     `SELECT id, mission_id, seq, run_id, status, wake_reason, platform_key_run,
-            pending_task_id, resumed_from, report, error, uncertain, started_at, ended_at
+            pending_task_id, resumed_from, report, error, uncertain, recovery_tools, recovery_resolved_at, started_at, ended_at
      FROM mission_cycles
      WHERE mission_id = $1 AND report IS NOT NULL AND report_discarded = FALSE
      ORDER BY seq DESC LIMIT 1`,
@@ -1613,7 +1635,7 @@ export async function listMissionCycles(
 ): Promise<MissionCycle[]> {
   const result = await query<CycleRow>(
     `SELECT id, mission_id, seq, run_id, status, wake_reason, platform_key_run,
-            pending_task_id, resumed_from, report, error, uncertain, started_at, ended_at
+            pending_task_id, resumed_from, report, error, uncertain, recovery_tools, recovery_resolved_at, started_at, ended_at
      FROM mission_cycles WHERE mission_id = $1
      ORDER BY seq DESC LIMIT $2`,
     [missionId, limit],
@@ -1646,8 +1668,9 @@ export async function setCycleReportIfAbsent(
  */
 export async function discardMissionCycleReport(
   cycleId: string,
+  client: PgQueryable = getPoolOrTestClient(),
 ): Promise<void> {
-  await query(
+  await client.query(
     `UPDATE mission_cycles
      SET report = NULL, report_discarded = TRUE
      WHERE id = $1`,
@@ -1679,6 +1702,7 @@ export async function finishMissionCycle(
   cycleId: string,
   status: MissionCycleStatus,
   fields: { error?: string | null; uncertain?: boolean; report?: unknown } = {},
+  client: PgQueryable = getPoolOrTestClient(),
 ): Promise<boolean> {
   const sets = ["status = $2"];
   const values: unknown[] = [cycleId, status];
@@ -1700,7 +1724,7 @@ export async function finishMissionCycle(
     sets.push(`report = COALESCE(report, $${param++}::jsonb)`);
     values.push(JSON.stringify(validated));
   }
-  const result = await query(
+  const result = await client.query(
     `UPDATE mission_cycles SET ${sets.join(", ")}
      WHERE id = $1 AND status = 'running'`,
     values,
@@ -1788,7 +1812,7 @@ export async function resumeMissionCycleForApproval(
     ) {
       throw new MissionLeaseLostError(input.missionId);
     }
-    if (mission.takeover) throw new MissionTakeoverRequestedError();
+    if (mission.takeover || mission.recoveryReview) throw new MissionTakeoverRequestedError();
     if (mission.cyclesUsed >= mission.maxCycles) {
       throw new MissionBudgetExhaustedError();
     }
@@ -1799,7 +1823,7 @@ export async function resumeMissionCycleForApproval(
          ended_at = NULL, error = NULL, report_discarded = FALSE
        WHERE id = $1 AND mission_id = $2 AND status = 'waiting_approval'
        RETURNING id, mission_id, seq, run_id, status, wake_reason,
-                 platform_key_run, pending_task_id, resumed_from, report, error, uncertain, started_at, ended_at`,
+                 platform_key_run, pending_task_id, resumed_from, report, error, uncertain, recovery_tools, recovery_resolved_at, started_at, ended_at`,
       [input.cycleId, input.missionId, input.runId],
     );
     const cycleRow = resumed.rows[0];
