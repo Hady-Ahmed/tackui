@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: Apply SaaS seat limits when Stripe is unavailable and when a
+  Team subscription lapses.** Workspace membership already granted stays
+  in place.
+
 - **Security: End workspace access on membership removal.** Returning
   requests check membership and move stale sessions to an accessible
   workspace for the next request.

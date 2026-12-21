@@ -1,16 +1,24 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { afterEach, describe, it, expect, beforeEach, vi } from "vitest";
 import { getSyntheticAdmin } from "@/lib/auth/context";
 import { runMigrations } from "@/lib/db/migrate";
 import {
   getSubscription,
   getOrgPlan,
   getOrgSubscription,
+  getMembershipLimit,
   upsertSubscription,
   deleteSubscription,
   getOrgIdByCustomerId,
   upsertSubscriptionSchema,
   type UpsertSubscriptionInput,
 } from "./subscription-store";
+
+const mode = vi.hoisted(() => ({ saas: false }));
+vi.mock("@/lib/config/saas", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/config/saas")>()),
+  get SAAS_MODE() { return mode.saas; },
+  BILLING_ENABLED: false,
+}));
 
 let testOrg: string;
 
@@ -36,6 +44,31 @@ const baseInput = (overrides: Partial<UpsertSubscriptionInput> = {}): UpsertSubs
 });
 
 describe("subscription-store", () => {
+  describe("getMembershipLimit", () => {
+    afterEach(() => {
+      mode.saas = false;
+    });
+
+    it("allows unlimited members in self-host mode", async () => {
+      expect(await getMembershipLimit(testOrg)).toBe(Infinity);
+    });
+
+    it("applies the Free seat cap even before Stripe is configured", async () => {
+      mode.saas = true;
+      expect(await getMembershipLimit(testOrg)).toBe(1);
+    });
+
+    it("uses Team seats only while the subscription is active or trialing", async () => {
+      mode.saas = true;
+      for (const status of ["active", "trialing", "past_due", "unpaid", "canceled"]) {
+        await upsertSubscription(baseInput({ plan: "team", status, seats: 5 }));
+        expect(await getMembershipLimit(testOrg)).toBe(
+          status === "active" || status === "trialing" ? 5 : 1,
+        );
+      }
+    });
+  });
+
   describe("getSubscription", () => {
     it("returns null when no row exists", async () => {
       expect(await getSubscription(testOrg)).toBeNull();

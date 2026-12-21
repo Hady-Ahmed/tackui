@@ -120,8 +120,10 @@ Routes:
   Builder-agent creates (`POST /api/agents/builder`) count against the
   same cap.
 - `checkMemberCountLimit(orgId, currentCount)` — invite path rejects
-  (402) when at the seat cap. Free/pro = 1 (personal, no invites),
-  team = `subscription.seats`.
+  (402) when at the seat cap. The Better Auth membership gate allows
+  purchased Team seats for active or trialing subscriptions. The cap is
+  one for other SaaS workspaces, even if billing is disabled. Existing
+  members keep their access after a downgrade.
 - **`platformDailyQuota`** — per-user rolling-24h cap on
   *platform-key* agent runs: runs where tackui does not deliver the
   runner's own key (a platform-tier model or a tool's platform fallback
