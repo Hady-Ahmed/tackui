@@ -8,7 +8,10 @@ access.
 
 Storage: a session-scoped testcontainers Postgres serves BOTH the agno db
 (components/sessions, `ai` schema) and the catalog (`public` schema). The
-suite needs a running Docker daemon: locally, an unavailable daemon skips
+function-scoped fixtures dispose their Agno engines after each test so idle
+connections do not accumulate in the shared database.
+
+The suite needs a running Docker daemon: locally, an unavailable daemon skips
 the real-Postgres tests cleanly with a note (mirroring the Node side's
 `lib/db/test-postgres.ts` convention); on CI (the `CI` env the Python
 workflow runs under) nothing may skip — any container-start failure fails
@@ -264,14 +267,21 @@ def platform_main(postgres_dsn):
 @pytest.fixture
 def app(platform_main, clean_database):
     application = platform_main.build_app(db_url=os.environ["DATABASE_URL"])
-    seed_catalog(application)
-    return application
+    try:
+        seed_catalog(application)
+        yield application
+    finally:
+        application.state.agent_os.db.db_engine.dispose()
 
 
 @pytest.fixture
 def bare_app(platform_main, clean_database):
     """An app with EMPTY catalog tables — no enabled models or tools."""
-    return platform_main.build_app(db_url=os.environ["DATABASE_URL"])
+    application = platform_main.build_app(db_url=os.environ["DATABASE_URL"])
+    try:
+        yield application
+    finally:
+        application.state.agent_os.db.db_engine.dispose()
 
 
 @pytest.fixture
@@ -286,7 +296,11 @@ def agno_db(postgres_dsn):
     from agno.db.postgres import PostgresDb
     from agno.db.postgres.engine import create_postgres_engine
 
-    return PostgresDb(id="test-agno-db", db_engine=create_postgres_engine(postgres_dsn))
+    engine = create_postgres_engine(postgres_dsn)
+    try:
+        yield PostgresDb(id="test-agno-db", db_engine=engine)
+    finally:
+        engine.dispose()
 
 
 @pytest.fixture
