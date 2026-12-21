@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: Upgrade Pro to Team on the existing Stripe subscription.** Stripe
+  shows the new seat count and price for confirmation. SaaS operators must
+  set `STRIPE_PORTAL_UPGRADE_CONFIGURATION_ID` to enable this upgrade.
+
 - **Fixed: Apply SaaS seat limits when Stripe is unavailable and when a
   Team subscription lapses.** Workspace membership already granted stays
   in place.

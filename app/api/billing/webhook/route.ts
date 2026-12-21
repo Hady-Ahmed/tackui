@@ -8,6 +8,7 @@ import {
 } from "@/lib/billing/subscription-store";
 import { planIdFromPriceId, type PlanId } from "@/lib/billing/plans";
 import { TEXT_LIMIT, logError } from "@/lib/log/error";
+import { withKeyedLock } from "@/lib/db/keyed-lock";
 
 /**
  * POST /api/billing/webhook — Stripe webhook receiver.
@@ -61,11 +62,20 @@ export async function POST(request: Request) {
       }
       case "customer.subscription.updated":
       case "customer.subscription.created": {
-        await handleSubscriptionChange(event.data.object as Stripe.Subscription);
+        const { id } = event.data.object;
+        await withKeyedLock(`stripe-subscription:${id}`, async () => {
+          const sub = await retrieveSubscription(stripe, id);
+          if (sub.status === "canceled" || sub.status === "incomplete_expired") {
+            await handleSubscriptionDeleted(sub);
+          } else {
+            await handleSubscriptionChange(sub);
+          }
+        });
         break;
       }
       case "customer.subscription.deleted": {
-        await handleSubscriptionDeleted(event.data.object as Stripe.Subscription);
+        const sub = event.data.object;
+        await withKeyedLock(`stripe-subscription:${sub.id}`, () => handleSubscriptionDeleted(sub));
         break;
       }
       default:
@@ -109,8 +119,20 @@ async function handleCheckoutCompleted(
     });
     return;
   }
-  const subscription = await stripe.subscriptions.retrieve(subscriptionId);
-  await writeSubscriptionRow(orgId, session.customer, subscription);
+  await withKeyedLock(`stripe-subscription:${subscriptionId}`, async () => {
+    const subscription = await retrieveSubscription(stripe, subscriptionId);
+    if (subscription.status === "canceled" || subscription.status === "incomplete_expired") {
+      await handleSubscriptionDeleted(subscription);
+    } else {
+      await writeSubscriptionRow(orgId, session.customer, subscription);
+    }
+  });
+}
+
+function retrieveSubscription(stripe: Stripe, subscriptionId: string) {
+  // Stripe retries deliveries. Use the current subscription so a late
+  // snapshot cannot restore an older price, seat count, or payment status.
+  return stripe.subscriptions.retrieve(subscriptionId, undefined, { timeout: 8_000, maxNetworkRetries: 0 });
 }
 
 async function handleSubscriptionChange(sub: Stripe.Subscription): Promise<void> {

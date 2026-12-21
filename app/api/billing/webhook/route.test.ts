@@ -48,6 +48,9 @@ function subscription(overrides: Record<string, unknown> = {}) {
 }
 
 function event(type: string, object: Record<string, unknown>) {
+  if (type === "customer.subscription.updated" || type === "customer.subscription.created") {
+    mockRetrieveSubscription.mockResolvedValue(object);
+  }
   return { type, data: { object } };
 }
 
@@ -114,7 +117,7 @@ describe("POST /api/billing/webhook", () => {
     );
     const res = await postWebhook();
     expect(res.status).toBe(200);
-    expect(mockRetrieveSubscription).toHaveBeenCalledWith("sub_123");
+    expect(mockRetrieveSubscription).toHaveBeenCalledWith("sub_123", undefined, { timeout: 8_000, maxNetworkRetries: 0 });
     expect(mockUpsert).toHaveBeenCalledWith(
       expect.objectContaining({
         orgId: "org-A",
@@ -165,6 +168,39 @@ describe("POST /api/billing/webhook", () => {
     expect(mockUpsert).toHaveBeenCalledWith(
       expect.objectContaining({ orgId: "org-via-lookup" }),
     );
+  });
+
+  it("reads the current Team price and seats even when Stripe delivers an older Pro snapshot", async () => {
+    const metadata = { orgId: "org-upgraded" };
+    mockConstructEvent.mockResolvedValue(event("customer.subscription.updated", subscription({ metadata })));
+    mockRetrieveSubscription.mockResolvedValue(subscription({
+      metadata,
+      items: { data: [{ quantity: 3, price: { id: "price_team" } }] },
+    }));
+
+    expect((await postWebhook()).status).toBe(200);
+    expect(mockUpsert).toHaveBeenCalledWith(expect.objectContaining({
+      orgId: "org-upgraded", stripeSubscriptionId: "sub_123", plan: "team", seats: 3,
+    }));
+  });
+
+  it("does not restore a canceled subscription from an old update", async () => {
+    const metadata = { orgId: "org-canceled" };
+    mockConstructEvent.mockResolvedValue(event("customer.subscription.created", subscription({ metadata })));
+    mockRetrieveSubscription.mockResolvedValue(subscription({ metadata, status: "canceled" }));
+
+    expect((await postWebhook()).status).toBe(200);
+    expect(mockUpsert).not.toHaveBeenCalled();
+    expect(mockDelete).toHaveBeenCalledWith("org-canceled", "cus_123", "sub_123");
+  });
+
+  it("asks Stripe to retry when the current subscription cannot be read", async () => {
+    mockConstructEvent.mockResolvedValue(event("customer.subscription.updated", subscription()));
+    mockRetrieveSubscription.mockRejectedValue(new Error("Stripe unavailable"));
+
+    expect((await postWebhook()).status).toBe(500);
+    expect(mockUpsert).not.toHaveBeenCalled();
+    expect(mockDelete).not.toHaveBeenCalled();
   });
 
   it("customer.subscription.deleted deletes the row", async () => {

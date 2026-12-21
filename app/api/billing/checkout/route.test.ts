@@ -133,6 +133,36 @@ describe("POST /api/billing/checkout", () => {
     expect(res.status).toBe(500);
   });
 
+  it("propagates a subscription conflict without opening another checkout", async () => {
+    const { POST } = await loadSaaS();
+    mockGetCurrentUser.mockResolvedValue(user());
+    mockCanManageAgents.mockResolvedValue(true);
+    mockCreateCheckoutSession.mockResolvedValue({ error: "Review your existing subscription.", status: 409 });
+
+    const res = await POST(new Request("http://localhost/api/billing/checkout", {
+      method: "POST",
+      body: JSON.stringify({ plan: "team", seats: 3 }),
+    }));
+
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: "Review your existing subscription." });
+  });
+
+  it("gives the user a retryable response when Stripe cannot be reached", async () => {
+    const { POST } = await loadSaaS();
+    mockGetCurrentUser.mockResolvedValue(user());
+    mockCanManageAgents.mockResolvedValue(true);
+    mockCreateCheckoutSession.mockRejectedValue(new Error("upstream request timed out"));
+
+    const res = await POST(new Request("http://localhost/api/billing/checkout", {
+      method: "POST",
+      body: JSON.stringify({ plan: "team", seats: 3 }),
+    }));
+
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({ error: "Couldn't open Stripe — please try again." });
+  });
+
   it("returns the checkout url on success", async () => {
     const { POST } = await loadSaaS();
     mockGetCurrentUser.mockResolvedValue(user());

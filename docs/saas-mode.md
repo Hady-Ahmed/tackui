@@ -53,38 +53,42 @@ server-to-server, signature-verified).
   (downgrade to free), `getOrgIdByCustomerId` (resolve org from a Stripe
   customer id), `userHasTeamPlan` (checks if a user belongs to any Team-plan
   org), `getMembershipLimit` (seat cap for better-auth's `membershipLimit`).
-- `lib/billing/checkout.ts` — `createCheckoutSession` (carries `orgId` in
-  metadata so the webhook can route events to the right org; Team enforces
-  min 2 seats at the route layer via zod `.refine`) +
-  `createPortalSession` (Customer Portal).
+- `lib/billing/checkout.ts` — `createCheckoutSession` uses Checkout for a new
+  subscription and carries `orgId` in its metadata. An active or trialing
+  Pro subscription moves to the Team price and seat count in Stripe's
+  `subscription_update_confirm` flow. Stripe shows the invoice preview and
+  applies the confirmed change to the existing subscription. Team requires
+  at least two seats. `createPortalSession` opens the standard billing portal.
 
 Routes:
 
 - `app/api/billing/checkout/route.ts` — POST (auth + `canManageAgents`)
-  → Checkout URL.
+  → Checkout URL or the existing subscription's confirmation URL.
 - `app/api/billing/portal/route.ts` — POST (auth + `canManageAgents`)
   → Customer Portal URL.
 - `app/api/billing/webhook/route.ts` — POST (no auth — signature-verified).
   Handles `checkout.session.completed` (upsert from metadata),
-  `customer.subscription.updated`/`created` (upsert from the Subscription
-  object — reads period-end from the subscription *item* in the current
-  Stripe API version), `customer.subscription.deleted` (delete the
+  `customer.subscription.updated`/`created` (retrieve the current Subscription
+  from Stripe, including period-end on the subscription item),
+  `customer.subscription.deleted` (delete the
   workspace's matching customer and subscription row → free). A delayed
-  cancellation leaves any replacement subscription in place. Returns 500
-  on handler errors so Stripe retries transient
-  failures (DB down). The handler cross-checks `sub.metadata.orgId`
+  cancellation leaves any replacement subscription in place. Concurrent
+  deliveries for the same subscription are serialized within a web process.
+  A delayed update reads the current price, seats, and status from Stripe.
+  Returns 500 on transient Stripe or database errors so Stripe retries.
+  The handler cross-checks `sub.metadata.orgId`
   against `getOrgIdByCustomerId` and drops mismatches (defense against
   Stripe-account compromise re-attributing subscriptions).
 - `app/api/billing/subscription/route.ts` — GET (auth) → current plan +
   limits for the account-menu badge.
 - `components/upgrade-dialog.tsx` — plan upgrade modal (Pro/Team options,
-  Team seats input min 2) → POST `/api/billing/checkout` → Stripe Checkout.
+  Team seats input min 2) → POST `/api/billing/checkout` → Stripe.
   Shows which workspace is being upgraded + a tip suggesting creating a
   separate team workspace first if upgrading a personal one. Checkout
   success redirects back to `/app?upgraded=<plan>`, where a dismissible
   success banner (`components/upgraded-banner.tsx`) acknowledges the
-  upgrade — the plan badge itself still updates when the
-  `checkout.session.completed` webhook lands; the banner's fallback
+  upgrade — the plan badge itself updates when the checkout or subscription
+  update webhook lands. The banner's fallback
   copy covers that gap. The param is stripped only on dismissal, so a
   refresh before dismissing re-shows the banner. Cancelling the checkout
   instead returns to `/app?upgrade_cancelled=1`, where a sibling banner
@@ -99,6 +103,16 @@ Routes:
   post-mutation reloads — + `resetOrgsCache()`), `use-invitations.ts`
   (pending-invite badge via the better-auth client +
   `resetInvitationsCache()`).
+
+### Configure Pro-to-Team upgrades
+
+In Stripe, create a dedicated Customer Portal configuration. Enable payment
+method updates and subscription price and quantity updates. Include the
+configured Team price in the allowed products and choose the proration policy
+for your deployment. Set `STRIPE_PORTAL_UPGRADE_CONFIGURATION_ID` to that
+configuration's ID. Keep the default portal configuration for billing
+management. Existing subscriptions that need payment attention can be
+managed there before upgrading. See [Stripe's confirmation flow](https://docs.stripe.com/customer-management/portal-deep-links#subscription-update-confirm).
 
 ## Plan enforcement (SaaS-only)
 

@@ -5,6 +5,7 @@ import { BILLING_ENABLED } from "@/lib/config/saas";
 import { createCheckoutSession } from "@/lib/billing/checkout";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import { validationFailedResponse } from "@/lib/api/validation";
+import { logError } from "@/lib/log/error";
 
 /**
  * POST /api/billing/checkout — start a Stripe Checkout session for a paid
@@ -61,12 +62,20 @@ export async function POST(request: Request) {
     return validationFailedResponse(parsed.error);
   }
 
-  const result = await createCheckoutSession(user.orgId, parsed.data.plan, {
-    customerEmail: user.email,
-    seats: parsed.data.seats,
-  });
-  if ("error" in result) {
-    return NextResponse.json({ error: result.error }, { status: 500 });
+  try {
+    const result = await createCheckoutSession(user.orgId, parsed.data.plan, {
+      customerEmail: user.email,
+      seats: parsed.data.seats,
+    });
+    if ("error" in result) {
+      return NextResponse.json({ error: result.error }, { status: result.status ?? 500 });
+    }
+    return NextResponse.json(result);
+  } catch (err) {
+    logError("[billing] could not start checkout or upgrade", err);
+    return NextResponse.json(
+      { error: "Couldn't open Stripe — please try again." },
+      { status: 502 },
+    );
   }
-  return NextResponse.json(result);
 }
