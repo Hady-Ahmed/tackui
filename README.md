@@ -55,7 +55,7 @@ docker compose up -d
 
 Compose pulls the web app and worker from GHCR and builds AgentOS from
 `agent-builder/`. To update later, check out the matching release source and
-run `docker compose pull && docker compose up -d --build`.
+run `docker compose pull --ignore-buildable && docker compose up -d --build`.
 
 Client monitoring variables are baked into the web image. See
 [Build-time vs runtime](#build-time-vs-runtime-environment-variables) to
@@ -166,7 +166,7 @@ volumes and the corresponding secrets when backing up a full deployment.
 Prebuilt image (default):
 
 ```bash
-docker compose pull && docker compose up -d --build
+docker compose pull --ignore-buildable && docker compose up -d --build
 ```
 
 From source:
@@ -224,9 +224,16 @@ OAuth callback URLs follow the pattern `{BETTER_AUTH_URL}/api/auth/callback/{pro
 
 ### Roles
 
-- **Admin** — can add/edit/delete agents, connect their own agent backends, test connections, manage users (set roles, ban/unban). First user to sign up is automatically promoted to admin.
-- **User** — can chat with all agents and manage their own conversations, and can build and manage their own agents with the agent builder. Cannot connect their own backend URLs or manage other users' agents.
-- Existing admins can promote users via the **user management** panel on the `/agents` page (set role, ban/unban). To bootstrap an admin on a fresh database before the UI is accessible, use the CLI: `npm run create-admin <email> <password> [name]`.
+- **Platform admin** manages the global catalog and user accounts in
+  `/admin`. The first user to sign up becomes a platform admin.
+- **Workspace owner or admin** manages agents and MCP connectors for their
+  active workspace, including connecting existing AG-UI backends.
+- **Workspace member** can use the workspace's agents, manage their own
+  conversations, and build and edit agents they authored.
+
+Use the **Catalog & users** tab in `/admin` to change platform roles or
+ban a user. To bootstrap a platform admin before the UI is accessible,
+run `npm run create-admin <email> <password> [name]`.
 
 ### Account linking
 
@@ -287,9 +294,9 @@ Missions are off until `MISSION_CALLBACK_SECRET` is set (32+ bytes; the worker
 refuses to boot with a weak secret). The worker also needs
 `MISSION_CALLBACK_BASE_URL` — the app's origin as reachable from the
 agent-builder container — the same `DB_ENCRYPTION_KEY` as the app, and the
-same `SAAS_MODE`/`BILLING_ENABLED` values (the worker re-runs the run gate, so
-these decide whether plan and platform-key quota limits apply). In
-Docker Compose the `worker` service runs the bundled entrypoint; for local
+same `SAAS_MODE` value as the app. The worker re-runs the plan and
+platform-key quota checks for each Mission cycle. In Docker Compose the
+`worker` service runs the bundled entrypoint. For local
 development run `npm run worker` beside `npm run dev`. Artifacts need the
 `STORAGE_*` bucket (Compose starts MinIO/Silo for you). Etsy missions
 additionally need the per-user Etsy Seller App connection on
