@@ -458,6 +458,12 @@ Tier 1 smoke suite against the containerized app via the harness's
 `E2E_APP_IMAGE` mode (see the lifecycle section) — so the eight journeys
 run against the packaged artifact, not just the boot.
 
+The three browser jobs use `.github/scripts/install-playwright-chromium.sh`
+to install Chromium and its Ubuntu dependencies. The script removes the
+unused Microsoft product apt source from the ephemeral GitHub runner. A 403
+from that feed previously failed Chromium setup in the image job and blocked
+Railway's CI-gated deployments after the image had already booted.
+
 **The image job runs Tier 1 only** (`npm run test:e2e:local --
 e2e/smoke.spec.ts`): it is the packaging gate, and its signal is "the
 packaged artifact boots and runs the core journeys." Feature tiers (Tier 2+,

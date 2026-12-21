@@ -80,7 +80,7 @@ jobs:
           DATABASE_URL: postgres://build:build@localhost:5432/build
           AUTH_DISABLED: "true"
           NEXT_TELEMETRY_DISABLED: "1"
-      - run: npx playwright install --with-deps chromium
+      - run: bash .github/scripts/install-playwright-chromium.sh
       # Skip the rebuild — the build above is the artifact under test.
       - run: npm run test:e2e:local
       # Upload the retained traces on failure (#517). The config records
@@ -120,7 +120,7 @@ jobs:
           cache-dependency-glob: agent-builder/uv.lock
       - run: npm ci
       - run: uv sync --project agent-builder --locked --no-dev
-      - run: npx playwright install --with-deps chromium
+      - run: bash .github/scripts/install-playwright-chromium.sh
       - run: npm run test:e2e:missions
         env:
           DATABASE_URL: postgres://build:build@localhost:5432/build
@@ -190,7 +190,7 @@ jobs:
       # only inflate this job's minutes without adding packaging signal.
       # See docs/e2e.md ("Packaging gate").
       - run: npm ci
-      - run: npx playwright install --with-deps chromium
+      - run: bash .github/scripts/install-playwright-chromium.sh
       - run: npm run test:e2e:local -- e2e/smoke.spec.ts
         env:
           E2E_APP_IMAGE: tackui:ci
