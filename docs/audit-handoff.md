@@ -42,6 +42,9 @@ and Stripe listed exactly one active subscription after the update. The test
 endpoint and customer were removed and the test subscription canceled. A
 phone-sized Chromium session also signed in through the tunnel, opened the chat
 composer without document scrolling, and stayed signed in on reload.
+The project owner repeated the composer check on a physical phone and confirmed
+that the typing box and send control stayed above the keyboard, Return inserted
+a newline, and dismissing the keyboard returned the composer to its usual position.
 
 Lint, TypeScript, 3,347 Vitest tests, and 400 AgentOS tests passed.
 Postgres and pgvector tests used disposable containers. The browser harness
@@ -76,8 +79,7 @@ used separate databases and test accounts.
    and AgentOS together after upgrade.
 5. **Run the deployments' external integrations.** Google, GitHub, OIDC,
    live Resend, live Etsy, and the production artifact bucket were outside
-   this pass. The phone coverage used a Chromium touch viewport. Check the
-   on-screen keyboard and long content on real devices.
+   this pass. Check long conversations and streamed replies on real devices.
 6. **Resolve operational limits before adding replicas.** Rate limits,
    thread replay caches, live stream bridges, and some multi-store and
    webhook locks live in the web process. Review shared coordination for
