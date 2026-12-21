@@ -152,8 +152,9 @@ managed there before upgrading. See [Stripe's confirmation flow](https://docs.st
   (`past_due`, `unpaid`, `canceled`, `incomplete_expired` …) reads as
   **free**. The plan column alone is not authorization: a dunning org must
   not ride paid enforcement (agent caps, concurrent runs, quotas) until the
-  subscription is fixed. The account-menu badge still shows the stored plan
-  + status honestly (display is not enforcement).
+  subscription is fixed. The account menu and member settings use the same
+  effective limits. The subscription API preserves the Stripe plan and status
+  for billing management.
 - `checkAgentCountLimit(orgId)` — POST `/api/agents` rejects (402) when
   the org is at its plan's agent cap (free ≤ 3). Pro/team unlimited.
   Builder-agent creates (`POST /api/agents/builder`) count against the

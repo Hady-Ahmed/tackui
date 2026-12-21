@@ -141,7 +141,7 @@ export async function getOrgSubscription(
       },
     };
   }
-  return { plan: sub.plan, public: toPublic(sub) };
+  return { plan: effectivePlan(sub), public: toPublic(sub) };
 }
 
 /** Input shape for upsertSubscription — what the webhook handler writes. */

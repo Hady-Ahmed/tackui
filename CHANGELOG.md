@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: Show the limits that apply after a payment lapse.** The account
+  menu still offers access to the existing subscription for payment recovery.
+
 - **Fixed: Save model and toolkit changes together in AgentOS.** Validation
   failure leaves both catalogs as they were.
 

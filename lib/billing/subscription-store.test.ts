@@ -135,6 +135,13 @@ describe("subscription-store", () => {
       expect(sub.status).toBe("active");
       expect(sub.seats).toBe(1);
     });
+
+    it("uses Free limits after a payment lapse while keeping the subscription visible", async () => {
+      await upsertSubscription(baseInput({ plan: "team", status: "past_due", seats: 5 }));
+      const { plan, public: sub } = await getOrgSubscription(testOrg);
+      expect(plan).toBe("free");
+      expect(sub).toMatchObject({ plan: "team", status: "past_due", seats: 5 });
+    });
   });
 
   describe("upsertSubscription", () => {

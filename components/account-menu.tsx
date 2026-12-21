@@ -22,6 +22,10 @@ export function AccountMenu({ collapsed = false }: { collapsed?: boolean } = {})
   const { config } = useAuthConfig();
   const { billing } = useBilling();
   const { canManage } = useCanManageAgents();
+  const paidPlanNeedsAttention = billing && billing.plan !== "free" &&
+    billing.status !== "active" && billing.status !== "trialing";
+  const canUpgrade = canManage && (billing?.plan === "free" ||
+    (billing?.plan === "pro" && !paidPlanNeedsAttention));
   const { count: pendingInvites } = useInvitations(session?.user.emailVerified === true);
   const router = useRouter();
   const [open, setOpen] = useState(false);
@@ -433,11 +437,16 @@ export function AccountMenu({ collapsed = false }: { collapsed?: boolean } = {})
                   {billing.limits?.label ?? billing.plan}
                 </span>
               </div>
+              {paidPlanNeedsAttention && (
+                <p className="px-3 pb-1 text-xs text-zinc-600 dark:text-zinc-400">
+                  Subscription needs attention
+                </p>
+              )}
               {/* Upgrade CTA — shown for free + pro (team users manage via
                   the portal instead). One-way upgrades only; the portal
                   toggle "change plans" stays off to block unsafe
                   downgrades (Team→Pro leaves orphaned members). */}
-              {(billing.plan === "free" || billing.plan === "pro") && canManage && (
+              {canUpgrade && (
                 <button
                   onClick={() => {
                     setUpgradeOpen(true);
