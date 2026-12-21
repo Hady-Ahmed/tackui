@@ -317,6 +317,7 @@ describe("MissionView — header and chat", () => {
     });
     render(<MissionView missionId="m1" agents={[agent]} onMissionChanged={vi.fn()} />);
     expect(await screen.findByText("Mission needs a recovery review")).toBeTruthy();
+    expect(screen.getByText(/Waiting for a recovery review/)).toBeTruthy();
     expect(screen.getByText(/update_listing/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
     const confirm = screen.getByRole("button", { name: "Confirm recovery review" }) as HTMLButtonElement;

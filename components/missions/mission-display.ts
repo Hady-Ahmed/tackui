@@ -237,7 +237,10 @@ export function missionActivity(mission: PublicMission, now = Date.now()): strin
     const wake = nextWakeLabel(mission.nextWakeAt, now);
     return wake === "Waiting for a slot" ? wake : `Waiting — ${wake.toLowerCase()}`;
   }
-  if (mission.status === "paused") return pausedReasonLabel(mission.pausedReason);
+  if (mission.status === "paused") {
+    if (mission.recoveryReview?.reason === "tool_effects") return "Waiting for a recovery review";
+    return pausedReasonLabel(mission.pausedReason);
+  }
   if (mission.status === "blocked") return "Needs your input to continue";
   if (mission.status === "completed") return "Finished — reopen to keep working";
   if (mission.status === "failed") return "Stopped after an error — retry when ready";

@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Keep read-only Etsy work out of Mission recovery reviews.** A spending
+  pause after reading the shop or its listings can resume after you raise the
+  limit. The Mission header also names recovery reviews and cycle usage.
+
 - **Keep Mission check-in previews and schedules on the same clock.** The
   browser and worker now share timezone rules for check-ins and quiet hours.
 

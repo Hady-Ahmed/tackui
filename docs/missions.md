@@ -992,8 +992,9 @@ including when the run is continuing from an approval. If a
 cycle fails or its lease expires after an attempt,
 the mission asks for a recovery review in Chat. It lists up to sixteen
 tool names from the cycle. Tool arguments and responses stay out of that
-record. Attached tools and MCP tools are treated conservatively because
-TackUI cannot verify how their services handle repeated requests.
+record. The built-in Etsy readers do not create recovery receipts. Other
+attached tools, including MCP tools, are treated conservatively because TackUI
+cannot verify how their services handle repeated requests.
 
 Check the connected service for the outcome and write down what completed,
 what remains, and which actions are safe to try again. **Confirm recovery

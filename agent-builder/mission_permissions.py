@@ -43,6 +43,14 @@ def enforce_tool_policy(
     memory tools. Provider-native descriptors have no local enforcement
     point, so they are excluded from missions using explicit permissions.
     """
+    # The Etsy toolkit imports mission_tools, which imports policy validation.
+    from toolkits.etsy import EtsyTools
+
+    # Match the built-in implementation, never a name supplied by an MCP server.
+    read_only_etsy_methods = (
+        EtsyTools.get_shop, EtsyTools.get_taxonomy, EtsyTools.get_seller_taxonomy,
+        EtsyTools.list_listings, EtsyTools.get_listing,
+    )
     original = agent.aget_tools
     decisions = {rule["tool"]: rule["decision"] for rule in policy["rules"]}
     internal = {tool.name: tool.entrypoint for tool in mission_tools}
@@ -96,7 +104,8 @@ def enforce_tool_policy(
             function.approval_type = "required" if guarded else None
             function.cache_results = False
             spending_guarded = bool(spending_meter and paid_surface)
-            recovery_guarded = bool(recovery and (
+            trusted_read = getattr(function.entrypoint, "__func__", None) in read_only_etsy_methods
+            recovery_guarded = bool(recovery and not trusted_read and (
                 name not in ("mission_report", "recall_mission_memory", "notify_mission_owner")
                 or name not in internal
             ))

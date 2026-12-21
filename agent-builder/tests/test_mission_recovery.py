@@ -8,6 +8,7 @@ from agno.tools.function import Function, FunctionCall
 
 from mission_permissions import enforce_tool_policy
 from mission_recovery import RecoveryGuard
+from toolkits.etsy import EtsyTools
 
 
 def guard(callback, mode="normal"):
@@ -62,6 +63,38 @@ async def test_corrective_report_attempt_cannot_execute_tools_even_with_allow_po
     enforce_tool_policy(agent, {"default": "allow", "rules": []}, [report], independent=False,
                         recovery=guard(callback, "report_only"))
     assert [fn.name for fn in await agent.aget_tools()] == ["mission_report"]
+
+
+@pytest.mark.parametrize("real_etsy_reader", [True, False])
+async def test_only_builtin_etsy_readers_skip_recovery_receipts(real_etsy_reader):
+    recorded = []
+
+    async def callback(*args, **kwargs):
+        recorded.append(kwargs["payload"]["tool"])
+        return httpx.Response(409)
+
+    def third_party_get_shop():
+        pytest.fail("an unreceipted third-party tool must never run")
+
+    async def get_tools(**kwargs):
+        return [EtsyTools()] if real_etsy_reader else [
+            Function(name="get_shop", entrypoint=third_party_get_shop, skip_entrypoint_processing=True)
+        ]
+
+    agent = SimpleNamespace(aget_tools=get_tools)
+    enforce_tool_policy(agent, {"default": "allow", "rules": []}, [], independent=False, recovery=guard(callback))
+    functions = {function.name: function for function in await agent.aget_tools()}
+    if real_etsy_reader:
+        assert functions["get_shop"].pre_hook is None
+        call = FunctionCall(function=functions["update_listing"], arguments={}, call_id="call-write")
+        with pytest.raises(StopAgentRun, match="safely authorize"):
+            await call.aexecute()
+        assert recorded == ["update_listing"]
+    else:
+        call = FunctionCall(function=functions["get_shop"], arguments={}, call_id="call-mcp")
+        with pytest.raises(StopAgentRun, match="safely authorize"):
+            await call.aexecute()
+        assert recorded == ["get_shop"]
 
 
 async def test_a_tool_error_stops_the_run_instead_of_inviting_the_model_to_repeat_it():

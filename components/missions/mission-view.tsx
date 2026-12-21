@@ -1108,7 +1108,7 @@ export function MissionView({
 
         <dl className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-zinc-500 dark:text-zinc-400">
           <div className="flex items-center gap-1">
-            <dt>Budget</dt>
+            <dt>Cycles used</dt>
             <dd className="font-medium text-zinc-700 dark:text-zinc-200">
               {mission.cyclesUsed} / {mission.maxCycles}
             </dd>
