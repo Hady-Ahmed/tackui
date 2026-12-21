@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: Open knowledge bases when AgentOS is configured with a
+  `postgres://` connection string.**
+
 - **Fixed: Explain the verified email requirement on Invitations and let
   users retry a temporary load failure.** The account menu checks pending
   invitations for verified accounts.

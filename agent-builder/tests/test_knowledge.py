@@ -248,10 +248,13 @@ def test_url_ingest_reader_helper_builds_the_hardened_reader():
     assert reader.max_links == 1
 
 
-async def test_upload_process_search_round_trip(agno_db, postgres_dsn):
+@pytest.mark.parametrize("scheme", ["postgres", "postgresql", "postgresql+psycopg"])
+async def test_upload_process_search_round_trip(agno_db, postgres_dsn, scheme):
     """Upload → status processing → completed → exact retrieval — the service's whole
     ingest path (agno's stock process_content) with the fake embedder, no network."""
-    kb = build_fake_knowledge("roundtrip-agent", agno_db, postgres_dsn)
+    dsn = f"{scheme}://{postgres_dsn.split('://', 1)[1]}"
+    corpus = f"roundtrip-{scheme}"
+    kb = build_fake_knowledge(corpus, agno_db, dsn)
     content = _stamped_content(kb, "orchard-notes.txt", BANANA_DOC)
     assert kb.get_content_by_id(content.id) is None  # nothing recorded before processing
 

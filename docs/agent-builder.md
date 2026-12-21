@@ -1677,6 +1677,10 @@ ingest).
 
 ### Deployment note
 
+Knowledge storage uses the same Agno Postgres engine factory as component
+and session storage. Standard `postgres://` and `postgresql://` DSNs
+use Psycopg 3 and pooled connections are checked before reuse.
+
 The builder's Postgres must be a pgvector image (`pgvector/pgvector:pg16` in
 both compose stacks, and in the test suite's testcontainer): plain Postgres
 has no vector extension to load, and the capability probe reads

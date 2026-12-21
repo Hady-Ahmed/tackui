@@ -549,6 +549,7 @@ def build_knowledge(
         KnowledgeConfigError: Not raised here (the embedder is already built);
             see :func:`build_knowledge_for` for the parse-time variant.
     """
+    from agno.db.postgres.engine import create_postgres_engine
     from agno.vectordb.pgvector import PgVector
 
     url = db_url or os.environ.get("DATABASE_URL")
@@ -559,7 +560,7 @@ def build_knowledge(
     vector_db = PgVector(
         table_name=KNOWLEDGE_TABLE,
         schema=KNOWLEDGE_SCHEMA,
-        db_url=url,
+        db_engine=create_postgres_engine(url),
         embedder=embedder,
     )
     # URL ingest is ONE PAGE through ONE hardened reader, by decision
