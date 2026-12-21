@@ -70,7 +70,9 @@ docker compose -f docker-compose.dev.yml up --build
 ```
 
 This uses the same service configuration, with the web app and worker
-running the same locally built image.
+running the same locally built image. AgentOS uses a separate build context
+and its local environment files and virtual environment stay out of the
+web image build.
 
 Either way, open [http://localhost:3000](http://localhost:3000). Postgres,
 migrations, and the app start automatically. Auth is disabled by default.

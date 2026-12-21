@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Security: Exclude the AgentOS directory from web image builds**, including
+  its local environment files and Python dependencies.
+
 - **Fixed: Upgrade Pro to Team on the existing Stripe subscription.** Stripe
   shows the new seat count and price for confirmation. SaaS operators must
   set `STRIPE_PORTAL_UPGRADE_CONFIGURATION_ID` to enable this upgrade.
