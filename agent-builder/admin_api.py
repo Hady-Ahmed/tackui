@@ -47,6 +47,10 @@ class ToolsUpdate(BaseModel):
     tools: List[ToolUpdate]
 
 
+class CatalogUpdate(ModelsUpdate, ToolsUpdate):
+    pass
+
+
 class ModelTestRequest(BaseModel):
     entry: str
 
@@ -143,10 +147,11 @@ def _tools_payload(state: CatalogState) -> dict:
     return {"tools": tools}
 
 
-def _apply_models_update(state: CatalogState, update: ModelsUpdate, request: Request) -> Dict[str, Any]:
-    """Validate + persist the full provider/model state; bump the revision."""
+def _validate_models_update(
+    state: CatalogState, update: ModelsUpdate,
+) -> Tuple[List[Tuple[str, bool]], List[ModelRow], List[str]]:
     warnings: List[str] = []
-    providers: List[tuple] = []
+    providers: List[Tuple[str, bool]] = []
     rows: List[ModelRow] = []
     seen: set = set()
     seen_model_ids: set = set()  # (provider_slug, model id) pairs seen so far
@@ -240,6 +245,11 @@ def _apply_models_update(state: CatalogState, update: ModelsUpdate, request: Req
                     detail=f"'{raw}' does not construct ({type(e).__name__}: {str(e)[:200]})",
                 )
             rows.append(ModelRow(provider_slug=provider.slug, id=model_id, attrs=attrs, tier=tier))
+    return providers, rows, warnings
+
+
+def _apply_models_update(state: CatalogState, update: ModelsUpdate, request: Request) -> Dict[str, Any]:
+    providers, rows, warnings = _validate_models_update(state, update)
     state.db.replace_providers_and_models(providers, rows)
     # Eagerly refresh so the write is immediately visible on this app
     # (the lazy revision check still covers staleness from other writers).
@@ -268,7 +278,7 @@ def _class_field_names(cls: type) -> set:
     return set()
 
 
-def _apply_tools_update(state: CatalogState, update: ToolsUpdate, request: Request) -> Dict[str, Any]:
+def _validate_tools_update(state: CatalogState, update: ToolsUpdate) -> List[str]:
     seen: set = set()
     enabled_slugs: List[str] = []
     for tool in update.tools:
@@ -296,7 +306,11 @@ def _apply_tools_update(state: CatalogState, update: ToolsUpdate, request: Reque
                     ),
                 )
             enabled_slugs.append(tool.slug)
-    state.db.replace_tools(enabled_slugs)
+    return enabled_slugs
+
+
+def _apply_tools_update(state: CatalogState, update: ToolsUpdate, request: Request) -> Dict[str, Any]:
+    state.db.replace_tools(_validate_tools_update(state, update))
     state.refresh(request.app.state.agent_os)
     # ``warnings`` is always empty here — a tool row carries no inline data
     # (unlike the models PUT, where a disabled provider's typed ids are
@@ -401,6 +415,15 @@ def attach_admin_routes(app: FastAPI) -> None:
                 for e in sorted(state.discovery.tools.values(), key=lambda t: t.module)
             ],
         }
+
+    @app.put("/platform/catalog", name="platform_catalog_put")
+    def put_catalog(update: CatalogUpdate, request: Request):
+        state = _state(request)
+        providers, rows, warnings = _validate_models_update(state, update)
+        enabled_tools = _validate_tools_update(state, update)
+        revision = state.db.replace_offerings(models=(providers, rows), tools=enabled_tools)
+        state.refresh(request.app.state.agent_os)
+        return {"ok": True, "revision": revision, "warnings": warnings}
 
     @app.get("/platform/catalog/models", name="platform_catalog_models_get")
     def get_catalog_models(request: Request):

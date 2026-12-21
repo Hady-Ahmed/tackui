@@ -12,6 +12,7 @@ vi.mock("@/lib/ratelimit/middleware", () => ({
 }));
 
 const mockFetchPlatformCatalog = vi.fn();
+const mockPutCatalog = vi.fn();
 const mockPutModels = vi.fn();
 const mockPutTools = vi.fn();
 vi.mock("@/lib/agents/builder", async (importOriginal) => {
@@ -19,6 +20,7 @@ vi.mock("@/lib/agents/builder", async (importOriginal) => {
   return {
     ...actual,
     fetchPlatformCatalog: (...a: unknown[]) => mockFetchPlatformCatalog(...a),
+    putPlatformCatalog: (...a: unknown[]) => mockPutCatalog(...a),
     putPlatformCatalogModels: (...a: unknown[]) => mockPutModels(...a),
     putPlatformCatalogTools: (...a: unknown[]) => mockPutTools(...a),
   };
@@ -73,6 +75,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mockGetCurrentUser.mockImplementation(async () => user("admin-user", "admin"));
   mockFetchPlatformCatalog.mockResolvedValue(CATALOG);
+  mockPutCatalog.mockResolvedValue({ ok: true, revision: 8, warnings: [] });
   mockPutModels.mockResolvedValue({ ok: true, revision: 7, warnings: [] });
   mockPutTools.mockResolvedValue({ ok: true, revision: 8, warnings: [] });
 });
@@ -128,14 +131,27 @@ describe("PUT /api/admin/platform/catalog", () => {
     expect(mockPutModels).not.toHaveBeenCalled();
   });
 
-  it("applies both halves in one request", async () => {
+  it("uses one atomic write for a change to both catalogs", async () => {
     const res = await put({
       providers: [{ slug: "openai", enabled: false, models: [] }],
       tools: [{ slug: "tavily", enabled: true }],
     });
     expect(res.status).toBe(200);
-    expect(mockPutModels).toHaveBeenCalledTimes(1);
-    expect(mockPutTools).toHaveBeenCalledTimes(1);
+    expect(mockPutCatalog).toHaveBeenCalledExactlyOnceWith({
+      providers: [{ slug: "openai", enabled: false, models: [] }],
+      tools: [{ slug: "tavily", enabled: true }],
+    });
+    expect(mockPutModels).not.toHaveBeenCalled();
+    expect(mockPutTools).not.toHaveBeenCalled();
+  });
+
+  it("keeps the draft recoverable when the atomic write's response is lost", async () => {
+    mockPutCatalog.mockRejectedValueOnce(new AgentosError(502, "temporarily unavailable"));
+    const res = await put({ providers: [], tools: [] });
+    expect(res.status).toBe(502);
+    expect((await res.json()).error).toContain("Reload to check the saved settings");
+    expect(mockPutModels).not.toHaveBeenCalled();
+    expect(mockPutTools).not.toHaveBeenCalled();
   });
 
   it("passes the platforms' warnings through on a successful save", async () => {
@@ -152,7 +168,8 @@ describe("PUT /api/admin/platform/catalog", () => {
     expect(body.warnings).toEqual(["skipped malformed entry 'openai:'"]);
   });
 
-  it("merges warnings from BOTH halves and reports the higher revision", async () => {
+  it("merges warnings from the two legacy endpoints when AgentOS lacks the combined endpoint", async () => {
+    mockPutCatalog.mockRejectedValueOnce(new AgentosError(404, "Not Found"));
     mockPutModels.mockResolvedValue({
       ok: true,
       revision: 7,
@@ -180,6 +197,7 @@ describe("PUT /api/admin/platform/catalog", () => {
   });
 
   it("says the models half applied when the tools half 400s (partial-success detail)", async () => {
+    mockPutCatalog.mockRejectedValueOnce(new AgentosError(404, "Not Found"));
     mockPutModels.mockResolvedValue({ ok: true, revision: 7, warnings: [] });
     mockPutTools.mockRejectedValue(
       new AgentosError(400, "The agent builder couldn't process that request. Refresh and try again.", "toolkit 'ghost' is not available on this deployment"),

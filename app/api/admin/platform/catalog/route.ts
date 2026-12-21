@@ -20,8 +20,10 @@ import { getCurrentUser } from "@/lib/auth/context";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import {
   fetchPlatformCatalog,
+  putPlatformCatalog,
   putPlatformCatalogModels,
   putPlatformCatalogTools,
+  isAgentosWriteUnconfirmed,
   AgentosError,
 } from "@/lib/agents/builder";
 import { validationFailedResponse } from "@/lib/api/validation";
@@ -100,9 +102,16 @@ export async function PUT(request: NextRequest) {
   // nothing was saved.
   let providersApplied = false;
   try {
-    // Two independent PUTs; apply both, report the higher revision. An
-    // AgentOS 400 (bad model entry, unknown slug) passes through verbatim
-    // so the admin sees the platform's own validation message.
+    if (parsed.data.providers && parsed.data.tools) {
+      try {
+        const { revision, warnings } = await putPlatformCatalog({ providers: parsed.data.providers, tools: parsed.data.tools });
+        return NextResponse.json({ ok: true, revision, ...(warnings.length ? { warnings } : {}) });
+      } catch (error) {
+        if (!(error instanceof AgentosError)) throw error;
+        // Older self-hosted AgentOS releases only offer the two legacy PUTs.
+        if (error.status !== 404) throw error;
+      }
+    }
     let revision = 0;
     const warnings: string[] = [];
     if (parsed.data.providers) {
@@ -135,7 +144,9 @@ export async function PUT(request: NextRequest) {
         : "";
       return NextResponse.json(
         {
-          error: err.message,
+          error: isAgentosWriteUnconfirmed(err)
+            ? "Couldn't confirm the catalog save. Reload to check the saved settings before retrying."
+            : err.message,
           ...(err.detail || appliedNote
             ? { detail: `${appliedNote}${err.detail ?? ""}`.trim() || undefined }
             : {}),

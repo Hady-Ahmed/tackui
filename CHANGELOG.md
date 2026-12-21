@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: Save model and toolkit changes together in AgentOS.** Validation
+  failure leaves both catalogs as they were.
+
+- **Fixed: Recover confirmed builder and catalog writes after a lost response.**
+  TackUI checks the saved component or config before rolling back local changes.
+
 - **Fixed: Include the Mission worker's runtime dependencies in the Docker image.**
 
 - **Fixed: Protect the last Team seat when invitations are accepted at the

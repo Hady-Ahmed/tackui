@@ -15,6 +15,7 @@ import {
   AGENTOS_USER_SCOPE,
   copyKnowledgeCorpus,
   createAgentosComponent,
+  isAgentosWriteUnconfirmed,
   deleteAgentosComponent,
   deleteKnowledgeCorpus,
   fetchKnowledgeConfig,
@@ -2210,11 +2211,13 @@ export async function installBuilderTemplate(
       // Best-effort platform-side orphan delete (create-route pattern: a
       // POST that succeeded server-side but whose response timed out leaves
       // a component with no local trace).
-      await deleteAgentosComponent(remoteAgentId).catch((delErr) => {
-        logError("[catalog] compensating platform delete failed", delErr, {
-          remoteAgentId,
+      if (!(err instanceof AgentosError) || isAgentosWriteUnconfirmed(err)) {
+        await deleteAgentosComponent(remoteAgentId).catch((delErr) => {
+          logError("[catalog] compensating platform delete failed", delErr, {
+            remoteAgentId,
+          });
         });
-      });
+      }
       throw err;
     }
   } catch (err) {

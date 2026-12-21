@@ -31,6 +31,8 @@ import {
   buildRequirements,
   createAgentosComponent,
   deleteAgentosComponent,
+  AgentosError,
+  isAgentosWriteUnconfirmed,
   fetchAgentosModels,
   fetchBuilderTools,
   resolveBuilderModel,
@@ -222,11 +224,8 @@ export async function POST(request: Request) {
       });
     }
   } catch (err) {
-    // Compensating delete — never leave a half-created agent. If the
-    // AgentOS POST actually succeeded server-side but the RESPONSE timed
-    // out (agentosRequest's fetch-catch logs nothing contextual), the
-    // component now exists platform-side with zero tackui-side trace —
-    // this log line is the only record an operator can clean it up from.
+    // If the create could not be confirmed, remove the local half. Log
+    // both IDs so an operator can reconcile a failed remote cleanup.
     logError("[builder] AgentOS component create failed — compensating local delete", err, {
       agentId: created.id,
       remoteAgentId,
@@ -239,11 +238,13 @@ export async function POST(request: Request) {
     // A 404 (component never created) is swallowed by the best-effort
     // catch below; failure is logged, never surfaced to the user (the
     // original create error takes precedence).
-    await deleteAgentosComponent(remoteAgentId).catch((delErr) => {
-      logError("[builder] compensating platform delete failed", delErr, {
-        remoteAgentId,
+    if (!(err instanceof AgentosError) || isAgentosWriteUnconfirmed(err)) {
+      await deleteAgentosComponent(remoteAgentId).catch((delErr) => {
+        logError("[builder] compensating platform delete failed", delErr, {
+          remoteAgentId,
+        });
       });
-    });
+    }
     await deleteAgent(created.id, user.orgId).catch((delErr) => {
       logError("[builder] compensating local delete failed", delErr, {
         agentId: created.id,
