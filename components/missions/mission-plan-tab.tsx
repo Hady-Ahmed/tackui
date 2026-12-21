@@ -180,9 +180,9 @@ export function MissionPlanTab({
   return (
     <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5">
       <div className="mx-auto w-full max-w-3xl space-y-4">
-        <MissionSchedulePanel key={mission.id} mission={mission} save={onScheduleSave} busy={busy} />
-        {showEventTriggers && <MissionTriggersPanel key={mission.id} missionId={mission.id} />}
-        {onSpendingSave && <MissionSpendingPanel key={mission.id} mission={mission} busy={busy}
+        <MissionSchedulePanel key={`schedule:${mission.id}`} mission={mission} save={onScheduleSave} busy={busy} />
+        {showEventTriggers && <MissionTriggersPanel key={`triggers:${mission.id}`} missionId={mission.id} />}
+        {onSpendingSave && <MissionSpendingPanel key={`spending:${mission.id}`} mission={mission} busy={busy}
           onSave={onSpendingSave} toolNames={toolNames} />}
         {onToolPolicySave && (
           <section className="space-y-3 rounded-2xl border border-zinc-200 bg-white p-4 shadow-sm dark:border-zinc-800 dark:bg-zinc-900">

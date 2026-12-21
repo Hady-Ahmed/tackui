@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Make Mission event and approval setup clearer.** Plan includes an example
+  webhook request, and the agent requests guarded tool approval through the
+  actual tool call.
+
 - **Keep read-only Etsy work out of Mission recovery reviews.** A spending
   pause after reading the shop or its listings can resume after you raise the
   limit. The Mission header also names recovery reviews and cycle usage.

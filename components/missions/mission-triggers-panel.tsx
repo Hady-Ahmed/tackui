@@ -36,8 +36,18 @@ function TriggerCard({ trigger, endpoint, token, busy, submit }: {
       {trigger.source === "webhook" ? (
         <>
           <p className="text-xs text-zinc-500 dark:text-zinc-400">
-            Send a POST with a bearer token, a stable Idempotency-Key, and JSON with type and data fields.
+            Use a unique Idempotency-Key for each event. Reuse that key when retrying the same delivery.
           </p>
+          <details className="text-xs text-zinc-600 dark:text-zinc-400">
+            <summary className="cursor-pointer font-medium">Example webhook request</summary>
+            <pre className="mt-2 overflow-x-auto rounded-md bg-zinc-100 p-2 dark:bg-zinc-900">{[
+              'curl "YOUR_WEBHOOK_URL" \\',
+              '  -H "Authorization: Bearer YOUR_TOKEN" \\',
+              '  -H "Idempotency-Key: review-123" \\',
+              '  -H "Content-Type: application/json" \\',
+              '  -d \'{"type":"review.requested","data":{"id":"123"}}\'',
+            ].join("\n")}</pre>
+          </details>
           {token && (
             <label className="block text-xs font-medium">
               Bearer token. Copy it now.

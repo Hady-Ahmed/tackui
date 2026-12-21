@@ -85,6 +85,7 @@ describe("renderCyclePrompt", () => {
     expect(prompt).toContain("never `id`");
     expect(prompt).toContain("already attached is not a missing tool");
     expect(prompt).toContain("Approval mode: ask_before_risky.");
+    expect(prompt).toContain("the runtime parks it for review");
     expect(prompt).toContain("GOAL\nCreate five draft listings.");
     expect(prompt).toContain("SUCCESS CRITERIA\nFive drafts exist.");
     expect(prompt).toContain("CONSTRAINTS\nNever publish.");

@@ -637,7 +637,8 @@ deliberately safe and stay unguarded.
   submitted with **Deny** rides the rejection tool result and guides the
   model's retry.
 - **Protocol-level.** A `blocked` report with `kind:"approval"` has no
-  tool call to resume. Its `request` may describe the action, but a
+  tool call to resume. Use it for decisions separate from approving a guarded
+  tool. Its `request` may describe the action, but a
   model-supplied `toolCallId` is deliberately not trusted or carried at the
   top level of the blocker payload (the raw request may still echo it under
   `payload.request`; nothing reads that value). Accept/deny queues a user
@@ -1042,7 +1043,7 @@ daily or weekly schedule for owner check-ins. A finite mission accepts events
 while active and returns HTTP 410 for new deliveries after it ends.
 
 - **Generic webhook.** Save the endpoint URL and the bearer token shown on
-  creation. Configure the sender to POST JSON with
+  creation. The trigger card includes an example request. Configure the sender to POST JSON with
   `Authorization: Bearer <token>` and an `Idempotency-Key` unique to the
   event. Reuse the same key when retrying. For example, send
   `{"type":"order.created","data":{"orderId":"123"}}`. The body limit is 8 KB.
