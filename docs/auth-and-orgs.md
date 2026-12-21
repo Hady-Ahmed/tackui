@@ -202,7 +202,9 @@ providers are exposed to the login UI via `GET /api/auth/config`
   banner** (amber) surfaces the post-cancellation state where a
   downgraded Team org has more members than the Free 1-member cap —
   informational only. The invitation hook blocks new invites and
-  `membershipLimit` checks acceptance. Redirects to `/app` under solo
+  `membershipLimit` checks acceptance. In SaaS, a Postgres advisory lock
+  covers the seat check and acceptance per workspace across app replicas.
+  If the last seat fills, the other invitation stays pending. Redirects to `/app` under solo
   mode (no multi-user meaning). The account menu's "Manage members"
   link is gated identically to "Invite member" (`canManage &&
   maxMembers === null` — self-host or Team plan). Billing buttons

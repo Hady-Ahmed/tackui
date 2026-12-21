@@ -6,6 +6,9 @@ All notable changes to this project will be documented in this file. The format 
 
 - **Fixed: Include the Mission worker's runtime dependencies in the Docker image.**
 
+- **Fixed: Protect the last Team seat when invitations are accepted at the
+  same time.** The other invitation stays pending when the workspace fills.
+
 - **Security: Bind the Compose app port to loopback by default.** For an
   authenticated install that needs network access, set `APP_BIND_HOST` to
   the desired host interface.

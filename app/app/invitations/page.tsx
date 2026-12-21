@@ -113,7 +113,9 @@ export default function InvitationsPage() {
         return;
       }
       if (result.error) {
-        setError(result.error.message ?? "Failed to accept");
+        setError(result.error.code === "ORGANIZATION_MEMBERSHIP_LIMIT_REACHED"
+          ? "This workspace is full. Ask a workspace owner to free a seat, then try again."
+          : result.error.message ?? "Failed to accept");
         return;
       }
       refreshOrgs();
