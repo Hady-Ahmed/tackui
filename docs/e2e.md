@@ -542,6 +542,10 @@ Notes:
 
 ## Tier 2 — orgs & invitations (built: `e2e/orgs.spec.ts`, #103)
 
+The removal step uses the member's existing session. It checks that the
+first request loses access and that opening chat again shows the member's
+own workspace.
+
 The third Tier 2 file and the first multi-user journey: everything before
 it ran as the single seeded admin. The invite → accept handoff runs across
 two isolated browser contexts (separate cookie jars — no session leakage)

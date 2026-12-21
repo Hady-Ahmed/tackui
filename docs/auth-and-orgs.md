@@ -87,6 +87,12 @@ providers are exposed to the login UI via `GET /api/auth/config`
   `AUTH_DISABLED=true`.
 - `getRequestUser(request)` — same but takes a `Request` object. Used by the
   CopilotKit runtime route.
+- Both resolve the session's active workspace against current memberships
+  in Postgres. If that selection was lost, the request is rejected and the
+  session moves to the oldest remaining workspace the user owns, or to their
+  oldest remaining membership. The next request uses the repaired session.
+  The repair leaves a concurrent workspace switch in place. An account
+  without memberships can sign in again to provision its personal workspace.
 - `getRunnerUser()` (`lib/auth/request-context.ts`) — reads the user from
   `AsyncLocalStorage`. Used by `PostgresAgentRunner` (which has no access to
   the request). The ALS context is set by wrapping the CopilotKit handler in
@@ -125,7 +131,8 @@ providers are exposed to the login UI via `GET /api/auth/config`
 - **Org scoping:** Agents and threads are scoped by `org_id` (NOT NULL on
   `agents` + `thread_metadata`). `listAgents(orgId)`, `getAgent(id, orgId)`,
   `listThreads()` (filters cache by `organizationId === orgId`) all scope by
-  the user's active org. No bypass for any role.
+  the user's active org. The session's active org authorizes access only
+  while the user is still a member, for every role.
 - **Thread scoping:** Threads are scoped per user + per org. `listThreads`
   filters by `createdById === userId && organizationId === orgId` via ALS.
   `deleteThread`/`renameThread` check ownership (owner or org-mate). The

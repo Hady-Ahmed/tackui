@@ -456,3 +456,28 @@ test("membership is visible to the owner; threads stay scoped to their creator",
   expect(errors).toEqual([]);
   await context.close();
 });
+
+test("removing a member re-scopes their existing session to their own workspace", async ({
+  browser,
+}) => {
+  const ownerContext = await browser.newContext({ storageState: adminSession });
+  const owner = await ownerContext.newPage();
+  await owner.goto("/app/members");
+  const memberRow = owner.locator("ul li").filter({ hasText: "E2E Member" });
+  await memberRow.getByRole("button", { name: "Remove", exact: true }).click();
+  await memberRow.getByRole("button", { name: "Confirm remove", exact: true }).click();
+  await expect(owner.getByText("Member removed.", { exact: true })).toBeVisible();
+
+  const memberContext = await browser.newContext({ storageState: memberSession });
+  const staleRead = await memberContext.request.get("/api/agents");
+  expect(staleRead.status()).toBe(401);
+
+  const member = await memberContext.newPage();
+  await member.goto("/app");
+  await expect(member.getByText("No agents yet.", { exact: true })).toBeVisible();
+  await expect(member.getByText(SEEDED_AGENT_NAME, { exact: true })).toHaveCount(0);
+  await expect(member.getByText(MEMBER_THREAD, { exact: true })).toHaveCount(0);
+  await expect(accountMenuButton(member, E2E_MEMBER_EMAIL)).toBeVisible();
+  await memberContext.close();
+  await ownerContext.close();
+});
