@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: Include the Mission worker's runtime dependencies in the Docker image.**
+
+- **Security: Bind the Compose app port to loopback by default.** For an
+  authenticated install that needs network access, set `APP_BIND_HOST` to
+  the desired host interface.
+
+- **Fixed: Keep the Compose Mission worker idle when Missions are disabled.**
+  A configured worker waits for the app and AgentOS to be healthy before starting.
+
 - **Fixed: Reuse Stripe Checkout when a workspace retries its first payment.**
   Changing plans or seat counts expires the previous payment link before
   creating a replacement.

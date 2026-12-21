@@ -1103,7 +1103,12 @@ docker compose -f docker-compose.dev.yml up -d --build
 ```
 
 `npm run build:worker` produces `dist/mission-worker.cjs`; the production image
-runs it as the `worker` service. A mission is only launchable on a builder
+also includes its traced runtime dependencies and runs it as the `worker`
+service. Compose waits for the app and AgentOS to be
+healthy. With an empty `MISSION_CALLBACK_SECRET`, the worker container logs
+that Missions are disabled and stays idle. Set the secret in the Compose
+`.env` file and run `docker compose up -d` to recreate the services with
+Missions enabled. A mission is only launchable on a builder
 agent (AgentOS must be running). Smoke checks: `GET /api/health?deep=true`
 returns `{ok:true,db:true}`, `GET /api/missions` returns `[]` (not 503), and
 the worker logs `schema ready; claiming due missions`.

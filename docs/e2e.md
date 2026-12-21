@@ -438,13 +438,16 @@ The `image` job closes that gap on every PR:
    and a numeric migration count — the app booted, connected, and
    auto-migrated. The response shape is asserted, not a hard count: adding
    migrations must never break the gate.
+4. Start `dist/mission-worker.cjs` from the same image and require the worker
+   to reach its claim loop. The worker has a separate runtime dependency
+   trace because the web build does not trace its entry point.
 
 Harness: `e2e/image-smoke.mjs` (dependency-free, like `web-server.mjs` —
 runs on the runner with nothing but docker and stock Node). On failure it
-dumps the app container's logs before teardown — a boot crash is the exact
+dumps the app and worker logs before teardown — a boot crash is the exact
 failure mode the gate exists for, and its last words ("Cannot find module
 … sharp" under musl, say) are the whole diagnosis. Teardown (`docker rm -f`
-both containers + network rm) is idempotent on every exit path, and a
+the containers + network rm) is idempotent on every exit path, and a
 crashed run sweeps its own residue on the next start.
 
 The recipe was proven one-off on 2026-11-08 (image `tackui:node24-check`:

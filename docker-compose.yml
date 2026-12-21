@@ -60,7 +60,9 @@ services:
   app:
     image: ghcr.io/hady-ahmed/tackui:latest
     ports:
-      - "${APP_PORT:-3000}:3000"
+      - target: 3000
+        published: "${APP_PORT:-3000}"
+        host_ip: "${APP_BIND_HOST:-127.0.0.1}"
     environment:
       DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-tackui}
       PG_CONNECT_TIMEOUT: ${PG_CONNECT_TIMEOUT:-5000}
@@ -120,7 +122,18 @@ services:
   # app's origin as reachable from the agent-builder container.
   worker:
     image: ghcr.io/hady-ahmed/tackui:latest
-    command: ["node", "dist/mission-worker.cjs"]
+    # A missing callback secret is the supported Missions-off configuration.
+    # Keep an idle container so Docker's restart policy remains in force for
+    # deployments with a configured worker.
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        if [ -z "$$MISSION_CALLBACK_SECRET" ]; then
+          echo 'Missions are disabled. Set MISSION_CALLBACK_SECRET to start the worker.'
+          exec sleep infinity
+        fi
+        exec node dist/mission-worker.cjs
     environment:
       DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-tackui}
       PG_CONNECT_TIMEOUT: ${PG_CONNECT_TIMEOUT:-5000}
@@ -149,6 +162,8 @@ services:
       db:
         condition: service_healthy
       agent-builder:
+        condition: service_healthy
+      app:
         condition: service_healthy
     restart: unless-stopped
 

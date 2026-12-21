@@ -34,9 +34,6 @@ services:
       service: worker
     image: tackui:local
     pull_policy: never
-    depends_on:
-      app:
-        condition: service_healthy
 
   db-builder:
     extends:

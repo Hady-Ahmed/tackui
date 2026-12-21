@@ -75,7 +75,8 @@ and its local environment files and virtual environment stay out of the
 web image build.
 
 Either way, open [http://localhost:3000](http://localhost:3000). Postgres,
-migrations, and the app start automatically. Auth is disabled by default.
+migrations, and the app start automatically. The app listens on loopback
+with auth disabled by default.
 See [Self-hosting](#self-hosting-with-docker) to enable it.
 
 ### Option C: Manual setup
@@ -154,6 +155,15 @@ DB_ENCRYPTION_KEY=<generated encryption key>
 Run `docker compose up -d`. The first user to sign up becomes the admin.
 Set the provider variables under [Authentication](#authentication) to
 enable social login.
+
+### Network access
+
+Both Compose files bind to `127.0.0.1` by default. When upgrading a stack
+that intentionally accepts connections from other devices, set
+`APP_BIND_HOST=0.0.0.0` or a specific host interface address in its Compose
+`.env` file. Enable auth before opening the port and set `BETTER_AUTH_URL`
+to the browser-facing origin. A reverse proxy on the same Docker network can
+reach `http://app:3000` independently of the host port binding.
 
 ### Data persistence
 
@@ -298,7 +308,8 @@ refuses to boot with a weak secret). The worker also needs
 agent-builder container — the same `DB_ENCRYPTION_KEY` as the app, and the
 same `SAAS_MODE` value as the app. The worker re-runs the plan and
 platform-key quota checks for each Mission cycle. In Docker Compose the
-`worker` service runs the bundled entrypoint. For local
+`worker` service stays idle until a callback secret is configured. Add the
+secret to Compose's `.env` and run `docker compose up -d` to enable it. For local
 development run `npm run worker` beside `npm run dev`. Artifacts need the
 `STORAGE_*` bucket (Compose starts MinIO/Silo for you). Etsy missions
 additionally need the per-user Etsy Seller App connection on
@@ -383,6 +394,7 @@ See [`.env.example`](.env.example) for the full list with comments.
 | `POSTGRES_PASSWORD` | No (docker-compose only) | Postgres password (default: `postgres`) |
 | `POSTGRES_DB` | No (docker-compose only) | Postgres database name (default: `tackui`) |
 | `APP_PORT` | No (docker-compose only) | Host port to expose the app on (default: `3000`) |
+| `APP_BIND_HOST` | No (docker-compose only) | Host interface to publish the app port on (default: `127.0.0.1`) |
 | `AGENTOS_DB_PASSWORD` | No (docker-compose only) | Postgres password for the builder's own `db-builder` database (default: `agentos`) |
 | `AGENTOS_SENTRY_DSN` | No (docker-compose only) | Sentry DSN for the builder service itself (separate from the app's `SENTRY_DSN`) |
 | `STORAGE_ENDPOINT` / `STORAGE_REGION` / `STORAGE_BUCKET` | No | Private S3-compatible bucket for mission artifacts. Compose defaults to the bundled MinIO/Silo service; production uses S3 or R2. Unset disables artifact uploads/downloads with a 503. |
