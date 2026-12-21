@@ -1596,13 +1596,16 @@ function MissionMessageBubble({ message }: { message: PublicMissionMessage }) {
         className={`max-w-[85%] rounded-2xl px-3 py-2 text-sm ${
           mine
             ? "rounded-br-sm bg-blue-600 text-white"
-            : "rounded-bl-sm border border-zinc-200 bg-white text-zinc-800 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
+            : message.kind === "alert"
+              ? "rounded-bl-sm border border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-100"
+              : "rounded-bl-sm border border-zinc-200 bg-white text-zinc-800 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
         }`}
       >
         {label && (
           <p
             className={`mb-0.5 text-[10px] font-medium uppercase tracking-wide ${
-              mine ? "text-blue-100" : message.kind === "check_in"
+              mine ? "text-blue-100" : message.kind === "alert"
+                ? "text-amber-800 dark:text-amber-300" : message.kind === "check_in"
                 ? "text-blue-600 dark:text-blue-400" : "text-zinc-400"
             }`}
           >
@@ -1612,11 +1615,15 @@ function MissionMessageBubble({ message }: { message: PublicMissionMessage }) {
             )}
           </p>
         )}
-        <div className={`${MESSAGE_MARKDOWN_CLASS} ${MESSAGE_MARKDOWN_CLASS_DARK}`}>
-          <ReactMarkdown remarkPlugins={[remarkGfm]}>
-            {message.content}
-          </ReactMarkdown>
-        </div>
+        {message.kind === "alert" ? (
+          <p className="whitespace-pre-wrap break-words">{message.content}</p>
+        ) : (
+          <div className={`${MESSAGE_MARKDOWN_CLASS} ${MESSAGE_MARKDOWN_CLASS_DARK}`}>
+            <ReactMarkdown remarkPlugins={[remarkGfm]}>
+              {message.content}
+            </ReactMarkdown>
+          </div>
+        )}
       </div>
     </div>
   );

@@ -94,6 +94,7 @@ export const MISSION_MESSAGE_KINDS = [
   "steer",
   "summary",
   "check_in",
+  "alert",
   "result",
   "blocker",
   "approval",
@@ -220,6 +221,7 @@ export interface Mission {
   cycleTimeoutMinutes: number;
   emailNotifications: boolean;
   needsAttention: boolean;
+  hasUnreadAlert?: boolean;
   currentActivity: string | null;
   currentActivityAt: Date | null;
   lastActivityAt: Date | null;

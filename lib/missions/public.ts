@@ -63,6 +63,7 @@ export interface PublicMission {
   cycleTimeoutMinutes: number;
   emailNotifications: boolean;
   needsAttention: boolean;
+  hasUnreadAlert?: boolean;
   currentActivity: string | null;
   currentActivityAt: string | null;
   lastActivityAt: string | null;
@@ -118,7 +119,8 @@ export function toPublicMission(mission: Mission): PublicMission {
     minWakeMinutes: mission.minWakeMinutes,
     cycleTimeoutMinutes: mission.cycleTimeoutMinutes,
     emailNotifications: mission.emailNotifications,
-    needsAttention: mission.needsAttention,
+    needsAttention: mission.needsAttention || !!mission.hasUnreadAlert,
+    hasUnreadAlert: !!mission.hasUnreadAlert,
     currentActivity: mission.currentActivity,
     currentActivityAt: iso(mission.currentActivityAt),
     lastActivityAt: iso(mission.lastActivityAt),

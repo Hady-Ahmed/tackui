@@ -162,6 +162,7 @@ export interface MissionRow {
   cycle_timeout_minutes: number;
   email_notifications: boolean;
   needs_attention: boolean;
+  has_unread_alert: boolean;
   current_activity: string | null;
   current_activity_at: Date | string | null;
   last_activity_at: Date | string | null;
@@ -329,6 +330,7 @@ export function rowToMission(row: MissionRow): Mission {
     cycleTimeoutMinutes: Number(row.cycle_timeout_minutes),
     emailNotifications: Boolean(row.email_notifications),
     needsAttention: Boolean(row.needs_attention),
+    hasUnreadAlert: Boolean(row.has_unread_alert),
     currentActivity: row.current_activity,
     currentActivityAt: asNullableDate(row.current_activity_at),
     lastActivityAt: asNullableDate(row.last_activity_at),
@@ -431,7 +433,7 @@ const MISSION_COLUMNS = `
   approval_mode, tool_policy, spending_policy, spending_used, spending_request, max_cycles, cycles_used, consecutive_failures, stall_count,
   next_wake_at, wake_reason, schedule, next_check_in_at, work_wake_at, last_check_in_at,
   quiet_hours, min_wake_minutes,
-  cycle_timeout_minutes, email_notifications, needs_attention,
+  cycle_timeout_minutes, email_notifications, needs_attention, has_unread_alert,
   current_activity, current_activity_at, last_activity_at, last_cycle_start,
   last_report_at, last_notified_status, last_notified_at, dossier, plan,
   lease_owner, lease_expires_at, lease_heartbeat_at, created_at, updated_at
@@ -1212,7 +1214,7 @@ export async function markMissionSeen(id: string): Promise<Mission | null> {
   // activity: bumping updated_at would reorder the sidebar every time a
   // user reviewed a completed mission.
   const result = await query<MissionRow>(
-    `UPDATE missions SET needs_attention = false
+    `UPDATE missions SET needs_attention = false, has_unread_alert = false
      WHERE id = $1 RETURNING ${MISSION_COLUMNS}`,
     [id],
   );

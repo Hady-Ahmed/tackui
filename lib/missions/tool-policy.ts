@@ -22,6 +22,7 @@ export const DEFAULT_MISSION_TOOL_POLICY: MissionToolPolicy = {
   rules: [
     { tool: "recall_mission_memory", decision: "allow" },
     { tool: "save_artifact", decision: "allow" },
+    { tool: "notify_mission_owner", decision: "allow" },
   ],
 };
 

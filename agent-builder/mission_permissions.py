@@ -85,7 +85,9 @@ def enforce_tool_policy(
             decision = "allow" if name == "mission_report" else decisions.get(name, policy["default"])
             if decision == "deny" or (decision == "approval" and independent):
                 continue
-            paid_surface = name not in ("mission_report", "recall_mission_memory")
+            paid_surface = name not in ("mission_report", "recall_mission_memory") and (
+                name != "notify_mission_owner" or name not in internal
+            )
             if spending_meter and paid_surface and name not in spending_meter.tool_names:
                 continue
             guarded = decision == "approval"

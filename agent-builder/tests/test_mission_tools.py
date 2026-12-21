@@ -103,7 +103,7 @@ def _report_tool() -> Function:
         The mission_report Function.
     """
     tools = mission_tools.build_mission_tools(_mission_deps())
-    assert [fn.name for fn in tools] == ["mission_report", "save_artifact", "recall_mission_memory"]
+    assert [fn.name for fn in tools] == ["mission_report", "save_artifact", "notify_mission_owner", "recall_mission_memory"]
     return next(fn for fn in tools if fn.name == mission_tools.MISSION_REPORT_TOOL_NAME)
 
 
@@ -133,7 +133,7 @@ def test_both_mission_keys_get_the_mission_tools(monkeypatch):
 
     tools = mission_tools.build_mission_tools(_mission_deps())
 
-    assert [fn.name for fn in tools] == ["mission_report", "save_artifact", "recall_mission_memory"]
+    assert [fn.name for fn in tools] == ["mission_report", "save_artifact", "notify_mission_owner", "recall_mission_memory"]
     assert tools[0].parameters["required"] == [
         "status",
         "summary",
@@ -152,7 +152,7 @@ def test_json_string_mission_context_is_parsed(monkeypatch):
 
     tools = mission_tools.build_mission_tools(deps)
 
-    assert [fn.name for fn in tools] == ["mission_report", "save_artifact", "recall_mission_memory"]
+    assert [fn.name for fn in tools] == ["mission_report", "save_artifact", "notify_mission_owner", "recall_mission_memory"]
 
 
 @pytest.mark.parametrize(
@@ -801,7 +801,7 @@ async def test_resume_path_hands_the_mission_tool_to_resume_paused_run(monkeypat
         )
     ]
 
-    assert captured["tools"] == ["mission_report", "save_artifact", "recall_mission_memory"]
+    assert captured["tools"] == ["mission_report", "save_artifact", "notify_mission_owner", "recall_mission_memory"]
     assert captured["deps"] == deps
     assert events and events[0].type == EventType.RUN_STARTED
 
@@ -1078,3 +1078,49 @@ def test_spending_endpoint_requires_a_budgeted_run(client, monkeypatch):
     assert response.status_code == 200
     assert "requires a mission spending limit" in response.text
     assert captured == []
+
+
+@pytest.mark.asyncio
+async def test_notify_mission_owner_uses_live_dependencies_and_redacts(monkeypatch):
+    monkeypatch.setenv(mission_tools.MISSION_CALLBACK_BASE_URL_ENV, BASE_URL)
+    secret = "account-secret-value"
+    captured = []
+
+    def accept(request):
+        captured.append(request)
+        assert request.url.path == "/api/internal/missions/live-mission/alerts"
+        assert request.headers["Authorization"] == f"Bearer {TOKEN}"
+        assert json.loads(request.content) == {
+            "key": "inventory-sku-1",
+            "title": "Stock is low",
+            "detail": "Verified inventory. Credentials [redacted] and [redacted].",
+        }
+        return httpx.Response(201, json={"ok": True, "duplicate": False})
+
+    monkeypatch.setattr(mission_tools, "_HTTP_TRANSPORT", httpx.MockTransport(accept))
+    tool = next(
+        fn for fn in mission_tools.build_mission_tools(_mission_deps())
+        if fn.name == "notify_mission_owner"
+    )
+    context = _run_context(_mission_deps(
+        mission_context=_mission_context(mission_id="live-mission", memory_secret_keys=["account"]),
+        account={"secret": secret},
+    ))
+    result = await tool.entrypoint(
+        context, "inventory-sku-1", "Stock is low", f"Verified inventory. Credentials {secret} and {TOKEN}."
+    )
+    assert result == {"ok": True, "duplicate": False}
+    with pytest.raises(ValueError, match="without credentials"):
+        await tool.entrypoint(context, secret, "Stock is low", "Verified inventory.")
+    assert len(captured) == 1
+
+
+@pytest.mark.asyncio
+async def test_notify_mission_owner_returns_a_bounded_rate_limit_result(monkeypatch):
+    with pytest.raises(RuntimeError, match="only available on mission runs"):
+        await mission_tools._notify_mission_owner(_run_context({}), "event", "Title", "Details.")
+    monkeypatch.setenv(mission_tools.MISSION_CALLBACK_BASE_URL_ENV, BASE_URL)
+    monkeypatch.setattr(mission_tools, "_HTTP_TRANSPORT", httpx.MockTransport(lambda _: httpx.Response(429)))
+    result = await mission_tools._notify_mission_owner(_run_context(_mission_deps()), "event", "Title", "Details.")
+    assert result["ok"] is False
+    assert "report" in result["detail"]

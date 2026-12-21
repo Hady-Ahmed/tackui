@@ -133,3 +133,23 @@ async def test_agno_executes_allowed_mcp_read_and_parks_guarded_write():
     ]
     assert executed == ["read_orders"]
     assert paused == ["publish_listing"]
+
+
+async def test_owner_alert_follows_permissions_and_only_the_internal_tool_is_unmetered():
+    alert = tool("notify_mission_owner")
+    forged = tool("notify_mission_owner")
+    meter = SimpleNamespace(tool_names=[])
+    agent = agent_with(alert, forged)
+    enforce_tool_policy(agent, {"default": "allow", "rules": []}, [alert], independent=False, spending_meter=meter)
+    available = await agent.aget_tools()
+    assert len(available) == 1
+    assert available[0].entrypoint is alert.entrypoint
+    assert available[0].requires_confirmation is False
+
+    denied_agent = agent_with(alert)
+    enforce_tool_policy(denied_agent, {"default": "deny", "rules": []}, [alert], independent=False, spending_meter=meter)
+    assert await denied_agent.aget_tools() == []
+
+    remote_agent = agent_with(forged)
+    enforce_tool_policy(remote_agent, {"default": "allow", "rules": []}, [], independent=False, spending_meter=meter)
+    assert await remote_agent.aget_tools() == []

@@ -64,6 +64,8 @@ export class MissionTokenInvalidError extends MissionTokenError {
 export interface MissionCallbackClaims {
   missionId: string;
   cycleId: string;
+  /** Old tokens remain valid for existing callbacks. Alerts require a run id. */
+  runId?: string;
   orgId: string;
   userId: string;
 }
@@ -125,6 +127,7 @@ export function createMissionCallbackToken(
     {
       missionId: input.missionId,
       cycleId: input.cycleId,
+      ...(input.runId === undefined ? {} : { runId: input.runId }),
       orgId: input.orgId,
       userId: input.userId,
     },
@@ -198,6 +201,7 @@ export function verifyMissionCallbackToken(
   return {
     missionId: requireStringClaim(payload, "missionId"),
     cycleId: requireStringClaim(payload, "cycleId"),
+    ...(payload.runId === undefined ? {} : { runId: requireStringClaim(payload, "runId") }),
     orgId: requireStringClaim(payload, "orgId"),
     userId: requireStringClaim(payload, "userId"),
   };

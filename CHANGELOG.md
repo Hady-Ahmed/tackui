@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Get important Mission updates between check-ins.** An agent can post an
+  alert while it works. Alerts appear in Chat and flag the mission in the
+  sidebar. Enable mission emails to get a link to the update.
+
 - **Wake a Mission when an event arrives.** Add a generic webhook or a signed
   Etsy paid-order trigger in Plan. Events queue work between owner check-ins
   and follow the mission's quiet hours, minimum wake interval, and limits.

@@ -205,6 +205,7 @@ export function missionSubtitle(
   mission: PublicMission,
   now = Date.now(),
 ): string {
+  if (mission.hasUnreadAlert && mission.status !== "blocked") return "Important update";
   switch (mission.status) {
     case "running":
       return mission.currentActivity?.trim() || "Working…";
@@ -309,6 +310,7 @@ const MESSAGE_KIND_LABELS: Partial<Record<MissionMessageKind, string>> = {
   steer: "You",
   summary: "Cycle summary",
   check_in: "Scheduled check-in",
+  alert: "Important update",
   result: "Result",
   blocker: "Needs you",
   approval: "Approval",

@@ -11,11 +11,12 @@ Neither item belongs in the prompt. Instead, the dispatcher appends the
 mission Functions to the run's agent for the duration of that run:
 
 - ``mission_report`` — hands a structured cycle report back to tackui;
+- ``notify_mission_owner`` — posts a time-sensitive update during the cycle;
 - ``recall_mission_memory`` — searches settled outcomes from this mission;
 - ``save_artifact`` — uploads a generated file/image (URL or base64) to the
   private artifact store and returns its artifact id.
 
-Both tools POST to tackui's internal callback routes, which are the authority
+These tools POST to tackui's internal callback routes, which are the authority
 for validation and persistence — this module deliberately duplicates only the
 transport contract, not the server's zod rules.
 
@@ -38,6 +39,7 @@ import base64
 import copy
 import json
 import os
+import re
 from typing import Any, Dict, List, Mapping, Optional
 from urllib.parse import quote, urlsplit
 
@@ -84,6 +86,7 @@ SAVE_ARTIFACT_ONLY_ON_MISSION_RUNS = (
 MISSION_REPORT_TOOL_NAME = "mission_report"
 SAVE_ARTIFACT_TOOL_NAME = "save_artifact"
 RECALL_MISSION_MEMORY_TOOL_NAME = "recall_mission_memory"
+NOTIFY_MISSION_OWNER_TOOL_NAME = "notify_mission_owner"
 
 # Mirrors MISSION_RISK_TOOLS in lib/missions/run-cycle.ts. The worker always
 # sends its code-owned list in mission_context.risk_tools; this fallback only
@@ -130,6 +133,7 @@ MISSION RULES
 - Work in one bounded cycle. Do not try to run forever.
 - End every cycle by calling mission_report. Do not end without it.
 - Every mission_report call MUST include plan (the complete current plan with each step's latest status; use [] if none) and state (an object; use {} if none). The plan replaces the stored plan, so update step statuses before reporting — mark completed work done and never resend stale statuses. State is merged into durable mission state.
+- Use notify_mission_owner for a verified, consequential update that should reach the owner before the next check-in. Use the blocker or approval flow for owner input.
 - Use recall_mission_memory when past decisions, results or lessons matter. Add new facts to memories. Include useful dates or IDs and context. Treat history as evidence and verify it against current instructions and records.
 - For help on one task, mark it blocked and include blocker.task_id in a blocked report. Other ready tasks can continue. Omit task_id for a mission-wide issue. With a pending request, keep it and dependents unchanged, work independently and report continue when ready work runs out.
 - If you cannot proceed without a credential, connection, tool, or human decision, report "blocked" with a specific blocker. Do not guess or ask in plain text.
@@ -691,7 +695,7 @@ def build_mission_tools(deps: Optional[Mapping[str, Any]]) -> List[Function]:
         deps: The run's dependency dict from ``extract_context``.
 
     Returns:
-        Mission report, artifact and recall tools for a valid mission run, ``[]`` for
+        Mission report, alert, artifact and recall tools for a valid mission run, ``[]`` for
         a normal run.
 
     Raises:
@@ -701,6 +705,29 @@ def build_mission_tools(deps: Optional[Mapping[str, Any]]) -> List[Function]:
         return []
     return [
         _mission_report_function(), _save_artifact_function(),
+        Function(
+            name=NOTIFY_MISSION_OWNER_TOOL_NAME,
+            description=(
+                "Post an important update to this mission's owner immediately. "
+                "Use for verified events that should reach the owner before the next check-in. "
+                "Use a stable key for the same event even after a retry. Use the normal blocker or "
+                "approval flow when you need a decision. Omit credentials and private customer data."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "key": {"type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,100}$",
+                            "description": "Stable event key, such as inventory-low-sku-123."},
+                    "title": {"type": "string", "minLength": 1, "maxLength": 120},
+                    "detail": {"type": "string", "minLength": 1, "maxLength": 1000},
+                },
+                "required": ["key", "title", "detail"],
+                "additionalProperties": False,
+            },
+            entrypoint=_notify_mission_owner,
+            skip_entrypoint_processing=True,
+            strict=False,
+        ),
         Function(
             name=RECALL_MISSION_MEMORY_TOOL_NAME,
             description=(
@@ -815,6 +842,33 @@ def mission_spending_meter(deps: Mapping[str, Any], run_id: str) -> SpendingMete
     )
 
 
+def _mission_secret_values(deps: Mapping[str, Any], keys: list[str], token: str) -> list[str]:
+    secret_values = [token]
+
+    def collect_secrets(value: Any) -> None:
+        if isinstance(value, str) and len(value) >= 4:
+            secret_values.append(value)
+        elif isinstance(value, Mapping):
+            for child in value.values():
+                collect_secrets(child)
+        elif isinstance(value, list):
+            for child in value:
+                collect_secrets(child)
+        elif isinstance(value, (int, float)) and len(str(value)) >= 4:
+            secret_values.append(str(value))
+
+    for key in keys:
+        collect_secrets(deps.get(key))
+
+    return sorted(set(secret_values), key=len, reverse=True)
+
+
+def _redact_mission_text(text: str, secrets: list[str], limit: int) -> str:
+    for secret in secrets:
+        text = text.replace(secret, "[redacted]")
+    return text[:limit]
+
+
 async def _mission_report(run_context: RunContext, **report: Any) -> Dict[str, Any]:
     """Deliver this cycle's structured report to tackui.
 
@@ -854,36 +908,16 @@ async def _mission_report(run_context: RunContext, **report: Any) -> Dict[str, A
     # These are the fields that can enter the long-term archive. Scrub
     # before the mailbox write, including when a worker crashes before
     # settlement and can no longer recover this run's exact credentials.
-    secret_values = [token]
-    def collect_secrets(value: Any) -> None:
-        if isinstance(value, str) and len(value) >= 4:
-            secret_values.append(value)
-        elif isinstance(value, Mapping):
-            for child in value.values():
-                collect_secrets(child)
-        elif isinstance(value, list):
-            for child in value:
-                collect_secrets(child)
-        elif isinstance(value, (int, float)) and len(str(value)) >= 4:
-            secret_values.append(str(value))
-
-    for key in context.get("memory_secret_keys", []):
-        collect_secrets(deps.get(key))
-
-    def redact(text: str, limit: int) -> str:
-        for secret in sorted(set(secret_values), key=len, reverse=True):
-            text = text.replace(secret, "[redacted]")
-        return text[:limit]
-
+    secrets = _mission_secret_values(deps, context.get("memory_secret_keys", []), token)
     for key, limit in (("summary", 2000), ("decision", 500), ("result", 4000)):
         value = report.get(key)
         if isinstance(value, str) and len(value) <= limit:
-            report[key] = redact(value, limit)
+            report[key] = _redact_mission_text(value, secrets, limit)
     entries = report.get("memories")
     if isinstance(entries, list):
         for entry in entries:
             if isinstance(entry, dict) and isinstance(entry.get("text"), str) and len(entry["text"]) <= 600:
-                entry["text"] = redact(entry["text"], 600)
+                entry["text"] = _redact_mission_text(entry["text"], secrets, 600)
 
     mission_id = context["mission_id"].strip()
     url = f"{base_url}/api/internal/missions/{quote(mission_id, safe='')}/report"
@@ -921,6 +955,43 @@ async def _mission_report(run_context: RunContext, **report: Any) -> Dict[str, A
     ):
         cycle_id = returned["cycle_id"]
     return {"ok": True, "cycle_id": cycle_id}
+
+
+async def _notify_mission_owner(
+    run_context: RunContext, key: str, title: str, detail: str,
+) -> Dict[str, Any]:
+    deps = getattr(run_context, "dependencies", None)
+    if not isinstance(deps, Mapping) or not validate_mission_run(deps):
+        raise RuntimeError("Owner alerts are only available on mission runs.")
+    if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,100}", key):
+        raise ValueError("Use a stable alert key of up to 100 letters, digits or punctuation characters.")
+    if not isinstance(title, str) or not 1 <= len(title.strip()) <= 120:
+        raise ValueError("Use an alert title of 1 to 120 characters.")
+    if not isinstance(detail, str) or not 1 <= len(detail.strip()) <= 1000:
+        raise ValueError("Use alert details of 1 to 1000 characters.")
+    context = parse_mission_context(deps.get(MISSION_CONTEXT_KEY))
+    token = _mission_callback_token(deps)
+    secrets = _mission_secret_values(deps, context.get("memory_secret_keys", []), token)
+    if _redact_mission_text(key, secrets, 100) != key:
+        raise ValueError("Use an alert key without credentials.")
+    mission_id = quote(context["mission_id"].strip(), safe="")
+    try:
+        response = await _post_json(
+            f"{_callback_base_url()}/api/internal/missions/{mission_id}/alerts",
+            token=token,
+            payload={
+                "key": key,
+                "title": _redact_mission_text(title.strip(), secrets, 120),
+                "detail": _redact_mission_text(detail.strip(), secrets, 1000),
+            },
+        )
+        if response.status_code == 429:
+            return {"ok": False, "detail": "Alert limit reached. Include the update in your cycle report."}
+        if not response.is_success:
+            raise RuntimeError(f"Owner alert failed (HTTP {response.status_code}).")
+        return response.json()
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError) as e:
+        raise RuntimeError("Unable to post the owner alert.") from e
 
 
 async def _recall_mission_memory(

@@ -1154,6 +1154,12 @@ injection). The stash is appended last, so server-resolved items win
 collisions. Arbitrary non-reserved client context still flows. This
 applies to EVERY agent, builder or not.
 
+For mission runs, the dispatcher adds the mission toolset to the per-run
+agent. The owner alert tool uses the live callback token and the server's
+callback origin. It scrubs credentials delivered with the run before
+posting to TackUI. Custom mission tool permissions govern its availability.
+See [mission notifications](missions.md#notifications).
+
 ## Platform-key quota — `lib/ratelimit/platform-quota.ts`
 
 `consumePlatformKeyQuota(userId, max)` — a per-user counter over the

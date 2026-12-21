@@ -453,7 +453,7 @@ Enforced in route handlers, post-auth, keyed by `user.id`. Limits (see
 | `/api/billing/checkout` POST + `/api/billing/portal` POST | 10/min per user (`billingMutate`) — each creates an outbound Stripe session | — |
 | `/api/billing/subscription` GET + `/api/org` GET | 60/min per user (`accountRead`) | — |
 | `/api/internal/mission-triggers/:triggerId` POST | 60/min per owner (`missionTrigger`), after delivery authentication. The global per-IP flood cap also applies. | — |
-| `/api/internal/missions/*` POST | 120/min per token's user (`missionCallback`, `MISSION_CALLBACK_RATE_MAX`-overridable) — dispatcher report/artifact callbacks; keyed by the token's user after verification, and the per-IP flood cap still applies | — |
+| `/api/internal/missions/*` POST | 120/min per token's user (`missionCallback`, `MISSION_CALLBACK_RATE_MAX`-overridable) — dispatcher report, artifact, and alert callbacks; keyed by the token's user after verification, and the per-IP flood cap still applies | — |
 | `/api/artifacts/[id]` GET | 180/min per token's user (mission token) or session user (`missionRead`, `MISSION_READ_RATE_MAX`-overridable) — owner-only; a token for another mission is 403 | — |
 | `/api/connections` GET + `/api/connections/[provider]` GET | 60/min per user (shares `agentRead`) — status reads never expose a secret | — |
 | `/api/connections/[provider]` GET/DELETE + `/app` PUT + `/authorize` GET + `/callback` GET + `/test` POST | 20/min per user (`connectionMutate`; the callback is keyed by the state row's user) — every one of these encrypts/decrypts secrets or makes an outbound provider call | — |
@@ -599,6 +599,14 @@ is deliberately narrow:
   returns 503 `MISSIONS_NOT_CONFIGURED`; app boot never depends on it.
 
 ### Artifact callback and downloads
+
+`notify_mission_owner` posts to `POST /api/internal/missions/:id/alerts`.
+It requires the signed run ID in addition to the mission, org, owner, and
+cycle bindings. It accepts writes only while that run is live under the
+current lease. The 8 KB request cap and three-alert rolling hourly limit
+apply before publishing a new alert. The dispatcher scrubs known run
+credentials from alert text. Chat renders that text as plain text and
+opt-in emails contain only a mission link and generic copy.
 
 `save_artifact` posts to `POST /api/internal/missions/:id/artifacts` with the
 same mission token, and `GET /api/artifacts/:id` accepts that token or the

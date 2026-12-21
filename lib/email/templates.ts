@@ -117,7 +117,7 @@ export function invitationEmail(
   return { subject, html, text };
 }
 
-export type MissionEmailKind = "blocked" | "completed" | "failed" | "paused" | "check_in";
+export type MissionEmailKind = "blocked" | "completed" | "failed" | "paused" | "check_in" | "alert";
 
 /**
  * A mission transition email. Opt-in per mission; link-only by design — the
@@ -133,7 +133,9 @@ export function missionNotificationEmail(data: {
   const title =
     data.title.replace(/\s+/g, " ").trim() || "Untitled mission";
   const reason = data.reason?.replace(/\s+/g, " ").trim();
-  const subject = data.kind === "check_in"
+  const subject = data.kind === "alert"
+    ? `Important mission update: ${title}`
+    : data.kind === "check_in"
     ? `Mission check-in ready: ${title}`
     : data.kind === "blocked"
       ? `Your mission needs you: ${title}`
@@ -144,7 +146,9 @@ export function missionNotificationEmail(data: {
           : reason
             ? `Your mission paused: ${reason}`
             : `Your mission paused: ${title}`;
-  const lead = data.kind === "check_in"
+  const lead = data.kind === "alert"
+    ? "Your agent posted an important update in Mission Chat."
+    : data.kind === "check_in"
     ? "Your scheduled update is ready to read in Chat."
     : data.kind === "blocked"
       ? "Your agent has a request for you in Chat."

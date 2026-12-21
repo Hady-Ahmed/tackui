@@ -85,9 +85,9 @@ async function readBoundedText(
 
 export async function readJson(
   request: Request,
-  options: { allowEmpty?: boolean } = {},
+  options: { allowEmpty?: boolean; maxBytes?: number } = {},
 ): Promise<JsonReadResult> {
-  const bounded = await readBoundedText(request, MAX_JSON_BODY_BYTES);
+  const bounded = await readBoundedText(request, options.maxBytes ?? MAX_JSON_BODY_BYTES);
   if (!bounded.ok) {
     return {
       ok: false,

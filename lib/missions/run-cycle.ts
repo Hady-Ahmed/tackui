@@ -45,8 +45,7 @@ import {
 } from "@/lib/agents/registry";
 import type { RequestUser } from "@/lib/auth/request-context";
 import { runWithRunnerContext } from "@/lib/auth/request-context";
-import { SYNTHETIC_ID } from "@/lib/auth/synthetic-id";
-import { query, withTransaction } from "@/lib/db/pg";
+import { withTransaction } from "@/lib/db/pg";
 import { logError, logWarn, TEXT_LIMIT } from "@/lib/log/error";
 import {
   addMissionMessage,
@@ -83,6 +82,7 @@ import {
   MissionLeaseLostError,
 } from "./store";
 import { notifyMissionTransition } from "./notifications";
+import { resolveMissionOwner } from "./owner";
 import {
   failureBackoffMs,
   WAIT_FALLBACK_MINUTES,
@@ -208,69 +208,6 @@ export interface RunMissionResult {
   cycleId: string | null;
   outcome: RunOutcome;
   reason?: string;
-}
-
-/* ---------------------------------------------------------------------- */
-/* Owner / agent revalidation                                             */
-/* ---------------------------------------------------------------------- */
-
-export interface MissionOwner {
-  user: RequestUser;
-  /** True when the mission's snapshot differs from the member row. */
-  changed: boolean;
-}
-
-/**
- * Revalidate the launcher without a session (plan §8.3 step 2).
- *
- * Auth mode: a direct member join — the worker has no request context and
- * must never call `getRequestUser`. Solo mode (`AUTH_DISABLED=true`) has no
- * `"user"`/`member` rows at all; the synthetic admin is the only valid
- * launcher and keeps its snapshot.
- */
-export async function resolveMissionOwner(
-  mission: Pick<
-    Mission,
-    "userId" | "orgId" | "userName" | "userEmail" | "userRole"
-  >,
-): Promise<MissionOwner | null> {
-  if (process.env.AUTH_DISABLED === "true") {
-    if (mission.userId !== SYNTHETIC_ID) return null;
-    return {
-      user: {
-        id: mission.userId,
-        role: mission.userRole,
-        name: mission.userName,
-        email: mission.userEmail,
-        orgId: mission.orgId,
-      },
-      changed: false,
-    };
-  }
-
-  const result = await query<{ name: string; email: string | null; role: string }>(
-    `SELECT u.name, u.email, m.role
-     FROM "user" u
-     JOIN member m ON m."userId" = u.id
-     WHERE u.id = $1 AND m."organizationId" = $2
-     LIMIT 1`,
-    [mission.userId, mission.orgId],
-  );
-  const row = result.rows[0];
-  if (!row) return null;
-  return {
-    user: {
-      id: mission.userId,
-      role: row.role,
-      name: row.name,
-      email: row.email,
-      orgId: mission.orgId,
-    },
-    changed:
-      row.name !== mission.userName ||
-      row.email !== mission.userEmail ||
-      row.role !== mission.userRole,
-  };
 }
 
 /* ---------------------------------------------------------------------- */
@@ -454,6 +391,7 @@ interface AttemptParams {
 /** Human-readable live activity for the tool the agent is currently using. */
 export function toolActivityLabel(toolName: string): string {
   if (toolName === "mission_report") return "Writing the cycle report…";
+  if (toolName === "notify_mission_owner") return "Posting an important update…";
   if (toolName === "save_artifact") return "Saving an artifact…";
   const readable = toolName.replace(/[_-]+/g, " ").trim();
   return readable ? `Using ${readable}…` : "Using a tool…";
@@ -2457,6 +2395,7 @@ async function runMissionInner(
       cycleId: cycle.id,
       orgId: mission.orgId,
       userId: mission.userId,
+      runId,
       ttlSeconds: (mission.cycleTimeoutMinutes + 15) * 60,
     });
   } catch (err) {

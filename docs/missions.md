@@ -81,7 +81,7 @@ full table lives in `lib/missions/state-machine.ts`; every status transition
 carries its expected current status, so a transition that lost a race returns
 "no row" rather than corrupting state.
 
-## Schema (migrations 0022, 0023, 0025, 0027–0034)
+## Schema (migrations 0022, 0023, 0025, 0027–0035)
 
 - **`missions`** — the mission row: goal, success criteria, constraints,
   status, budget (`max_cycles` / `cycles_used`), schedule (nullable `schedule` JSONB, `next_wake_at`,
@@ -811,7 +811,7 @@ carries it out.
   validates the worker's own environment: `DATABASE_URL`, a ≥32-byte
   `MISSION_CALLBACK_SECRET`, an absolute http(s)
   `MISSION_CALLBACK_BASE_URL`, and `DB_ENCRYPTION_KEY` whenever auth is
-  enabled. It waits (bounded, 60 × 2 s) for migration `0034` to appear and
+  enabled. It waits (bounded, 60 × 2 s) for migration `0035` to appear and
   never runs migrations itself — the app applies them at boot. A missing
   migration fails with an operator-facing message instead of a crash loop.
 - **Loop.** Up to `MISSION_WORKER_CONCURRENCY` cycles run at once. The
@@ -925,6 +925,25 @@ flags the worker uses.
 
 ## Notifications
 
+A running agent can call `notify_mission_owner` for a verified update that
+needs attention before the next check-in, such as a stock alert or a completed
+milestone. Set expectations in the mission's standing instructions. Requests
+for a decision still use the existing blocker or approval card in Chat, with
+their own immediate notifications.
+
+An alert appears in Chat as an **Important update**, flags the sidebar on its
+next refresh, and records a Timeline entry. Important updates can arrive
+during quiet hours while a cycle is already running. For a mission with a custom tool policy,
+set **notify_mission_owner** to **Allow** in Plan to enable automatic alerts.
+The normal approval and deny decisions apply. The internal alert tool has no
+charge against the mission's spending limit.
+
+The agent supplies a stable key for each update. A retry with the same key
+reuses the existing Chat message. The limit is three new alerts per mission
+per rolling hour. Blockers, approvals, and scheduled check-ins have their
+own delivery rules. The unread alert flag survives cycle completion, failure,
+and rescheduling until the owner views the mission.
+
 In-app attention is independent of email. `needs_attention` is set on
 scheduled check-ins, new requests, `completed`, `failed`, and system pauses (budget, quota,
 failures, stalled, agent/owner configuration, worker error), and cleared when
@@ -939,14 +958,17 @@ because its blocker is still unanswered.
 
 Email is per-mission opt-in (the creation checkbox and the header toggle both
 PATCH `emailNotifications`). When enabled, `notifyMissionTransition`
-(`lib/missions/notifications.ts`) sends on the same transitions except a
-user-initiated pause. Ordinary work sessions do not trigger email.
+(`lib/missions/notifications.ts`) sends alerts and transition emails. A
+user-initiated pause and routine background progress generate no email.
+The web app sends alert emails through the configured Resend sender. Each
+email contains the mission title and a link to Chat. The alert details
+stay in Chat.
 Scheduled check-ins use `check_in:<scheduled timestamp>` for deduplication.
 If the same run exhausts the budget, the pause or open-request email takes precedence.
 Dedupe is a unique
 `notification_sent` mission event claimed with `ON CONFLICT DO NOTHING`:
 `blocked:<blocker id>` for a card (a mission can block again after a
-resolve), `completed:<cycle id>`, `failed:<cycle id|preflight>` for the
+resolve), `alert:<message id>`, `completed:<cycle id>`, `failed:<cycle id|preflight>` for the
 pre-cycle agent-deletion case, and `paused:<reason>:<cycle id|last cycle
 start|gate>`. The unique index makes two concurrent workers settling the same
 transition race safely. The email is link-only: mission title, the human pause

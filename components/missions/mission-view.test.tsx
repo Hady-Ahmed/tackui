@@ -303,6 +303,20 @@ afterEach(() => {
 });
 
 describe("MissionView — header and chat", () => {
+  it("labels important alerts and renders their content as plain text", async () => {
+    stubMissionFetch({
+      initial: mission({ needsAttention: true, hasUnreadAlert: true }),
+      messages: [message({
+        kind: "alert",
+        content: "Inventory is low. [Untrusted link](https://example.test)",
+      })],
+    });
+    render(<MissionView missionId="m1" agents={[agent]} onMissionChanged={vi.fn()} />);
+    expect(await screen.findByText("Important update")).toBeTruthy();
+    expect(screen.getByText("Inventory is low. [Untrusted link](https://example.test)")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Untrusted link" })).toBeNull();
+  });
+
   it("renders the mission and message history, and clears seen", async () => {
     const { fetchMock } = stubMissionFetch({
       initial: mission({ needsAttention: true, currentActivity: "Using Etsy…" }),

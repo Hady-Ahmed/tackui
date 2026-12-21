@@ -121,6 +121,7 @@ const EVENT_LABELS: Record<string, string> = {
   spending_limit_reached: "Spending approval needed",
   trigger_received: "Incoming event",
   artifact_saved: "Artifact saved",
+  alert_posted: "Important update posted",
   notification_sent: "Notification sent",
 };
 

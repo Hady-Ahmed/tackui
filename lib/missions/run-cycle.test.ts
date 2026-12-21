@@ -456,6 +456,7 @@ describe("runMission — fresh cycle", () => {
     expect(claims).toEqual({
       missionId: created.id,
       cycleId: cycle?.id,
+      runId: cycle?.runId,
       orgId: ORG,
       userId: SYNTHETIC_ID,
     });
