@@ -27,16 +27,40 @@ export async function getSyntheticAdmin(): Promise<RequestUser> {
   };
 }
 
-function sessionToUser(session: {
+async function sessionToUser(session: {
   user: { id: string; name: string; email?: string | null; role?: string };
-  session: Record<string, unknown>;
-}): RequestUser {
+  session: { id: string; activeOrganizationId?: string | null };
+}): Promise<RequestUser | null> {
+  const activeOrgId = session.session.activeOrganizationId ?? null;
+  const membership = await query<{ organizationId: string }>(
+    `SELECT "organizationId"
+     FROM member
+     WHERE "userId" = $1
+     ORDER BY CASE WHEN "organizationId" = $2 THEN 0 WHEN role = 'owner' THEN 1 ELSE 2 END,
+              "createdAt", id
+     LIMIT 1`,
+    [session.user.id, activeOrgId],
+  );
+  const orgId = membership.rows[0]?.organizationId ?? null;
+  if (orgId !== activeOrgId) {
+    // Changing the workspace is safe for the next request. The current
+    // request might be a write submitted against the former workspace.
+    await query(
+      `UPDATE "session" SET "activeOrganizationId" = $1
+       WHERE id = $2 AND "userId" = $3
+         AND COALESCE("activeOrganizationId", '') = COALESCE($4::text, '')`,
+      [orgId, session.session.id, session.user.id, activeOrgId],
+    );
+    return null;
+  }
+  if (!orgId) return null;
+
   return {
     id: session.user.id,
     role: session.user.role ?? "user",
     name: session.user.name,
     email: session.user.email ?? null,
-    orgId: (session.session.activeOrganizationId as string | null | undefined) ?? "",
+    orgId,
   };
 }
 

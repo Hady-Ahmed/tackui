@@ -74,6 +74,21 @@ describe("GET /api/billing/subscription", () => {
     expect(mockGetOrgSubscription).toHaveBeenCalledWith("org-1");
   });
 
+  it("reports effective limits without hiding a lapsed paid subscription", async () => {
+    const { GET } = await loadSaaS();
+    mockGetCurrentUser.mockResolvedValue(user());
+    mockGetOrgSubscription.mockResolvedValue({
+      plan: "free",
+      public: { plan: "team", status: "past_due", seats: 4, currentPeriodEnd: null },
+    });
+    mockGetPlanLimits.mockReturnValue({ maxAgents: 3, maxMembers: 1 });
+    const res = await GET();
+    expect(await res.json()).toMatchObject({
+      plan: "team", status: "past_due", seats: 4, limits: { maxAgents: 3, maxMembers: 1 },
+    });
+    expect(mockGetPlanLimits).toHaveBeenCalledWith("free");
+  });
+
   it("enforces the accountRead rate limit", async () => {
     const { GET: G } = await loadSaaS();
     mockGetCurrentUser.mockResolvedValue(user());

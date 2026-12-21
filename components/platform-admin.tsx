@@ -288,13 +288,13 @@ export function PlatformAdmin({ section }: { section: "models" | "tools" }) {
           // (providerPutEntry) — the body physically cannot carry the
           // states the AgentOS's guards reject: an enabled provider with
           // no ids, or ids under a disabled one.
-          providers: providers.map((p) =>
+          ...(dirtyProviderCount > 0 ? { providers: providers.map((p) =>
             providerPutEntry(p.slug, draft[p.slug]?.models ?? []),
-          ),
-          tools: tools.map((t) => ({
+          ) } : {}),
+          ...(dirtyToolCount > 0 ? { tools: tools.map((t) => ({
             slug: t.slug,
             enabled: toolDraft[t.slug] ?? false,
-          })),
+          })) } : {}),
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -314,8 +314,7 @@ export function PlatformAdmin({ section }: { section: "models" | "tools" }) {
       setNotice("Catalog saved.");
       scheduleNoticeDismiss();
     } catch {
-      // Own-proxy failure mid-PUT — the draft is intact, the user can retry.
-      setError({ message: "Couldn't save the catalog — please retry shortly." });
+      setError({ message: "Couldn't confirm the catalog save. Reload to check the saved settings before retrying." });
       setSaving(false);
       return;
     }
@@ -439,14 +438,14 @@ export function PlatformAdmin({ section }: { section: "models" | "tools" }) {
 
   // Dirty detection compares the DERIVED draft enablement (a provider is
   // on exactly when its rows list ≥1 id) against the saved catalog.
-  const dirtyCount =
-    providerList.filter(
-      (p) =>
-        deriveProviderEnabled(draft[p.slug]?.models ?? []) !== p.enabled ||
-        JSON.stringify(savedEntries(draft[p.slug]?.models ?? [])) !==
-          JSON.stringify(p.models.map(modelEntryText)),
-    ).length +
-    toolList.filter((t) => (toolDraft[t.slug] ?? false) !== t.enabled).length;
+  const dirtyProviderCount = providerList.filter(
+    (p) =>
+      deriveProviderEnabled(draft[p.slug]?.models ?? []) !== p.enabled ||
+      JSON.stringify(savedEntries(draft[p.slug]?.models ?? [])) !==
+        JSON.stringify(p.models.map(modelEntryText)),
+  ).length;
+  const dirtyToolCount = toolList.filter((t) => (toolDraft[t.slug] ?? false) !== t.enabled).length;
+  const dirtyCount = dirtyProviderCount + dirtyToolCount;
 
   const enabledProviderCount = providerList.filter((p) =>
     deriveProviderEnabled(draft[p.slug]?.models ?? []),

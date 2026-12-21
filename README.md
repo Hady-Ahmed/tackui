@@ -40,35 +40,44 @@ A unified frontend for custom agents speaking the [AG-UI protocol](https://docs.
 
 > A hosted instance is available at [tackui.com](https://tackui.com).
 
-### Option A: Prebuilt image (no clone)
+### Option A: Prebuilt web app and worker
 
-```bash
-mkdir tackui && cd tackui
-curl -fsSL https://raw.githubusercontent.com/Hady-Ahmed/tackui/main/docker-compose.yml -o docker-compose.yml
-docker compose up -d
-```
-
-Pulls the published image from GHCR — no source checkout, no local build.
-To update later: `docker compose pull && docker compose up -d`.
-
-> Note: `NEXT_PUBLIC_*` vars (Sentry client, Umami analytics) are baked at build time — the prebuilt image can't enable them. See [Build-time vs runtime](#build-time-vs-runtime-environment-variables) below.
-
-### Option B: Build from source (development / patches)
+Clone the repository so Compose has the AgentOS build context. Generate the
+shared secret once for a fresh checkout and save it in the Compose `.env`
+file. Reuse that file on subsequent starts.
 
 ```bash
 git clone https://github.com/Hady-Ahmed/tackui.git
 cd tackui
+(umask 077 && printf 'AGENTOS_JWT_SECRET=%s\n' "$(openssl rand -hex 32)" > .env)
+docker compose up -d
+```
+
+Compose pulls the web app and worker from GHCR and builds AgentOS from
+`agent-builder/`. To update later, check out the matching release source and
+run `docker compose pull --ignore-buildable && docker compose up -d --build`.
+
+Client monitoring variables are baked into the web image. See
+[Build-time vs runtime](#build-time-vs-runtime-environment-variables) to
+enable them.
+
+### Option B: Build from source (development / patches)
+
+Follow the clone and secret setup in Option A, then run:
+
+```bash
 docker compose -f docker-compose.dev.yml up --build
 ```
 
-Same stack, but builds the app image locally from your checkout — changes
-to the code show up on rebuild. Plain `docker compose up` in a cloned repo
-pulls the *released* image, not your local changes; use `-f docker-compose.dev.yml`
-whenever you're working on the source.
+This uses the same service configuration, with the web app and worker
+running the same locally built image. AgentOS uses a separate build context
+and its local environment files and virtual environment stay out of the
+web image build.
 
-Either way, open [http://localhost:3000](http://localhost:3000) — Postgres,
-migrations, and the app all start automatically. Auth is disabled by default
-(solo mode); see [Self-hosting](#self-hosting-with-docker) to enable it.
+Either way, open [http://localhost:3000](http://localhost:3000). Postgres,
+migrations, and the app start automatically. The app listens on loopback
+with auth disabled by default.
+See [Self-hosting](#self-hosting-with-docker) to enable it.
 
 ### Option C: Manual setup
 
@@ -91,6 +100,7 @@ Create a `.env.local` file:
 DATABASE_URL=postgres://postgres:postgres@localhost:5432/postgres
 BETTER_AUTH_SECRET=<generate with: openssl rand -hex 32>
 BETTER_AUTH_URL=http://localhost:3000
+DB_ENCRYPTION_KEY=<generate a separate value with: openssl rand -hex 32>
 
 # Optional: skip login entirely (solo mode)
 # AUTH_DISABLED=true
@@ -130,38 +140,45 @@ local dev, trying the app, or single-user self-hosted deployments.
 
 ### With auth enabled
 
-```bash
-BETTER_AUTH_SECRET=$(openssl rand -hex 32) \
-AUTH_DISABLED=false \
-docker compose up
+Add these values to the Compose `.env` file created during Quick Start.
+Generate each secret independently with `openssl rand -hex 32` and keep
+the values when you restart or update. Set `BETTER_AUTH_URL` to the origin
+users will actually visit.
+
+```dotenv
+AUTH_DISABLED=false
+BETTER_AUTH_SECRET=<generated secret>
+BETTER_AUTH_URL=http://localhost:3000
+DB_ENCRYPTION_KEY=<generated encryption key>
 ```
 
-The first user to sign up becomes the admin. Configure social login providers
-by passing their env vars:
+Run `docker compose up -d`. The first user to sign up becomes the admin.
+Set the provider variables under [Authentication](#authentication) to
+enable social login.
 
-```bash
-BETTER_AUTH_SECRET=$(openssl rand -hex 32) \
-AUTH_DISABLED=false \
-GITHUB_CLIENT_ID=your_id \
-GITHUB_CLIENT_SECRET=your_secret \
-docker compose up
-```
+### Network access
+
+Both Compose files bind to `127.0.0.1` by default. When upgrading a stack
+that intentionally accepts connections from other devices, set
+`APP_BIND_HOST=0.0.0.0` or a specific host interface address in its Compose
+`.env` file. Enable auth before opening the port and set `BETTER_AUTH_URL`
+to the browser-facing origin. A reverse proxy on the same Docker network can
+reach `http://app:3000` independently of the host port binding.
 
 ### Data persistence
 
-Postgres data is stored in a named Docker volume (`pg_data`) and persists
-across `docker compose down` + `up`. To wipe all data:
-
-```bash
-docker compose down -v
-```
+Compose persists app Postgres data in `pg_data`, AgentOS Postgres data in
+`pg_data_builder`, and Mission artifacts in `minio_data`. Keep all three
+volumes and the corresponding secrets when backing up a full deployment.
+See the [backup and restore procedure](docs/backup-and-restore.md) to rehearse
+recovery into a separate stack.
 
 ### Updating
 
 Prebuilt image (default):
 
 ```bash
-docker compose pull && docker compose up -d
+docker compose pull --ignore-buildable && docker compose up -d --build
 ```
 
 From source:
@@ -219,9 +236,16 @@ OAuth callback URLs follow the pattern `{BETTER_AUTH_URL}/api/auth/callback/{pro
 
 ### Roles
 
-- **Admin** — can add/edit/delete agents, connect their own agent backends, test connections, manage users (set roles, ban/unban). First user to sign up is automatically promoted to admin.
-- **User** — can chat with all agents and manage their own conversations, and can build and manage their own agents with the agent builder. Cannot connect their own backend URLs or manage other users' agents.
-- Existing admins can promote users via the **user management** panel on the `/agents` page (set role, ban/unban). To bootstrap an admin on a fresh database before the UI is accessible, use the CLI: `npm run create-admin <email> <password> [name]`.
+- **Platform admin** manages the global catalog and user accounts in
+  `/admin`. The first user to sign up becomes a platform admin.
+- **Workspace owner or admin** manages agents and MCP connectors for their
+  active workspace, including connecting existing AG-UI backends.
+- **Workspace member** can use the workspace's agents, manage their own
+  conversations, and build and edit agents they authored.
+
+Use the **Catalog & users** tab in `/admin` to change platform roles or
+ban a user. To bootstrap a platform admin before the UI is accessible,
+run `npm run create-admin <email> <password> [name]`.
 
 ### Account linking
 
@@ -282,9 +306,10 @@ Missions are off until `MISSION_CALLBACK_SECRET` is set (32+ bytes; the worker
 refuses to boot with a weak secret). The worker also needs
 `MISSION_CALLBACK_BASE_URL` — the app's origin as reachable from the
 agent-builder container — the same `DB_ENCRYPTION_KEY` as the app, and the
-same `SAAS_MODE`/`BILLING_ENABLED` values (the worker re-runs the run gate, so
-these decide whether plan and platform-key quota limits apply). In
-Docker Compose the `worker` service runs the bundled entrypoint; for local
+same `SAAS_MODE` value as the app. The worker re-runs the plan and
+platform-key quota checks for each Mission cycle. In Docker Compose the
+`worker` service stays idle until a callback secret is configured. Add the
+secret to Compose's `.env` and run `docker compose up -d` to enable it. For local
 development run `npm run worker` beside `npm run dev`. Artifacts need the
 `STORAGE_*` bucket (Compose starts MinIO/Silo for you). Etsy missions
 additionally need the per-user Etsy Seller App connection on
@@ -369,6 +394,7 @@ See [`.env.example`](.env.example) for the full list with comments.
 | `POSTGRES_PASSWORD` | No (docker-compose only) | Postgres password (default: `postgres`) |
 | `POSTGRES_DB` | No (docker-compose only) | Postgres database name (default: `tackui`) |
 | `APP_PORT` | No (docker-compose only) | Host port to expose the app on (default: `3000`) |
+| `APP_BIND_HOST` | No (docker-compose only) | Host interface to publish the app port on (default: `127.0.0.1`) |
 | `AGENTOS_DB_PASSWORD` | No (docker-compose only) | Postgres password for the builder's own `db-builder` database (default: `agentos`) |
 | `AGENTOS_SENTRY_DSN` | No (docker-compose only) | Sentry DSN for the builder service itself (separate from the app's `SENTRY_DSN`) |
 | `STORAGE_ENDPOINT` / `STORAGE_REGION` / `STORAGE_BUCKET` | No | Private S3-compatible bucket for mission artifacts. Compose defaults to the bundled MinIO/Silo service; production uses S3 or R2. Unset disables artifact uploads/downloads with a 503. |

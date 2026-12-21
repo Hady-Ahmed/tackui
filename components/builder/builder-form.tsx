@@ -1291,8 +1291,8 @@ export function BuilderForm({
           // their org admin.
           setError(typeof data.error === "string" ? data.error : "Request failed");
           if (data.code === "PLAN_AGENT_LIMIT") {
-            setPlanCap(true);
-            if (canManage) setUpgradeOpen(true);
+            setPlanCap(Boolean(billing));
+            if (canManage && billing) setUpgradeOpen(true);
           }
           return;
         }

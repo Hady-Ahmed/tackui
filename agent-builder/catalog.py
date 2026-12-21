@@ -279,29 +279,37 @@ class CatalogDB:
     def replace_providers_and_models(
         self, providers: Iterable[Tuple[str, bool]], models: Iterable[ModelRow]
     ) -> int:
-        """Full-state write: the admin page edits everything and sends it all."""
-        with self._conn() as conn:
-            with conn.cursor() as cur:
-                cur.execute("DELETE FROM platform_provider")
-                cur.executemany(
-                    "INSERT INTO platform_provider (slug, enabled) VALUES (%s, %s)",
-                    [(slug, bool(en)) for slug, en in providers],
-                )
-                cur.execute("DELETE FROM platform_model")
-                cur.executemany(
-                    "INSERT INTO platform_model (provider_slug, id, attrs, tier) VALUES (%s, %s, %s, %s)",
-                    [(m.provider_slug, m.id, Json(m.attrs), m.tier) for m in models],
-                )
-            return self._bump(conn)
+        return self.replace_offerings(models=(providers, models))
 
     def replace_tools(self, enabled_slugs: Iterable[str]) -> int:
+        return self.replace_offerings(tools=enabled_slugs)
+
+    def replace_offerings(
+        self, *, models: Optional[Tuple[Iterable[Tuple[str, bool]], Iterable[ModelRow]]] = None,
+        tools: Optional[Iterable[str]] = None,
+    ) -> int:
+        """Replace the supplied catalogs in one transaction and revision."""
         with self._conn() as conn:
+            conn.execute("SELECT revision FROM platform_catalog_version WHERE id = 1 FOR UPDATE")
             with conn.cursor() as cur:
-                cur.execute("DELETE FROM platform_tool")
-                cur.executemany(
-                    "INSERT INTO platform_tool (slug, enabled) VALUES (%s, TRUE)",
-                    [(slug,) for slug in enabled_slugs],
-                )
+                if models is not None:
+                    providers, rows = models
+                    cur.execute("DELETE FROM platform_provider")
+                    cur.executemany(
+                        "INSERT INTO platform_provider (slug, enabled) VALUES (%s, %s)",
+                        [(slug, bool(en)) for slug, en in providers],
+                    )
+                    cur.execute("DELETE FROM platform_model")
+                    cur.executemany(
+                        "INSERT INTO platform_model (provider_slug, id, attrs, tier) VALUES (%s, %s, %s, %s)",
+                        [(m.provider_slug, m.id, Json(m.attrs), m.tier) for m in rows],
+                    )
+                if tools is not None:
+                    cur.execute("DELETE FROM platform_tool")
+                    cur.executemany(
+                        "INSERT INTO platform_tool (slug, enabled) VALUES (%s, TRUE)",
+                        [(slug,) for slug in tools],
+                    )
             return self._bump(conn)
 
     def upsert_connector(self, connector_id: str, url: str, label: Optional[str]) -> int:

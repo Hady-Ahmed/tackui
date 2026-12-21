@@ -1,6 +1,9 @@
 # Dependencies
 node_modules
 
+# AgentOS has its own build context, environment files, and Python environment.
+agent-builder
+
 # Next.js build output
 .next
 

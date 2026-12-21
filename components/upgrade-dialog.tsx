@@ -155,6 +155,11 @@ function UpgradeDialogBody({ onClose }: { onClose: () => void }) {
       <p className="mt-1 text-sm text-zinc-500">
         {"You're upgrading "}<span className="font-medium text-zinc-700 dark:text-zinc-300">{activeOrgName}</span> (currently on the {billing?.limits?.label ?? currentPlan} plan).
       </p>
+      {currentPlan === "pro" && (
+        <p className="mt-2 text-sm text-zinc-500">
+          Stripe will show the price and any prorated charge before you confirm the change to your subscription.
+        </p>
+      )}
 
       {error && (
         <div className="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">

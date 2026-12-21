@@ -14,6 +14,7 @@ from platform_test_helpers import admin_headers, user_headers
 # from the FastAPI app so a new admin route cannot ship unpinned).
 PLATFORM_ADMIN_REQUESTS = [
     ("GET", "/platform/available", None),
+    ("PUT", "/platform/catalog", {"providers": [], "tools": []}),
     ("GET", "/platform/catalog/models", None),
     ("PUT", "/platform/catalog/models", {"providers": []}),
     ("GET", "/platform/catalog/tools", None),

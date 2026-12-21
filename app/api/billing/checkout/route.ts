@@ -5,6 +5,8 @@ import { BILLING_ENABLED } from "@/lib/config/saas";
 import { createCheckoutSession } from "@/lib/billing/checkout";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import { validationFailedResponse } from "@/lib/api/validation";
+import { logError } from "@/lib/log/error";
+import { KeyedLockUnavailableError } from "@/lib/db/keyed-lock";
 
 /**
  * POST /api/billing/checkout — start a Stripe Checkout session for a paid
@@ -45,8 +47,7 @@ export async function POST(request: Request) {
     );
   }
 
-  // Each call creates an outbound Stripe session — bounded like the other
-  // mutation routes so a buggy loop can't hammer Stripe.
+  // Each call can reach Stripe, even when it resumes an existing checkout.
   const limited = checkUserLimit(user.id, "billingMutate");
   if (limited) return limited;
 
@@ -61,12 +62,23 @@ export async function POST(request: Request) {
     return validationFailedResponse(parsed.error);
   }
 
-  const result = await createCheckoutSession(user.orgId, parsed.data.plan, {
-    customerEmail: user.email,
-    seats: parsed.data.seats,
-  });
-  if ("error" in result) {
-    return NextResponse.json({ error: result.error }, { status: 500 });
+  try {
+    const result = await createCheckoutSession(user.orgId, parsed.data.plan, {
+      customerEmail: user.email,
+      seats: parsed.data.seats,
+    });
+    if ("error" in result) {
+      return NextResponse.json({ error: result.error }, { status: result.status ?? 500 });
+    }
+    return NextResponse.json(result);
+  } catch (err) {
+    if (err instanceof KeyedLockUnavailableError) {
+      return NextResponse.json({ error: "Checkout is busy. Please try again." }, { status: 503 });
+    }
+    logError("[billing] could not start checkout or upgrade", err);
+    return NextResponse.json(
+      { error: "Couldn't open Stripe — please try again." },
+      { status: 502 },
+    );
   }
-  return NextResponse.json(result);
 }

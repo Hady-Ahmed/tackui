@@ -1,10 +1,11 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { afterEach, describe, it, expect, beforeEach, vi } from "vitest";
 import { getSyntheticAdmin } from "@/lib/auth/context";
 import { runMigrations } from "@/lib/db/migrate";
 import {
   getSubscription,
   getOrgPlan,
   getOrgSubscription,
+  getMembershipLimit,
   upsertSubscription,
   deleteSubscription,
   getOrgIdByCustomerId,
@@ -12,13 +13,23 @@ import {
   type UpsertSubscriptionInput,
 } from "./subscription-store";
 
+const mode = vi.hoisted(() => ({ saas: false }));
+vi.mock("@/lib/config/saas", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/config/saas")>()),
+  get SAAS_MODE() { return mode.saas; },
+  BILLING_ENABLED: false,
+}));
+
 let testOrg: string;
 
 beforeEach(async () => {
   await runMigrations();
   testOrg = (await getSyntheticAdmin()).orgId;
   // Clean up any subscription row left by a previous test (shared org id).
-  await deleteSubscription(testOrg);
+  const existing = await getSubscription(testOrg);
+  if (existing) {
+    await deleteSubscription(testOrg, existing.stripeCustomerId, existing.stripeSubscriptionId);
+  }
 });
 
 const baseInput = (overrides: Partial<UpsertSubscriptionInput> = {}): UpsertSubscriptionInput => ({
@@ -33,6 +44,31 @@ const baseInput = (overrides: Partial<UpsertSubscriptionInput> = {}): UpsertSubs
 });
 
 describe("subscription-store", () => {
+  describe("getMembershipLimit", () => {
+    afterEach(() => {
+      mode.saas = false;
+    });
+
+    it("allows unlimited members in self-host mode", async () => {
+      expect(await getMembershipLimit(testOrg)).toBe(Infinity);
+    });
+
+    it("applies the Free seat cap even before Stripe is configured", async () => {
+      mode.saas = true;
+      expect(await getMembershipLimit(testOrg)).toBe(1);
+    });
+
+    it("uses Team seats only while the subscription is active or trialing", async () => {
+      mode.saas = true;
+      for (const status of ["active", "trialing", "past_due", "unpaid", "canceled"]) {
+        await upsertSubscription(baseInput({ plan: "team", status, seats: 5 }));
+        expect(await getMembershipLimit(testOrg)).toBe(
+          status === "active" || status === "trialing" ? 5 : 1,
+        );
+      }
+    });
+  });
+
   describe("getSubscription", () => {
     it("returns null when no row exists", async () => {
       expect(await getSubscription(testOrg)).toBeNull();
@@ -99,6 +135,13 @@ describe("subscription-store", () => {
       expect(sub.status).toBe("active");
       expect(sub.seats).toBe(1);
     });
+
+    it("uses Free limits after a payment lapse while keeping the subscription visible", async () => {
+      await upsertSubscription(baseInput({ plan: "team", status: "past_due", seats: 5 }));
+      const { plan, public: sub } = await getOrgSubscription(testOrg);
+      expect(plan).toBe("free");
+      expect(sub).toMatchObject({ plan: "team", status: "past_due", seats: 5 });
+    });
   });
 
   describe("upsertSubscription", () => {
@@ -140,13 +183,29 @@ describe("subscription-store", () => {
 
   describe("deleteSubscription", () => {
     it("deletes a row and returns true", async () => {
-      await upsertSubscription(baseInput());
-      expect(await deleteSubscription(testOrg)).toBe(true);
+      const sub = await upsertSubscription(baseInput());
+      expect(await deleteSubscription(testOrg, sub.stripeCustomerId, sub.stripeSubscriptionId)).toBe(true);
       expect(await getSubscription(testOrg)).toBeNull();
     });
 
     it("returns false when no row exists", async () => {
-      expect(await deleteSubscription("no-such-org")).toBe(false);
+      expect(await deleteSubscription("no-such-org", "cus_missing", "sub_missing")).toBe(false);
+    });
+
+    it("preserves a replacement subscription when a cancellation arrives late", async () => {
+      const previous = await upsertSubscription(baseInput());
+      const replacement = await upsertSubscription(baseInput({ stripeSubscriptionId: "sub_replacement" }));
+
+      expect(await deleteSubscription(testOrg, previous.stripeCustomerId, previous.stripeSubscriptionId)).toBe(false);
+      expect(await getSubscription(testOrg)).toEqual(replacement);
+    });
+
+    it("requires the event to match the workspace and customer as well", async () => {
+      const sub = await upsertSubscription(baseInput());
+
+      expect(await deleteSubscription("another-workspace", sub.stripeCustomerId, sub.stripeSubscriptionId)).toBe(false);
+      expect(await deleteSubscription(testOrg, "cus_other", sub.stripeSubscriptionId)).toBe(false);
+      expect(await getSubscription(testOrg)).toEqual(sub);
     });
   });
 

@@ -115,6 +115,23 @@ describe("lib/plans/enforcement", () => {
       expect(data.limit).toBe(3);
     });
 
+    it("points to an available recovery action when billing is disabled", async () => {
+      vi.stubEnv("STRIPE_SECRET_KEY", "");
+      try {
+        mockGetOrgPlan.mockResolvedValue("free");
+        mockCountAgents.mockResolvedValue(3);
+        const { checkAgentCountLimit } = await loadSaaS();
+
+        const response = await checkAgentCountLimit("org-1");
+        expect(await response?.json()).toMatchObject({
+          error: "Your plan allows up to 3 agents. Remove an agent to add another.",
+          code: "PLAN_AGENT_LIMIT",
+        });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
     it("allows unlimited agents under pro/team", async () => {
       mockGetOrgPlan.mockResolvedValue("pro");
       mockCountAgents.mockResolvedValue(1000);

@@ -438,13 +438,16 @@ The `image` job closes that gap on every PR:
    and a numeric migration count — the app booted, connected, and
    auto-migrated. The response shape is asserted, not a hard count: adding
    migrations must never break the gate.
+4. Start `dist/mission-worker.cjs` from the same image and require the worker
+   to reach its claim loop. The worker has a separate runtime dependency
+   trace because the web build does not trace its entry point.
 
 Harness: `e2e/image-smoke.mjs` (dependency-free, like `web-server.mjs` —
 runs on the runner with nothing but docker and stock Node). On failure it
-dumps the app container's logs before teardown — a boot crash is the exact
+dumps the app and worker logs before teardown — a boot crash is the exact
 failure mode the gate exists for, and its last words ("Cannot find module
 … sharp" under musl, say) are the whole diagnosis. Teardown (`docker rm -f`
-both containers + network rm) is idempotent on every exit path, and a
+the containers + network rm) is idempotent on every exit path, and a
 crashed run sweeps its own residue on the next start.
 
 The recipe was proven one-off on 2026-11-08 (image `tackui:node24-check`:
@@ -454,6 +457,12 @@ permanent. The job has two halves: the boot gate above (required), then the
 Tier 1 smoke suite against the containerized app via the harness's
 `E2E_APP_IMAGE` mode (see the lifecycle section) — so the eight journeys
 run against the packaged artifact, not just the boot.
+
+The three browser jobs use `.github/scripts/install-playwright-chromium.sh`
+to install Chromium and its Ubuntu dependencies. The script removes the
+unused Microsoft product apt source from the ephemeral GitHub runner. A 403
+from that feed previously failed Chromium setup in the image job and blocked
+Railway's CI-gated deployments after the image had already booted.
 
 **The image job runs Tier 1 only** (`npm run test:e2e:local --
 e2e/smoke.spec.ts`): it is the packaging gate, and its signal is "the
@@ -541,6 +550,10 @@ Notes:
   with each other, on top of the create-own/mutate-own/delete-own rule.
 
 ## Tier 2 — orgs & invitations (built: `e2e/orgs.spec.ts`, #103)
+
+The removal step uses the member's existing session. It checks that the
+first request loses access and that opening chat again shows the member's
+own workspace.
 
 The third Tier 2 file and the first multi-user journey: everything before
 it ran as the single seeded admin. The invite → accept handoff runs across

@@ -41,6 +41,7 @@
 
 import jwt from "jsonwebtoken";
 import { z } from "zod";
+import { isDeepStrictEqual } from "node:util";
 import { NextResponse } from "next/server";
 import { AGENTOS_BASE_URL, AGENTOS_ENABLED, AGENTOS_JWT_SECRET } from "@/lib/config/agentos";
 import { providerForDepKey } from "@/lib/credentials/catalog";
@@ -158,6 +159,10 @@ export class AgentosError extends Error {
   }
 }
 
+export function isAgentosWriteUnconfirmed(error: unknown): boolean {
+  return error instanceof AgentosError && (error.status === 408 || error.status >= 500);
+}
+
 /** TEXT_LIMIT (300) now lives in lib/log/error.ts — the shared bound for
     any text that reaches a log line or an admin `detail` from outside
     tackui's own copy, shared with the route-level log seams (#339). */
@@ -202,7 +207,7 @@ interface AgentosComponentResponse {
   name: string | null;
   description: string | null;
   current_version: number | null;
-  deleted_at: number | null;
+  deleted_at?: number | null;
 }
 
 export type { AgentosComponentResponse };
@@ -341,13 +346,11 @@ export async function agentosRequest<T>(
     );
   }
   if (res.status === 204) return undefined as T;
-  const text = await res.text();
-  if (!text) return undefined as T;
-  // A 2xx with a non-JSON body is an upstream bug — map it to the same
-  // end-user-safe failure as any other transport error (an uncaught
-  // SyntaxError here would surface as a raw 500).
+  // Reading the response can fail after the platform has sent the headers.
+  // Treat that the same as losing the connection before headers arrived.
   try {
-    return JSON.parse(text) as T;
+    const text = await res.text();
+    return text ? JSON.parse(text) as T : undefined as T;
   } catch {
     throw new AgentosError(
       502,
@@ -967,15 +970,30 @@ export async function createAgentosComponent(input: {
   description?: string;
   config: Record<string, unknown>;
 }): Promise<AgentosComponentResponse> {
-  return agentosRequest<AgentosComponentResponse>("POST", "/components", {
-    name: input.name,
-    component_id: input.componentId,
-    component_type: "agent",
-    ...(input.description ? { description: input.description } : {}),
-    config: input.config,
-    stage: "published",
-    set_current: true,
-  });
+  try {
+    const created = await agentosRequest<AgentosComponentResponse>("POST", "/components", {
+      name: input.name,
+      component_id: input.componentId,
+      component_type: "agent",
+      ...(input.description ? { description: input.description } : {}),
+      config: input.config,
+      stage: "published",
+      set_current: true,
+    });
+    if (created?.component_id === input.componentId) return created;
+    throw new AgentosError(502, "The agent builder did not confirm the new agent.");
+  } catch (error) {
+    if (isAgentosWriteUnconfirmed(error)) {
+      // The new component ID is already on our local row. Confirm a write
+      // that succeeded before its response was lost, rather than deleting it.
+      const existing = await getAgentosComponent(input.componentId).catch(() => null);
+      if (existing?.component_id === input.componentId && existing.component_type === "agent" &&
+          existing.deleted_at == null && existing.current_version != null) {
+        return existing;
+      }
+    }
+    throw error;
+  }
 }
 
 /** Fetch a component (also the guard source for config/metadata updates). */
@@ -992,11 +1010,14 @@ export async function getAgentosComponent(
 export async function getAgentosCurrentConfig(
   componentId: string,
 ): Promise<Record<string, unknown> | undefined> {
-  const body = await agentosRequest<{ config?: Record<string, unknown> } | undefined>(
+  return (await getAgentosCurrentVersion(componentId))?.config;
+}
+
+async function getAgentosCurrentVersion(componentId: string) {
+  return agentosRequest<{ component_id: string; version: number; config?: Record<string, unknown> } | undefined>(
     "GET",
     `/components/${encodeURIComponent(componentId)}/configs/current`,
   );
-  return body?.config;
 }
 
 /**
@@ -1010,16 +1031,23 @@ export async function updateAgentosConfig(
   config: Record<string, unknown>,
   currentVersion: number,
 ): Promise<void> {
-  await agentosRequest(
-    "POST",
-    `/components/${encodeURIComponent(componentId)}/configs`,
-    {
+  try {
+    await agentosRequest("POST", `/components/${encodeURIComponent(componentId)}/configs`, {
       config,
       stage: "published",
       set_current: true,
       guard: { latest_version: currentVersion },
-    },
-  );
+    });
+  } catch (error) {
+    if (isAgentosWriteUnconfirmed(error)) {
+      const published = await getAgentosCurrentVersion(componentId).catch(() => undefined);
+      // The guarded publish can create just the next version. Match both
+      // its identity and the serialized config before skipping rollback.
+      if (published?.component_id === componentId && published.version === currentVersion + 1 &&
+          isDeepStrictEqual(published.config, JSON.parse(JSON.stringify(config)))) return;
+    }
+    throw error;
+  }
 }
 
 /** Update component metadata (name/description) with a CAS guard. */
@@ -1208,6 +1236,11 @@ export async function fetchPlatformCatalog(): Promise<PlatformCatalog> {
     agentosRequest<{ tools?: PlatformCatalogTool[] }>("GET", "/platform/catalog/tools"),
   ]);
   return { providers: models?.providers ?? [], tools: tools?.tools ?? [] };
+}
+
+/** Apply model and tool changes together on AgentOS versions that support it. */
+export async function putPlatformCatalog(update: Required<PlatformCatalogUpdate>): Promise<PlatformCatalogWriteResult> {
+  return agentosRequest<PlatformCatalogWriteResult>("PUT", "/platform/catalog", update);
 }
 
 /** PUT the full provider/model state. Validation errors surface as 400s. */

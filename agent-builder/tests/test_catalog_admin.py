@@ -426,10 +426,34 @@ def test_admin_routes_reject_user_tokens(bare_client):
     assert bare_client.put("/platform/catalog/models", headers=h, json={"providers": []}).status_code == 403
     assert bare_client.get("/platform/catalog/tools", headers=h).status_code == 403
     assert bare_client.put("/platform/catalog/tools", headers=h, json={"tools": []}).status_code == 403
+    assert bare_client.put("/platform/catalog", headers=h, json={"providers": [], "tools": []}).status_code == 403
     assert (
         bare_client.post("/platform/test/model", headers=h, json={"entry": "openai-chat:gpt-4o-mini"}).status_code
         == 403
     )
+
+
+def test_combined_catalog_validates_both_halves_before_saving(bare_client, bare_app):
+    admin = admin_headers(sub="frontend-service")
+    db = bare_app.state.catalog.db
+    previous = db.snapshot()
+    providers = [{"slug": "openai-chat", "enabled": True, "models": ["gpt-4o-mini"]}]
+    rejected = bare_client.put(
+        "/platform/catalog", headers=admin,
+        json={"providers": providers, "tools": [{"slug": "not-a-tool", "enabled": True}]},
+    )
+    assert rejected.status_code == 400
+    assert db.snapshot() == previous
+
+    saved = bare_client.put(
+        "/platform/catalog", headers=admin,
+        json={"providers": providers, "tools": [{"slug": "calculator", "enabled": True}]},
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["revision"] == previous.revision + 1
+    assert db.enabled_providers() == {"openai-chat": True}
+    assert [row.id for row in db.model_rows()] == ["gpt-4o-mini"]
+    assert db.enabled_tools() == {"calculator": True}
 
 
 def test_put_models_rejects_unknown_provider(bare_client):

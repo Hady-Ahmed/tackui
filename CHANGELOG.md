@@ -4,6 +4,66 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: Show the limits that apply after a payment lapse.** The account
+  menu still offers access to the existing subscription for payment recovery.
+
+- **Fixed: Save model and toolkit changes together in AgentOS.** Validation
+  failure leaves both catalogs as they were.
+
+- **Fixed: Recover confirmed builder and catalog writes after a lost response.**
+  TackUI checks the saved component or config before rolling back local changes.
+
+- **Fixed: Include the Mission worker's runtime dependencies in the Docker image.**
+
+- **Fixed: Protect the last Team seat when invitations are accepted at the
+  same time.** The other invitation stays pending when the workspace fills.
+
+- **Security: Bind the Compose app port to loopback by default.** For an
+  authenticated install that needs network access, set `APP_BIND_HOST` to
+  the desired host interface.
+
+- **Fixed: Keep the Compose Mission worker idle when Missions are disabled.**
+  A configured worker waits for the app and AgentOS to be healthy before starting.
+
+- **Fixed: Reuse Stripe Checkout when a workspace retries its first payment.**
+  Changing plans or seat counts expires the previous payment link before
+  creating a replacement.
+
+- **Fixed: Apply SaaS limits when sending invitations or adding agents.**
+  Full workspaces cannot send new invitations. With billing disabled,
+  agent creation explains how to make room.
+
+- **Fixed: Give the mobile Back to chat control a screen-reader label.**
+
+- **Security: Exclude the AgentOS directory from web image builds**, including
+  its local environment files and Python dependencies.
+
+- **Fixed: Upgrade Pro to Team on the existing Stripe subscription.** Stripe
+  shows the new seat count and price for confirmation. SaaS operators must
+  set `STRIPE_PORTAL_UPGRADE_CONFIGURATION_ID` to enable this upgrade.
+
+- **Fixed: Apply SaaS seat limits when Stripe is unavailable and when a
+  Team subscription lapses.** Workspace membership already granted stays
+  in place.
+
+- **Security: End workspace access on membership removal.** Returning
+  requests check membership and move stale sessions to an accessible
+  workspace for the next request.
+
+- **Fixed: Open knowledge bases when AgentOS is configured with a
+  `postgres://` connection string.**
+
+- **Fixed: Explain the verified email requirement on Invitations and let
+  users retry a temporary load failure.** The account menu checks pending
+  invitations for verified accounts.
+
+- **Fixed: Preserve a workspace's replacement subscription when Stripe
+  delivers an older subscription's cancellation.**
+
+- **Fixed: Run Missions in source-built Docker Compose deployments.** The
+  web app and worker use the same locally built image, with the shared Mission
+  settings and AgentOS callback URL.
+
 - **Pause Missions whose builder agent has gone missing.** Chat explains
   what to restore before resuming.
 

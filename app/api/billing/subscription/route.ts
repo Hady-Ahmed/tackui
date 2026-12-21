@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth/context";
 import { BILLING_ENABLED } from "@/lib/config/saas";
 import { getOrgSubscription } from "@/lib/billing/subscription-store";
-import { getPlanLimits, type PlanId } from "@/lib/billing/plans";
+import { getPlanLimits } from "@/lib/billing/plans";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 
 /**
@@ -27,7 +27,7 @@ export async function GET() {
   if (limited) return limited;
 
   const { plan, public: sub } = await getOrgSubscription(user.orgId);
-  const limits = getPlanLimits(plan as PlanId);
+  const limits = getPlanLimits(plan);
   return NextResponse.json({
     plan: sub.plan,
     status: sub.status,

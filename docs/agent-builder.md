@@ -255,9 +255,13 @@ can desynchronize the stack.
 Both tabs are **one mounted component**: switching between Models and
 Tools keeps every draft (and the unsaved-changes guard) alive, while the
 page only changes which section is visible (the inactive one stays
-mounted and `hidden`). The single Save bar writes both catalogs together
-in one full-state replace — the same behavior as when they shared one
-page. Platform env-key state is **not** displayed
+mounted and `hidden`). The single Save bar sends the full state of each
+changed catalog. When both change, AgentOS validates both before writing
+them in one transaction and advancing one revision. Upgrade AgentOS
+alongside the web app to use this combined write. Older AgentOS versions
+use the individual catalog endpoints and can report a partial save.
+After a timeout, reload the catalog to confirm what saved before retrying.
+Platform env-key state is **not** displayed
 row-wise — builder runs are 100% BYOK, so "is `OPENAI_API_KEY` set?"
 answers nothing an enabler cares about; it surfaces only at the Test
 button (below), the one place the platform key does work. It returns as
@@ -418,13 +422,11 @@ via the `agentMutate` bucket. Order of checks:
    first (provenance + the sidebar-facing record — endpoint =
    `builderEndpoint(remoteAgentId)`, `authMode: "jwt"`,
    `jwtScopes: ["app:user"]`, origin/author/remote/requirements), then
-   the AgentOS component is created. If the AgentOS call fails, the
-   local row is deleted (compensating) so a retried create doesn't
-   orphan half an agent — AND a best-effort `DELETE /components/{id}`
-   removes a possible platform-side orphan (the case where the POST
-   actually succeeded server-side but the response timed out leaves a
-   live component with no local trace). 502/503 surfaces via
-   `agentosErrorResponse`.
+   the AgentOS component is created. When the result is uncertain, TackUI
+   checks the new component ID and keeps the local row if AgentOS confirms
+   a published version. Otherwise the local row is deleted. A best-effort
+   platform delete covers an unconfirmed remote write, and the create error
+   reaches the user through `agentosErrorResponse`.
 5. Success → `201 { PublicAgent }`.
 
 `requirements` is written at create from the definition tackui itself
@@ -741,7 +743,9 @@ PATCH path uses for the author's own edits), then
 `updateAgentosConfig` on the installer's `remoteAgentId` guarded with
 the INSTALLER's component `current_version` (a 409 = a concurrent edit
 landed first → "reload and try again", with a compensating local revert
-under the same two-phase local-first posture as PATCH). The local half —
+under the same two-phase local-first posture as PATCH). After a lost response,
+the sync confirms the exact new version and config before deciding whether to
+revert the local stamps. The local half —
 the synced requirements snapshot AND both stamps — the
 `installed_template_updated_at` timestamp (kept for the compensating
 revert) and the recorded `installed_source_version` (#446) — land in ONE
@@ -1676,6 +1680,10 @@ targets fixed YouTube endpoints and is not part of this service's
 ingest).
 
 ### Deployment note
+
+Knowledge storage uses the same Agno Postgres engine factory as component
+and session storage. Standard `postgres://` and `postgresql://` DSNs
+use Psycopg 3 and pooled connections are checked before reuse.
 
 The builder's Postgres must be a pgvector image (`pgvector/pgvector:pg16` in
 both compose stacks, and in the test suite's testcontainer): plain Postgres

@@ -80,8 +80,9 @@ export async function query<T extends QueryResultRow = QueryResultRow>(
 
 export async function withTransaction<T>(
   fn: (client: PgQueryable) => Promise<T>,
+  connectionPool?: Pool,
 ): Promise<T> {
-  if (!testClient && !process.env.DATABASE_URL) {
+  if (!connectionPool && !testClient && !process.env.DATABASE_URL) {
     throw new Error(DATABASE_URL_HINT);
   }
   // ONE pinned connection per transaction: BEGIN, the callback's
@@ -91,7 +92,7 @@ export async function withTransaction<T>(
   // one transaction's statements across connections (a COMMIT could land
   // on a session that never saw the BEGIN). In tests the injected client
   // IS the connection; its connect() just yields itself.
-  const client = await getPoolOrTestClient().connect();
+  const client = await (connectionPool ?? getPoolOrTestClient()).connect();
   try {
     await client.query("BEGIN");
     try {

@@ -17,7 +17,8 @@
  *      `web-server.mjs`; no host port — the app reaches it by name).
  *   3. Boot the image wired to it (`AUTH_DISABLED=true` boot env, matching
  *      the compose default) and poll `/api/health?deep=true`.
- *   4. Tear down (rm -f both + network rm; idempotent like `web-server.mjs`).
+ *   4. Boot the Mission worker from the image against the same database.
+ *   5. Tear down the containers and network.
  *
  * Dependency-free on purpose — same property as `web-server.mjs`: this runs
  * on the CI runner with nothing but docker and stock Node. Readiness uses
@@ -34,6 +35,7 @@ const IMAGE = process.argv[2] || process.env.IMAGE || "tackui:ci";
 const NETWORK = "tackui-ci-net";
 const PG_CONTAINER = "tackui-ci-pg";
 const APP_CONTAINER = "tackui-ci-app";
+const WORKER_CONTAINER = "tackui-ci-worker";
 // Fixed throwaway credentials for the disposable container — same contract
 // as web-server.mjs. Not secrets; the whole database is throwaway.
 const PG_PASSWORD = "ci-postgres-password";
@@ -55,6 +57,7 @@ function log(msg) {
  */
 function teardown() {
   for (const cmd of [
+    `docker rm -f ${WORKER_CONTAINER}`,
     `docker rm -f ${APP_CONTAINER}`,
     `docker rm -f ${PG_CONTAINER}`,
     `docker network rm ${NETWORK}`,
@@ -124,21 +127,21 @@ async function pollCommand(cmd, deadlineMs, label) {
  * musl) kill the container long before the health deadline would fire;
  * detecting that fails fast with the logs instead of after 90s of silence.
  */
-function appContainerRunning() {
+function containerRunning(container) {
   try {
-    return shOut(`docker inspect -f '{{.State.Running}}' ${APP_CONTAINER}`).trim() === "true";
+    return shOut(`docker inspect -f '{{.State.Running}}' ${container}`).trim() === "true";
   } catch {
     return false;
   }
 }
 
 /** Dump the app container's logs — the forensics for any failure. */
-function dumpAppLogs() {
+function dumpLogs(container) {
   try {
-    log(`--- ${APP_CONTAINER} logs ---`);
-    console.log(shOut(`docker logs ${APP_CONTAINER} 2>&1 | tail -100`));
+    log(`--- ${container} logs ---`);
+    console.log(shOut(`docker logs ${container} 2>&1 | tail -100`));
   } catch {
-    log("(app logs unavailable — container may be gone)");
+    log("(container logs unavailable)");
   }
 }
 
@@ -200,20 +203,39 @@ async function main() {
       if (Date.now() > deadline) {
         throw new Error(`app did not answer deep health in ${APP_DEADLINE_MS / 1000}s`);
       }
-      if (!appContainerRunning()) {
+      if (!containerRunning(APP_CONTAINER)) {
         throw new Error("app container exited before answering health — boot crash");
       }
       await sleep(POLL_INTERVAL_MS);
     }
   }
-  log(`DEEP HEALTH: ${JSON.stringify(health)} — image certified`);
+  log(`DEEP HEALTH: ${JSON.stringify(health)}`);
+
+  // Next's standalone web server can be healthy even when an external
+  // dependency from the worker bundle is missing from the packaged image.
+  sh(`docker run -d --name ${WORKER_CONTAINER} --network ${NETWORK} ` +
+    `-e AUTH_DISABLED=true -e DATABASE_URL=${DATABASE_URL} ` +
+    `-e MISSION_CALLBACK_SECRET=ci-disposable-mission-secret-0123456789 ` +
+    `-e MISSION_CALLBACK_BASE_URL=http://${APP_CONTAINER}:3000 ` +
+    `${IMAGE} node dist/mission-worker.cjs`);
+  const workerDeadline = Date.now() + PG_DEADLINE_MS;
+  for (;;) {
+    if (!containerRunning(WORKER_CONTAINER)) throw new Error("Mission worker exited during boot");
+    if (shOut(`docker logs ${WORKER_CONTAINER} 2>&1`).includes("schema ready; claiming due missions")) break;
+    if (Date.now() > workerDeadline) throw new Error("Mission worker did not begin claiming in time");
+    await sleep(1_000);
+  }
+  log("Mission worker ready — image certified");
 }
 
 const exit = (code, err) => {
   if (err) log(`FATAL: ${err instanceof Error ? err.message : err}`);
   // Forensics before teardown: the app container's last words are the whole
   // point of the gate (e.g. "Cannot find module ... sharp" under musl).
-  if (code !== 0) dumpAppLogs();
+  if (code !== 0) {
+    dumpLogs(APP_CONTAINER);
+    dumpLogs(WORKER_CONTAINER);
+  }
   process.exit(code);
 };
 

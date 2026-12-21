@@ -110,6 +110,30 @@ describe("InvitationsPage — transport failures (#603)", () => {
     cleanup();
   });
 
+  it("explains the verified email requirement without suggesting a blind retry", async () => {
+    listUserInvitations.mockResolvedValueOnce({
+      data: null,
+      error: { code: "EMAIL_VERIFICATION_REQUIRED_FOR_INVITATION" },
+    });
+
+    render(<InvitationsPage />);
+
+    expect(await screen.findByText(/Verify your email address/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  it("lets the user retry a failed invitation list request", async () => {
+    listUserInvitations
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockResolvedValueOnce({ data: [ACME_INVITE], error: null });
+
+    render(<InvitationsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+
+    expect(await screen.findByText("Acme")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("a list rejection shows only the transport copy, never the empty claim", async () => {
     listUserInvitations.mockRejectedValueOnce(new TypeError("Failed to fetch"));
 

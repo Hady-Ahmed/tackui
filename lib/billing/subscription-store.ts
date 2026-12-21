@@ -1,7 +1,7 @@
 import { query } from "@/lib/db/pg";
 import { z } from "zod";
 import { defaultPlan, type PlanId } from "./plans";
-import { BILLING_ENABLED } from "@/lib/config/saas";
+import { BILLING_ENABLED, SAAS_MODE } from "@/lib/config/saas";
 
 /**
  * Async CRUD for the `subscriptions` table (zod-validated, pg.Pool-backed).
@@ -110,12 +110,15 @@ export async function getSubscription(
  * layer (it gates on SAAS_MODE before calling this), not here. This fn
  * just reports what the subscriptions table says + the default fallback.
  */
-export async function getOrgPlan(orgId: string): Promise<PlanId> {
-  const sub = await getSubscription(orgId);
+function effectivePlan(sub: SubscriptionRow | null): PlanId {
   if (!sub) return defaultPlan();
   return sub.status === "active" || sub.status === "trialing"
     ? sub.plan
     : "free";
+}
+
+export async function getOrgPlan(orgId: string): Promise<PlanId> {
+  return effectivePlan(await getSubscription(orgId));
 }
 
 /**
@@ -138,7 +141,7 @@ export async function getOrgSubscription(
       },
     };
   }
-  return { plan: sub.plan, public: toPublic(sub) };
+  return { plan: effectivePlan(sub), public: toPublic(sub) };
 }
 
 /** Input shape for upsertSubscription — what the webhook handler writes. */
@@ -188,15 +191,16 @@ export async function upsertSubscription(
   return rowToSubscription(dbRowToRow(result.rows[0]));
 }
 
-/**
- * Delete a subscription row (downgrade to free). Called by the webhook
- * handler on customer.subscription.deleted. Returns true if a row was
- * deleted.
- */
-export async function deleteSubscription(orgId: string): Promise<boolean> {
+/** Remove the canceled subscription only if the workspace still tracks it. */
+export async function deleteSubscription(
+  orgId: string,
+  stripeCustomerId: string,
+  stripeSubscriptionId: string,
+): Promise<boolean> {
   const result = await query(
-    `DELETE FROM subscriptions WHERE org_id = $1`,
-    [orgId],
+    `DELETE FROM subscriptions
+     WHERE org_id = $1 AND stripe_customer_id = $2 AND stripe_subscription_id = $3`,
+    [orgId, stripeCustomerId, stripeSubscriptionId],
   );
   return (result.rowCount ?? 0) > 0;
 }
@@ -241,16 +245,14 @@ export async function userHasTeamPlan(userId: string): Promise<boolean> {
  * The membership cap for an org, as a number (Infinity when unlimited).
  * Used by better-auth's `membershipLimit` option for server-side seat
  * enforcement. Self-host returns Infinity. SaaS: free/pro = 1 (personal,
- * no invites), team = subscription.seats.
+ * no invites), and active or trialing team = subscription.seats.
  */
 export async function getMembershipLimit(
   orgId: string,
 ): Promise<number> {
-  if (!BILLING_ENABLED) return Infinity;
+  if (!SAAS_MODE) return Infinity;
   const sub = await getSubscription(orgId);
-  if (!sub) return 1; // free default = personal
-  if (sub.plan === "team") return sub.seats;
-  return 1; // pro = personal too
+  return sub && effectivePlan(sub) === "team" ? sub.seats : 1;
 }
 
 export { toPublic };

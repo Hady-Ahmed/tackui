@@ -87,6 +87,12 @@ providers are exposed to the login UI via `GET /api/auth/config`
   `AUTH_DISABLED=true`.
 - `getRequestUser(request)` — same but takes a `Request` object. Used by the
   CopilotKit runtime route.
+- Both resolve the session's active workspace against current memberships
+  in Postgres. If that selection was lost, the request is rejected and the
+  session moves to the oldest remaining workspace the user owns, or to their
+  oldest remaining membership. The next request uses the repaired session.
+  The repair leaves a concurrent workspace switch in place. An account
+  without memberships can sign in again to provision its personal workspace.
 - `getRunnerUser()` (`lib/auth/request-context.ts`) — reads the user from
   `AsyncLocalStorage`. Used by `PostgresAgentRunner` (which has no access to
   the request). The ALS context is set by wrapping the CopilotKit handler in
@@ -125,7 +131,8 @@ providers are exposed to the login UI via `GET /api/auth/config`
 - **Org scoping:** Agents and threads are scoped by `org_id` (NOT NULL on
   `agents` + `thread_metadata`). `listAgents(orgId)`, `getAgent(id, orgId)`,
   `listThreads()` (filters cache by `organizationId === orgId`) all scope by
-  the user's active org. No bypass for any role.
+  the user's active org. The session's active org authorizes access only
+  while the user is still a member, for every role.
 - **Thread scoping:** Threads are scoped per user + per org. `listThreads`
   filters by `createdById === userId && organizationId === orgId` via ALS.
   `deleteThread`/`renameThread` check ownership (owner or org-mate). The
@@ -155,8 +162,9 @@ providers are exposed to the login UI via `GET /api/auth/config`
 - `components/invite-dialog.tsx` — invite-by-email modal for org
   owners/admins. Calls `authClient.organization.inviteMember`. Shows a
   live seats-remaining counter from `/api/org`; the server-side
-  `membershipLimit` is the backstop (returns
-  `ORGANIZATION_MEMBERSHIP_LIMIT_REACHED` past the cap). At the cap the
+  invitation hook checks current membership before creating a new invitation
+  and returns `PLAN_SEAT_LIMIT` when full. Better Auth rechecks the cap when
+  the invitee accepts. At the cap the
   pane keeps the cap banner and its Cancel exit and offers a **Manage
   seats** button that opens the Stripe Customer Portal (`POST
   /api/billing/portal`) — the only place seats actually increase — with
@@ -193,8 +201,10 @@ providers are exposed to the login UI via `GET /api/auth/config`
   the account-menu member count update everywhere. An **over-limit
   banner** (amber) surfaces the post-cancellation state where a
   downgraded Team org has more members than the Free 1-member cap —
-  informational only; the server blocks new invites via
-  `membershipLimit`, nothing breaks. Redirects to `/app` under solo
+  informational only. The invitation hook blocks new invites and
+  `membershipLimit` checks acceptance. In SaaS, a Postgres advisory lock
+  covers the seat check and acceptance per workspace across app replicas.
+  If the last seat fills, the other invitation stays pending. Redirects to `/app` under solo
   mode (no multi-user meaning). The account menu's "Manage members"
   link is gated identically to "Invite member" (`canManage &&
   maxMembers === null` — self-host or Team plan). Billing buttons
@@ -217,8 +227,7 @@ providers are exposed to the login UI via `GET /api/auth/config`
   server-side by better-auth; the page only hides controls for
   non-admins, the backstop is server-side. Removing a member needs no
   plan-enforcement check — it only ever increases `seatsRemaining`;
-  better-auth's `membershipLimit` is the live invite gate and
-  decrements automatically on removal.
+  seat checks read the live member count, so removal frees a seat.
 - `app/api/org/route.ts` — GET returning the user's orgs + roles +
   per-org plan/seats/memberCount + active org + canCreateOrg
   (read-only aggregate — LEFT JOINs `subscriptions` so Free orgs appear
@@ -252,10 +261,11 @@ pages, signup shows "check your email" screen. When unset: graceful fallback
 - Password reset request calls `authClient.requestPasswordReset`
   (anti-enumeration); the reset form reads `?token=` and calls
   `authClient.resetPassword`.
-- Invitations also send email when configured (`invitationEmail` template),
-  gated by `sendInvitationEmail` in the organization plugin config; the
-  invitee discovers the invite via the pending-invitations badge in the
-  account menu otherwise.
+- Invitations send email when configured (`invitationEmail` template).
+  Better Auth requires a verified account email to list invitations. On
+  deployments without Resend, recipients can use the pending-invitations
+  badge after signing in through a provider that verifies their email.
+  Invitations explains the requirement when the account email is unverified.
 
 ## Future / extension points
 

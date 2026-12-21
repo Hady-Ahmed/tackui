@@ -40,7 +40,7 @@ ENV NEXT_PUBLIC_UMAMI_URL=$NEXT_PUBLIC_UMAMI_URL
 ENV NEXT_PUBLIC_UMAMI_WEBSITE_ID=$NEXT_PUBLIC_UMAMI_WEBSITE_ID
 
 RUN npm run build
-RUN npm run build:worker
+RUN npm run build:worker -- --standalone
 
 # ─── Stage 3: Runner ───────────────────────────────────────────────────────
 FROM node:24-alpine AS runner
@@ -57,8 +57,9 @@ RUN addgroup --system --gid 1001 nodejs && \
 COPY --from=builder /app/.next/standalone ./
 COPY --from=builder /app/.next/static ./.next/static
 
-# The mission worker bundle (scripts/ and tsx are not in the standalone output).
-COPY --from=builder /app/dist ./dist
+# The mission worker has its own trace; Next only traces the web entry points.
+COPY --from=builder /app/dist/mission-worker.cjs ./dist/mission-worker.cjs
+COPY --from=builder /app/dist/worker-runtime/node_modules ./node_modules
 
 # Migration SQL files are NOT included in the standalone build (Next.js only
 # bundles JS/TS). Copy them separately so instrumentation.ts can read them

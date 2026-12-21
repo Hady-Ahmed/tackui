@@ -28,6 +28,7 @@ import {
   builderCreateBodySchema,
   BuilderValidationError,
   copyKnowledgeCorpus,
+  createAgentosComponent,
   deleteKnowledgeContent,
   deleteKnowledgeCorpus,
   deriveRequirementsFromConfig,
@@ -35,6 +36,7 @@ import {
   fetchKnowledgeConfig,
   fetchKnowledgeList,
   testPlatformModel,
+  updateAgentosConfig,
   uploadKnowledgeContent,
   type AgentosModel,
   type AgentosTool,
@@ -60,6 +62,57 @@ async function rejection(promise: Promise<unknown>): Promise<AgentosError> {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+describe("createAgentosComponent", () => {
+  const input = { componentId: "new-agent-id", name: "Agent", config: { id: "new-agent-id" } };
+  const existing = { component_id: input.componentId, component_type: "agent", current_version: 1 };
+
+  it("returns the committed component when the create response is interrupted", async () => {
+    const partial = new Response();
+    vi.spyOn(partial, "text").mockRejectedValue(new DOMException("timeout", "AbortError"));
+    const fetch = vi.fn().mockResolvedValueOnce(partial).mockResolvedValueOnce(jsonResponse(existing));
+    vi.stubGlobal("fetch", fetch);
+    await expect(createAgentosComponent(input)).resolves.toEqual(existing);
+    expect(fetch).toHaveBeenNthCalledWith(1, "http://agent-os.test/components", expect.objectContaining({ method: "POST" }));
+    expect(fetch).toHaveBeenNthCalledWith(2, "http://agent-os.test/components/new-agent-id", expect.objectContaining({ method: "GET" }));
+  });
+
+  it("preserves the original timeout if a published component cannot be confirmed", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValueOnce(new TypeError("timed out")).mockResolvedValueOnce(jsonResponse({ detail: "not found" }, 404)));
+    await expect(createAgentosComponent(input)).rejects.toMatchObject({ status: 502 });
+  });
+
+  it("propagates a conflicting ID without adopting another component", async () => {
+    const fetch = vi.fn().mockResolvedValue(jsonResponse({ detail: "already exists" }, 409));
+    vi.stubGlobal("fetch", fetch);
+    await expect(createAgentosComponent(input)).rejects.toMatchObject({ status: 409 });
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+});
+
+describe("updateAgentosConfig", () => {
+  const componentId = "installed-agent-id";
+  const config = { model: { provider: "openai-chat", id: "gpt-4o-mini" }, optional: undefined };
+
+  it("keeps a catalog sync or builder edit when the exact guarded publish committed", async () => {
+    const fetch = vi.fn().mockRejectedValueOnce(new TypeError("timed out")).mockResolvedValueOnce(jsonResponse({
+      component_id: componentId,
+      version: 4,
+      config: { model: { id: "gpt-4o-mini", provider: "openai-chat" } },
+    }));
+    vi.stubGlobal("fetch", fetch);
+    await expect(updateAgentosConfig(componentId, config, 3)).resolves.toBeUndefined();
+    expect(fetch).toHaveBeenNthCalledWith(2, "http://agent-os.test/components/installed-agent-id/configs/current", expect.objectContaining({ method: "GET" }));
+  });
+
+  it.each([
+    { component_id: componentId, version: 3, config },
+    { component_id: componentId, version: 4, config: { model: { id: "different" } } },
+  ])("leaves rollback in place when publishing the requested config cannot be confirmed", async (current) => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValueOnce(new TypeError("timed out")).mockResolvedValueOnce(jsonResponse(current)));
+    await expect(updateAgentosConfig(componentId, config, 3)).rejects.toMatchObject({ status: 502 });
+  });
 });
 
 describe("agentosRequest error discipline", () => {
