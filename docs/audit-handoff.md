@@ -66,9 +66,35 @@ checksum and anonymous access was denied. The worker completed a new Mission
 and saved a new artifact to the restored bucket. See the
 [backup and restore procedure](./backup-and-restore.md).
 
-Lint, TypeScript, 3,347 Vitest tests, and 400 AgentOS tests passed.
-Postgres and pgvector tests used disposable containers. The browser harness
-used separate databases and test accounts.
+The release follow-up booted a disposable Compose stack with Missions off and
+on. The default app port was published on loopback, the unconfigured worker
+stayed idle, and the configured worker reached its claim loop with zero
+restarts. The image smoke test now starts both processes from the packaged
+image. Network-facing self-hosters can opt in with `APP_BIND_HOST` after
+enabling auth.
+
+Two packaged web processes shared a test workspace with one Team seat left.
+One invitee joined, the other invitation stayed pending, and it succeeded
+after adding a seat. The test used a one-connection main pool per process to
+exercise the separate admission-lock pool. The billing response now keeps the
+Stripe plan and status for recovery while exposing effective limits. A past-due
+Team workspace showed the subscription recovery message in the packaged app.
+
+Against the real local app and AgentOS, an invalid combined catalog save
+left both catalogs unchanged. A dropped response after a valid combined save
+left both updates visible on reload. The app confirmed an agent create after a
+10-second response timeout, and an installed catalog agent retained the
+expected config and sync stamp after a dropped publish response. A repeat
+sync returned a no-op. Hosted Stripe Checkout still opened without card inputs
+in both Chromium and Firefox, so the browser payment sequence remains open.
+The packaged app also rendered the first chunk of a delayed AG-UI reply on a
+phone-sized viewport before the stream finished. A long reply scrolled in
+the conversation pane and the composer stayed inside the viewport.
+
+The final branch passed lint, TypeScript, 3,369 Vitest tests, 401 AgentOS tests,
+26 desktop browser tests, the full-stack Mission journey, and eight packaged
+browser smoke tests. The Alpine app and worker passed the image boot check.
+The database and browser suites used disposable services and test accounts.
 
 ## Before production rollout
 
@@ -83,13 +109,10 @@ used separate databases and test accounts.
    configuration. Expire any open links issued before Checkout tracking,
    reconcile any existing duplicate subscriptions, and complete a test-card
    decline followed by a successful payment in Stripe's hosted Checkout.
-3. **Make the default self-host exposure deliberate.** The Compose quick
-   start publishes the app port with auth disabled. On a reachable shared
-   host, configure auth before exposure. Decide whether to bind the default
-   to loopback and document the opt-in for older network-facing installs.
-   A deployment without a Mission callback secret also starts a worker that
-   exits. Decide how to enable the worker explicitly while preserving
-   existing deployments with Missions configured.
+3. **Deploy the app, worker, and AgentOS together.** The new combined catalog
+   save needs the updated AgentOS to be atomic. Use the same app and worker
+   image. Run the app boot migrations and confirm the worker has reached its
+   claim loop before launching a test Mission.
 4. **Verify recovery with the deployment's own backup services.** The local
    PostgreSQL and object store restore drill passed. Record and verify the
    backup and recovery process for the hosted database and bucket, including
@@ -97,12 +120,12 @@ used separate databases and test accounts.
 5. **Run the deployments' external integrations.** Google, GitHub, OIDC,
    live Resend, live Etsy, and the production artifact bucket were outside
    this pass. Check long conversations and streamed replies on real devices.
-6. **Resolve operational limits before adding replicas.** Rate limits,
+6. **Use a single web replica until shared coordination is verified.** Rate limits,
    thread replay caches, live stream bridges, and some multi-store and
    webhook locks live in the web process. Review shared coordination for
-   multiple replicas, and rehearse AgentOS timeouts during builder writes
-   and catalog sync. Rehearse concurrent acceptances with one Team seat
-   left. Compensating writes cannot make a cross-service mutation atomic.
+   multiple replicas before scaling. The tested write-recovery paths confirm
+   known remote commits; an outage that prevents read-back still relies on
+   compensating writes.
 
 The stock browser harness can reproduce the app and Mission journeys
 without provider credentials. Concurrent runs need distinct service ports
