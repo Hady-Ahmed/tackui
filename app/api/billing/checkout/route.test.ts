@@ -163,6 +163,22 @@ describe("POST /api/billing/checkout", () => {
     expect(await res.json()).toEqual({ error: "Couldn't open Stripe — please try again." });
   });
 
+  it("asks the user to retry when the workspace checkout lock is busy", async () => {
+    const { POST } = await loadSaaS();
+    const { KeyedLockUnavailableError } = await import("@/lib/db/keyed-lock");
+    mockGetCurrentUser.mockResolvedValue(user());
+    mockCanManageAgents.mockResolvedValue(true);
+    mockCreateCheckoutSession.mockRejectedValue(new KeyedLockUnavailableError("queue-full", "busy"));
+
+    const res = await POST(new Request("http://localhost/api/billing/checkout", {
+      method: "POST",
+      body: JSON.stringify({ plan: "pro" }),
+    }));
+
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: "Checkout is busy. Please try again." });
+  });
+
   it("returns the checkout url on success", async () => {
     const { POST } = await loadSaaS();
     mockGetCurrentUser.mockResolvedValue(user());

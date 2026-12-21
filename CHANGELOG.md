@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: Reuse Stripe Checkout when a workspace retries its first payment.**
+  Changing plans or seat counts expires the previous payment link before
+  creating a replacement.
+
 - **Fixed: Apply SaaS limits when sending invitations or adding agents.**
   Full workspaces cannot send new invitations. With billing disabled,
   agent creation explains how to make room.

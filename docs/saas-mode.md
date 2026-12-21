@@ -54,7 +54,11 @@ server-to-server, signature-verified).
   customer id), `userHasTeamPlan` (checks if a user belongs to any Team-plan
   org), `getMembershipLimit` (seat cap for better-auth's `membershipLimit`).
 - `lib/billing/checkout.ts` — `createCheckoutSession` uses Checkout for a new
-  subscription and carries `orgId` in its metadata. An active or trialing
+  subscription and carries `orgId` in its metadata. Repeating the same plan
+  and seat count resumes an open Checkout, including after a card decline
+  or a return from Stripe. Choosing a different plan or seat count expires
+  the previous link before creating another. If payment completes first,
+  wait for the plan to update or use Manage subscription. An active or trialing
   Pro subscription moves to the Team price and seat count in Stripe's
   `subscription_update_confirm` flow. Stripe shows the invoice preview and
   applies the confirmed change to the existing subscription. Team requires
@@ -97,12 +101,33 @@ Routes:
   behaviour, rendered through the same notice stack.
 - Migration `0004_subscriptions.sql` — `subscriptions` table (`org_id` PK,
   `plan`/`status`/`seats`/`current_period_end`, indexes on Stripe IDs).
+- Migration `0038_checkout_attempts.sql` — one Checkout attempt per workspace.
+  The app commits the attempt and its request before calling Stripe and uses
+  the attempt ID as both the Stripe client reference and part of the API
+  idempotency key. Renamed accounts and retries from another app process reuse
+  the stored request. Stripe's current status determines whether a link can
+  be reused or replaced.
 - Client hooks: `lib/billing/use-billing.ts` (`useBilling()` — one fetch per
   page load, cached in module state), `use-orgs.ts` (`useOrgs()` — one
   fetch per page load, cached in module state, `refresh()` for
   post-mutation reloads — + `resetOrgsCache()`), `use-invitations.ts`
   (pending-invite badge via the better-auth client +
   `resetInvitationsCache()`).
+
+### Deploy and recover Checkout tracking
+
+Before deploying Checkout tracking, expire any still-open first-purchase
+sessions created by the older version. Those links were issued without a
+tracked attempt. Roll out migration `0038` with the web app before reopening
+billing traffic. Review any already duplicated subscriptions in Stripe.
+
+If a workspace gets a support message about an unverified prior Checkout,
+use the `checkout_attempts` row to find the session in Stripe by the workspace
+metadata and the attempt ID under Client reference ID. The app stops
+replaying an unknown creation outcome before Stripe can discard its
+idempotency key. Record the verified session ID against that attempt if one
+exists. Clear an unresolved attempt only after confirming that no session or
+subscription from it can still be paid or activated.
 
 ### Configure Pro-to-Team upgrades
 
