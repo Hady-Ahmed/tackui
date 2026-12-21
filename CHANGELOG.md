@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: Give the mobile Back to chat control a screen-reader label.**
+
 - **Security: Exclude the AgentOS directory from web image builds**, including
   its local environment files and Python dependencies.
 
