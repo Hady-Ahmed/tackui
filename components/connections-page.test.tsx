@@ -1,0 +1,340 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { ConnectionsPage } from "./connections-page";
+
+function connection(overrides: Record<string, unknown> = {}) {
+  return {
+    provider: "etsy",
+    appConfigured: true,
+    appName: null,
+    status: "connected",
+    connected: true,
+    accountId: "shop-1",
+    accountName: "Copper & Pine",
+    scopes: ["listings_r", "listings_w", "shops_r"],
+    requiredScopes: ["listings_r", "listings_w", "shops_r"],
+    accessExpiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+    lastError: null,
+    ...overrides,
+  };
+}
+
+function providerCard(overrides: Record<string, unknown> = {}) {
+  return {
+    provider: "etsy",
+    label: "Etsy",
+    appLabel: "Seller App",
+    accountNoun: "shop",
+    appFieldsSummary: "keystring and shared secret",
+    authorizePath: "/api/connections/etsy/authorize",
+    requiredScopes: ["listings_r", "listings_w", "shops_r"],
+    callbackUrl: "https://app.example/api/connections/etsy/callback",
+    ui: {
+      description:
+        "Create draft listings for your own shop. You register your own Etsy Seller App — this app never uses a platform-wide shop connection.",
+      instructions: [
+        {
+          before: "Create an app in the ",
+          link: {
+            label: "Etsy Developer Portal",
+            href: "https://www.etsy.com/developers/your-apps",
+          },
+          after: ".",
+        },
+        {
+          before: "Register this exact callback URL (it must be https):",
+          showCallback: true,
+        },
+      ],
+      fields: [
+        {
+          key: "keystring",
+          label: "Keystring",
+          kind: "text",
+          placeholder: "Your Seller App keystring",
+          replacePlaceholder: "Saved — enter a new keystring to replace",
+        },
+        {
+          key: "sharedSecret",
+          label: "Shared secret",
+          kind: "secret",
+          placeholder: "Your Seller App shared secret",
+          replacePlaceholder: "Saved — enter a new secret to replace",
+        },
+      ],
+      connectCopy:
+        "Connect your Etsy shop to let agents create drafts for it. Approve the draft/read permissions when Etsy asks.",
+      connectLabel: "Connect Etsy shop",
+      appRequiredHint: "Save your Seller App credentials first.",
+      accountFallbackName: "Your Etsy shop",
+      replaceTitle: "Replace the Etsy Seller App",
+      replaceMessage:
+        "Saving new app credentials disconnects the current Etsy shop, because the OAuth grant belongs to the old app. The shop's drafts are not affected. Replace the app?",
+      disconnectTitle: "Disconnect Etsy",
+      disconnectMessage:
+        "Disconnect this Etsy shop? The saved Seller App and OAuth grant are deleted; drafts already on Etsy are untouched. Agents that use Etsy will stop until you connect again.",
+    },
+    connection: connection(),
+    ...overrides,
+  };
+}
+
+function jsonResponse(body: unknown, status = 200) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => body,
+  };
+}
+
+function providersResponse(cards = [providerCard()]) {
+  return { providers: cards };
+}
+
+function stubFetch(
+  handler: (url: string, init?: RequestInit) => ReturnType<typeof jsonResponse>,
+) {
+  const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) =>
+    handler(String(input), init),
+  );
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
+}
+
+beforeEach(() => {
+  window.history.replaceState(null, "", "/app/connections");
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe("ConnectionsPage", () => {
+  it("renders the server-built callback URL and the connected account", async () => {
+    stubFetch(() => jsonResponse(providersResponse()));
+    render(<ConnectionsPage />);
+
+    expect(await screen.findByText("Copper & Pine (shop-1)")).toBeTruthy();
+    expect(screen.getByText("Connected")).toBeTruthy();
+    expect(
+      screen.getByText("https://app.example/api/connections/etsy/callback"),
+    ).toBeTruthy();
+    // The URL is the server's, not window.origin (BETTER_AUTH_URL may differ).
+    expect(screen.queryByText(/http:\/\/localhost/)).toBeNull();
+  });
+
+  it("turns the callback query into a notice and strips it from the URL", async () => {
+    window.history.replaceState(
+      null,
+      "",
+      "/app/connections?connection=connected&provider=etsy",
+    );
+    stubFetch(() => jsonResponse(providersResponse()));
+    render(<ConnectionsPage />);
+
+    expect(
+      await screen.findByText(
+        "Etsy connected. Your agents can use the shop now.",
+      ),
+    ).toBeTruthy();
+    expect(window.location.search).toBe("");
+  });
+
+  it("maps a callback failure reason to provider copy", async () => {
+    window.history.replaceState(
+      null,
+      "",
+      "/app/connections?connection=error&reason=denied&provider=etsy",
+    );
+    stubFetch(() =>
+      jsonResponse(
+        providersResponse([
+          providerCard({
+            connection: connection({
+              status: "disconnected",
+              connected: false,
+              accountId: null,
+              accountName: null,
+            }),
+          }),
+        ]),
+      ),
+    );
+    render(<ConnectionsPage />);
+
+    expect(
+      await screen.findByText("The Etsy authorization was cancelled."),
+    ).toBeTruthy();
+  });
+
+  it("asks before replacing an app that would drop the live grant", async () => {
+    let saved = false;
+    const fetchMock = stubFetch((url, init) => {
+      if (url === "/api/connections/etsy/app" && init?.method === "PUT") {
+        saved = true;
+        return jsonResponse({ connection: connection() });
+      }
+      return jsonResponse(
+        providersResponse([
+          providerCard({
+            connection: connection({
+              status: saved ? "connected" : "disconnected",
+              connected: saved,
+              accountId: saved ? "shop-1" : null,
+              accountName: saved ? "Copper & Pine" : null,
+            }),
+          }),
+        ]),
+      );
+    });
+    render(<ConnectionsPage />);
+
+    await screen.findByText("App saved");
+    fireEvent.change(screen.getByLabelText("Keystring"), {
+      target: { value: "new-key" },
+    });
+    fireEvent.change(screen.getByLabelText("Shared secret"), {
+      target: { value: "new-secret" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save app" }));
+
+    const dialog = screen.getByRole("dialog", {
+      name: "Replace the Etsy Seller App",
+    });
+    expect(dialog).toBeTruthy();
+    expect(fetchMock).not.toHaveBeenCalledWith(
+      "/api/connections/etsy/app",
+      expect.objectContaining({ method: "PUT" }),
+    );
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Replace app" }));
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/connections/etsy/app",
+        expect.objectContaining({ method: "PUT" }),
+      ),
+    );
+    const putCall = fetchMock.mock.calls.find(
+      ([url, init]) =>
+        url === "/api/connections/etsy/app" && init?.method === "PUT",
+    );
+    expect(JSON.parse(String(putCall?.[1]?.body))).toEqual({
+      keystring: "new-key",
+      sharedSecret: "new-secret",
+    });
+  });
+
+  it("renders and submits a second provider from its server metadata", async () => {
+    const example = providerCard({
+      provider: "example",
+      label: "Example",
+      appLabel: "API app",
+      accountNoun: "workspace",
+      appFieldsSummary: "client id and client secret",
+      authorizePath: "/api/connections/example/authorize",
+      callbackUrl: "https://app.example/api/connections/example/callback",
+      ui: {
+        description: "Connect an example workspace.",
+        instructions: [
+          { before: "Create an API app in the developer console." },
+        ],
+        fields: [
+          {
+            key: "clientId",
+            label: "Client ID",
+            kind: "text",
+            placeholder: "Client ID",
+            replacePlaceholder: "Saved — enter a new client ID to replace",
+          },
+          {
+            key: "clientSecret",
+            label: "Client secret",
+            kind: "secret",
+            placeholder: "Client secret",
+            replacePlaceholder: "Saved — enter a new secret to replace",
+          },
+        ],
+        connectCopy: "Connect a workspace.",
+        connectLabel: "Connect workspace",
+        appRequiredHint: "Save the API app first.",
+        accountFallbackName: "Your workspace",
+        replaceTitle: "Replace the API app",
+        replaceMessage: "Replace the app?",
+        disconnectTitle: "Disconnect Example",
+        disconnectMessage: "Disconnect this workspace?",
+      },
+      connection: connection({
+        provider: "example",
+        appConfigured: false,
+        status: "disconnected",
+        connected: false,
+        accountId: null,
+        accountName: null,
+      }),
+    });
+    const fetchMock = stubFetch((url) => {
+      if (url === "/api/connections/example/app") {
+        return jsonResponse({ connection: example.connection });
+      }
+      return jsonResponse(providersResponse([example]));
+    });
+    render(<ConnectionsPage />);
+
+    await screen.findByText("Example");
+    fireEvent.change(screen.getByLabelText("Client ID"), {
+      target: { value: "client-1" },
+    });
+    fireEvent.change(screen.getByLabelText("Client secret"), {
+      target: { value: "secret-1" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save app" }));
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/connections/example/app",
+        expect.objectContaining({ method: "PUT" }),
+      ),
+    );
+    const putCall = fetchMock.mock.calls.find(
+      ([url]) => url === "/api/connections/example/app",
+    );
+    expect(JSON.parse(String(putCall?.[1]?.body))).toEqual({
+      clientId: "client-1",
+      clientSecret: "secret-1",
+    });
+  });
+
+  it("treats a 404 disconnect as already removed", async () => {
+    const fetchMock = stubFetch((url, init) => {
+      if (url === "/api/connections/etsy" && init?.method === "DELETE") {
+        return jsonResponse({ error: "Nothing connected" }, 404);
+      }
+      return jsonResponse(providersResponse());
+    });
+    render(<ConnectionsPage />);
+
+    await screen.findByText("Copper & Pine (shop-1)");
+    fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+    const dialog = screen.getByRole("dialog", { name: "Disconnect Etsy" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Disconnect" }));
+
+    expect(
+      await screen.findByText("Etsy connection removed."),
+    ).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/connections/etsy",
+      expect.objectContaining({ method: "DELETE" }),
+    );
+  });
+});

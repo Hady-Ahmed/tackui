@@ -149,6 +149,25 @@ describe("deriveCredentialsCatalog", () => {
     ]);
   });
 
+  it("excludes connection-backed toolkits — the OAuth flow owns their secrets", () => {
+    const etsy: AgentosTool[] = [
+      {
+        name: "create_draft_listing",
+        label: "Create draft listing",
+        requires_key: "etsy_keystring",
+        fallback_env: null,
+        platform_fallback: false,
+        toolkit: "etsy",
+        connection: "etsy",
+        credentials: [
+          { dep_key: "etsy_keystring", label: "Etsy keystring" },
+          { dep_key: "etsy_shared_secret", label: "Etsy shared secret" },
+        ],
+      },
+    ];
+    expect(deriveCredentialsCatalog([], etsy)).toEqual({});
+  });
+
   it("falls back to the mechanical dep-key derivation when the toolkit slug is absent", () => {
     const legacy: AgentosTool[] = [
       {

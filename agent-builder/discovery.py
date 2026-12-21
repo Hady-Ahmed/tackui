@@ -1,10 +1,10 @@
 """Boot-time discovery of everything agno ships on THIS deployment.
 
-The scan enumerates ``agno.models.*`` provider modules and ``agno.tools.*``
-toolkit modules, try-importing each. It is read-only introspection: nothing
-here is exposed to anyone — it produces the MENU the platform admin picks
-from. Everything the catalog can offer derives from this scan; nothing is
-hand-authored.
+The scan enumerates ``agno.models.*`` provider modules and toolkit modules
+from ``agno.tools.*`` AND this service's local ``toolkits`` package,
+try-importing each. It is read-only introspection: nothing here is exposed to
+anyone — it produces the MENU the platform admin picks from. Everything the
+catalog can offer derives from this scan; nothing is hand-authored.
 
 Rules (all fail-closed):
 
@@ -66,7 +66,11 @@ _ENV_ASSIGN_RE = re.compile(
 _MODEL_ENV_RE = re.compile(
     r"""(?:=|\bor\b|\blambda\s*:|:)\s*(?:os\.)?(?:getenv|environ\.get)\(\s*["']([A-Z0-9_]*API_KEY)["']"""
 )
-_CRED_ENV_RE = re.compile(r"(?:^|_)(?:API_?KEY|TOKEN|SECRET|PASSWORD)(?:_|$)")
+# The env-var family that counts as a credential. KEYSTRING is Etsy's term
+# for an app key: the toolkit reads ETSY_KEYSTRING, so the regex must match it
+# or the derived contract would silently drop the keystring half and the
+# toolkit would send ``None:<secret>``.
+_CRED_ENV_RE = re.compile(r"(?:^|_)(?:API_?KEY|TOKEN|SECRET|PASSWORD|KEYSTRING)(?:_|$)")
 
 # Docstring section markers — the palette description stops at the FIRST
 # line matching either dialect, wherever it appears.
@@ -158,6 +162,11 @@ class ToolEntry:
     # fine and then fails at call time — it is shown in the admin list but
     # not enable-able ("no key delivery path"), never silently broken.
     undeliverable_envs: List[str] = dataclasses.field(default_factory=list)
+    # A class that sets ``connection_provider`` takes its credentials from a
+    # platform-managed connection (OAuth) rather than member-typed keys. The
+    # catalog payload carries this so the run gate resolves the whole contract
+    # through the connection resolver.
+    connection: Optional[str] = None
 
     @property
     def keyed(self) -> bool:
@@ -448,77 +457,124 @@ def discover_models() -> Tuple[Dict[str, ModelProvider], List[str]]:
     return out, skipped
 
 
+def _scan_toolkit_module(
+    module, slug: str, skipped: List[str]
+) -> List[Tuple[str, ToolEntry]]:
+    """Scan ONE toolkit module for concrete ``Toolkit`` subclasses.
+
+    Shared by both discovery roots (``agno.tools.*`` and this service's local
+    ``toolkits`` package). The caller passes the provider SLUG — the module
+    leaf (``etsy``), never the dotted import path — so dep keys stay
+    ``etsy_keystring`` / ``etsy_shared_secret`` for a local toolkit rather than
+    ``toolkits.etsy_*``.
+
+    The credential contract derives from the module source's
+    ``<arg> = <arg> or getenv("SOMETHING_SECRET")`` idiom and is cross-checked
+    against the constructor signature; a credential-shaped env var with no
+    constructor argument is recorded as undeliverable (no per-run path).
+
+    Args:
+        module: The imported toolkit module.
+        slug: The provider slug (the module leaf).
+        skipped: Human-readable skip lines, appended in place.
+
+    Returns:
+        ``(slug, ToolEntry)`` candidates for every constructible subclass that
+        exposes at least one function.
+    """
+    candidates: List[Tuple[str, ToolEntry]] = []
+    pairs = _scan_env_assignments(_module_source(module))
+    for class_name, klass in vars(module).items():
+        if not (
+            inspect.isclass(klass)
+            and issubclass(klass, Toolkit)
+            and klass is not Toolkit
+            and klass.__module__ == module.__name__
+        ):
+            continue
+        params = _constructor_params(klass)
+        credentials: List[ToolCredential] = []
+        undeliverable: List[str] = []
+        construct_kwargs: Dict[str, Any] = {}
+        for env, var in sorted(pairs.items()):
+            arg = var if var in params else None
+            if arg is None:
+                # The env var is read directly (no constructor arg) — no
+                # per-run delivery path for it.
+                if _CRED_ENV_RE.search(env):
+                    undeliverable.append(env)
+                continue
+            construct_kwargs[arg] = _dummy_for(params[arg].annotation)
+            if _CRED_ENV_RE.search(env):
+                credentials.append(
+                    ToolCredential(
+                        env=env,
+                        arg=arg,
+                        dep_key=f"{slug}_{arg}",
+                        label=arg.replace("_", " ").strip().capitalize(),
+                    )
+                )
+        try:
+            instance = klass(**construct_kwargs)
+        except Exception as e:
+            skipped.append(
+                f"toolkit '{slug}.{class_name}' does not construct "
+                f"({type(e).__name__}: {str(e)[:80]}) — skipped"
+            )
+            continue
+        functions = [_function_schema(fn) for fn in instance.get_functions().values()]
+        if not functions:
+            continue
+        connection = getattr(klass, "connection_provider", None)
+        if not isinstance(connection, str) or not connection.strip():
+            connection = None
+        candidates.append(
+            (
+                slug,
+                ToolEntry(
+                    module=slug,
+                    class_name=class_name,
+                    cls=klass,
+                    toolkit_name=instance.name,
+                    functions=functions,
+                    credentials=credentials,
+                    undeliverable_envs=undeliverable,
+                    connection=connection,
+                ),
+            )
+        )
+    return candidates
+
+
 def discover_tools() -> Tuple[Dict[str, ToolEntry], List[str]]:
     import importlib
 
     import agno.tools as agno_tools
 
+    import toolkits as local_toolkits
+
     skipped: List[str] = []
     candidates: List[Tuple[str, ToolEntry]] = []
-    for mi in sorted(pkgutil.iter_modules(agno_tools.__path__), key=lambda x: x.name):
-        if mi.name.startswith("_") or mi.ispkg or mi.name in _TOOL_SKIP:
-            continue
-        try:
-            mod = importlib.import_module(f"agno.tools.{mi.name}")
-        except Exception as e:
-            skipped.append(f"toolkit '{mi.name}' did not import ({e})")
-            continue
-        pairs = _scan_env_assignments(_module_source(mod))
-        for class_name, klass in vars(mod).items():
-            if not (
-                inspect.isclass(klass)
-                and issubclass(klass, Toolkit)
-                and klass is not Toolkit
-                and klass.__module__ == mod.__name__
-            ):
+    # Two roots, one scan: this service's own ``toolkits`` package FIRST, then
+    # agno's toolkits. Module leaves are the provider slugs for both, so a
+    # local toolkit's dep keys look exactly like an agno toolkit's. Local
+    # first lets the platform own a stock toolkit's function set when the
+    # vendor toolkit is stale (e.g. ``toolkits/dalle.py`` replaces agno's
+    # retired-model DalleTools under the same ``dalle`` slug), while
+    # identical local/agno pairs still dedupe to one offering.
+    for package, import_prefix in (
+        (local_toolkits, "toolkits"),
+        (agno_tools, "agno.tools"),
+    ):
+        for mi in sorted(pkgutil.iter_modules(package.__path__), key=lambda x: x.name):
+            if mi.name.startswith("_") or mi.ispkg or mi.name in _TOOL_SKIP:
                 continue
-            params = _constructor_params(klass)
-            credentials: List[ToolCredential] = []
-            undeliverable: List[str] = []
-            construct_kwargs: Dict[str, Any] = {}
-            for env, var in sorted(pairs.items()):
-                arg = var if var in params else None
-                if arg is None:
-                    # The env var is read directly (no constructor arg) — no
-                    # per-run delivery path for it.
-                    if _CRED_ENV_RE.search(env):
-                        undeliverable.append(env)
-                    continue
-                construct_kwargs[arg] = _dummy_for(params[arg].annotation)
-                if _CRED_ENV_RE.search(env):
-                    credentials.append(
-                        ToolCredential(
-                            env=env,
-                            arg=arg,
-                            dep_key=f"{mi.name}_{arg}",
-                            label=arg.replace("_", " ").strip().capitalize(),
-                        )
-                    )
             try:
-                instance = klass(**construct_kwargs)
+                mod = importlib.import_module(f"{import_prefix}.{mi.name}")
             except Exception as e:
-                skipped.append(
-                    f"toolkit '{mi.name}.{class_name}' does not construct "
-                    f"({type(e).__name__}: {str(e)[:80]}) — skipped"
-                )
+                skipped.append(f"toolkit '{mi.name}' did not import ({e})")
                 continue
-            functions = [_function_schema(fn) for fn in instance.get_functions().values()]
-            if not functions:
-                continue
-            candidates.append(
-                (
-                    mi.name,
-                    ToolEntry(
-                        module=mi.name,
-                        class_name=class_name,
-                        cls=klass,
-                        toolkit_name=instance.name,
-                        functions=functions,
-                        credentials=credentials,
-                        undeliverable_envs=undeliverable,
-                    ),
-                )
-            )
+            candidates.extend(_scan_toolkit_module(mod, mi.name, skipped))
     return _dedupe_tools(candidates, skipped), skipped
 
 

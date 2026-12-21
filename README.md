@@ -23,6 +23,7 @@ A unified frontend for custom agents speaking the [AG-UI protocol](https://docs.
 - **Tool-call visualization** — inline activity rows: rendered markdown, result tables, key-value arguments, copy button, error detection, escaped-result decoding
 - **Conversation persistence** — Postgres-backed threads with inline rename and delete
 - **Dynamic agent registry** — add, edit, and remove agents via the admin UI with no restart
+- **Missions** — long-lived background work on a builder agent with cycles, budgets, blockers, approvals, artifacts, and optional email updates
 - **Test connection** — server-side reachability probe with sidebar status indicators
 - **Collapsible sidebar** — icon-only mode with smooth transition, persists across reloads
 - **Authentication** — email/password, Google, GitHub, and OIDC SSO (Keycloak, Authentik, Okta, Entra, etc.)
@@ -269,6 +270,30 @@ The CopilotKit runtime is a thin server-side proxy that holds the `agents` map. 
 
 Agent configurations and conversation history are stored in Postgres, shared with Better Auth for users and sessions. Agents are managed at runtime via the `/agents` admin page or the `/api/agents` REST API — no restart needed.
 
+## Missions
+
+A mission is a long-lived background thread on a builder agent. The web app
+launches it; a separate worker process claims it, runs one bounded cycle,
+applies the agent's structured report, and schedules the next wake. Missions
+can ask for input or credentials, pause for a risky tool approval, save
+private artifacts, and email the owner on the transitions that need them.
+
+Missions are off until `MISSION_CALLBACK_SECRET` is set (32+ bytes; the worker
+refuses to boot with a weak secret). The worker also needs
+`MISSION_CALLBACK_BASE_URL` — the app's origin as reachable from the
+agent-builder container — the same `DB_ENCRYPTION_KEY` as the app, and the
+same `SAAS_MODE`/`BILLING_ENABLED` values (the worker re-runs the run gate, so
+these decide whether plan and platform-key quota limits apply). In
+Docker Compose the `worker` service runs the bundled entrypoint; for local
+development run `npm run worker` beside `npm run dev`. Artifacts need the
+`STORAGE_*` bucket (Compose starts MinIO/Silo for you). Etsy missions
+additionally need the per-user Etsy Seller App connection on
+`/app/connections`.
+
+The full contract — statuses, claim/lease recovery, wake arithmetic, dossier,
+approvals, artifact limits, and notification rules — lives in
+[`docs/missions.md`](docs/missions.md).
+
 ## Adding Agents
 
 Via the admin UI (`/agents` page → "Add agent" form) or `POST /api/agents`:
@@ -322,6 +347,11 @@ See [`.env.example`](.env.example) for the full list with comments.
 | `TRUSTED_PROXY_HOPS` | No | Number of trusted reverse-proxy hops in front of the server, used to resolve the real client IP from `X-Forwarded-For` (default `1`). Set to `2` for Cloudflare → Nginx → app, etc. This is the resolution path whenever Cloudflare trust is off (see the next row). The resolver reads the Nth-from-right entry, which the outermost trusted proxy appended; a client can prepend fake IPs, but they land left of that entry and are ignored. When the header carries FEWER entries than the hop count, resolution fails closed to a shared `unknown` bucket instead of trusting the (client-suppliable) leftmost entry — set the hop count correctly or all such requests mutually throttle. |
 | `TRUST_CF_CONNECTING_IP` | No | Set to `true` on deploys fronted by Cloudflare where the next hop overwrites `X-Forwarded-For` with the Cloudflare edge IP (e.g. Cloudflare → Traefik/Coolify): rate limits then key on `CF-Connecting-IP` instead. Defaults to following `SAAS_MODE` (trusted in SaaS mode, untrusted otherwise). Leave unset on deploys without Cloudflare — there the header is client-suppliable, and trusting it would let an attacker rotate it per request to get a fresh bucket in every IP-keyed limiter. |
 | `CONCURRENT_RUN_TIMEOUT_MS` | No | Watchdog timeout (ms) for concurrent-run rate-limit slots. Default `600000` (10 min). Floor `60000`. Safety net only — the actual SSE stream / agent run is NOT cancelled; only the counter is decremented to prevent slot leaks when a client opens a run and drops TCP without triggering `ReadableStream.cancel()`. Override if your agents do legitimately long research runs. |
+| `MISSION_CALLBACK_SECRET` | No | HS256 secret for mission report/artifact callbacks. 32+ bytes; unset disables missions (the API answers 503 and the worker refuses to boot). Generate with `openssl rand -base64 48`. Must match the app and worker. |
+| `MISSION_CALLBACK_BASE_URL` | Worker only | The app's origin as reachable from the agent builder (e.g. `http://app:3000`). The worker refuses to boot without it; the dispatcher uses it to post mission reports. |
+| `MISSION_ACTIVE_LIMIT` | No | Max active missions per user (default `5`). Enforced when a mission is created. |
+| `MISSION_WORKER_CONCURRENCY` / `MISSION_MAX_CONCURRENT_PER_USER` | No | Worker claim breadth (default `4`) and per-user concurrent-cycle cap (default `1`). |
+| `MISSION_LEASE_TTL_MS` / `MISSION_HEARTBEAT_MS` | No | Worker lease TTL (default `120000`) and heartbeat (default `30000`); the TTL must exceed the heartbeat. |
 | `SENTRY_DSN` | No | Sentry DSN for server-side error tracking. No-op if unset. |
 | `NEXT_PUBLIC_SENTRY_DSN` | No | Sentry DSN for client-side error tracking (public, exposed to browser). No-op if unset. |
 | `SENTRY_TRACES_SAMPLE_RATE` | No | Transaction trace sampling rate, 0.0–1.0 (default: 0.1). Set to 0 to disable. |
@@ -341,6 +371,11 @@ See [`.env.example`](.env.example) for the full list with comments.
 | `APP_PORT` | No (docker-compose only) | Host port to expose the app on (default: `3000`) |
 | `AGENTOS_DB_PASSWORD` | No (docker-compose only) | Postgres password for the builder's own `db-builder` database (default: `agentos`) |
 | `AGENTOS_SENTRY_DSN` | No (docker-compose only) | Sentry DSN for the builder service itself (separate from the app's `SENTRY_DSN`) |
+| `STORAGE_ENDPOINT` / `STORAGE_REGION` / `STORAGE_BUCKET` | No | Private S3-compatible bucket for mission artifacts. Compose defaults to the bundled MinIO/Silo service; production uses S3 or R2. Unset disables artifact uploads/downloads with a 503. |
+| `STORAGE_ACCESS_KEY_ID` / `STORAGE_SECRET_ACCESS_KEY` | No | Bucket credentials. Leave unset on AWS to use the instance role. |
+| `STORAGE_FORCE_PATH_STYLE` | No | `true` for MinIO/Silo, `false` for S3/R2 (default: `true` in compose, unset otherwise). |
+| `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD` | No (docker-compose only) | Local bucket server credentials (defaults: `tackui` / `tackui-secret`). Not used against S3/R2. |
+| `MINIO_API_PORT` / `MINIO_CONSOLE_PORT` | No (docker-compose only) | Loopback-only ports for the local bucket/console (defaults: `9000` / `9001`). |
 
 ## Security
 
@@ -453,7 +488,9 @@ These are documented for transparency and will be addressed in future releases:
 | --- | --- |
 | `npm run dev` | Start dev server (`http://localhost:3000`) |
 | `npm run build` | Production build |
+| `npm run build:worker` | Bundle the mission worker for the production image |
 | `npm run start` | Start production server |
+| `npm run worker` | Start the mission worker beside `npm run dev` |
 | `npm run lint` | ESLint |
 | `npm run test` | Run tests (vitest) |
 | `npm run test:watch` | Run tests in watch mode |

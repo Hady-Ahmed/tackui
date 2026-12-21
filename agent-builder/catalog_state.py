@@ -658,6 +658,7 @@ def platform_tools_payload(state: CatalogState, env: Dict[str, str]) -> dict:
                 "platform_fallback": bool(creds) and all(env.get(c.env) for c in creds),
                 "parameters": fn.get("parameters"),
                 "toolkit": entry.module,
+                "connection": entry.connection,
                 "credentials": [
                     {"dep_key": c.dep_key, "label": c.label} for c in creds
                 ],

@@ -40,6 +40,7 @@ ENV NEXT_PUBLIC_UMAMI_URL=$NEXT_PUBLIC_UMAMI_URL
 ENV NEXT_PUBLIC_UMAMI_WEBSITE_ID=$NEXT_PUBLIC_UMAMI_WEBSITE_ID
 
 RUN npm run build
+RUN npm run build:worker
 
 # ─── Stage 3: Runner ───────────────────────────────────────────────────────
 FROM node:24-alpine AS runner
@@ -55,6 +56,9 @@ RUN addgroup --system --gid 1001 nodejs && \
 # node_modules — much smaller than copying the full node_modules).
 COPY --from=builder /app/.next/standalone ./
 COPY --from=builder /app/.next/static ./.next/static
+
+# The mission worker bundle (scripts/ and tsx are not in the standalone output).
+COPY --from=builder /app/dist ./dist
 
 # Migration SQL files are NOT included in the standalone build (Next.js only
 # bundles JS/TS). Copy them separately so instrumentation.ts can read them

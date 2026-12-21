@@ -24,6 +24,23 @@ const PUBLIC_ROUTES = SAAS_MODE
   : AUTH_ROUTES;
 const AUTH_API_PREFIX = "/api/auth";
 const HEALTH_PREFIX = "/api/health";
+// Machine callbacks authenticate within the route. Dispatcher callbacks
+// verify a mission token; event triggers verify their own credential or
+// provider signature. Keep this session bypass after the global IP flood check.
+const INTERNAL_API_PREFIX = "/api/internal/";
+// Artifact downloads are reached by the mission token from the Etsy toolkit
+// (no session cookie) as well as by the owner's browser session. The route
+// itself requires one of the two (bearer token or session) before streaming
+// bytes, so the cookie gate is redundant here and would block the toolkit.
+const ARTIFACT_DOWNLOAD_PREFIX = "/api/artifacts/";
+// OAuth callbacks return from the provider's cross-site redirect without a
+// session cookie (Etsy may drop it). The route authenticates by the
+// single-use oauth_states row and consumes it before the token exchange.
+// Exact suffix, not a prefix: authorize/test/app routes still need a cookie.
+const OAUTH_CALLBACK_RE = /^\/api\/connections\/[^/]+\/callback$/;
+function isOAuthCallback(pathname: string): boolean {
+  return OAUTH_CALLBACK_RE.test(pathname);
+}
 // Stripe webhooks are server-to-server with no session cookie and carry
 // their own signature verification (app/api/billing/webhook/route.ts).
 // Bypass the cookie gate + per-IP rate limit so Stripe's retries aren't
@@ -122,6 +139,17 @@ export async function proxy(request: NextRequest) {
   if (pathname.startsWith("/api/") && !pathname.startsWith(AUTH_API_PREFIX)) {
     const blocked = globalIpFloodCheck(request);
     if (blocked) return blocked;
+  }
+
+  // Internal callbacks, artifact downloads and OAuth callbacks have
+  // route-specific authentication. Run the IP flood check before bypassing
+  // the cookie gate.
+  if (
+    pathname.startsWith(INTERNAL_API_PREFIX) ||
+    pathname.startsWith(ARTIFACT_DOWNLOAD_PREFIX) ||
+    isOAuthCallback(pathname)
+  ) {
+    return NextResponse.next();
   }
 
   if (

@@ -1,5 +1,9 @@
 import { describe, it, expect } from "vitest";
-import { verificationEmail, passwordResetEmail } from "./templates";
+import {
+  missionNotificationEmail,
+  passwordResetEmail,
+  verificationEmail,
+} from "./templates";
 
 describe("verificationEmail", () => {
   const user = { name: "Alice", email: "alice@example.com" };
@@ -73,5 +77,77 @@ describe("passwordResetEmail", () => {
     );
     expect(result.html).not.toContain("<img");
     expect(result.html).toContain("&lt;img");
+  });
+});
+
+describe("missionNotificationEmail", () => {
+  const url = "https://app.example.com/app?mission=m1";
+
+  it("uses a transition-specific subject and links to the mission", () => {
+    const checkIn = missionNotificationEmail({
+      kind: "check_in", title: "Five drafts", missionUrl: url,
+    });
+    expect(checkIn.subject).toBe("Mission check-in ready: Five drafts");
+    expect(checkIn.text).toContain(url);
+    const blocked = missionNotificationEmail({
+      kind: "blocked",
+      title: "Five drafts",
+      missionUrl: url,
+    });
+    expect(blocked.subject).toBe("Your mission needs you: Five drafts");
+    expect(blocked.html).toContain(url);
+    expect(blocked.text).toContain(url);
+    expect(blocked.text).toContain("request for you in Chat");
+
+    expect(
+      missionNotificationEmail({
+        kind: "completed",
+        title: "Five drafts",
+        missionUrl: url,
+      }).subject,
+    ).toBe("Your mission finished: Five drafts");
+
+    expect(
+      missionNotificationEmail({
+        kind: "paused",
+        title: "Five drafts",
+        reason: "the cycle budget is exhausted",
+        missionUrl: url,
+      }).subject,
+    ).toBe("Your mission paused: the cycle budget is exhausted");
+  });
+
+  it("escapes a hostile mission title in the HTML body", () => {
+    const result = missionNotificationEmail({
+      kind: "completed",
+      title: "<img src=x onerror=alert(1)>",
+      missionUrl: url,
+    });
+    expect(result.html).not.toContain("<img");
+    expect(result.html).toContain("&lt;img");
+  });
+
+  it("is link-only: no transcript, tool args, or goal text", () => {
+    const result = missionNotificationEmail({
+      kind: "failed",
+      title: "Five drafts",
+      missionUrl: url,
+    });
+    expect(result.text).toContain("Five drafts");
+    expect(result.text).not.toMatch(/secret|tool|goal|cycle/i);
+  });
+
+  it("flattens header-breaking whitespace in the title and reason", () => {
+    const result = missionNotificationEmail({
+      kind: "paused",
+      title: "Five\r\ndrafts",
+      reason: "budget\r\nexhausted",
+      missionUrl: url,
+    });
+    expect(result.subject).toBe(
+      "Your mission paused: budget exhausted",
+    );
+    expect(result.subject).not.toMatch(/[\r\n]/);
+    expect(result.text).toContain("Five drafts");
   });
 });

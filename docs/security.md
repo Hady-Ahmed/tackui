@@ -153,6 +153,17 @@ secret stores whose boundaries are worth stating explicitly:
   connector at a private/internal address is a 400 (the AgentOS fetches
   connector URLs at run time with the org's token attached; http(s)-only
   alone doesn't stop `https://169.254.169.254/`).
+- **Third-party OAuth connections** (`lib/integrations/connections.ts`,
+  migrations 0024 + 0026, adapters in `lib/integrations/providers/`) —
+  per-user provider app credentials and OAuth tokens (Etsy is adapter #1).
+  Both are encrypted at rest (same AES-256-GCM mechanism) and write-only:
+  responses carry presence booleans/display fields only. The OAuth
+  `state` is stored **hashed** and consumed with an atomic `DELETE`; the
+  PKCE verifier is encrypted. Saving a new app clears the old grant
+  (its refresh token belongs to the old app). The token broker is the
+  only refresher, under a row `FOR UPDATE` lock, because providers may
+  rotate the refresh token on every use (Etsy does). See
+  [connections.md](./connections.md#security-notes).
 
 **The platform resolves MCP attach URLs from its own registry — never
 from the run wire.** Connector create/edit **push-first-sync** the
@@ -252,8 +263,7 @@ reader cannot even be constructed (a stripped install), URL ingest
 answers a clean 503 — never a silent factory-default fetch. File/text
 ingest is untouched by all of this (its readers never fetch).
 
-Two further lines of defense on the run path (both from the same
-review that added the connector guard):
+Additional controls on the run path
 
 - **Credential namespace is server-authoritative** — the registry
   middleware strips any client-sent context item whose key matches a
@@ -280,6 +290,15 @@ review that added the connector guard):
   register. That's why the first wall (tackui's strip) matters less here
   than it did when URLs rode the wire — the registry closed the value
   half of the primitive.
+- **Mission tool permissions** come from the worker's server-injected
+  mission context. AgentOS enforces them on the final per-run function list
+  after MCP discovery and again for approval continuations. A dedicated
+  AgentOS route prevents the current worker from dispatching a protected
+  run to a dispatcher that lacks policy support. See [Missions](./missions.md#tool-permissions).
+- **Mission spending reservations** are checked against the current mission
+  lease, cycle and run ID. The dispatcher reserves each configured amount
+  before invoking the model or tool. Owner amounts come from the database.
+  See [Missions](./missions.md#spending-limits).
 - **Destructive runtime endpoints are unreachable** — the CopilotKit
   runtime exposes `POST /threads/clear`, which reaches the runner's
   `clearThreads()`. The runner method itself is a deliberate no-op
@@ -433,6 +452,16 @@ Enforced in route handlers, post-auth, keyed by `user.id`. Limits (see
 | `/api/admin/platform/catalog` PUT + `/api/admin/platform/test-model` POST | 30/min per user (`adminMutate`) — separate from `agentMutate`: admin configuration legitimately bursts (fix-and-resave loops, model testing) and must not compete with the member-facing mutation budget | — |
 | `/api/billing/checkout` POST + `/api/billing/portal` POST | 10/min per user (`billingMutate`) — each creates an outbound Stripe session | — |
 | `/api/billing/subscription` GET + `/api/org` GET | 60/min per user (`accountRead`) | — |
+| `/api/internal/mission-triggers/:triggerId` POST | 60/min per owner (`missionTrigger`), after delivery authentication. The global per-IP flood cap also applies. | — |
+| `/api/internal/missions/:id/tool-attempts` POST | 240/min per token’s user (`missionToolAttempt`). Receipts use a separate bucket from end-of-cycle reports. | — |
+| `/api/internal/missions/*` POST | 120/min per token's user (`missionCallback`, `MISSION_CALLBACK_RATE_MAX`-overridable) — dispatcher report, artifact, and alert callbacks; keyed by the token's user after verification, and the per-IP flood cap still applies | — |
+| `/api/artifacts/[id]` GET | 180/min per token's user (mission token) or session user (`missionRead`, `MISSION_READ_RATE_MAX`-overridable) — owner-only; a token for another mission is 403 | — |
+| `/api/connections` GET + `/api/connections/[provider]` GET | 60/min per user (shares `agentRead`) — status reads never expose a secret | — |
+| `/api/connections/[provider]` GET/DELETE + `/app` PUT + `/authorize` GET + `/callback` GET + `/test` POST | 20/min per user (`connectionMutate`; the callback is keyed by the state row's user) — every one of these encrypts/decrypts secrets or makes an outbound provider call | — |
+| `/api/missions` GET + `/api/missions/[id]` GET + `/api/missions/[id]/messages` + `/api/missions/[id]/timeline` | 180/min per user (`missionRead`, `MISSION_READ_RATE_MAX`-overridable) — the combined detail poll is one request every 2s per open mission; the budget leaves headroom for two tabs | — |
+| `/api/missions` POST | 10/min per user (`missionCreate`, `MISSION_CREATE_RATE_MAX`-overridable); also capped by `MISSION_ACTIVE_LIMIT` active missions (default 5) | — |
+| `/api/missions/[id]/triggers` GET / POST + `/triggers/:triggerId` PATCH / DELETE | 180/min per user (`missionRead`) for GET, 30/min (`missionMutate`) for writes | — |
+| `/api/missions/[id]` PATCH/DELETE + `/seen` + `/steer` + `/pause` + `/resume` + `/stop` + `/reopen` + `/retry` + `/budget` + `/takeover` + `/takeover/return` + `/recovery` | 30/min per user (`missionMutate`, `MISSION_MUTATE_RATE_MAX`-overridable) | — |
 
 Org member mutations (create workspace, invites, role changes) have no
 custom route to limit — they go through Better Auth's own endpoints
@@ -532,6 +561,105 @@ The in-memory store (`lib/ratelimit/store.ts`) is per-process. For
 multi-instance deployments, replace it with a Redis-backed store — the
 interface (`checkLimit` / `incrementConcurrent` / `decrementConcurrent`) stays
 the same.
+
+## Internal mission callbacks
+
+The dispatcher posts a mission's report to
+`POST /api/internal/missions/:id/report` with no browser session. The channel
+is deliberately narrow:
+
+- **Token shape** — HS256 signed with `MISSION_CALLBACK_SECRET` (read at call
+  time, never a boot-time const), JOSE header `typ: "mission"`, audience
+  `mission-callback`, payload bound to `{ missionId, cycleId, orgId, userId }`,
+  and `exp = now + ttl` (the worker uses the cycle timeout plus a grace
+  window). Verification rejects a wrong signature/algorithm, a non-`mission`
+  `typ`, the wrong audience, expiry, and missing or wrongly-typed claims. The
+  route re-checks every claim against the stored rows (path mission id, mission
+  owner/org, cycle id, and cycle→mission) before writing.
+- **Header only** — the token travels in `Authorization: Bearer <token>`.
+  Query-string and body tokens are ignored (a query string ends up in access
+  logs). The callback URL itself is derived server-side from
+  `MISSION_CALLBACK_BASE_URL` and is never part of the token.
+- **Cookie-gate bypass placement** — `proxy.ts` bypasses the cookie gate for
+  `/api/internal/` **after** the `/api/*` per-IP flood check, so dispatcher
+  callbacks stay under the global 300/min IP cap. Only routes that verify a
+  mission token may live under that prefix; never widen the bypass to an
+  internal route without its own token validation. After verification the
+  route applies the per-user `missionCallback` bucket keyed by the token's
+  user.
+- **No status mutation on late reports** — the route stores a report only
+  when `mission_cycles.report IS NULL`, never mutates mission or cycle
+  status, and accepts a late report for a cycle that already ended (the
+  worker/dossier reconciliation reads it). A second report returns
+  `stored: false` and does not overwrite the authoritative one. The
+  `report_received` event carries only `{ cycleId, status, stored }` — never
+  the report body.
+- **64 KB cap** — the report body is capped at 64 KiB, checked against both
+  the declared `Content-Length` and the raw UTF-8 text actually received.
+- **Unconfigured channel** — when `MISSION_CALLBACK_SECRET` is unset the route
+  returns 503 `MISSIONS_NOT_CONFIGURED`; app boot never depends on it.
+
+### Artifact callback and downloads
+
+Before executing an attached or MCP tool on a mission, the dispatcher
+requires a committed receipt from `POST /api/internal/missions/:id/tool-attempts`.
+The callback checks the signed run, cycle, mission, org, owner, tool
+authorization claim and live lease before storing the tool name. A failed
+receipt prevents tool execution. The corrective run uses a token scoped
+to reporting and exposes the report tool only.
+
+`notify_mission_owner` posts to `POST /api/internal/missions/:id/alerts`.
+It requires the signed run ID in addition to the mission, org, owner, and
+cycle bindings. It accepts writes only while that run is live under the
+current lease. The 8 KB request cap and three-alert rolling hourly limit
+apply before publishing a new alert. The dispatcher scrubs known run
+credentials from alert text. Chat renders that text as plain text and
+opt-in emails contain only a mission link and generic copy.
+
+`save_artifact` posts to `POST /api/internal/missions/:id/artifacts` with the
+same mission token, and `GET /api/artifacts/:id` accepts that token or the
+owner's session. Hardening:
+
+- **URL fetch is an SSRF sink** — `url` must be https; `assertSafeUrl` runs
+  before the fetch and `fetchGuardedRedirects` re-checks every redirect hop.
+  Private/link-local endpoints are refused so the agent cannot probe the
+  host's metadata service. Base64 bypasses the network entirely.
+- **Bytes are not trusted** — the declared MIME must match the sniffed magic
+  bytes / text validity, and the allowlist excludes SVG and HTML. The stored
+  response is served with `nosniff`, `CSP: sandbox`, and an attachment
+  disposition unless the type is a raster image.
+- **Bounded** — 25 MB decoded / 35 MB request, streamed with a running byte
+  count (a missing or lying `Content-Length` cannot bypass it), 50 artifacts
+  and 500 MB per mission, 4 KB metadata, and a 200-char name.
+- **Private bucket** — no public ACLs, random keys, no signed URLs. The bucket
+  key never appears in an API response; the app proxies every download.
+- **Download auth** — session rows are matched by `user_id`/`org_id`; a token
+  must match the artifact's mission and the mission must not be cancelled.
+  Another user's artifact is a 404 (no existence oracle).
+- **Cookie-gate bypass** — `/api/artifacts/` passes the cookie gate after the
+  per-IP flood check because the toolkit has no session; the route itself
+  requires a session or a valid mission token before it touches the bucket.
+  The bypass is an exact prefix; lookalike paths still hit the gate.
+
+### Provider OAuth callbacks
+
+A provider's cross-site redirect may not carry the session cookie, so
+`/api/connections/<provider>/callback` is the one connections route exempt
+from the cookie gate — **after** the per-IP flood count, and only on that
+exact suffix:
+
+- The route authenticates by the single-use `oauth_states` row it consumes
+  (hashed lookup, unexpired) BEFORE any token exchange. A missing/replayed
+  state is a 400, not a redirect; the row is deleted atomically so a
+  replay cannot reach the provider twice.
+- When a session does ride through, it must be the state row's user. The
+  state row's provider must match the path. Both mismatches are 403.
+- `return_to` is same-origin only and is re-validated at callback time
+  (`safeReturnTo`), so a tampered state row still cannot open-redirect.
+- Authorize/setup/test/status routes still require a session; lookalike
+  callback paths stay gated. The per-user `connectionMutate` bucket is
+  applied to the state row's user, so the callback cannot be used as an
+  anonymous Etsy-fetch amplifier.
 
 ## Thread visibility (cross-tenant isolation)
 

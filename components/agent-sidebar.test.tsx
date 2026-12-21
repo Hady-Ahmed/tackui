@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import type { ReactNode } from "react";
 import { AgentSidebar } from "./agent-sidebar";
 import type { PublicAgent } from "@/lib/agents/agents.config";
+import type { PublicMission } from "@/lib/missions/public";
 
 /**
  * Component wiring of the catalog-pause surfaces (#432): the paused
@@ -98,6 +99,11 @@ function sidebarProps(overrides: Partial<Parameters<typeof AgentSidebar>[0]> = {
     onSelectAgent: () => {},
     onNewChat: () => {},
     onSelectThread: () => {},
+    missions: [] as PublicMission[],
+    missionsEnabled: false,
+    activeMissionId: null,
+    onSelectMission: () => {},
+    onNewMission: () => {},
     collapsed: false,
     onToggleCollapse: () => {},
     mobileOpen: false,
@@ -288,5 +294,105 @@ describe("AgentSidebar — the conversation delete confirm (#518)", () => {
     expect(document.activeElement).not.toBe(trigger);
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" }));
     expect(document.activeElement).toBe(trigger);
+  });
+});
+
+describe("AgentSidebar — missions section", () => {
+  const now = Date.now();
+
+  function mission(overrides: Partial<PublicMission> = {}): PublicMission {
+    return {
+      id: "m1",
+      agentId: healthyAgent().id,
+      threadId: "t-mission",
+      title: "Mission: five drafts",
+      goal: "Create five drafts.",
+      successCriteria: null,
+      constraints: null,
+      status: "running",
+      pausedReason: null,
+      approvalMode: "auto",
+      maxCycles: 100,
+      cyclesUsed: 4,
+      consecutiveFailures: 0,
+      stallCount: 0,
+      nextWakeAt: new Date(now + 5 * 60_000).toISOString(),
+      wakeReason: "wake",
+      quietHours: null,
+      minWakeMinutes: 5,
+      cycleTimeoutMinutes: 60,
+      emailNotifications: false,
+      needsAttention: false,
+      currentActivity: "Creating drafts",
+      currentActivityAt: new Date(now).toISOString(),
+      lastActivityAt: new Date(now).toISOString(),
+      lastReportAt: null,
+      plan: [],
+      createdAt: new Date(now).toISOString(),
+      updatedAt: new Date(now).toISOString(),
+      ...overrides,
+    };
+  }
+
+  beforeEach(() => {
+    threadsMock.threads = [
+      { id: "t-regular", name: "Regular conversation" },
+      { id: "t-mission", name: "Worker run" },
+    ];
+    threadsMock.refetchThreads.mockClear();
+  });
+
+  afterEach(() => {
+    cleanup();
+    threadsMock.threads = [];
+  });
+
+  it("filters mission threads out of the conversation list", () => {
+    render(
+      <AgentSidebar
+        {...sidebarProps({
+          agents: [healthyAgent()],
+          activeAgent: healthyAgent().id,
+          missions: [mission()],
+          missionsEnabled: true,
+        })}
+      />,
+    );
+
+    expect(screen.getAllByText("Regular conversation").length).toBeGreaterThan(0);
+    expect(screen.queryByText("Worker run")).toBeNull();
+  });
+
+  it("hides the section when missions are not configured", () => {
+    render(
+      <AgentSidebar
+        {...sidebarProps({
+          agents: [healthyAgent()],
+          missions: [mission()],
+          missionsEnabled: false,
+        })}
+      />,
+    );
+    expect(screen.queryByText("Missions")).toBeNull();
+  });
+
+  it("selects a mission from the sidebar", () => {
+    const onSelectMission = vi.fn();
+    render(
+      <AgentSidebar
+        {...sidebarProps({
+          agents: [healthyAgent()],
+          activeAgent: healthyAgent().id,
+          missions: [mission()],
+          missionsEnabled: true,
+          onSelectMission,
+        })}
+      />,
+    );
+
+    fireEvent.click(
+      screen.getAllByRole("button", { name: /Mission: five drafts/ })[0]!,
+    );
+    expect(onSelectMission).toHaveBeenCalledWith("m1");
   });
 });

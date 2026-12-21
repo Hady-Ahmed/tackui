@@ -52,6 +52,9 @@ export interface BuilderToolOption {
   platformFallback: boolean;
   toolkit: string;
   credentials: { depKey: string; label: string }[];
+  /** OAuth connection provider (e.g. "etsy") for connection-backed tools;
+   *  null/absent for toolkits that use per-run credentials or no credentials. */
+  connection?: string | null;
 }
 
 /**
@@ -342,12 +345,20 @@ export function modelKeyState(
 export type ToolKeyState =
   | { status: "none" }
   | { status: "connected"; providerLabel: string }
-  | { status: "missing"; providerLabel: string; provider: string | null };
+  | { status: "missing"; providerLabel: string; provider: string | null }
+  /** OAuth-backed toolkit: the badge links to /app/connections instead of
+   *  the inline BYOK form (there is no place to paste a provider token). */
+  | { status: "connection"; providerLabel: string };
 
 export function toolKeyState(
   tool: BuilderToolOption,
   credentials: CredentialsState | null,
 ): ToolKeyState {
+  if (tool.connection) {
+    const provider =
+      credentials?.catalog[tool.connection]?.label ?? prettySlug(tool.connection);
+    return { status: "connection", providerLabel: provider };
+  }
   if (!tool.requiresKey) return { status: "none" };
   // The toolkit slug is the provider; the keyName catalog lookup stays as
   // the fallback for shapes without a slug.

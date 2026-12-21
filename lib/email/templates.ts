@@ -116,3 +116,71 @@ export function invitationEmail(
   `;
   return { subject, html, text };
 }
+
+export type MissionEmailKind = "blocked" | "completed" | "failed" | "paused" | "check_in" | "alert";
+
+/**
+ * A mission transition email. Opt-in per mission; link-only by design — the
+ * body carries the title and a pause reason, never a transcript, tool
+ * arguments, credentials, or artifact contents.
+ */
+export function missionNotificationEmail(data: {
+  kind: MissionEmailKind;
+  title: string;
+  reason?: string | null;
+  missionUrl: string;
+}): EmailContent {
+  const title =
+    data.title.replace(/\s+/g, " ").trim() || "Untitled mission";
+  const reason = data.reason?.replace(/\s+/g, " ").trim();
+  const subject = data.kind === "alert"
+    ? `Important mission update: ${title}`
+    : data.kind === "check_in"
+    ? `Mission check-in ready: ${title}`
+    : data.kind === "blocked"
+      ? `Your mission needs you: ${title}`
+      : data.kind === "completed"
+        ? `Your mission finished: ${title}`
+        : data.kind === "failed"
+          ? `Your mission failed: ${title}`
+          : reason
+            ? `Your mission paused: ${reason}`
+            : `Your mission paused: ${title}`;
+  const lead = data.kind === "alert"
+    ? "Your agent posted an important update in Mission Chat."
+    : data.kind === "check_in"
+    ? "Your scheduled update is ready to read in Chat."
+    : data.kind === "blocked"
+      ? "Your agent has a request for you in Chat."
+      : data.kind === "completed"
+        ? "Your mission finished."
+        : data.kind === "failed"
+          ? "Your mission failed."
+          : reason
+            ? `Your mission paused: ${reason}.`
+            : "Your mission paused.";
+  const text = `Hi,\n\n${lead}\n\nMission: ${title}\n\nOpen it: ${data.missionUrl}\n\nYou can turn mission emails off from the mission's settings.\n\n— TackUI`;
+  const html = `
+    <div style="font-family: -apple-system, BlinkMacSystemFont, sans-serif; max-width: 480px; margin: 0 auto; padding: 24px;">
+      <h2 style="color: #111827; margin-bottom: 16px;">${escapeHtml(subject)}</h2>
+      <p style="color: #4B5563; line-height: 1.5;">Hi,</p>
+      <p style="color: #4B5563; line-height: 1.5;">${escapeHtml(lead)}</p>
+      <p style="color: #111827; line-height: 1.5; font-weight: 500;">${escapeHtml(title)}</p>
+      <p style="margin: 24px 0;">
+        <a href="${escapeHtml(data.missionUrl)}"
+           style="display: inline-block; background: #2563EB; color: #fff; padding: 12px 24px; border-radius: 8px; text-decoration: none; font-weight: 500;">
+          Open mission
+        </a>
+      </p>
+      <p style="color: #6B7280; font-size: 13px; line-height: 1.5;">
+        Or copy this link: ${escapeHtml(data.missionUrl)}
+      </p>
+      <p style="color: #6B7280; font-size: 13px; line-height: 1.5; margin-top: 24px;">
+        You can turn mission emails off from the mission's settings.
+      </p>
+      <hr style="border: none; border-top: 1px solid #E5E7EB; margin: 24px 0;" />
+      <p style="color: #9CA3AF; font-size: 12px;">TackUI</p>
+    </div>
+  `;
+  return { subject, html, text };
+}

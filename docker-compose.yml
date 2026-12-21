@@ -14,6 +14,49 @@ services:
       retries: 5
     restart: unless-stopped
 
+  # Private artifact bucket (S3-compatible). Upstream MinIO removed its
+  # community images from Docker Hub/Quay in September 2026; `pgsty/silo` is
+  # the maintained, protocol-compatible fork of the same server (same
+  # `server /data` command, same S3 API). Production points STORAGE_* at
+  # real S3/R2 instead. The ports bind to loopback only: the app proxies
+  # downloads, so the bucket is never publicly routable.
+  minio:
+    image: pgsty/silo:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-tackui}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-tackui-secret}
+    volumes:
+      - minio_data:/data
+    ports:
+      - "127.0.0.1:${MINIO_API_PORT:-9000}:9000"
+      - "127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # One-shot bucket init: creates the private bucket and exits. The app waits
+  # for this to complete so the first artifact upload cannot race creation.
+  createbuckets:
+    image: pgsty/mc:latest
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-tackui}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-tackui-secret}
+      STORAGE_BUCKET: ${STORAGE_BUCKET:-tackui-artifacts}
+    entrypoint: >
+      /bin/sh -c "
+      mc alias set local http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" &&
+      mc mb --ignore-existing local/$$STORAGE_BUCKET &&
+      mc anonymous set none local/$$STORAGE_BUCKET
+      "
+    restart: "no"
+
   app:
     image: ghcr.io/hady-ahmed/tackui:latest
     ports:
@@ -25,6 +68,8 @@ services:
       AUTH_DISABLED: ${AUTH_DISABLED:-true}
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-}
       BETTER_AUTH_URL: ${BETTER_AUTH_URL:-http://localhost:${APP_PORT:-3000}}
+      SAAS_MODE: ${SAAS_MODE:-false}
+      BILLING_ENABLED: ${BILLING_ENABLED:-false}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
       GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
@@ -37,9 +82,20 @@ services:
       ALLOW_PRIVATE_ENDPOINTS: ${ALLOW_PRIVATE_ENDPOINTS:-}
       TRUSTED_PROXY_HOPS: ${TRUSTED_PROXY_HOPS:-}
       CONCURRENT_RUN_TIMEOUT_MS: ${CONCURRENT_RUN_TIMEOUT_MS:-}
+      MISSION_CALLBACK_SECRET: ${MISSION_CALLBACK_SECRET:-}
+      MISSION_ACTIVE_LIMIT: ${MISSION_ACTIVE_LIMIT:-5}
       DB_ENCRYPTION_KEY: ${DB_ENCRYPTION_KEY:-}
       AGENTOS_BASE_URL: ${AGENTOS_BASE_URL:-http://agent-builder:7778}
       AGENTOS_JWT_SECRET: ${AGENTOS_JWT_SECRET:-}
+      # Private artifact bucket (MinIO). The app proxies downloads; the
+      # bucket itself is never public. Path-style addressing is required
+      # for MinIO and off for S3/R2.
+      STORAGE_ENDPOINT: ${STORAGE_ENDPOINT:-http://minio:9000}
+      STORAGE_REGION: ${STORAGE_REGION:-us-east-1}
+      STORAGE_BUCKET: ${STORAGE_BUCKET:-tackui-artifacts}
+      STORAGE_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-tackui}
+      STORAGE_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-tackui-secret}
+      STORAGE_FORCE_PATH_STYLE: ${STORAGE_FORCE_PATH_STYLE:-true}
       SENTRY_DSN: ${SENTRY_DSN:-}
       SENTRY_TRACES_SAMPLE_RATE: ${SENTRY_TRACES_SAMPLE_RATE:-0.1}
       # Connecting to a local agent backend? Uncomment this + see README.
@@ -48,12 +104,52 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      createbuckets:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/health || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 3
       start_period: 15s
+    restart: unless-stopped
+
+  # Mission worker: claims due missions and runs one bounded cycle each. Same
+  # image as the app, different entrypoint (the esbuild bundle built above).
+  # The callback secret MUST match the app's and the callback base MUST be the
+  # app's origin as reachable from the agent-builder container.
+  worker:
+    image: ghcr.io/hady-ahmed/tackui:latest
+    command: ["node", "dist/mission-worker.cjs"]
+    environment:
+      DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-tackui}
+      PG_CONNECT_TIMEOUT: ${PG_CONNECT_TIMEOUT:-5000}
+      PG_POOL_MAX: ${PG_POOL_MAX:-10}
+      AUTH_DISABLED: ${AUTH_DISABLED:-true}
+      BETTER_AUTH_URL: ${BETTER_AUTH_URL:-http://localhost:${APP_PORT:-3000}}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-}
+      SAAS_MODE: ${SAAS_MODE:-false}
+      BILLING_ENABLED: ${BILLING_ENABLED:-false}
+      DB_ENCRYPTION_KEY: ${DB_ENCRYPTION_KEY:-}
+      AGENTOS_BASE_URL: ${AGENTOS_BASE_URL:-http://agent-builder:7778}
+      AGENTOS_JWT_SECRET: ${AGENTOS_JWT_SECRET:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      EMAIL_FROM: ${EMAIL_FROM:-}
+      SENTRY_DSN: ${SENTRY_DSN:-}
+      MISSION_CALLBACK_SECRET: ${MISSION_CALLBACK_SECRET:-}
+      MISSION_CALLBACK_BASE_URL: ${MISSION_CALLBACK_BASE_URL:-http://app:3000}
+      MISSION_WORKER_CONCURRENCY: ${MISSION_WORKER_CONCURRENCY:-4}
+      MISSION_MAX_CONCURRENT_PER_USER: ${MISSION_MAX_CONCURRENT_PER_USER:-1}
+      MISSION_LEASE_TTL_MS: ${MISSION_LEASE_TTL_MS:-120000}
+      MISSION_HEARTBEAT_MS: ${MISSION_HEARTBEAT_MS:-30000}
+      MISSION_COMMAND_POLL_MS: ${MISSION_COMMAND_POLL_MS:-3000}
+      MISSION_WORKER_POLL_MS: ${MISSION_WORKER_POLL_MS:-1000}
+      MISSION_RECOVERY_INTERVAL_MS: ${MISSION_RECOVERY_INTERVAL_MS:-30000}
+    depends_on:
+      db:
+        condition: service_healthy
+      agent-builder:
+        condition: service_healthy
     restart: unless-stopped
 
   # Agent-builder service database — separate from the app's `db` on
@@ -93,6 +189,7 @@ services:
       AGENT_OS_HOST: 0.0.0.0
       AGENT_OS_PORT: "7778"
       SENTRY_DSN: ${AGENTOS_SENTRY_DSN:-}
+      MISSION_CALLBACK_BASE_URL: ${MISSION_CALLBACK_BASE_URL:-http://app:3000}
     depends_on:
       db-builder:
         condition: service_healthy
@@ -107,3 +204,4 @@ services:
 volumes:
   pg_data:
   pg_data_builder:
+  minio_data:

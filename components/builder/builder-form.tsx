@@ -2677,6 +2677,21 @@ function KeyBadge({
   onConnect: () => void;
 }) {
   if (state.status === "none") return null;
+  if (state.status === "connection") {
+    return (
+      <span className="ml-auto flex shrink-0 items-center gap-1">
+        <span className="rounded-full bg-sky-100 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 dark:bg-sky-950 dark:text-sky-300">
+          Requires {state.providerLabel} connection
+        </span>
+        <a
+          href="/app/connections"
+          className="text-[10px] underline underline-offset-2 hover:text-sky-800 dark:hover:text-sky-300"
+        >
+          Connect
+        </a>
+      </span>
+    );
+  }
   if (state.status === "connected") {
     return (
       <span className="ml-auto shrink-0 rounded-full bg-green-100 px-1.5 py-0.5 text-[10px] font-medium text-green-700 dark:bg-green-950 dark:text-green-300">

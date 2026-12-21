@@ -15,6 +15,12 @@ vi.mock("@copilotkit/runtime/v2", () => ({
   createCopilotRuntimeHandler: vi.fn(() => () => new Response("ok")),
 }));
 
+// The mission-thread guard is the subject of a separate suite; these tests
+// only need the runtime wrapper to see a non-mission thread.
+vi.mock("@/lib/missions/thread-guard", () => ({
+  missionRunThreadResponse: vi.fn().mockResolvedValue(null),
+}));
+
 // Third-party/auth seams the route touches at import or per request.
 vi.mock("@/lib/agents/registry", () => ({ getAgents: vi.fn().mockResolvedValue({}) }));
 vi.mock("@/lib/agents/runner-instance", () => ({ runner: {} }));
@@ -72,6 +78,7 @@ import { isAuthDisabled } from "@/lib/auth/auth";
 import { acquireConcurrent, checkUserLimit } from "@/lib/ratelimit/middleware";
 import { wrapStreamWithRelease } from "@/lib/ratelimit/stream-wrap";
 import { checkBuilderRunGate, consumeBuilderRunQuota } from "@/lib/agents/run-gate";
+import { missionRunThreadResponse } from "@/lib/missions/thread-guard";
 import {
   getRunnerUser,
   runWithRunnerContext,
@@ -95,6 +102,7 @@ function resolution(overrides: Partial<BuilderRunResolution> = {}): BuilderRunRe
     contextItems: [],
     platformKeyRun: false,
     reservedDepKeys: [],
+    blockers: [],
     ...overrides,
   };
 }
@@ -260,6 +268,30 @@ describe("copilotkit route — solo mode (self-host)", () => {
 
     expect(res.status).toBe(410);
     expect(checkBuilderRunGate).not.toHaveBeenCalled();
+  });
+});
+
+describe("copilotkit route — mission thread guard", () => {
+  it("returns 409 before the rate limit and the inner handler for a mission thread", async () => {
+    vi.mocked(missionRunThreadResponse).mockResolvedValueOnce(
+      NextResponse.json(
+        { error: "mission thread", code: "MISSION_THREAD" },
+        { status: 409 },
+      ),
+    );
+
+    const res = await POST(
+      new Request(RUN_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ threadId: "mission-thread-1" }),
+      }),
+    );
+
+    expect(res.status).toBe(409);
+    await expect(res.json()).resolves.toMatchObject({ code: "MISSION_THREAD" });
+    expect(vi.mocked(checkUserLimit)).not.toHaveBeenCalled();
+    expect(vi.mocked(acquireConcurrent)).not.toHaveBeenCalled();
   });
 });
 

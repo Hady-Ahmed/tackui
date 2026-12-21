@@ -14,6 +14,49 @@ services:
       retries: 5
     restart: unless-stopped
 
+  # Private artifact bucket (S3-compatible). Upstream MinIO removed its
+  # community images from Docker Hub/Quay in September 2026; `pgsty/silo` is
+  # the maintained, protocol-compatible fork of the same server (same
+  # `server /data` command, same S3 API). Production points STORAGE_* at
+  # real S3/R2 instead. The ports bind to loopback only: the app proxies
+  # downloads, so the bucket is never publicly routable.
+  minio:
+    image: pgsty/silo:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-tackui}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-tackui-secret}
+    volumes:
+      - minio_data:/data
+    ports:
+      - "127.0.0.1:${MINIO_API_PORT:-9000}:9000"
+      - "127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # One-shot bucket init: creates the private bucket and exits. The app waits
+  # for this to complete so the first artifact upload cannot race creation.
+  createbuckets:
+    image: pgsty/mc:latest
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-tackui}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-tackui-secret}
+      STORAGE_BUCKET: ${STORAGE_BUCKET:-tackui-artifacts}
+    entrypoint: >
+      /bin/sh -c "
+      mc alias set local http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" &&
+      mc mb --ignore-existing local/$$STORAGE_BUCKET &&
+      mc anonymous set none local/$$STORAGE_BUCKET
+      "
+    restart: "no"
+
   app:
     build:
       context: .
@@ -46,6 +89,15 @@ services:
       DB_ENCRYPTION_KEY: ${DB_ENCRYPTION_KEY:-}
       AGENTOS_BASE_URL: ${AGENTOS_BASE_URL:-http://agent-builder:7778}
       AGENTOS_JWT_SECRET: ${AGENTOS_JWT_SECRET:-}
+      # Private artifact bucket (MinIO/Silo). The app proxies downloads; the
+      # bucket itself is never public. Path-style addressing for MinIO/Silo,
+      # off for S3/R2.
+      STORAGE_ENDPOINT: ${STORAGE_ENDPOINT:-http://minio:9000}
+      STORAGE_REGION: ${STORAGE_REGION:-us-east-1}
+      STORAGE_BUCKET: ${STORAGE_BUCKET:-tackui-artifacts}
+      STORAGE_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-tackui}
+      STORAGE_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-tackui-secret}
+      STORAGE_FORCE_PATH_STYLE: ${STORAGE_FORCE_PATH_STYLE:-true}
       SENTRY_DSN: ${SENTRY_DSN:-}
       SENTRY_TRACES_SAMPLE_RATE: ${SENTRY_TRACES_SAMPLE_RATE:-0.1}
       # Connecting to a local agent backend? Uncomment this + see README.
@@ -54,6 +106,8 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      createbuckets:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/health || exit 1"]
       interval: 10s
@@ -113,3 +167,4 @@ services:
 volumes:
   pg_data:
   pg_data_builder:
+  minio_data:

@@ -23,6 +23,13 @@ vi.mock("@/lib/connectors/connector-store", () => ({
   getConnectorsByIds: (...a: unknown[]) => mockGetConnectorsByIds(...a),
 }));
 
+// The connection resolver owns the OAuth row + token broker; its own suite
+// covers those. Here it stands in for the deps the gate must pass through.
+const mockResolveConnectionDeps = vi.fn();
+vi.mock("@/lib/integrations/connections", () => ({
+  resolveConnectionDeps: (...a: unknown[]) => mockResolveConnectionDeps(...a),
+}));
+
 const mockConsumeQuota = vi.fn();
 vi.mock("@/lib/ratelimit/platform-quota", () => ({
   consumePlatformKeyQuota: (...a: unknown[]) => mockConsumeQuota(...a),
@@ -103,6 +110,7 @@ describe("lib/agents/run-gate", () => {
     mockGetAgent.mockReset();
     mockGetCredentialSecrets.mockReset();
     mockGetConnectorsByIds.mockReset();
+    mockResolveConnectionDeps.mockReset();
     mockConsumeQuota.mockReset();
     mockGetEnforcementLimits.mockReset();
     mockConsumeQuota.mockReturnValue({
@@ -722,6 +730,7 @@ describe("lib/agents/run-gate — contract present despite null requiresKey", ()
     mockGetAgent.mockReset();
     mockGetCredentialSecrets.mockReset();
     mockGetConnectorsByIds.mockReset();
+    mockResolveConnectionDeps.mockReset();
     mockConsumeQuota.mockReset();
     mockGetEnforcementLimits.mockReset();
     mockConsumeQuota.mockReturnValue({ allowed: true, resetAt: Date.now() + 1000, used: 1 });
@@ -811,6 +820,7 @@ describe("lib/agents/run-gate — knowledge", () => {
     mockGetAgent.mockReset();
     mockGetCredentialSecrets.mockReset();
     mockGetConnectorsByIds.mockReset();
+    mockResolveConnectionDeps.mockReset();
     mockConsumeQuota.mockReset();
     mockGetEnforcementLimits.mockReset();
     mockConsumeQuota.mockReturnValue({ allowed: true, resetAt: Date.now() + 1000, used: 1 });
@@ -1001,6 +1011,391 @@ describe("lib/agents/run-gate — knowledge", () => {
   });
 });
 
+// (appended) structured blockers — the mission worker's contract
+describe("lib/agents/run-gate — structured blockers", () => {
+  // The worker maps resolution.blockers onto mission blockers; it reads the
+  // array unconditionally, so every constructor must carry it. These cases
+  // pin kind/code/provider/fields/resolution per blocker source. The wire
+  // code and the human `error` string stay unchanged.
+  beforeEach(() => {
+    mockGetAgent.mockReset();
+    mockGetCredentialSecrets.mockReset();
+    mockGetConnectorsByIds.mockReset();
+    mockResolveConnectionDeps.mockReset();
+    mockConsumeQuota.mockReset();
+    mockGetEnforcementLimits.mockReset();
+    mockConsumeQuota.mockReturnValue({ allowed: true, resetAt: Date.now() + 1000, used: 1 });
+    mockGetEnforcementLimits.mockResolvedValue({
+      plan: "free",
+      limits: {
+        maxAgents: 3, concurrentRuns: 1, runsPerMinute: 10,
+        platformDailyQuota: 50, maxMembers: 1, canCreateOrg: false, label: "Free",
+      },
+    });
+    mockGetCredentialSecrets.mockResolvedValue({});
+  });
+
+  afterEach(() => {
+    delete process.env.SAAS_MODE;
+    vi.resetModules();
+  });
+
+  const user = { id: "user-1", role: "member", name: "u", email: null, orgId: "org-1" };
+
+  it("empty resolution (non-builder agent) always carries blockers: []", async () => {
+    mockGetAgent.mockResolvedValue({ id: "agent-1", origin: "manual" });
+    const { checkBuilderRunGate } = await loadGate();
+    const result = await checkBuilderRunGate(user, "agent-1");
+    expect(result.blockers).toEqual([]);
+  });
+
+  it("success resolution always carries blockers: []", async () => {
+    mockGetAgent.mockResolvedValue(builderAgent(miniRequirements));
+    mockGetCredentialSecrets.mockResolvedValue({ openai: { api_key: "sk-runner" } });
+    const { checkBuilderRunGate } = await loadGate();
+    const result = await checkBuilderRunGate(user, "agent-1");
+    expect(result.response).toBeNull();
+    expect(result.blockers).toEqual([]);
+  });
+
+  it("stale requirements → a config blocker, and the 402 body carries it", async () => {
+    mockGetAgent.mockResolvedValue(builderAgent(undefined));
+    const { checkBuilderRunGate } = await loadGate();
+    const result = await checkBuilderRunGate(user, "agent-1");
+    expect(result.blockers).toHaveLength(1);
+    expect(result.blockers[0]).toMatchObject({
+      kind: "config",
+      code: "AGENT_REQUIREMENTS_STALE",
+    });
+    expect(result.blockers[0].message).toMatch(/out of date/);
+    const body = await result.response!.json();
+    expect(body.code).toBe("AGENT_REQUIREMENTS_MISSING");
+    expect(body.blockers).toEqual(result.blockers);
+  });
+
+  it("missing model key → a secret blocker for the VENDOR with the field to add", async () => {
+    mockGetAgent.mockResolvedValue(
+      builderAgent({
+        model: { provider: "openai-responses", id: "gpt-5.6-luna", platformTier: false, depKey: "openai_api_key", name: "OpenAIResponses" },
+        tools: [],
+        connectors: [],
+      }),
+    );
+    mockGetCredentialSecrets.mockResolvedValue({});
+    const { checkBuilderRunGate } = await loadGate();
+    const result = await checkBuilderRunGate(user, "agent-1");
+    expect(result.blockers).toEqual([
+      expect.objectContaining({
+        kind: "secret",
+        code: "MODEL_KEY_MISSING",
+        provider: "openai",
+        fields: [{ key: "api_key", label: "API key" }],
+        resolution: "add_to_agent",
+      }),
+    ]);
+    expect(result.blockers[0].message).toContain("OpenAI key");
+    const body = await result.response!.json();
+    expect(body.error).toContain("gpt-5.6-luna");
+    expect(body.blockers).toHaveLength(1);
+  });
+
+  it("missing knowledge key → its own secret blocker when the model uses a different key", async () => {
+    mockGetAgent.mockResolvedValue(
+      builderAgent({
+        model: { provider: "openrouter", id: "anthropic/claude-3", platformTier: false, depKey: "openrouter_api_key", name: "OpenRouter" },
+        tools: [],
+        connectors: [],
+        knowledge: { provider: "openai", model: "text-embedding-3-small" },
+      }),
+    );
+    mockGetCredentialSecrets.mockResolvedValue({});
+    const { checkBuilderRunGate } = await loadGate();
+    const result = await checkBuilderRunGate(user, "agent-1");
+    expect(result.blockers.map((b) => b.code)).toEqual([
+      "MODEL_KEY_MISSING",
+      "KNOWLEDGE_KEY_MISSING",
+    ]);
+    expect(result.blockers[1]).toMatchObject({
+      kind: "secret",
+      provider: "openai",
+      fields: [{ key: "api_key", label: "API key" }],
+      resolution: "add_to_agent",
+    });
+  });
+
+  it("a model that shares the knowledge key still produces ONE model blocker (no duplicate)", async () => {
+    mockGetAgent.mockResolvedValue(
+      builderAgent({
+        model: { provider: "openai", id: "gpt-5", platformTier: false, depKey: "openai_api_key", name: "OpenAIChat" },
+        tools: [],
+        connectors: [],
+        knowledge: { provider: "openai", model: "text-embedding-3-small" },
+      }),
+    );
+    mockGetCredentialSecrets.mockResolvedValue({});
+    const { checkBuilderRunGate } = await loadGate();
+    const result = await checkBuilderRunGate(user, "agent-1");
+    expect(result.blockers.map((b) => b.code)).toEqual(["MODEL_KEY_MISSING"]);
+  });
+
+  it("resolves a connection-backed toolkit once and skips the generic credential loop", async () => {
+    mockGetAgent.mockResolvedValue(
+      builderAgent({
+        model: { provider: "openai", id: "gpt-5", platformTier: false, depKey: "openai_api_key", name: "OpenAIChat" },
+        tools: [
+          {
+            name: "create_draft_listing",
+            label: "Create draft listing",
+            requiresKey: "etsy_keystring",
+            provider: "etsy",
+            connection: "etsy",
+            platformFallback: false,
+            credentials: [
+              { depKey: "etsy_keystring", label: "Etsy keystring" },
+              { depKey: "etsy_shared_secret", label: "Etsy shared secret" },
+            ],
+          },
+          {
+            name: "get_listing",
+            label: "Get listing",
+            requiresKey: "etsy_keystring",
+            provider: "etsy",
+            connection: "etsy",
+            platformFallback: false,
+            credentials: [
+              { depKey: "etsy_keystring", label: "Etsy keystring" },
+              { depKey: "etsy_shared_secret", label: "Etsy shared secret" },
+            ],
+          },
+        ],
+        connectors: [],
+      }),
+    );
+    mockGetCredentialSecrets.mockResolvedValue({ openai: { api_key: "sk-runner" } });
+    mockResolveConnectionDeps.mockResolvedValue({
+      ok: true,
+      row: { provider: "etsy", accountId: "42" },
+      deps: {
+        contextItems: [
+          { description: "etsy_keystring", value: "ks" },
+          { description: "etsy_shared_secret", value: "ss" },
+          { description: "etsy_access_token", value: "tok" },
+          { description: "etsy_shop_id", value: "42", secret: false },
+        ],
+        reservedDepKeys: [
+          "etsy_keystring",
+          "etsy_shared_secret",
+          "etsy_access_token",
+          "etsy_shop_id",
+        ],
+      },
+    });
+    const { checkBuilderRunGate } = await loadGate();
+    const result = await checkBuilderRunGate(user, "agent-1");
+
+    expect(result.response).toBeNull();
+    expect(result.blockers).toEqual([]);
+    // One toolkit, many functions → ONE resolve.
+    expect(mockResolveConnectionDeps).toHaveBeenCalledTimes(1);
+    expect(mockResolveConnectionDeps).toHaveBeenCalledWith("user-1", "etsy");
+    expect(result.contextItems).toEqual([
+      { description: "openai_api_key", value: "sk-runner" },
+      { description: "etsy_keystring", value: "ks" },
+      { description: "etsy_shared_secret", value: "ss" },
+      { description: "etsy_access_token", value: "tok" },
+      { description: "etsy_shop_id", value: "42", secret: false },
+    ]);
+    expect(result.reservedDepKeys).toEqual(
+      expect.arrayContaining([
+        "etsy_keystring",
+        "etsy_shared_secret",
+        "etsy_access_token",
+        "etsy_shop_id",
+      ]),
+    );
+    // The generic loop would have 402'd for a key the /credentials page can
+    // never store; the connection path owns it instead.
+    expect(mockGetCredentialSecrets).toHaveBeenCalledWith("user-1");
+  });
+
+  it("turns an unresolved connection into ONE needs-connection blocker", async () => {
+    mockGetAgent.mockResolvedValue(
+      builderAgent({
+        model: { provider: "openai", id: "gpt-5", platformTier: false, depKey: "openai_api_key", name: "OpenAIChat" },
+        tools: [
+          {
+            name: "create_draft_listing",
+            label: "Create draft listing",
+            requiresKey: "etsy_keystring",
+            provider: "etsy",
+            connection: "etsy",
+            platformFallback: false,
+          },
+          {
+            name: "get_listing",
+            label: "Get listing",
+            requiresKey: "etsy_keystring",
+            provider: "etsy",
+            connection: "etsy",
+            platformFallback: false,
+          },
+        ],
+        connectors: [],
+      }),
+    );
+    mockGetCredentialSecrets.mockResolvedValue({ openai: { api_key: "sk-runner" } });
+    mockResolveConnectionDeps.mockResolvedValue({
+      ok: false,
+      blocker: {
+        kind: "connection",
+        code: "CONNECTION_OAUTH_MISSING",
+        message: "Connect your Etsy shop to run it.",
+        provider: "etsy",
+        stage: "oauth",
+        meta: {
+          provider: "etsy",
+          stage: "oauth",
+          scopes: ["listings_r"],
+          hasAppCredentials: true,
+          authUrl: "/api/connections/etsy/authorize",
+        },
+      },
+    });
+    const { checkBuilderRunGate } = await loadGate();
+    const result = await checkBuilderRunGate(user, "agent-1");
+
+    expect(result.response?.status).toBe(402);
+    expect(result.blockers).toEqual([
+      expect.objectContaining({
+        kind: "connection",
+        code: "CONNECTION_OAUTH_MISSING",
+        provider: "etsy",
+        stage: "oauth",
+      }),
+    ]);
+    expect(mockResolveConnectionDeps).toHaveBeenCalledTimes(1);
+    // A refused run delivers nothing — the 402 short-circuits before the
+    // final dedupe, exactly like every other blocker.
+    expect(result.contextItems).toEqual([]);
+  });
+
+  it("missing tool credentials → a secret blocker listing exactly the missing fields", async () => {
+    mockGetAgent.mockResolvedValue(
+      builderAgent({
+        model: { provider: "openai", id: "gpt-5", platformTier: false, depKey: "openai_api_key", name: "OpenAIChat" },
+        tools: [
+          {
+            name: "search_x",
+            label: "Search X posts",
+            requiresKey: "x_consumer_key",
+            provider: "x",
+            platformFallback: false,
+            credentials: [
+              { depKey: "x_consumer_key", label: "X consumer key" },
+              { depKey: "x_access_token", label: "X access token" },
+            ],
+          },
+        ],
+        connectors: [],
+      }),
+    );
+    mockGetCredentialSecrets.mockResolvedValue({
+      openai: { api_key: "sk-runner" },
+      x: { consumer_key: "ck" }, // access_token missing
+    });
+    const { checkBuilderRunGate } = await loadGate();
+    const result = await checkBuilderRunGate(user, "agent-1");
+    expect(result.blockers).toHaveLength(1);
+    expect(result.blockers[0]).toMatchObject({
+      kind: "secret",
+      code: "TOOL_CREDENTIALS_MISSING",
+      provider: "x",
+      fields: [{ key: "access_token", label: "X access token" }],
+      resolution: "add_to_agent",
+      meta: { tool: "search_x" },
+    });
+  });
+
+  it("missing connector → a tool blocker resolved by adding the connector", async () => {
+    mockGetAgent.mockResolvedValue(
+      builderAgent({
+        ...miniRequirements,
+        connectors: [
+          { id: "conn-github", name: "github" },
+          { id: "conn-linear", name: "linear" },
+        ],
+      }),
+    );
+    mockGetCredentialSecrets.mockResolvedValue({ openai: { api_key: "sk-runner" } });
+    mockGetConnectorsByIds.mockResolvedValue(new Map());
+    const { checkBuilderRunGate } = await loadGate();
+    const result = await checkBuilderRunGate(user, "agent-1");
+    expect(result.blockers).toHaveLength(1);
+    expect(result.blockers[0]).toMatchObject({
+      kind: "tool",
+      code: "MCP_CONNECTOR_MISSING",
+      resolution: "add_connector",
+      meta: {
+        connectors: [
+          { id: "conn-github", name: "github" },
+          { id: "conn-linear", name: "linear" },
+        ],
+      },
+    });
+    expect(result.blockers[0].message).toContain("github and linear");
+  });
+
+  it("undecryptable connector → a tool blocker resolved by re-entering it", async () => {
+    mockGetAgent.mockResolvedValue(
+      builderAgent({
+        ...miniRequirements,
+        connectors: [{ id: "conn-github", name: "github" }],
+      }),
+    );
+    mockGetCredentialSecrets.mockResolvedValue({ openai: { api_key: "sk-runner" } });
+    mockGetConnectorsByIds.mockResolvedValue(
+      new Map([
+        ["conn-github", connectorFixture("github", "", { tokenUndecryptable: true })],
+      ]),
+    );
+    const { checkBuilderRunGate } = await loadGate();
+    const result = await checkBuilderRunGate(user, "agent-1");
+    expect(result.blockers).toEqual([
+      expect.objectContaining({
+        kind: "tool",
+        code: "MCP_CONNECTOR_UNREADABLE",
+        resolution: "add_connector",
+      }),
+    ]);
+  });
+
+  it("the aggregated 402 exposes every structured blocker in the body", async () => {
+    mockGetAgent.mockResolvedValue(
+      builderAgent({
+        model: { provider: "openai", id: "gpt-5", platformTier: false, depKey: "openai_api_key", name: "OpenAIChat" },
+        tools: [{ name: "unknown_tool", requiresKey: "tavily_api_key", platformFallback: false }],
+        connectors: [{ id: "conn-github", name: "github" }],
+      }),
+    );
+    mockGetConnectorsByIds.mockResolvedValue(new Map());
+    const { checkBuilderRunGate } = await loadGate();
+    const result = await checkBuilderRunGate(user, "agent-1");
+    const body = await result.response!.json();
+    expect(body.code).toBe("AGENT_REQUIREMENTS_MISSING");
+    expect(body.error).toBe(
+      "This agent runs on gpt-5 — add your own OpenAI key to run it. " +
+        "This agent uses unknown_tool — add your own Tavily key to run it. " +
+        "This agent uses the github connector — an org admin needs to add it and re-save this agent in the agent builder before it can run.",
+    );
+    expect(body.error).toBe(result.blockers.map((b) => b.message).join(" "));
+    expect(body.blockers.map((b: { code: string }) => b.code)).toEqual([
+      "MODEL_KEY_MISSING",
+      "TOOL_CREDENTIALS_MISSING",
+      "MCP_CONNECTOR_MISSING",
+    ]);
+  });
+});
+
 // (appended) structural by-description dedupe of delivered items (#255)
 describe("lib/agents/run-gate — structural context-item dedupe", () => {
   // The pairwise model-vs-knowledge dedupe covers exactly that one pair.
@@ -1012,6 +1407,7 @@ describe("lib/agents/run-gate — structural context-item dedupe", () => {
     mockGetAgent.mockReset();
     mockGetCredentialSecrets.mockReset();
     mockGetConnectorsByIds.mockReset();
+    mockResolveConnectionDeps.mockReset();
     mockConsumeQuota.mockReset();
     mockGetEnforcementLimits.mockReset();
     mockConsumeQuota.mockReturnValue({ allowed: true, resetAt: Date.now() + 1000, used: 1 });

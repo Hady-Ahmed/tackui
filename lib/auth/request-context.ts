@@ -18,6 +18,10 @@ export interface RequestUser {
 export interface RunContextItem {
   description: string;
   value: string;
+  /** Internal redaction metadata, never serialized onto the wire. Defaults
+   *  to true; set false for non-secret identifier deps (e.g. a shop id) so
+   *  the worker's exact-value scrub does not mask them in timeline args. */
+  secret?: boolean;
 }
 
 const requestUserStorage = new AsyncLocalStorage<RequestUser>();

@@ -12,6 +12,35 @@ install — the journey that closes the pure-app tier), below. Run
 with `npm run test:e2e` (builds first) — or `npm run test:e2e:local` to
 reuse an existing build.
 
+### Full-stack Mission journey
+
+Run `uv sync --project agent-builder --locked --no-dev` once to install
+AgentOS, then run `npm run test:e2e:missions`. The command builds the app
+and production worker bundle before running a separate Chromium suite.
+Use `npm run test:e2e:missions:local` to reuse those builds.
+
+The Mission harness boots the production standalone app, the production
+worker bundle, and AgentOS against one disposable PostgreSQL container
+with separate app and AgentOS databases. It registers a builder agent
+through the AgentOS component API and seeds the test user's model
+credential and Etsy connection using the app's stores. The test uses real
+browser sign-in and Mission controls. The model and Etsy use loopback
+HTTP fixtures. The fixture implements the listing write before returning
+an error so the test can count external effects independently of Mission
+state.
+
+The journey launches with a future check-in, then uses an authenticated
+webhook and replays it. It approves a parked Etsy update, reviews the
+uncertain outcome, takes over the next active run, and hands it back with
+notes. It checks that Etsy received one write, the notes reached the next
+model request, and the scheduled check-in is still pending. The dedicated
+CI job saves traces under `test-results/missions/`.
+
+This variant uses app port 3991, AgentOS port 3996, and provider port 3997.
+The overrides are `E2E_APP_PORT`, `E2E_AGENTOS_PORT`, and
+`E2E_MISSION_PROVIDER_PORT`. The shared email catcher port is 3998
+(`E2E_EMAIL_CATCHER_PORT`).
+
 ## What's real, what's faked
 
 The suite runs the **real built app** — the standalone `server.js` the
@@ -129,6 +158,14 @@ never inherited from the developer's shell. All values are throwaway (the
 requires a valid 64-hex-char key when auth is on — and the container's
 `DATABASE_URL`). The container is disposable; nothing here can touch a real
 deployment.
+
+**Build in self-host mode.** Static pages are prerendered, so flags read at
+build time are baked into the tested artifact and the inline runtime env
+cannot undo them. A `.env.local` with `SAAS_MODE=true` bakes the cookie
+notice (and other SaaS-only chrome) into the static shell, which blocked the
+orgs invitation journey in a real run. `npm run test:e2e` therefore builds
+with `SAAS_MODE=false`, matching the harness; `test:e2e:local` reuses the
+build already on disk, so build it the same way when debugging locally.
 
 ### Image mode (`E2E_APP_IMAGE`)
 

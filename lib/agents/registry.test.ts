@@ -78,7 +78,7 @@ vi.hoisted(() => {
   process.env.AGENTOS_JWT_SECRET = "test-agentos-secret";
 });
 
-import { getAgents } from "./registry";
+import { getAgents, getAgentsForUser } from "./registry";
 import { AGENT_CREDENTIAL_UNDECRYPTABLE_MESSAGE } from "./run-failure-copy";
 import { listAgents } from "./agent-store";
 import { getTemplatesByIds } from "@/lib/catalog/template-store";
@@ -722,6 +722,22 @@ describe("getAgents", () => {
       );
     });
 
+    it("strips internal redaction metadata from server context items", async () => {
+      getRunContextItems.mockReturnValue([
+        {
+          description: "etsy_shop_id",
+          value: "42",
+          secret: false,
+        },
+      ]);
+      vi.mocked(listAgents).mockResolvedValue([aguiEntry({ id: "ag1" })]);
+      const map = await getAgents(new Request("http://localhost"));
+      const captured = runMiddleware(injectedMiddleware(map["ag1"]), baseInput);
+      expect(captured.context).toEqual([
+        { description: "etsy_shop_id", value: "42" },
+      ]);
+    });
+
     it("stash wins on a dep-key collision with a client item of a non-reserved shape", async () => {
       // An unfiltered client item and a stash item share a description:
       // the server-resolved stash must come last (dispatcher uses last-wins).
@@ -792,6 +808,73 @@ describe("getAgents", () => {
         context: null,
       });
       expect(captured.context).toEqual([]);
+    });
+
+    it("strips the mission keys (case-insensitively) even outside a gated run", async () => {
+      // mission_context carries the mission/cycle identity and
+      // mission_callback_token is a bearer token — both are server-injected
+      // only. They are static reserved keys, so the strip does not depend
+      // on the run-gate stash (a mission run's ALS list may be absent here).
+      vi.mocked(listAgents).mockResolvedValue([aguiEntry({ id: "ag1" })]);
+      const map = await getAgents(new Request("http://localhost"));
+      const captured = runMiddleware(injectedMiddleware(map["ag1"]), {
+        ...baseInput,
+        context: [
+          { description: "mission_context", value: '{"mission_id":"forged"}' },
+          { description: "MISSION_CALLBACK_TOKEN", value: "forged-token" },
+          { description: "Mission_Context", value: "forged-again" },
+          { description: "user_notes", value: "keep me" },
+        ],
+      });
+      expect(
+        (captured.context as Array<{ description: string }>).map((c) => c.description),
+      ).toEqual(["user_notes"]);
+    });
+  });
+
+  describe("getAgentsForUser (server-side caller — no request state)", () => {
+    it("routes custom mission permissions to the policy-aware endpoint", async () => {
+      vi.mocked(listAgents).mockResolvedValue([
+        aguiEntry({ id: "b1", origin: "builder", remoteAgentId: "r1" }),
+      ]);
+      const protectedRun = await getAgentsForUser(testUser, { requireMissionToolPolicy: true });
+      const guardedRun = await getAgentsForUser(testUser, { requireMissionRecovery: true, requireMissionToolPolicy: true, requireMissionSpending: true });
+      const ordinary = await getAgentsForUser(testUser);
+      expect((guardedRun.b1 as { url?: string }).url).toMatch(/\/agui\/r1\/mission-recovery$/);
+      expect((protectedRun.b1 as { url?: string }).url).toMatch(/\/agui\/r1\/mission-policy$/);
+      expect((ordinary.b1 as { url?: string }).url).toMatch(/\/agui\/r1$/);
+    });
+    it("builds the registry from the passed user without reading the request session", async () => {
+      vi.mocked(getRequestUser).mockResolvedValue(null);
+      vi.mocked(listAgents).mockResolvedValue([aguiEntry({ id: "a1" })]);
+      const map = await getAgentsForUser(testUser);
+      expect(Object.keys(map)).toEqual(["a1"]);
+      expect(listAgents).toHaveBeenCalledWith("org-1");
+      expect(getRequestUser).not.toHaveBeenCalled();
+    });
+
+    it("mints builder tokens for the passed user, never an ambient one", async () => {
+      // The worker has the mission's user snapshot but no ALS scope; a
+      // different session user in the request context must not leak into
+      // the minted `sub`.
+      vi.mocked(getRequestUser).mockResolvedValue({
+        ...testUser,
+        id: "someone-else",
+      });
+      vi.mocked(listAgents).mockResolvedValue([
+        aguiEntry({ id: "b1", origin: "builder", remoteAgentId: "r1" }),
+      ]);
+      const map = await getAgentsForUser(testUser);
+      const headers = (map["b1"] as unknown as {
+        headers: Record<string, string>;
+      }).headers;
+      const decoded = jwt.verify(
+        headers.Authorization.replace("Bearer ", ""),
+        "test-agentos-secret",
+        { algorithms: ["HS256"] },
+      ) as jwt.JwtPayload;
+      expect(decoded.sub).toBe("u-123");
+      expect(getRequestUser).not.toHaveBeenCalled();
     });
   });
 });

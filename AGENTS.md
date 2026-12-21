@@ -216,6 +216,12 @@ no Docker required, no cleanup between runs (see `vitest.config.mjs`).
   never the generic 500). An operation that can legitimately exceed 30s
   under contention needs a larger per-call `waitTimeoutMs` (or
   `Infinity`).
+- **Mission `running` is claim-only** — a generic `transitionMission` refuses
+  `to: "running"` (`MISSION_CLAIM_REQUIRED`); only `claimDueMission` takes the
+  lease, and `createMissionCycle` verifies the caller still holds a live lease
+  before it spends budget. Never write `running` (or insert a cycle) by hand:
+  recovery treats a lease-less running row as a crash, and the per-user
+  concurrency cap cannot see it.
 - **Knowledge-attached builder agents demand the embedding provider's key
   at run time** — the run gate 402s without it and delivers the saved key
   as the `<provider>_api_key` context item the dispatcher resolves the
@@ -225,6 +231,20 @@ no Docker required, no cleanup between runs (see `vitest.config.mjs`).
   zod schema strips undeclared fields on EVERY write AND read (the
   round-trip test pins it), so removing the field silently drops the
   contract and the run gate never fires. See docs/agent-builder.md.
+- **Connection-backed toolkits are gated by `requirements.tools[].connection`,
+  and the zod schema strips undeclared fields** — the marker travels
+  discovery → `/api/tools` → `buildRequirements` → the agent snapshot → the
+  run gate, all in the same change. The gate resolves each provider ONCE and
+  asks that provider's adapter for its reserved dep keys; the Etsy adapter
+  keeps emitting `etsy_keystring` / `etsy_shared_secret` /
+  `etsy_access_token` / `etsy_shop_id` and the gate skips those tools in the
+  generic credential loop. Removing the field silently disables the gate;
+  `/credentials` must not offer a form for these toolkits (the OAuth flow
+  owns them). Provider-specific behavior (consent URL, exchange, refresh,
+  account lookup, app-form mapping, deps, UI copy) lives in
+  `lib/integrations/providers/<provider>.ts` and is registered in
+  `providers/index.ts` — don't add provider branches to the store, routes,
+  broker, or connections page. See docs/connections.md.
 - **AG-UI protocol spec:** https://docs.ag-ui.com — see
   [Events](https://docs.ag-ui.com/concepts/events),
   [Messages](https://docs.ag-ui.com/concepts/messages), and
@@ -239,12 +259,17 @@ no Docker required, no cleanup between runs (see `vitest.config.mjs`).
   factory (`getAgents`, per-request), `PostgresAgentRunner` (thread
   persistence + in-memory cache bridge)
 - `lib/catalog/` — agent template store + install/usage logic
+- `lib/integrations/` — provider-agnostic OAuth connection store, readiness
+  resolver, token broker, and `providers/*` adapters (Etsy's HTTP/OAuth
+  helpers live in `etsy/`)
 - `lib/auth/` — Better Auth instance, request context (ALS), solo org
 - `lib/billing/` — Stripe subscriptions (inert when billing off)
 - `lib/plans/` — plan enforcement gates (short-circuit off SaaS mode)
 - `lib/ratelimit/` — two-layer rate limiting (store, limits, middleware,
   stream-wrap)
 - `lib/net/` — SSRF guard (`assertSafeUrl`)
+- `lib/missions/` — mission store, state machine, wake/quiet-hours
+  arithmetic, dossier memory, claim/lease scheduler
 - `lib/db/` — shared pg.Pool + versioned SQL migrations (`migrations/*.sql`)
 - `lib/tools/` — pure tool-render helpers
 - `app/api/` — REST routes (agents, catalog, auth, billing, threads, org,
@@ -270,10 +295,17 @@ full how-it-works detail this file deliberately omits:
 - **`docs/agent-builder.md`** — the agent builder subsystem: AgentOS platform
   integration, builder create/update flows, run gate + per-run dependency
   delivery, BYOK credentials, connectors, platform-key quota
+- **`docs/missions.md`** — the missions subsystem: schema, statuses/state
+  machine, wake + quiet-hours arithmetic, dossier memory, claim/lease
+  recovery
 - **`docs/knowledge-bases.md`** — the knowledge-base subsystem: the entity +
   storage_key identity, the authz matrix, the explicit attach/detach lifecycle
   and the delete cascade, migration/backfill, the route map, the `/knowledge`
   management page
+- **`docs/connections.md`** — per-user third-party OAuth connections (Etsy
+  first): the BYO Seller App model, migration 0024, PKCE authorize/callback,
+  the access-token broker, `requirements.tools[].connection` + run-gate
+  blockers, the credentials-catalog exclusion, and the `/app/connections` UI
 - **`docs/catalog.md`** — templates vs installed copies, install semantics,
   lifecycle/tombstones, run gates, monetization gates + copy policy
 - **`docs/auth-and-orgs.md`** — Better Auth setup, access control, orgs,

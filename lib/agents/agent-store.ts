@@ -59,6 +59,10 @@ export const requirementsSchema = z.object({
       label: z.string().min(1).optional(),
       requiresKey: z.string().nullable().optional(),
       provider: z.string().nullable().optional(),
+      // A connection-backed toolkit (OAuth, e.g. Etsy). The value is the
+      // connection provider slug; the run gate resolves its deps from the
+      // per-user connection row and the generic credential loop skips it.
+      connection: z.string().min(1).optional(),
       // The credential contract (multi-credential toolkits list several).
       // Absent on pre-0014 snapshots — the run gate then treats the single
       // requiresKey dep as the contract.

@@ -4,6 +4,80 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Pause Missions whose builder agent has gone missing.** Chat explains
+  what to restore before resuming.
+
+- **Make Mission event and approval setup clearer.** Plan includes an example
+  webhook request, and the agent requests guarded tool approval through the
+  actual tool call.
+
+- **Keep read-only Etsy work out of Mission recovery reviews.** A spending
+  pause after reading the shop or its listings can resume after you raise the
+  limit. The Mission header also names recovery reviews and cycle usage.
+
+- **Keep Mission check-in previews and schedules on the same clock.** The
+  browser and worker now share timezone rules for check-ins and quiet hours.
+
+- **Stop a Mission run when an approved tool has an uncertain outcome.**
+  The agent waits for your recovery review before making another model request.
+
+- **Recover from Mission failures safely.** Retry work on backoff when no
+  external tool attempt was recorded. Review uncertain tool outcomes,
+  repeated failures, and stalled work in Chat before the agent continues
+  with your notes and its original inputs.
+
+- **Take control of a Mission and hand it back.** Interrupt an active run,
+  review the last checkpoint and activity, and leave notes for a fresh
+  agent cycle when you return control.
+
+- **Get important Mission updates between check-ins.** An agent can post an
+  alert while it works. Alerts appear in Chat and flag the mission in the
+  sidebar. Enable mission emails to get a link to the update.
+
+- **Wake a Mission when an event arrives.** Add a generic webhook or a signed
+  Etsy paid-order trigger in Plan. Events queue work between owner check-ins
+  and follow the mission's quiet hours, minimum wake interval, and limits.
+
+- **Set a spending limit per Mission.** Reserve owner-configured amounts
+  before model requests and paid tool calls, including MCP. When the next
+  reservation exceeds the limit, review and approve a higher limit in Plan.
+
+- **Set tool permissions per Mission.** Choose which built-in and MCP tools
+  can run automatically, require approval, or are denied, and set a default
+  for unlisted tools. Review and edit permissions in Plan between runs.
+
+- **Missions can recall past decisions, results and lessons.** Each mission
+  keeps a searchable history across runs and brings relevant entries into
+  the next cycle. Agents can search for other topics as they work.
+
+- **Missions can keep working while a task needs your input or approval.**
+  Review the open request in Chat while the agent handles independent tasks.
+  A paused tool resumes with the decision for its original call.
+
+- **Added autonomous task planning to Missions.** Agents can create tasks,
+  revise priorities, track deadlines and dependencies, and explain why work
+  was blocked or cancelled. Plan highlights the next ready task. Timeline
+  records changes across work sessions.
+
+- **Changed how recurring Missions work.** Daily and weekly schedules set
+  when the agent reports to you in Chat. It can choose earlier work sessions
+  and keep later follow-ups across a check-in. Plan shows both times,
+  Timeline records background progress, and email updates include scheduled
+  reports. Work starts immediately unless you defer the first run.
+- **Fixed duplicate Timeline loads.** Opening Timeline while Chat loads
+  recent activity now shares the same request and keeps Retry available
+  if it fails.
+
+- **Added daily and weekly Missions.** Schedule a builder agent in a local
+  timezone, preview the first check-in, and edit its schedule and standing
+  instructions from Plan. Recurring missions retain their working notes
+  and decisions across check-ins. Etsy-connected agents have a shop review
+  template. Existing missions keep their Until done behavior.
+- **Fixed mission updates during a run.** A message sent while the agent is
+  working now queues a follow-up after a successful report. The worker
+  checks the latest cycle budget before pausing and includes the full
+  user brief in future prompts.
+
 - **Fixed: the account menu's Admin section is one Admin settings entry
   again (#638).** Models and Tools are tabs on `/admin` (#635), so listing
   them as separate avatar-menu entries duplicated the tab bar. The single
@@ -54,6 +128,331 @@ All notable changes to this project will be documented in this file. The format 
   nothing and the notice's 8s clock could expire before the admin
   scrolled up. The feedback block now scrolls in when it appears, and
   stays put when it's already visible.
+- **Fixed: mission artifact metadata could expose secret-shaped keys.**
+  Agent-supplied `save_artifact` metadata was returned verbatim by the
+  Artifacts API and stored unredacted. Metadata now goes through the dossier
+  state sanitizer before insert (redacting keys such as `api_key`, `token`,
+  and `password`), and the public read path applies the same sanitizer so
+  previously stored rows cannot leak them either.
+
+- **Fixed: "Interrupt now" could be swallowed by a report that landed just
+  before the interrupt.** If the agent had already stored a `wait` (or other)
+  report when a steer was sent with Interrupt now, the interrupted cycle's
+  report was reconciled on the next claim, putting the mission back on its
+  original wake schedule and leaving the steer unread until then. A user
+  stop/interrupt now discards that cycle's report and refuses late writes to
+  it, so the mission immediately runs the steer in a new cycle.
+
+- **Fixed: generated mission images could exceed Etsy's 1 MB upload
+  budget.** The local `dalle` GPT Image toolkit now defaults to 1024×1024
+  JPEG output instead of PNG, so a freshly generated square listing image is
+  normally small enough to save and upload without the agent stalling on an
+  "image is too large" blocker and asking the user to retry.
+
+- **Fixed: mission Plan tab could stay stale after later cycles.** Every
+  `mission_report` now requires the complete current `plan` and `state`
+  (the callback route rejects a report missing either), and the cycle prompt
+  plus tool schema instruct the agent to send updated step statuses — marking
+  completed work done — instead of omitting the plan on later cycles. A done
+  mission no longer keeps displaying its first-cycle "Blocked / To do" plan.
+
+- **Added: live mission activity in Chat.** Active missions seed the newest
+  timeline page and show a spinner with the worker's current activity
+  (updated per thinking/tool/response step) plus recent tool and artifact
+  events at the bottom of the Chat thread. Queued/waiting missions show their
+  next scheduled cycle (or that they are starting as soon as a worker is
+  free), and resolving a blocker immediately flips the Chat into that queued
+  state. The header spinner follows the status while running.
+
+- **Fixed: mission input blockers, sidebar attention, Plan tab, and launch
+  parameters.** Input blockers accept both the canonical question fields
+  (`key`/`label`/`type`/`options`) and the legacy model aliases
+  (`id`/`question`/`single_choice`) when reading and resolving; select
+  choices render as a radio list; an unreadable question list shows a reload
+  notice instead of a misleading "Check again"; and the server refuses to
+  resolve an input blocker with unreadable declared questions. Attached-tool
+  blockers now read as a tool error with a Retry action, and the mission
+  prompt/report schema documents the canonical question shape and says API
+  failures on attached tools are not missing-tool blockers. The sidebar keeps
+  its "Needs you" count and amber row/tile state for a blocked mission even
+  after opening clears `needs_attention`, the composer is replaced by a
+  blocker notice while a blocker is open so chat replies cannot silently sit
+  queued, the Plan tab shows a goal/plan/decisions overview with plan
+  progress, and the New Mission dialog moves cycle budget/timeout under
+  Advanced settings and hides the internal minimum-wake guard.
+
+- **Fixed: Etsy draft toolkit update endpoint and array form fields.**
+  `update_listing` now calls
+  `PATCH /v3/application/shops/{shop_id}/listings/{listing_id}`, and
+  `tags`/`materials` are sent as comma-separated form values instead of
+  repeated form keys, so all 13 tags persist on the Etsy draft.
+
+- **Added: mission rename and delete from the header.** The mission title can
+  be edited in place (the PATCH mirrors it to the mission thread), and Delete
+  asks for confirmation before calling `DELETE /api/missions/:id`; deleting
+  the active mission clears the sidebar selection and `?mission=` URL.
+  Selecting a mission now stays in the URL so a refresh or OAuth return
+  reopens it, and agent/new-chat/thread selection clears it.
+
+- **Fixed: mission chat, review, and sidebar UX.** The Chat tab renders
+  messages as markdown with `dir="auto"`, loads older history in 50-message
+  pages while keeping scroll position, only auto-scrolls when the reader is
+  near the bottom, and stays mounted (draft and scroll preserved) when
+  switching to Plan/Artifacts/Timeline; those tabs now expose proper
+  tablist/tabpanel wiring. Plan steps show human labels (Done, In progress,
+  Blocked, To do). The Timeline tab pages older events on demand. The
+  sidebar caps finished missions behind a "Show older" toggle (active and
+  attention rows stay visible), collapsed tiles derive initials after the
+  `Mission: ` prefix and keep the active tile, and only the active row is
+  highlighted. Opening a mission clears `needs_attention` immediately, when
+  a poll brings in attention-worthy state, and when a hidden tab becomes
+  visible, without bumping `updated_at` or reordering the sidebar. The
+  header offers top-up on terminal missions at 0 remaining so Reopen/Retry
+  can work, hides Retry when the mission's agent was deleted, keeps
+  Pause/Stop disabled with a pending label until the worker settles, and
+  bases the "worker unavailable" warning on the detail's server-derived
+  `leaseStaleAfterMs` rather than a hardcoded 90 s. The New Mission dialog
+  gains a Cancel control on the empty picker, clearer cycle labels/helper
+  copy, 15 s request timeouts (also on budget top-up), and clearer Etsy
+  template wording; connection blockers show readable setup stages and
+  permissions instead of raw keys.
+
+- **Fixed: mission worker, API, and control hardening.** An unexpected
+  preflight exception now pauses the claimed mission with reason `error` and
+  releases its lease instead of stranding it until TTL recovery. Pending
+  commands are superseded when a mission leaves the running plane (including
+  `running → paused/blocked`), budget top-ups are monotonic, and a blocked
+  transition writes the mission, blocker, message, and event atomically so a
+  racing pause/stop cannot leave an orphan card. Gate-delivered secret
+  values are scrubbed from every persisted report-derived field, while the
+  non-secret `etsy_shop_id` carries redaction metadata that is stripped
+  before the AG-UI wire; malformed custom approval events no longer erase a
+  valid earlier one; resolved approval lookups query by cycle instead of a
+  bounded event window; the corrective report retry keeps its lease when its
+  timeout is truncated; an already-aborted shutdown signal never starts a
+  run; malformed stored plans degrade to an empty plan; and mission JSON
+  request bodies are capped at 256 KiB (413 when oversized). Mission
+  threads are also filtered out of the runner's thread cache in SQL so they
+  no longer leak into Conversations while `/api/missions` is loading or
+  disabled.
+
+- **Fixed: live image generation works with current OpenAI image models.**
+  agno's stock `DalleTools` pins the retired `dall-e-3`/`dall-e-2` models and
+  expects URL responses, so a live mission attaching `create_image` failed
+  with HTTP 400. Local `agent-builder/toolkits/dalle.py` is scanned before
+  agno's toolkits under the same `dalle` slug and `dalle_api_key` contract,
+  calls GPT Image models, and returns a short-lived `agentos-asset://` URL
+  that the mission `save_artifact` tool resolves in-process to base64. The
+  model never handles the base64 body.
+
+- **Fixed: mission chat updates appear immediately while blocked.** Sending a
+  message to a blocked mission refreshed only the header, so the saved steer
+  stayed invisible until leaving and reopening the mission; the blocked view
+  also stopped polling, hiding external blocker resolutions. Refreshes now
+  include new messages after the cursor and blocked missions keep polling.
+
+- **Fixed: tool-gap resolver honors a function named in the capability.**
+  A mission blocker asking for `create_image` was matched by the generic
+  product word "image", so the resolver treated an attached Etsy toolkit's
+  `upload_listing_image` as the requested tool, and after `DalleTools` was
+  attached it reported "Several toolkits can provide this" instead of
+  resolving. The resolver now matches exact snake_case function names in the
+  capability text for both the agent snapshot and the catalog, falling back
+  to fuzzy service/product matching only when no function is named. The
+  blocked chat composer also says a message is saved until the blocker above
+  is resolved.
+
+- **Fixed: Etsy runs now use the stored shop id even after AG-UI JSON
+  decoding.** Numeric-only credential strings are decoded to ints by the
+  agent-builder's AG-UI context handler, so the delivered `etsy_shop_id` was
+  dropped with a warning on every run (the toolkit only worked by falling
+  back to an extra `/users/{user_id}/shops` lookup). `credentials.py` gained
+  an opt-in integer coercion for identifier-shaped credentials, used by the
+  Etsy toolkit's shop-id resolution.
+
+- **Fixed: Etsy OAuth shop lookup with the current API response shape.**
+  `GET /users/{user_id}/shops` now returns the shop object directly, and the
+  callback's parser (plus the Etsy toolkit's fallback shop lookup) only
+  accepted the older `{count, results:[...]}` wrapper, so connecting a live
+  shop failed with "Etsy returned an unexpected shop response". Both shapes
+  are accepted now, and an empty shop list produces a clear "no Etsy shop"
+  error instead of the generic parse failure.
+
+- **Changed: the connection layer is provider-agnostic.** Third-party OAuth
+  connections now run through a provider adapter registry instead of Etsy
+  branches spread across the store, routes, token broker, mission blockers,
+  and UI. Each adapter owns its consent URL, code exchange, refresh call,
+  account lookup, app-form mapping, run-time dep keys, and setup copy; the
+  platform owns the encrypted store, single-use OAuth state, readiness
+  gates, and the row-locked token broker. `GET /api/connections` returns
+  every registered provider's public metadata plus the user's live
+  connection, and `/app/connections` renders one card per provider from
+  that payload. Existing Etsy behavior is unchanged: the same Seller App
+  form, scopes, OAuth flow, `etsy_*` toolkit deps, and callback URL. The
+  extension point is pinned by tests for registry dispatch, the Etsy form
+  mapping, and a second provider rendered entirely from server metadata.
+  Migration `0026` renames the store's Etsy-named columns
+  (`keystring_encrypted`/`shop_id`/`shop_name` →
+  `app_key_encrypted`/`account_id`/`account_name`) with data preserved.
+  The callback's return URL now also carries `provider=<slug>` so the page
+  can render provider-aware notices.
+
+- **Added: the missions data foundation (internal; the worker, API, and UI
+  follow in later changes).** Missions are long-lived background threads.
+  This change adds their schema, state machine, wake/quiet-hours arithmetic,
+  dossier memory, Postgres store, and crash-safe claim/lease recovery. No
+  user-facing behavior changes yet.
+
+- **Added: the missions worker (internal; the missions API and UI follow).**
+  `npm run worker` starts a separate process that claims due missions, runs
+  one bounded agent cycle on the mission's thread, applies the agent's report
+  to the dossier, and schedules the next wake. It renews leases with
+  heartbeats, recovers expired leases at boot and periodically, detects
+  tool-approval pauses, applies stop/pause/interrupt commands, and drains
+  in-flight cycles on shutdown. Requires `MISSION_CALLBACK_SECRET` (≥32
+  bytes) and `MISSION_CALLBACK_BASE_URL`; the web app still boots without
+  them. No user-facing behavior changes yet.
+
+- **Added: the missions session API (internal; the missions UI follows).**
+  Signed-in users can launch a mission on a builder agent, list and read
+  their missions, steer/pause/resume/stop/reopen/retry, top up the cycle
+  budget, and delete a mission with its thread. Idle-state actions apply
+  synchronously; running missions use durable worker commands. Mission
+  threads are refused by the chat runtime and the normal thread
+  rename/delete routes. Per-user mission rate limits and
+  `MISSION_ACTIVE_LIMIT` (default 5) bound creation; the API answers 503
+  until `MISSION_CALLBACK_SECRET` is configured. No user-facing behavior
+  changes yet.
+
+- **Added: the missions UI shell.** The app sidebar now lists a user's
+  missions (needs-attention first) with status, activity, next wake, agent,
+  and cycle budget, and hides the section when missions are not configured.
+  A new-mission dialog launches builder agents with goal, criteria,
+  constraints, approval mode, budget, timeout, quiet hours, and email
+  opt-in. The mission view shows the live header, latest report, and the
+  curated chat thread; the composer steers (with an interrupt option),
+  reopens a completed mission, and retries a failed one. Mission threads no
+  longer appear as ordinary conversations. One combined poll keeps the
+  header and chat fresh without re-reading history. The Plan, Artifacts,
+  and Timeline tabs and the blocker cards follow in later changes.
+
+- **Added: mission supervision tabs and budget top-up.** A mission now has
+  Plan, Artifacts, and Timeline views. Plan shows the goal, success
+  criteria, constraints, step statuses, and the dossier's decisions/notes;
+  Artifacts lists saved names/ids until storage lands; Timeline seeds the
+  newest events, groups them by cycle, and expands redacted, truncated
+  tool payloads. The header offers a top-up when the cycle budget is close
+  or exhausted, and a budget pause resumes atomically with the new cap.
+  Paused/failed banners explain the state, and a running mission with a
+  stale worker heartbeat shows "worker unavailable — retrying". The
+  combined poll now refreshes timeline events with a forward-only event
+  cursor alongside messages; blocker cards and artifact previews follow in
+  later changes.
+
+- **Added: mission blocker cards and the tool-gap resolver.** A blocked
+  mission now renders its open blocker above the chat: an input form for the
+  agent's questions, write-only credential fields for a missing key, a
+  connection scaffold, or a tool card that names who can fix the gap and
+  how. Input answers are queued as a user message in the same transaction,
+  so the next cycle actually receives them. Resolving a blocker is
+  synchronous and lease-free — the blocker and the `blocked → queued`
+  transition commit together, with no worker command. The credential route
+  saves the value encrypted first and resolves in a second transaction, so a
+  failed resolve never discards a saved key; blank fields keep what is
+  already stored. Tool gaps run through a deterministic resolver (attached
+  tools, platform catalog health, org connectors, a small alias table)
+  instead of asking the user to "contact an admin"; matching normalizes
+  service names (version qualifiers included) and treats a whole attached
+  toolkit as one, the connector re-check reads the agent's current
+  requirements, a still-missing tool returns 409 with the current reason,
+  and an unreadable catalog returns 503 rather than claiming the mission is
+  fixed. Tool approvals and provider connections arrived in later changes.
+
+- **Added: mission artifacts and private object storage.** Mission agents can
+  now save generated images/files with the dispatcher-injected
+  `save_artifact` tool. Bytes go to a private S3-compatible bucket (MinIO in
+  the bundled compose stack, S3/R2 in production) and the metadata row links
+  them to the mission and cycle. The Artifacts tab lists name, MIME, size,
+  and cycle with inline previews for raster images and download links for
+  everything else; the latest-report card links the artifacts a report
+  claimed. Downloads are authenticated by session (owner-only) or the mission
+  token and served from the app with `nosniff`/CSP hardening; the bucket key
+  never reaches the browser. Uploads are SSRF-guarded, MIME-sniffed (SVG and
+  HTML are refused), and capped at 25 MB each / 50 files / 500 MB per
+  mission. Deleting a mission removes its artifact objects after the row
+  commit.
+
+- **Changed: the mission worker injects `save_artifact` alongside
+  `mission_report`.** Both tools read the mission id and callback token from
+  the live run dependencies at call time, so a resumed run reports with its
+  own deps and the token is never captured in the tool object.
+
+- **Added: per-user Etsy connections (BYO Seller App OAuth).** A user can
+  save their own Etsy Seller App keystring/shared secret on
+  `/app/connections`, connect their shop through PKCE OAuth, and let builder
+  agents use the new Etsy toolkit (shop, taxonomy, draft listings, image
+  upload, listing update). App credentials and tokens are encrypted at rest
+  and write-only; the OAuth state is stored hashed and consumed atomically;
+  a token broker refreshes under a row lock because Etsy rotates refresh
+  tokens. Agents declare `requirements.tools[].connection`; the run gate
+  resolves each provider once, delivers `etsy_keystring`,
+  `etsy_shared_secret`, `etsy_access_token`, and `etsy_shop_id`, and turns a
+  missing app, grant, or scope into a connection blocker card instead of a
+  failed run. The credentials page no longer offers a dead key form for
+  connection-backed toolkits; the builder shows a "Requires Etsy connection"
+  badge. Etsy has no sandbox, so tests mock the API.
+
+- **Changed: mission blocker cards now handle provider connections for
+  real.** A `needs_connection` blocker shows the provider, setup stage, and
+  required scopes, accepts the Seller App pair inline when it is missing,
+  offers Connect account / Check again / Manage connections, and is
+  auto-resolved by the OAuth callback. The generic resolve route is gated
+  on live readiness (app → grant → scopes) and 409s with the stage-specific
+  remedy rather than queueing a cycle the gate would block again.
+
+- **Added: tool approvals and the first Etsy mission.** Missions in
+  `ask_before_risky` mode now pause before risky writes. The dispatcher arms
+  `publish_listing`, `delete_listing`, `update_inventory`, and
+  `update_listing` with Agno confirmation; the worker records an unanswered
+  call as a `waiting_approval` cycle and an approval card. Accept or deny
+  resumes the same run with a trailing tool result (denial lets the model
+  propose a safe alternative), re-runs the run gate, and charges budget
+  once — never a second cycle. A protocol-level approval request, which has
+  no call to resume, queues the decision as a user message for the next
+  cycle. The new-mission dialog offers an Etsy drafts template when the
+  selected builder agent has an Etsy connection: five drafted, illustrated
+  listings, drafts only. A mocked end-to-end toolkit test covers five
+  drafts, five image uploads, and one done report.
+
+- **Added: mission email updates and production worker packaging.** Missions
+  can email their owner on blocked, completed, failed, and system-paused
+  transitions; the per-mission opt-in is available at creation and from the
+  mission header. Sends are deduped by a unique `notification_sent` journal
+  event (blocker id for a card, cycle id for terminal states), so retries and
+  concurrent workers never send twice, and a user pause sends nothing. A
+  mission whose agent was deleted now ends in `failed` (the plan's retryable
+  terminal state) instead of pausing as a configuration error, which is the
+  path that makes the failed email reachable. Emails are link-only and stay
+  off when `RESEND_API_KEY` is unset. The worker now ships as an esbuild
+  bundle in the production image, and Compose runs it as a `worker` service
+  against the same database, secrets, and plan flags as the app. The README
+  documents the mission stack and its environment.
+
+- **Fixed: mission cycles now reach the backend on the mission's thread
+  with the dossier prompt, and the worker injects its shared runner.**
+  The worker calls `runner.run()` directly, bypassing the CopilotKit run
+  handler that normally copies the input's messages/threadId/state onto
+  the agent, so the executor now seeds the agent explicitly before
+  dispatch. The worker also passes the shared `PostgresAgentRunner` to the
+  executor; it previously omitted the required runner, so every claimed
+  mission failed with "runMission requires a runner". Regression tests pin
+  the dispatched thread/prompt and the runner wiring.
+
+- **Fixed: AG-UI runs now emit state deltas.** The agent builder installed
+  Agno without its `agui` extra, so every run logged `Failed to compute
+  state delta: No module named 'jsonpatch'` and clients only ever saw the
+  opening `STATE_SNAPSHOT`. Declaring the extra adds `jsonpatch` /
+  `jsonpointer` and restores `STATE_DELTA` events.
 
 - **Fixed: the agent builder's Connect key form scrolls into view when it
   opens (#629).** The card renders below the builder's actions, so on a

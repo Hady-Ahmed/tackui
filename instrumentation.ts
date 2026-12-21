@@ -100,12 +100,21 @@ export async function register() {
   // in flight in a process that is still starting. Single-instance
   // deployments only (the documented constraint) — a second instance
   // booting would reset the first one's live locks.
+  // Mission threads are EXCLUDED: the worker holds their run lock across
+  // the app's boots, and lease recovery owns it. A stale lock on a paused/
+  // cancelled mission therefore survives boot by design and is reclaimed
+  // by the next run attempt (or the runner's 10 s stale-lock steal), not by
+  // this reset.
   // Non-fatal: a failed reset strands threads as "already running"
   // (annoying, recoverable by rerunning boot) but does not 500 the app.
   const resetResult = await retryPg("run-state-reset", async () => {
     const { query } = await import("@/lib/db/pg");
     return query(
-      `UPDATE run_state SET is_running = false, current_run_id = NULL WHERE is_running = true`,
+      `UPDATE run_state SET is_running = false, current_run_id = NULL
+       WHERE is_running = true
+         AND NOT EXISTS (
+           SELECT 1 FROM missions m WHERE m.thread_id = run_state.thread_id
+         )`,
     );
   });
   if (resetResult && resetResult.rowCount && resetResult.rowCount > 0) {

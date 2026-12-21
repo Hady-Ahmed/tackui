@@ -10,12 +10,41 @@ import { HitlHandlers } from "./hitl/approval-card";
 import { ToolRenders } from "./tools/tool-renders";
 import { useBilling } from "@/lib/billing/use-billing";
 import { UpgradeDialog } from "./upgrade-dialog";
+import { MissionView } from "./missions/mission-view";
+import { NewMissionDialog } from "./missions/new-mission-dialog";
 import { classifyRunFailure } from "@/lib/agents/run-failure-copy";
 import type { PublicAgent } from "@/lib/agents/agents.config";
+import type { PublicMission } from "@/lib/missions/public";
 
 /** Stable slot identity so CopilotChat's memoized input slot doesn't churn
  *  on every ChatShell render. */
 const CHAT_INPUT_SLOT = { textArea: MobileAwareTextArea };
+
+/** Remove one query param without dropping the others — the agent and
+ *  mission deep links can arrive together and each loader strips only its
+ *  own. */
+function stripQueryParam(name: string): void {
+  const url = new URL(window.location.href);
+  if (!url.searchParams.has(name)) return;
+  url.searchParams.delete(name);
+  const next = `${url.pathname}${url.search}${url.hash}`;
+  window.history.replaceState(null, "", next);
+}
+
+/** Keep the open mission in the URL so refreshes and OAuth/app-setup round
+ *  trips return to the same mission instead of dropping back to chat. */
+function setMissionQueryParam(id: string | null): void {
+  const url = new URL(window.location.href);
+  if (id) {
+    if (url.searchParams.get("mission") === id) return;
+    url.searchParams.set("mission", id);
+  } else {
+    if (!url.searchParams.has("mission")) return;
+    url.searchParams.delete("mission");
+  }
+  const next = `${url.pathname}${url.search}${url.hash}`;
+  window.history.replaceState(null, "", next);
+}
 
 export function ChatShell() {
   const router = useRouter();
@@ -29,6 +58,13 @@ export function ChatShell() {
   const [activeThreadId, setActiveThreadId] = useState(() =>
     crypto.randomUUID(),
   );
+  const [missions, setMissions] = useState<PublicMission[]>([]);
+  // Hide the whole Missions section when the API is unavailable (503 =
+  // MISSION_CALLBACK_SECRET missing) rather than showing a list that can
+  // never progress.
+  const [missionsEnabled, setMissionsEnabled] = useState(false);
+  const [activeMissionId, setActiveMissionId] = useState<string | null>(null);
+  const [newMissionOpen, setNewMissionOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   // Run failure banner state. `code` carries the server error code for
@@ -91,7 +127,7 @@ export function ChatShell() {
       // the selection.
       const requested = new URLSearchParams(window.location.search).get("agent");
       if (requested && list.some((a) => a.id === requested)) {
-        window.history.replaceState(null, "", "/app");
+        stripQueryParam("agent");
         setActiveAgent(requested);
         return;
       }
@@ -123,21 +159,132 @@ export function ChatShell() {
     };
   }, [loadAgents]);
 
+  // The missions list is the sidebar's data source and the deep-link
+  // resolver. It polls every 15s while the tab is visible and refetches on
+  // focus (staleness-gated) so another tab's launch or completion shows up
+  // without a reload.
+  const lastMissionsFetchAtRef = useRef(0);
+  const MISSION_LIST_POLL_MS = 15_000;
+  const loadMissions = useCallback(async () => {
+    lastMissionsFetchAtRef.current = Date.now();
+    try {
+      const res = await fetch("/api/missions");
+      if (res.status === 401) {
+        setMissionsEnabled(false);
+        return;
+      }
+      if (!res.ok) {
+        // 503 = MISSION_CALLBACK_SECRET is missing: hide the section. Other
+        // failures keep the last known list; the next poll retries.
+        if (res.status === 503) {
+          setMissionsEnabled(false);
+          setMissions([]);
+        }
+        return;
+      }
+      const list = (await res.json()) as PublicMission[];
+      setMissions(list);
+      setMissionsEnabled(true);
+      // Deep link: /app?mission=<id>. Stay in sync with the URL so a
+      // refresh or an OAuth return_to lands back on the open mission.
+      const requested = new URLSearchParams(window.location.search).get(
+        "mission",
+      );
+      if (requested) {
+        if (list.some((mission) => mission.id === requested)) {
+          setActiveMissionId(requested);
+        } else {
+          stripQueryParam("mission");
+        }
+      }
+    } catch {
+      // Offline / tab hidden mid-flight — keep what we have.
+    }
+  }, []);
+
+  const loadMissionsRef = useRef<(() => Promise<void>) | null>(null);
+  useEffect(() => {
+    loadMissionsRef.current = loadMissions;
+    void loadMissionsRef.current();
+    const onFocus = () => {
+      if (
+        Date.now() - lastMissionsFetchAtRef.current <
+        MISSION_LIST_POLL_MS
+      ) {
+        return;
+      }
+      void loadMissionsRef.current?.();
+    };
+    window.addEventListener("focus", onFocus);
+    const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      void loadMissionsRef.current?.();
+    }, MISSION_LIST_POLL_MS);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      window.clearInterval(timer);
+    };
+  }, [loadMissions]);
+
   const handleSelectAgent = useCallback((id: string) => {
     setActiveAgent(id);
     setActiveThreadId(crypto.randomUUID());
+    setActiveMissionId(null);
+    setMissionQueryParam(null);
     setRunError(null);
   }, []);
 
   const handleNewChat = useCallback(() => {
     setActiveThreadId(crypto.randomUUID());
+    setActiveMissionId(null);
+    setMissionQueryParam(null);
     setRunError(null);
   }, []);
 
   const handleSelectThread = useCallback((threadId: string) => {
     setActiveThreadId(threadId);
+    setActiveMissionId(null);
+    setMissionQueryParam(null);
     setRunError(null);
   }, []);
+
+  const handleSelectMission = useCallback((id: string) => {
+    setActiveMissionId(id);
+    setMissionQueryParam(id);
+    setRunError(null);
+    setMobileOpen(false);
+  }, []);
+
+  const handleMissionChanged = useCallback((mission: PublicMission) => {
+    setMissions((previous) => {
+      const index = previous.findIndex((item) => item.id === mission.id);
+      if (index === -1) return [mission, ...previous];
+      const next = [...previous];
+      next[index] = mission;
+      return next;
+    });
+  }, []);
+
+  const handleMissionCreated = useCallback(
+    (mission: PublicMission) => {
+      handleMissionChanged(mission);
+      setActiveMissionId(mission.id);
+      setMissionQueryParam(mission.id);
+      setNewMissionOpen(false);
+    },
+    [handleMissionChanged],
+  );
+
+  const handleMissionDeleted = useCallback(
+    (id: string) => {
+      setMissions((previous) => previous.filter((mission) => mission.id !== id));
+      if (activeMissionId === id) {
+        setActiveMissionId(null);
+        setMissionQueryParam(null);
+      }
+    },
+    [activeMissionId],
+  );
 
   const toggleSidebar = useCallback(() => {
     setSidebarCollapsed((prev) => {
@@ -149,6 +296,9 @@ export function ChatShell() {
 
   const activeAgentName =
     agents.find((a) => a.id === activeAgent)?.name ?? "Chat";
+  const activeMission = missions.find(
+    (mission) => mission.id === activeMissionId,
+  );
 
   // Banner styling + upgrade affordance, derived from the forwarded 402
   // code. Paywall 402s (quota exhausted / plan-locked) aren't errors —
@@ -178,6 +328,11 @@ export function ChatShell() {
         onSelectAgent={handleSelectAgent}
         onNewChat={handleNewChat}
         onSelectThread={handleSelectThread}
+        missions={missions}
+        missionsEnabled={missionsEnabled}
+        activeMissionId={activeMissionId}
+        onSelectMission={handleSelectMission}
+        onNewMission={() => setNewMissionOpen(true)}
         collapsed={sidebarCollapsed}
         onToggleCollapse={toggleSidebar}
         mobileOpen={mobileOpen}
@@ -207,10 +362,18 @@ export function ChatShell() {
             </svg>
           </button>
           <span className="truncate text-sm font-medium text-zinc-700 dark:text-zinc-200">
-            {activeAgentName}
+            {activeMission ? activeMission.title : activeAgentName}
           </span>
         </div>
-        {activeAgent ? (
+        {activeMissionId ? (
+          <MissionView
+            key={activeMissionId}
+            missionId={activeMissionId}
+            agents={agents}
+            onMissionChanged={handleMissionChanged}
+            onMissionDeleted={handleMissionDeleted}
+          />
+        ) : activeAgent ? (
           <>
             {runError && (
               <div
@@ -320,6 +483,12 @@ export function ChatShell() {
         )}
       </main>
       <UpgradeDialog open={upgradeOpen} onClose={() => setUpgradeOpen(false)} />
+      <NewMissionDialog
+        open={newMissionOpen}
+        agents={agents}
+        onClose={() => setNewMissionOpen(false)}
+        onCreated={handleMissionCreated}
+      />
     </div>
   );
 }

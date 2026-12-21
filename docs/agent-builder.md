@@ -341,6 +341,21 @@ enabled subset to the browser via `GET /api/tools`. Adding a tool = an
 agno import on the AgentOS + one checkbox — zero tackui code, not even
 env.
 
+The scan walks the local `agent-builder/toolkits/` package before
+`agno.tools`, so the platform can own a stock toolkit's function set under
+the same provider slug when the vendor toolkit is stale. `toolkits/dalle.py`
+does this for `DalleTools`: agno's stock class pins the retired
+`dall-e-3`/`dall-e-2` models, while the local class keeps the `dalle` slug,
+the `dalle_api_key` credential contract, and the single `create_image`
+function but calls current OpenAI GPT Image models, stores the returned
+base64 bytes in the process-local asset store, and returns an
+`agentos-asset://` URL for `save_artifact` to resolve. It defaults to
+1024×1024 JPEG output so generated art usually stays under common
+listing-image upload budgets (Etsy rejects images over 1 MB) instead of
+blocking a mission on oversized PNGs. The stock agno class
+(and `nano_banana`, which exposes the same function set) dedupe away as
+skipped duplicates.
+
 The toolkit count the discovery scan logs at boot (`discovery: N model
 providers, N toolkits available on this deployment`) differs by
 environment: dev advertises one more toolkit than production. The dev
@@ -1129,7 +1144,8 @@ agents).
 **Credential keys are server-authoritative.** Before merging, the
 middleware strips any client-sent context item whose `description`
 matches a reserved dep key — the mechanical namespaces (`mcp_connectors`,
-`<provider>_api_key`) plus, inside a builder-run scope, the run gate's
+`<provider>_api_key`, `mission_context`, `mission_callback_token`) plus,
+inside a builder-run scope, the run gate's
 exact delivered set (`getReservedDepKeys()`, which covers multi-field
 contract deps like `x_consumer_key`). Those keys reach the backend as
 dependencies the dispatcher trusts, so a client-supplied value would
@@ -1137,6 +1153,15 @@ bypass the run gate's org scoping entirely (SSRF / credential
 injection). The stash is appended last, so server-resolved items win
 collisions. Arbitrary non-reserved client context still flows. This
 applies to EVERY agent, builder or not.
+
+For mission runs, the dispatcher adds the mission toolset to the per-run
+agent. The owner alert tool uses the live callback token and the server's
+callback origin. It scrubs credentials delivered with the run before
+posting to TackUI. Custom mission tool permissions govern its availability.
+The recovery-enabled Mission dispatcher applies those permissions before
+recording tool attempts. It can also run a report-only correction after
+a missing cycle report. See [mission failure recovery](missions.md#failure-recovery)
+and [mission notifications](missions.md#notifications).
 
 ## Platform-key quota — `lib/ratelimit/platform-quota.ts`
 

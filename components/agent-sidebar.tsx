@@ -4,12 +4,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useThreads, useAgent } from "@copilotkit/react-core/v2";
 import type { PublicAgent } from "@/lib/agents/agents.config";
+import type { PublicMission } from "@/lib/missions/public";
 import type { RequiredPlan } from "@/lib/catalog/catalog.config";
 import { planSatisfies, type PlanId } from "@/lib/billing/plans";
 import { useBilling } from "@/lib/billing/use-billing";
 import { ConfirmDialog } from "./confirm-dialog";
 import { AccountMenu } from "./account-menu";
 import { ThemeToggle } from "./theme-toggle";
+import { MissionList } from "./missions/mission-list";
 
 function planLabel(required: RequiredPlan): string {
   return required === "pro" ? "Pro" : "Team";
@@ -88,6 +90,12 @@ interface AgentSidebarProps {
   onSelectAgent: (id: string) => void;
   onNewChat: () => void;
   onSelectThread: (threadId: string) => void;
+  missions: PublicMission[];
+  /** False when the missions API is unavailable (503) — hide the section. */
+  missionsEnabled: boolean;
+  activeMissionId: string | null;
+  onSelectMission: (id: string) => void;
+  onNewMission: () => void;
   collapsed: boolean;
   onToggleCollapse: () => void;
   mobileOpen: boolean;
@@ -101,6 +109,11 @@ export function AgentSidebar({
   onSelectAgent,
   onNewChat,
   onSelectThread,
+  missions,
+  missionsEnabled,
+  activeMissionId,
+  onSelectMission,
+  onNewMission,
   collapsed,
   onToggleCollapse,
   mobileOpen,
@@ -130,6 +143,17 @@ export function AgentSidebar({
     },
     [onSelectThread, onCloseMobile],
   );
+  const selectMissionAndClose = useCallback(
+    (id: string) => {
+      onSelectMission(id);
+      onCloseMobile();
+    },
+    [onSelectMission, onCloseMobile],
+  );
+  const newMissionAndClose = useCallback(() => {
+    onNewMission();
+    onCloseMobile();
+  }, [onNewMission, onCloseMobile]);
 
   return (
     <>
@@ -144,6 +168,11 @@ export function AgentSidebar({
             agents={agents}
             activeAgent={activeAgent}
             plan={plan}
+            missions={missions}
+            missionsEnabled={missionsEnabled}
+            activeMissionId={activeMissionId}
+            onSelectMission={onSelectMission}
+            onNewMission={onNewMission}
             onSelectAgent={onSelectAgent}
             onNewChat={onNewChat}
             onToggleCollapse={onToggleCollapse}
@@ -154,6 +183,11 @@ export function AgentSidebar({
             activeAgent={activeAgent}
             activeThreadId={activeThreadId}
             plan={plan}
+            missions={missions}
+            missionsEnabled={missionsEnabled}
+            activeMissionId={activeMissionId}
+            onSelectMission={onSelectMission}
+            onNewMission={onNewMission}
             onSelectAgent={onSelectAgent}
             onNewChat={onNewChat}
             onSelectThread={onSelectThread}
@@ -183,6 +217,11 @@ export function AgentSidebar({
             activeAgent={activeAgent}
             activeThreadId={activeThreadId}
             plan={plan}
+            missions={missions}
+            missionsEnabled={missionsEnabled}
+            activeMissionId={activeMissionId}
+            onSelectMission={selectMissionAndClose}
+            onNewMission={newMissionAndClose}
             onSelectAgent={selectAgentAndClose}
             onNewChat={newChatAndClose}
             onSelectThread={selectThreadAndClose}
@@ -200,6 +239,11 @@ function ExpandedContent({
   activeAgent,
   activeThreadId,
   plan,
+  missions,
+  missionsEnabled,
+  activeMissionId,
+  onSelectMission,
+  onNewMission,
   onSelectAgent,
   onNewChat,
   onSelectThread,
@@ -211,12 +255,21 @@ function ExpandedContent({
   activeThreadId: string;
   /** Viewer's org plan (null when billing isn't configured — never gate). */
   plan: string | null;
+  missions: PublicMission[];
+  missionsEnabled: boolean;
+  activeMissionId: string | null;
+  onSelectMission: (id: string) => void;
+  onNewMission: () => void;
   onSelectAgent: (id: string) => void;
   onNewChat: () => void;
   onSelectThread: (threadId: string) => void;
   onToggleCollapse: () => void;
   isMobile?: boolean;
 }) {
+  const missionThreadIds = new Set(missions.map((mission) => mission.threadId));
+  // The mission view takes over <main>; don't keep the previous agent or
+  // thread row highlighted as if it were the selected surface too.
+  const missionActive = activeMissionId !== null;
   return (
     <>
       <div className="flex items-center justify-between border-b border-zinc-200 p-4 dark:border-zinc-800">
@@ -382,7 +435,7 @@ function ExpandedContent({
                   onClick={() => onSelectAgent(agent.id)}
                   title={hoverTitle}
                   className={`flex w-full flex-col items-start rounded-lg px-3 py-2 text-left transition-colors ${
-                    activeAgent === agent.id
+                    activeAgent === agent.id && !missionActive
                       ? "bg-blue-50 text-blue-700 dark:bg-blue-950 dark:text-blue-300"
                       : muted
                         ? "bg-zinc-100/70 text-zinc-700 hover:bg-zinc-200/70 dark:bg-zinc-900/70 dark:text-zinc-300 dark:hover:bg-zinc-800/70"
@@ -459,10 +512,21 @@ function ExpandedContent({
           })}
         </ul>
 
+        {missionsEnabled && (
+          <MissionList
+            missions={missions}
+            agents={agents}
+            activeMissionId={activeMissionId}
+            onSelectMission={onSelectMission}
+            onNewMission={onNewMission}
+          />
+        )}
+
         {activeAgent && (
           <ConversationList
             agentId={activeAgent}
-            activeThreadId={activeThreadId}
+            activeThreadId={missionActive ? "" : activeThreadId}
+            missionThreadIds={missionThreadIds}
             onSelectThread={onSelectThread}
             onNewChat={onNewChat}
           />
@@ -481,6 +545,11 @@ function CollapsedContent({
   agents,
   activeAgent,
   plan,
+  missions,
+  missionsEnabled,
+  activeMissionId,
+  onSelectMission,
+  onNewMission,
   onSelectAgent,
   onNewChat,
   onToggleCollapse,
@@ -489,6 +558,11 @@ function CollapsedContent({
   activeAgent: string;
   /** Viewer's org plan (null when billing isn't configured — never gate). */
   plan: string | null;
+  missions: PublicMission[];
+  missionsEnabled: boolean;
+  activeMissionId: string | null;
+  onSelectMission: (id: string) => void;
+  onNewMission: () => void;
   onSelectAgent: (id: string) => void;
   onNewChat: () => void;
   onToggleCollapse: () => void;
@@ -526,7 +600,8 @@ function CollapsedContent({
 
       <nav className="flex flex-1 flex-col items-center gap-1 overflow-y-auto">
         {agents.map((agent) => {
-          const isActive = activeAgent === agent.id;
+          const isActive =
+            activeAgent === agent.id && activeMissionId === null;
           const removed = Boolean(agent.templateRemovedAt);
           const paused = !removed && Boolean(agent.templateUnpublished);
           // Plan-locked (see ExpandedContent) — recoverable, so no mute;
@@ -591,6 +666,17 @@ function CollapsedContent({
           );
         })}
       </nav>
+
+      {missionsEnabled && (
+        <MissionList
+          collapsed
+          missions={missions}
+          agents={agents}
+          activeMissionId={activeMissionId}
+          onSelectMission={onSelectMission}
+          onNewMission={onNewMission}
+        />
+      )}
 
       <div className="mt-2 flex flex-col items-center gap-1">
         <Link
@@ -664,16 +750,23 @@ function CollapsedContent({
 function ConversationList({
   agentId,
   activeThreadId,
+  missionThreadIds,
   onSelectThread,
   onNewChat,
 }: {
   agentId: string;
   activeThreadId: string;
+  missionThreadIds: ReadonlySet<string>;
   onSelectThread: (threadId: string) => void;
   onNewChat: () => void;
 }) {
   const { threads, isLoading, refetchThreads } = useThreads({ agentId });
   const { agent } = useAgent({ agentId });
+  // Mission threads are run by the worker, not the chat runtime; they are
+  // surfaced in the Missions section, never as ordinary conversations.
+  const visibleThreads = (threads ?? []).filter(
+    (thread) => !missionThreadIds.has(thread.id),
+  );
   const refetchRef = useRef(refetchThreads);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editValue, setEditValue] = useState("");
@@ -814,7 +907,7 @@ function ConversationList({
     );
   }
 
-  if (!threads || threads.length === 0) {
+  if (!threads || visibleThreads.length === 0) {
     return (
       <div className="mt-4">
         <p className="px-2 py-1 text-xs font-medium uppercase tracking-wide text-zinc-400">
@@ -838,7 +931,7 @@ function ConversationList({
         </p>
       )}
       <ul className="space-y-0.5">
-        {threads.map((thread) => {
+        {visibleThreads.map((thread) => {
           const isEditing = editingId === thread.id;
           const name = thread.name || "New conversation";
 

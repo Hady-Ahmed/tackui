@@ -151,6 +151,7 @@ export async function seed(pool, {
     memberEmail,
     memberPassword,
     orgId,
+    userId,
     agents: [
       {
         id: agentId,

@@ -25,6 +25,7 @@ import dataclasses
 from typing import Any, Dict, Optional
 
 from credentials import resolve_credential
+from mission_spending import active_meter, inside_model_request, SpendingRefused
 
 
 class PlatformMixin:
@@ -64,6 +65,50 @@ class PlatformMixin:
             if cached in field_names:
                 kwargs[cached] = None
         return dataclasses.replace(self, **kwargs)
+
+    async def ainvoke(self, *args, **kwargs):
+        meter = active_meter.get()
+        if meter is None:
+            return await super().ainvoke(*args, **kwargs)
+        await meter.authorize("model", self.id)
+        opened = inside_model_request.set(True)
+        try:
+            return await super().ainvoke(*args, **kwargs)
+        finally:
+            inside_model_request.reset(opened)
+
+    async def ainvoke_stream(self, *args, **kwargs):
+        meter = active_meter.get()
+        if meter is None:
+            async for chunk in super().ainvoke_stream(*args, **kwargs):
+                yield chunk
+            return
+        await meter.authorize("model", self.id)
+        stream = super().ainvoke_stream(*args, **kwargs)
+        try:
+            while True:
+                opened = inside_model_request.set(True)
+                try:
+                    chunk = await anext(stream)
+                except StopAsyncIteration:
+                    break
+                finally:
+                    inside_model_request.reset(opened)
+                yield chunk
+        finally:
+            close = getattr(stream, "aclose", None)
+            if close is not None:
+                await close()
+
+    def invoke(self, *args, **kwargs):
+        if active_meter.get() is not None and not inside_model_request.get():
+            raise SpendingRefused("This model call requires an asynchronous budgeting path.")
+        return super().invoke(*args, **kwargs)
+
+    def invoke_stream(self, *args, **kwargs):
+        if active_meter.get() is not None and not inside_model_request.get():
+            raise SpendingRefused("This model call requires an asynchronous budgeting path.")
+        return super().invoke_stream(*args, **kwargs)
 
     def get_client(self):
         key = self._per_run_api_key()

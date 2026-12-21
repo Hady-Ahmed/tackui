@@ -117,3 +117,16 @@ async def test_non_string_and_blank_values_are_treated_as_missing(monkeypatch, b
         assert resolve_credential("openai_api_key") is None
     finally:
         reset_run_credentials(token)
+
+
+def test_coerce_int_recovers_numeric_identifiers_only():
+    """Numeric identifiers like etsy_shop_id are stored as strings but arrive
+    as ints after agno's AG-UI context json-decode; opt-in coercion recovers
+    the exact decimal string. Booleans are still rejected."""
+    token = set_run_credentials({"etsy_shop_id": 69635487, "flag": True})
+    try:
+        assert resolve_credential("etsy_shop_id") is None
+        assert resolve_credential("etsy_shop_id", coerce_int=True) == "69635487"
+        assert resolve_credential("flag", coerce_int=True) is None
+    finally:
+        reset_run_credentials(token)

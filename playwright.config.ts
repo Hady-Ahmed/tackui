@@ -23,7 +23,7 @@ export default defineConfig({
   // harness (e2e/harness-safety.test.ts) — they are NOT Playwright specs
   // (they import vitest, which Playwright's CJS transpile can't load).
   // Only the .spec files are the smoke suite.
-  testIgnore: /harness-safety\.test\.ts/,
+  testIgnore: [/harness-safety\.test\.ts/, "**/e2e/missions/**"],
   // The smoke suite is a canary: one file, ~8 tests. Keep it strict —
   // a failing test must fail the suite, not hang.
   //
