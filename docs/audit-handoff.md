@@ -34,6 +34,15 @@ invitations, knowledge storage, billing, and mobile navigation.
 | SaaS limits | With Stripe disabled, a Free workspace could build up to its three-agent cap. The fourth attempt stayed on the form with a way to make room. The same workspace could not send an invitation while its single seat was occupied. |
 | Delivery | Built the web app, worker, and local Docker image. Eight browser smoke tests passed against the packaged image. Validated both resolved Compose configurations and confirmed the app and worker share the source-built image. The Docker context test confirmed the AgentOS directory was excluded. |
 
+In a follow-up, a Cloudflare Quick Tunnel routed actual Stripe sandbox webhooks
+to the standalone build backed by disposable local Postgres. Stripe API changes
+created an active Pro subscription, updated the same subscription to Team with
+three seats, and canceled it. The app's entitlement row matched each change,
+and Stripe listed exactly one active subscription after the update. The test
+endpoint and customer were removed and the test subscription canceled. A
+phone-sized Chromium session also signed in through the tunnel, opened the chat
+composer without document scrolling, and stayed signed in on reload.
+
 Lint, TypeScript, 3,347 Vitest tests, and 400 AgentOS tests passed.
 Postgres and pgvector tests used disposable containers. The browser harness
 used separate databases and test accounts.
@@ -45,14 +54,14 @@ used separate databases and test accounts.
    registered MCP URLs for execution. Require private-network egress controls
    for tenant traffic in both services and verify those controls in the
    deployment. See the [OWASP SSRF prevention guide](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html).
-2. **Exercise billing delivery and retries in a deployed sandbox.** Local
-   verification covered Stripe's hosted confirmation and TackUI's signed
-   handler. Set `STRIPE_PORTAL_UPGRADE_CONFIGURATION_ID` to a dedicated
-   configuration and verify real webhook delivery, rejected payments,
-   repeated first-time Checkout, and portal return under the deployment's
-   public origin. A new Free workspace can still open multiple pending
-   Checkout sessions before its first subscription lands. Reconcile any
-   already duplicated subscriptions through Stripe before rollout.
+2. **Exercise rejected payments and repeated Checkout in a sandbox.**
+   Hosted confirmation and actual sandbox webhook delivery have been tested
+   against the local build. At rollout, verify the deployed webhook and
+   portal return origin, and set `STRIPE_PORTAL_UPGRADE_CONFIGURATION_ID` to
+   the deployment's dedicated configuration. A new Free workspace can still
+   open multiple pending Checkout sessions before its first subscription
+   lands. Reconcile any already duplicated subscriptions through Stripe
+   before rollout.
 3. **Make the default self-host exposure deliberate.** The Compose quick
    start publishes the app port with auth disabled. On a reachable shared
    host, configure auth before exposure. Decide whether to bind the default
