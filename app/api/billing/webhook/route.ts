@@ -161,8 +161,8 @@ async function handleSubscriptionDeleted(sub: Stripe.Subscription): Promise<void
     return;
   }
   const orgId = metadataOrgId ?? customerOrgId;
-  if (!orgId) return;
-  await deleteSubscription(orgId);
+  if (!orgId || !customerId) return;
+  await deleteSubscription(orgId, customerId, sub.id);
 }
 
 /** Upsert a subscription row from a Stripe Subscription object. */

@@ -68,8 +68,10 @@ Routes:
   Handles `checkout.session.completed` (upsert from metadata),
   `customer.subscription.updated`/`created` (upsert from the Subscription
   object — reads period-end from the subscription *item* in the current
-  Stripe API version), `customer.subscription.deleted` (delete row →
-  free). Returns 500 on handler errors so Stripe retries transient
+  Stripe API version), `customer.subscription.deleted` (delete the
+  workspace's matching customer and subscription row → free). A delayed
+  cancellation leaves any replacement subscription in place. Returns 500
+  on handler errors so Stripe retries transient
   failures (DB down). The handler cross-checks `sub.metadata.orgId`
   against `getOrgIdByCustomerId` and drops mismatches (defense against
   Stripe-account compromise re-attributing subscriptions).

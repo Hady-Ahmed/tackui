@@ -176,7 +176,7 @@ describe("POST /api/billing/webhook", () => {
     );
     const res = await postWebhook();
     expect(res.status).toBe(200);
-    expect(mockDelete).toHaveBeenCalledWith("org-C");
+    expect(mockDelete).toHaveBeenCalledWith("org-C", "cus_123", "sub_123");
   });
 
   it("customer.subscription.deleted with no resolvable orgId is a no-op", async () => {
@@ -264,6 +264,6 @@ describe("POST /api/billing/webhook", () => {
     mockGetOrgIdByCustomerId.mockResolvedValue("org-same");
     const res = await postWebhook();
     expect(res.status).toBe(200);
-    expect(mockDelete).toHaveBeenCalledWith("org-same");
+    expect(mockDelete).toHaveBeenCalledWith("org-same", "cus_123", "sub_123");
   });
 });

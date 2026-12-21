@@ -188,15 +188,16 @@ export async function upsertSubscription(
   return rowToSubscription(dbRowToRow(result.rows[0]));
 }
 
-/**
- * Delete a subscription row (downgrade to free). Called by the webhook
- * handler on customer.subscription.deleted. Returns true if a row was
- * deleted.
- */
-export async function deleteSubscription(orgId: string): Promise<boolean> {
+/** Remove the canceled subscription only if the workspace still tracks it. */
+export async function deleteSubscription(
+  orgId: string,
+  stripeCustomerId: string,
+  stripeSubscriptionId: string,
+): Promise<boolean> {
   const result = await query(
-    `DELETE FROM subscriptions WHERE org_id = $1`,
-    [orgId],
+    `DELETE FROM subscriptions
+     WHERE org_id = $1 AND stripe_customer_id = $2 AND stripe_subscription_id = $3`,
+    [orgId, stripeCustomerId, stripeSubscriptionId],
   );
   return (result.rowCount ?? 0) > 0;
 }

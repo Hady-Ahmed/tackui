@@ -18,7 +18,10 @@ beforeEach(async () => {
   await runMigrations();
   testOrg = (await getSyntheticAdmin()).orgId;
   // Clean up any subscription row left by a previous test (shared org id).
-  await deleteSubscription(testOrg);
+  const existing = await getSubscription(testOrg);
+  if (existing) {
+    await deleteSubscription(testOrg, existing.stripeCustomerId, existing.stripeSubscriptionId);
+  }
 });
 
 const baseInput = (overrides: Partial<UpsertSubscriptionInput> = {}): UpsertSubscriptionInput => ({
@@ -140,13 +143,29 @@ describe("subscription-store", () => {
 
   describe("deleteSubscription", () => {
     it("deletes a row and returns true", async () => {
-      await upsertSubscription(baseInput());
-      expect(await deleteSubscription(testOrg)).toBe(true);
+      const sub = await upsertSubscription(baseInput());
+      expect(await deleteSubscription(testOrg, sub.stripeCustomerId, sub.stripeSubscriptionId)).toBe(true);
       expect(await getSubscription(testOrg)).toBeNull();
     });
 
     it("returns false when no row exists", async () => {
-      expect(await deleteSubscription("no-such-org")).toBe(false);
+      expect(await deleteSubscription("no-such-org", "cus_missing", "sub_missing")).toBe(false);
+    });
+
+    it("preserves a replacement subscription when a cancellation arrives late", async () => {
+      const previous = await upsertSubscription(baseInput());
+      const replacement = await upsertSubscription(baseInput({ stripeSubscriptionId: "sub_replacement" }));
+
+      expect(await deleteSubscription(testOrg, previous.stripeCustomerId, previous.stripeSubscriptionId)).toBe(false);
+      expect(await getSubscription(testOrg)).toEqual(replacement);
+    });
+
+    it("requires the event to match the workspace and customer as well", async () => {
+      const sub = await upsertSubscription(baseInput());
+
+      expect(await deleteSubscription("another-workspace", sub.stripeCustomerId, sub.stripeSubscriptionId)).toBe(false);
+      expect(await deleteSubscription(testOrg, "cus_other", sub.stripeSubscriptionId)).toBe(false);
+      expect(await getSubscription(testOrg)).toEqual(sub);
     });
   });
 
