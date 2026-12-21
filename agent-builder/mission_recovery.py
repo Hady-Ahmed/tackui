@@ -5,6 +5,8 @@ from urllib.parse import quote
 
 from agno.exceptions import RunCancelledException, StopAgentRun
 
+UNCERTAIN_TOOL_OUTCOME = "A tool returned an uncertain outcome. The mission needs a recovery review."
+
 
 class RecoveryGuard:
     def __init__(self, *, base_url, mission_id, token, mode, post_json):
@@ -12,11 +14,14 @@ class RecoveryGuard:
         self.token = token
         self.report_only = mode == "report_only"
         self.post_json = post_json
+        self.uncertain = False
 
     def guard_tool(self, function) -> None:
         previous = function.pre_hook
 
         async def track_before_tool(fc, agent, team, run_context):
+            if self.uncertain:
+                raise StopAgentRun(UNCERTAIN_TOOL_OUTCOME)
             try:
                 response = await self.post_json(
                     self.url, token=self.token, payload={"tool": function.name},
@@ -39,8 +44,7 @@ class RecoveryGuard:
 
         function.pre_hook = track_before_tool
 
-    @staticmethod
-    def hold_on_tool_error(function) -> None:
+    def hold_on_tool_error(self, function) -> None:
         async def execute(function, args):
             try:
                 return await function(**args)
@@ -49,8 +53,7 @@ class RecoveryGuard:
             except Exception as exc:
                 # An exception can happen after the provider committed the
                 # action. Stop this model run before it can retry the call.
-                raise StopAgentRun(
-                    "A tool returned an uncertain outcome. The mission needs a recovery review."
-                ) from exc
+                self.uncertain = True
+                raise StopAgentRun(UNCERTAIN_TOOL_OUTCOME) from exc
 
         function.tool_hooks = [execute, *(function.tool_hooks or [])]

@@ -84,6 +84,7 @@ import knowledge as knowledge_store
 # monkeypatch, and the dispatcher must see the patched version at run time.
 import mission_tools
 from mission_permissions import enforce_tool_policy
+from mission_recovery import RecoveryGuard, UNCERTAIN_TOOL_OUTCOME
 from mission_spending import active_meter
 from models import PlatformMixin
 
@@ -603,6 +604,7 @@ async def _stream_component_run(
     user_id: Optional[str],
     deps: Optional[Dict[str, Any]],
     tool_inventory: Optional[List[str]] = None,
+    recovery: Optional[RecoveryGuard] = None,
 ) -> AsyncIterator:
     """The stock AG-UI ``run_entity`` flow, with two deliberate changes:
 
@@ -668,6 +670,10 @@ async def _stream_component_run(
 
         async def observe_pauses():
             async for chunk in response_stream:
+                # A confirmation resume can emit the failed tool event and
+                # continue to the model even after the tool raises StopAgentRun.
+                if recovery is not None and recovery.uncertain:
+                    raise RuntimeError(UNCERTAIN_TOOL_OUTCOME)
                 if tool_inventory is not None and isinstance(chunk, RunPausedEvent):
                     requirements = chunk.active_requirements
                     if not 1 <= len(requirements) <= 10:
@@ -680,6 +686,8 @@ async def _stream_component_run(
                             "toolCallId": call.tool_call_id, "action": call.tool_name, "args": call.tool_args,
                         })
                 yield chunk
+            if recovery is not None and recovery.uncertain:
+                raise RuntimeError(UNCERTAIN_TOOL_OUTCOME)
 
         events_iter = async_stream_agno_response_as_agui_events(
             response_stream=observe_pauses(),
@@ -1017,12 +1025,15 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
                             for name in mission_tools.mission_risk_tools(mission_context)
                         ] if mission_context.get("approval_mode", "ask_before_risky") == "ask_before_risky" else [],
                     }
+                    guard = mission_tools.mission_recovery_guard(deps) if recovery_enabled else None
                     inventory = enforce_tool_policy(
                         agent, enforced_policy, mission_fns,
-                        bool(mission_context.get("independent_work")), spending_meter=meter,
-                        recovery=mission_tools.mission_recovery_guard(deps) if recovery_enabled else None,
+                        bool(mission_context.get("independent_work")), spending_meter=meter, recovery=guard,
                     )
-                    inner = _stream_component_run(agent, run_input, user_id=user_id, deps=deps, tool_inventory=inventory)
+                    inner = _stream_component_run(
+                        agent, run_input, user_id=user_id, deps=deps, tool_inventory=inventory,
+                        recovery=guard,
+                    )
                 try:
                     async for event in inner:
                         yield encoder.encode(event)

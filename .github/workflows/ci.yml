@@ -104,6 +104,36 @@ jobs:
           retention-days: 30
           if-no-files-found: ignore
 
+  e2e-missions:
+    name: E2E Missions
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          cache-dependency-glob: agent-builder/uv.lock
+      - run: npm ci
+      - run: uv sync --project agent-builder --locked --no-dev
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e:missions
+        env:
+          DATABASE_URL: postgres://build:build@localhost:5432/build
+          AUTH_DISABLED: "true"
+          NEXT_TELEMETRY_DISABLED: "1"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: playwright-traces-missions
+          path: test-results/missions/
+          retention-days: 30
+          if-no-files-found: ignore
+
   image:
     name: Image boot (node:24-alpine)
     # Packaging gate (#96): the e2e job certifies the standalone server.js

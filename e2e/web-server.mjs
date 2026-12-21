@@ -48,6 +48,7 @@ import {
 const APP_PORT = Number(process.env.E2E_APP_PORT || 3990);
 const APP_URL = `http://127.0.0.1:${APP_PORT}`;
 const MOCK_PORT = Number(process.env.E2E_MOCK_AGENT_PORT || 3999);
+const missionMode = process.argv.includes("--missions");
 
 // Image mode (stretch, #96): when E2E_APP_IMAGE names a built image, the
 // app under test is that container instead of a local spawn of the
@@ -259,9 +260,14 @@ async function main() {
   //    of a raw EADDRINUSE unhandled-error stack from a dying child
   //    (issue #138). The Postgres port is deliberately NOT checked: it is
   //    picked free at boot below.
+  const missionStack = missionMode ? await import("./missions/stack.mjs") : null;
+  const missionPorts = missionMode ? await import("./missions/scenario.mjs") : null;
   for (const { label, port, envVar } of [
     { label: "app", port: APP_PORT, envVar: "E2E_APP_PORT" },
-    { label: "mock agent", port: MOCK_PORT, envVar: "E2E_MOCK_AGENT_PORT" },
+    ...(missionPorts ? [
+      { label: "AgentOS", port: missionPorts.AGENTOS_PORT, envVar: "E2E_AGENTOS_PORT" },
+      { label: "Mission provider fixture", port: missionPorts.PROVIDER_PORT, envVar: "E2E_MISSION_PROVIDER_PORT" },
+    ] : [{ label: "mock agent", port: MOCK_PORT, envVar: "E2E_MOCK_AGENT_PORT" }]),
     { label: "email catcher", port: EMAIL_CATCHER_PORT, envVar: "E2E_EMAIL_CATCHER_PORT" },
   ]) {
     let free;
@@ -342,13 +348,18 @@ async function main() {
     mockAgentJwtSecret: MOCK_AGENT_JWT_SECRET,
   });
   log(`seeded: ${seedInfo.adminEmail} + ${seedInfo.memberEmail} + ${seedInfo.agents.length} agent(s)`);
+  if (missionStack) await pool.query("CREATE DATABASE agentos_e2e");
   await pool.end();
 
-  // 3. Mock AG-UI agent — loopback-only, the seeded agent's endpoint.
-  log("starting mock AG-UI agent...");
-  const mockServer = await startMockAgent(MOCK_PORT);
-  cleanup.push(() => mockServer.close());
-  log(`mock agent listening on 127.0.0.1:${MOCK_PORT}`);
+  if (missionStack) {
+    log("starting AgentOS and local Mission providers...");
+    await missionStack.startMissionStack(dbUrl, APP_URL, cleanup);
+  } else {
+    log("starting mock AG-UI agent...");
+    const mockServer = await startMockAgent(MOCK_PORT);
+    cleanup.push(() => mockServer.close());
+    log(`mock agent listening on 127.0.0.1:${MOCK_PORT}`);
+  }
 
   // 3b. Email catcher — loopback-only, the mail transport's local target.
   //     The app env below sets RESEND_API_KEY (flips the app's EMAIL_ENABLED
@@ -435,7 +446,10 @@ async function main() {
     // does not read mail).
     RESEND_API_KEY: "e2e-only-throwaway-resend-key",
     RESEND_BASE_URL: `http://127.0.0.1:${EMAIL_CATCHER_PORT}`,
+    ...missionStack?.missionAppEnv(APP_URL),
   };
+
+  if (missionStack) await missionStack.seedAndStartMissionWorker(seedInfo, appEnv, cleanup);
 
   if (APP_IMAGE) {
     log(`starting app image ${APP_IMAGE}...`);

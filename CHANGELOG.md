@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Stop a Mission run when an approved tool has an uncertain outcome.**
+  The agent waits for your recovery review before making another model request.
+
 - **Recover from Mission failures safely.** Retry work on backoff when no
   external tool attempt was recorded. Review uncertain tool outcomes,
   repeated failures, and stalled work in Chat before the agent continues

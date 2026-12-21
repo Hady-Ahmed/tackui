@@ -65,7 +65,10 @@ async def test_corrective_report_attempt_cannot_execute_tools_even_with_allow_po
 
 
 async def test_a_tool_error_stops_the_run_instead_of_inviting_the_model_to_repeat_it():
+    authorized = []
+
     async def callback(*args, **kwargs):
+        authorized.append(kwargs["payload"]["tool"])
         return httpx.Response(200, json={"authorized": True})
 
     def effectful_tool():
@@ -75,8 +78,15 @@ async def test_a_tool_error_stops_the_run_instead_of_inviting_the_model_to_repea
         return [Function(name="mcp_write", entrypoint=effectful_tool, skip_entrypoint_processing=True)]
 
     agent = SimpleNamespace(aget_tools=get_tools)
-    enforce_tool_policy(agent, {"default": "allow", "rules": []}, [], independent=False, recovery=guard(callback))
+    recovery = guard(callback)
+    enforce_tool_policy(agent, {"default": "allow", "rules": []}, [], independent=False, recovery=recovery)
     functions = await agent.aget_tools()
     call = FunctionCall(function=functions[0], arguments={}, call_id="call-1")
     with pytest.raises(StopAgentRun, match="uncertain outcome"):
         await call.aexecute()
+    assert recovery.uncertain
+
+    followup = FunctionCall(function=functions[0], arguments={}, call_id="call-2")
+    with pytest.raises(StopAgentRun, match="uncertain outcome"):
+        await followup.aexecute()
+    assert authorized == ["mcp_write"]

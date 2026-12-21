@@ -12,19 +12,34 @@ install — the journey that closes the pure-app tier), below. Run
 with `npm run test:e2e` (builds first) — or `npm run test:e2e:local` to
 reuse an existing build.
 
-### Missions are not in this harness yet
+### Full-stack Mission journey
 
-A Tier 2 mission browser journey (`e2e/missions/`, `test:e2e:missions`) is
-not part of the suite. The mission run path needs the Python AgentOS
-dispatcher, which this harness does not start, and mission creation correctly
-rejects the seeded manual agent. Do not add a mission spec to the Tier 1
-battery: without the dispatcher it would hang or flake. The mission flow is
-covered where the real boundary is reachable — `lib/missions/run-cycle.test.ts`
-(real Postgres, fake AG-UI runner: claims, cycles, pauses, approvals) and
-`agent-builder/tests/test_etsy_mission_flow.py` (real toolkit, mocked Etsy
-HTTP: five drafts, five images, one done report). Adding the browser journey
-means extending `e2e/web-server.mjs` to boot AgentOS and seeding a
-builder-origin agent; that is a separate harness change.
+Run `uv sync --project agent-builder --locked --no-dev` once to install
+AgentOS, then run `npm run test:e2e:missions`. The command builds the app
+and production worker bundle before running a separate Chromium suite.
+Use `npm run test:e2e:missions:local` to reuse those builds.
+
+The Mission harness boots the production standalone app, the production
+worker bundle, and AgentOS against one disposable PostgreSQL container
+with separate app and AgentOS databases. It registers a builder agent
+through the AgentOS component API and seeds the test user's model
+credential and Etsy connection using the app's stores. The test uses real
+browser sign-in and Mission controls. The model and Etsy use loopback
+HTTP fixtures. The fixture implements the listing write before returning
+an error so the test can count external effects independently of Mission
+state.
+
+The journey launches with a future check-in, then uses an authenticated
+webhook and replays it. It approves a parked Etsy update, reviews the
+uncertain outcome, takes over the next active run, and hands it back with
+notes. It checks that Etsy received one write, the notes reached the next
+model request, and the scheduled check-in is still pending. The dedicated
+CI job saves traces under `test-results/missions/`.
+
+This variant uses app port 3991, AgentOS port 3996, and provider port 3997.
+The overrides are `E2E_APP_PORT`, `E2E_AGENTOS_PORT`, and
+`E2E_MISSION_PROVIDER_PORT`. The shared email catcher port is 3998
+(`E2E_EMAIL_CATCHER_PORT`).
 
 ## What's real, what's faked
 

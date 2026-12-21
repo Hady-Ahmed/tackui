@@ -986,7 +986,8 @@ new key will send again).
 ## Failure recovery
 
 The dispatcher records an attempt before calling a tool that may have
-external effects. A tool exception ends the run for recovery review. If a
+external effects. A tool exception ends the run before the next model request,
+including when the run is continuing from an approval. If a
 cycle fails or its lease expires after an attempt,
 the mission asks for a recovery review in Chat. It lists up to sixteen
 tool names from the cycle. Tool arguments and responses stay out of that
@@ -1126,18 +1127,13 @@ email needs a verified Resend sender; artifacts need a reachable bucket.
 
 ## Limitations and deferred work
 
-The plan's final gaps, both deliberate:
-
 - Etsy has no sandbox. Every Etsy test mocks HTTP; connecting a real shop and
   creating drafts happens in Etsy Developer Mode. Real publish/delete/
   inventory tools are a phase-2 follow-up.
-- The browser Tier 2 mission journey is not in the Playwright harness yet:
-  the mission run path needs the AgentOS dispatcher, which the Tier 1 harness
-  does not start, and mission creation rejects manual agents. Coverage lives
-  at the worker/executor level (`lib/missions/run-cycle.test.ts`) and the
-  Etsy tool boundary (`agent-builder/tests/test_etsy_mission_flow.py`), which
-  runs five drafts, five image uploads, and one done report. See
-  [e2e.md](./e2e.md).
+- The separate full-stack browser journey (`npm run test:e2e:missions`)
+  runs the app, worker, and AgentOS with local model and Etsy fixtures.
+  Real seller credentials and provider behavior still need the manual
+  check above. See [the Mission E2E harness](./e2e.md#full-stack-mission-journey).
 
 Everything else in this document exists (`app/api/missions/`,
 `components/missions/`, `app/api/connections/`,
