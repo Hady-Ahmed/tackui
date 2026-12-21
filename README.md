@@ -160,6 +160,8 @@ enable social login.
 Compose persists app Postgres data in `pg_data`, AgentOS Postgres data in
 `pg_data_builder`, and Mission artifacts in `minio_data`. Keep all three
 volumes and the corresponding secrets when backing up a full deployment.
+See the [backup and restore procedure](docs/backup-and-restore.md) to rehearse
+recovery into a separate stack.
 
 ### Updating
 

@@ -46,6 +46,26 @@ The project owner repeated the composer check on a physical phone and confirmed
 that the typing box and send control stayed above the keyboard, Return inserted
 a newline, and dismissing the keyboard returned the composer to its usual position.
 
+The Checkout follow-up exercised two TackUI processes against one local
+Postgres and Stripe sandbox. Concurrent and sequential requests reused one
+Checkout, including after simulating a lost local session-ID write. Changing
+the selection expired the old link. In a separate sandbox Billing API test,
+Stripe declined the same invoice twice. TackUI received the signed incomplete
+subscription event and blocked a second purchase. A valid payment activated
+the same Team subscription with three seats and TackUI received the signed
+update. Stripe's hosted Checkout opened, but its card fields did not load in
+the test browser, so decline and recovery inside the hosted form remain
+unverified.
+
+The local restore drill copied two PostgreSQL 16 databases and private
+artifact bytes into empty targets. The restored stack retained an authenticated
+session and accepted a fresh sign-in. It reopened a conversation, used the
+restored encrypted model credential for a new turn, and retained a knowledge
+attachment and its vectors. An owner's artifact download matched its original
+checksum and anonymous access was denied. The worker completed a new Mission
+and saved a new artifact to the restored bucket. See the
+[backup and restore procedure](./backup-and-restore.md).
+
 Lint, TypeScript, 3,347 Vitest tests, and 400 AgentOS tests passed.
 Postgres and pgvector tests used disposable containers. The browser harness
 used separate databases and test accounts.
@@ -57,14 +77,12 @@ used separate databases and test accounts.
    registered MCP URLs for execution. Require private-network egress controls
    for tenant traffic in both services and verify those controls in the
    deployment. See the [OWASP SSRF prevention guide](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html).
-2. **Exercise rejected payments and repeated Checkout in a sandbox.**
-   Hosted confirmation and actual sandbox webhook delivery have been tested
-   against the local build. At rollout, verify the deployed webhook and
-   portal return origin, and set `STRIPE_PORTAL_UPGRADE_CONFIGURATION_ID` to
-   the deployment's dedicated configuration. A new Free workspace can still
-   open multiple pending Checkout sessions before its first subscription
-   lands. Reconcile any already duplicated subscriptions through Stripe
-   before rollout.
+2. **Verify deployed billing and hosted Checkout recovery.** At rollout,
+   verify the deployed webhook and portal return origin, and set
+   `STRIPE_PORTAL_UPGRADE_CONFIGURATION_ID` to the deployment's dedicated
+   configuration. Expire any open links issued before Checkout tracking,
+   reconcile any existing duplicate subscriptions, and complete a test-card
+   decline followed by a successful payment in Stripe's hosted Checkout.
 3. **Make the default self-host exposure deliberate.** The Compose quick
    start publishes the app port with auth disabled. On a reachable shared
    host, configure auth before exposure. Decide whether to bind the default
@@ -72,11 +90,10 @@ used separate databases and test accounts.
    A deployment without a Mission callback secret also starts a worker that
    exits. Decide how to enable the worker explicitly while preserving
    existing deployments with Missions configured.
-4. **Verify a representative recovery from existing data.** The test suite
-   covered a clean migration, selected legacy data, reconnect handling, and
-   Mission lease recovery. Rehearse restoring both Postgres databases and
-   the object store with the same encryption key. Check the app, worker,
-   and AgentOS together after upgrade.
+4. **Verify recovery with the deployment's own backup services.** The local
+   PostgreSQL and object store restore drill passed. Record and verify the
+   backup and recovery process for the hosted database and bucket, including
+   Stripe reconciliation before reopening purchases from a restored backup.
 5. **Run the deployments' external integrations.** Google, GitHub, OIDC,
    live Resend, live Etsy, and the production artifact bucket were outside
    this pass. Check long conversations and streamed replies on real devices.
