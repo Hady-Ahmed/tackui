@@ -132,7 +132,8 @@ managed there before upgrading. See [Stripe's confirmation flow](https://docs.st
 - `checkAgentCountLimit(orgId)` — POST `/api/agents` rejects (402) when
   the org is at its plan's agent cap (free ≤ 3). Pro/team unlimited.
   Builder-agent creates (`POST /api/agents/builder`) count against the
-  same cap.
+  same cap. When billing is disabled, the error tells users to free an
+  agent slot and the builder leaves them on the form.
 - `checkMemberCountLimit(orgId, currentCount)` — invite path rejects
   (402) when at the seat cap. The Better Auth membership gate allows
   purchased Team seats for active or trialing subscriptions. The cap is
@@ -154,7 +155,8 @@ managed there before upgrading. See [Stripe's confirmation flow](https://docs.st
 - `checkCanCreateOrg(orgId)` — always returns null (allowed). Workspace
   creation is free and unrestricted (Vercel/GitHub model): a Free
   workspace has 3 agents max, 1 member, no invites — harmless. The Team
-  plan gates *invites* (via `membershipLimit`), not workspace creation.
+  invitation hook and `membershipLimit` check whether the workspace can
+  invite and admit another member.
 
 The rate-limit middleware (`lib/ratelimit/middleware.ts`) accepts an
 optional `opts.max` override so the copilotkit route can feed plan-derived

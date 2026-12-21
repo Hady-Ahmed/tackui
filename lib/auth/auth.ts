@@ -7,6 +7,7 @@ import { getMembershipLimit } from "@/lib/billing/subscription-store";
 import { TRUST_CF_CONNECTING_IP } from "@/lib/ratelimit/client-ip";
 import { maxFromEnv } from "@/lib/ratelimit/limits";
 import { sessionCreateBeforeHook } from "./personal-org";
+import { requireInvitationSeat } from "./workspace-invitations";
 
 const AUTH_DISABLED = process.env.AUTH_DISABLED === "true";
 
@@ -61,16 +62,19 @@ function buildPlugins(): BetterAuthPlugin[] {
       // allowUserToCreateOrganization — always true. Creating workspaces
       // is free and unrestricted (Vercel/GitHub model): a Free workspace
       // has 3 agents max, 1 member, no invites — harmless. The Team plan
-      // gates *invites* (via membershipLimit below), not workspace
+      // gates invitations and joining, not workspace
       // creation. The personal org auto-created on signup goes through
       // the session hook, NOT this gate.
       allowUserToCreateOrganization: async () => true,
       // membershipLimit — per-org seat cap. free/pro = 1 (personal, no
-      // invites), team = subscription.seats. better-auth rejects invites
+      // invites), team = subscription.seats. Better Auth rejects accepts
       // past this with ORGANIZATION_MEMBERSHIP_LIMIT_REACHED.
       membershipLimit: async (_user, org) => {
         if (!org?.id) return 1;
         return getMembershipLimit(org.id);
+      },
+      organizationHooks: {
+        beforeCreateInvitation: ({ organization }) => requireInvitationSeat(organization.id),
       },
       // sendInvitationEmail — fires when a user invites someone by email.
       // Env-gated: when SMTP is configured (RESEND_API_KEY set), the

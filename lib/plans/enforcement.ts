@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { SAAS_MODE } from "@/lib/config/saas";
+import { BILLING_ENABLED, SAAS_MODE } from "@/lib/config/saas";
 import { getOrgPlan, getSubscription } from "@/lib/billing/subscription-store";
 import {
   getPlanLimits,
@@ -68,9 +68,10 @@ export async function checkAgentCountLimit(
   if (limits.maxAgents === null) return null; // unlimited
   const current = await countAgents(orgId);
   if (current >= limits.maxAgents) {
+    const recovery = BILLING_ENABLED ? "Upgrade to add more." : "Remove an agent to add another.";
     return NextResponse.json(
       {
-        error: `Your plan allows up to ${limits.maxAgents} agent${limits.maxAgents === 1 ? "" : "s"}. Upgrade to add more.`,
+        error: `Your plan allows up to ${limits.maxAgents} agent${limits.maxAgents === 1 ? "" : "s"}. ${recovery}`,
         code: "PLAN_AGENT_LIMIT",
         limit: limits.maxAgents,
         current,

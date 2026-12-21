@@ -601,7 +601,7 @@ function AgentsPageInner() {
         // Same paywall moment the builder form handles: the plan-cap 402
         // opens the upgrade dialog for org admins instead of leaving a
         // dead-end error message.
-        if (data.code === "PLAN_AGENT_LIMIT" && canManage) setUpgradeOpen(true);
+        if (data.code === "PLAN_AGENT_LIMIT" && canManage && billing) setUpgradeOpen(true);
         return;
       }
 

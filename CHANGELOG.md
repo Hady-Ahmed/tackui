@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: Apply SaaS limits when sending invitations or adding agents.**
+  Full workspaces cannot send new invitations. With billing disabled,
+  agent creation explains how to make room.
+
 - **Fixed: Give the mobile Back to chat control a screen-reader label.**
 
 - **Security: Exclude the AgentOS directory from web image builds**, including

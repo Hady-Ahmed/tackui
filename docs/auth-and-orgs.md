@@ -162,8 +162,9 @@ providers are exposed to the login UI via `GET /api/auth/config`
 - `components/invite-dialog.tsx` — invite-by-email modal for org
   owners/admins. Calls `authClient.organization.inviteMember`. Shows a
   live seats-remaining counter from `/api/org`; the server-side
-  `membershipLimit` is the backstop (returns
-  `ORGANIZATION_MEMBERSHIP_LIMIT_REACHED` past the cap). At the cap the
+  invitation hook checks current membership before creating a new invitation
+  and returns `PLAN_SEAT_LIMIT` when full. Better Auth rechecks the cap when
+  the invitee accepts. At the cap the
   pane keeps the cap banner and its Cancel exit and offers a **Manage
   seats** button that opens the Stripe Customer Portal (`POST
   /api/billing/portal`) — the only place seats actually increase — with
@@ -200,8 +201,8 @@ providers are exposed to the login UI via `GET /api/auth/config`
   the account-menu member count update everywhere. An **over-limit
   banner** (amber) surfaces the post-cancellation state where a
   downgraded Team org has more members than the Free 1-member cap —
-  informational only; the server blocks new invites via
-  `membershipLimit`, nothing breaks. Redirects to `/app` under solo
+  informational only. The invitation hook blocks new invites and
+  `membershipLimit` checks acceptance. Redirects to `/app` under solo
   mode (no multi-user meaning). The account menu's "Manage members"
   link is gated identically to "Invite member" (`canManage &&
   maxMembers === null` — self-host or Team plan). Billing buttons
@@ -224,8 +225,7 @@ providers are exposed to the login UI via `GET /api/auth/config`
   server-side by better-auth; the page only hides controls for
   non-admins, the backstop is server-side. Removing a member needs no
   plan-enforcement check — it only ever increases `seatsRemaining`;
-  better-auth's `membershipLimit` is the live invite gate and
-  decrements automatically on removal.
+  seat checks read the live member count, so removal frees a seat.
 - `app/api/org/route.ts` — GET returning the user's orgs + roles +
   per-org plan/seats/memberCount + active org + canCreateOrg
   (read-only aggregate — LEFT JOINs `subscriptions` so Free orgs appear
