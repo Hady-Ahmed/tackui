@@ -22,7 +22,7 @@ export function AccountMenu({ collapsed = false }: { collapsed?: boolean } = {})
   const { config } = useAuthConfig();
   const { billing } = useBilling();
   const { canManage } = useCanManageAgents();
-  const { count: pendingInvites } = useInvitations();
+  const { count: pendingInvites } = useInvitations(session?.user.emailVerified === true);
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);

@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: Explain the verified email requirement on Invitations and let
+  users retry a temporary load failure.** The account menu checks pending
+  invitations for verified accounts.
+
 - **Fixed: Preserve a workspace's replacement subscription when Stripe
   delivers an older subscription's cancellation.**
 

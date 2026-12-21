@@ -33,13 +33,14 @@ export default function InvitationsPage() {
   const TRANSPORT_ERROR = "Couldn't reach the server — please try again.";
   const REFRESH_ERROR = "Couldn't refresh the list — the change was saved.";
   const { refresh: refreshOrgs } = useOrgs();
-  const { refresh: refreshInvites } = useInvitations();
+  const { refresh: refreshInvites } = useInvitations(false);
   const [invitations, setInvitations] = useState<Invitation[]>([]);
   const [listLoaded, setListLoaded] = useState(false);
   const [initialLoading, setInitialLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [actioning, setActioning] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [verificationRequired, setVerificationRequired] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
 
   async function load(mode: "initial" | "refresh") {
@@ -63,7 +64,11 @@ export default function InvitationsPage() {
       }
       if (result.error) {
         if (mode === "initial") {
-          setError(result.error.message ?? "Failed to load invitations");
+          if (result.error.code === "EMAIL_VERIFICATION_REQUIRED_FOR_INVITATION") {
+            setVerificationRequired(true);
+          } else {
+            setError(result.error.message ?? "Failed to load invitations");
+          }
         } else {
           // The action succeeded; the pinned copy says which half failed.
           setRefreshError(REFRESH_ERROR);
@@ -165,9 +170,22 @@ export default function InvitationsPage() {
         </header>
 
       {error && (
-        <div className="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
-          {error}
+        <div role="alert" className="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
+          <p>{error}</p>
+          {!listLoaded && (
+            <button type="button" onClick={() => void load("initial")} className="mt-2 font-medium underline">
+              Retry
+            </button>
+          )}
         </div>
+      )}
+
+      {verificationRequired && (
+        <p role="status" className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-300">
+          Verify your email address to see workspace invitations. If your deployment
+          does not send verification emails, ask your administrator how to sign in
+          with a verified email address.
+        </p>
       )}
 
       {refreshError && (

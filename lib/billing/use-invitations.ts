@@ -48,7 +48,7 @@ async function fetchInvitations(): Promise<void> {
   }
 }
 
-export function useInvitations(): {
+export function useInvitations(loadOnMount: boolean): {
   count: number;
   invitations: InvitationSummary[];
   refresh: () => void;
@@ -57,6 +57,7 @@ export function useInvitations(): {
   const [invitations, setInvitations] = useState(cachedInvitations);
 
   useEffect(() => {
+    if (!loadOnMount) return;
     let cancelled = false;
     if (!inflight) inflight = fetchInvitations();
     inflight.finally(() => {
@@ -68,7 +69,7 @@ export function useInvitations(): {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [loadOnMount]);
 
   function refresh() {
     inflight = fetchInvitations().then(() => {
@@ -77,7 +78,7 @@ export function useInvitations(): {
     });
   }
 
-  return { count, invitations, refresh };
+  return { count: loadOnMount ? count : 0, invitations: loadOnMount ? invitations : [], refresh };
 }
 
 export function resetInvitationsCache() {

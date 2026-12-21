@@ -252,10 +252,11 @@ pages, signup shows "check your email" screen. When unset: graceful fallback
 - Password reset request calls `authClient.requestPasswordReset`
   (anti-enumeration); the reset form reads `?token=` and calls
   `authClient.resetPassword`.
-- Invitations also send email when configured (`invitationEmail` template),
-  gated by `sendInvitationEmail` in the organization plugin config; the
-  invitee discovers the invite via the pending-invitations badge in the
-  account menu otherwise.
+- Invitations send email when configured (`invitationEmail` template).
+  Better Auth requires a verified account email to list invitations. On
+  deployments without Resend, recipients can use the pending-invitations
+  badge after signing in through a provider that verifies their email.
+  Invitations explains the requirement when the account email is unverified.
 
 ## Future / extension points
 
