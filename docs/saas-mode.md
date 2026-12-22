@@ -139,6 +139,26 @@ configuration's ID. Keep the default portal configuration for billing
 management. Existing subscriptions that need payment attention can be
 managed there before upgrading. See [Stripe's confirmation flow](https://docs.stripe.com/customer-management/portal-deep-links#subscription-update-confirm).
 
+### Replace a Price while keeping existing subscriptions
+
+Create the replacement recurring Price on the same Stripe product. Before
+switching `STRIPE_PRICE_PRO` or `STRIPE_PRICE_TEAM`, put the outgoing ID in
+`STRIPE_LEGACY_PRICE_PRO_IDS` or `STRIPE_LEGACY_PRICE_TEAM_IDS` on the web
+service. Each legacy variable accepts a comma-separated list. Retain the
+older IDs for as long as existing subscriptions use them, and list each ID
+under its own plan. The current checkout Price IDs take precedence if an ID
+also appears in a legacy list. A legacy ID listed under both plans has no
+paid-plan mapping.
+
+The webhook uses the legacy IDs to preserve a subscriber's plan when Stripe
+sends a subscription update. An eligible Pro subscription on an older Price
+can still upgrade to the current Team Price. New purchases use the current
+Price IDs and existing subscriptions keep their Stripe rate unless explicitly
+changed. When replacing the Team Price, add the new Price to the relevant
+Portal configurations and retain any Price still needed for existing seat
+management. Update the public pricing page and in-app upgrade dialog to
+match the new checkout amounts. See [Stripe's price management guide](https://docs.stripe.com/products-prices/manage-prices#create-a-price).
+
 ## Plan enforcement (SaaS-only)
 
 `lib/plans/enforcement.ts` — every function short-circuits to

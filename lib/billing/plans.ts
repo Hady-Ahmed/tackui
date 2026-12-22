@@ -112,20 +112,22 @@ export function defaultPlan(): PlanId {
   return SAAS_MODE ? "free" : "self-host";
 }
 
-/**
- * Map a Stripe Price ID back to a plan id. The price IDs come from env
- * (`STRIPE_PRICE_PRO`, `STRIPE_PRICE_TEAM`). Anything else (including
- * `undefined`) resolves to "free" — this is the safe default for the
- * webhook handler when a price doesn't match a known plan (e.g. an
- * archived price from a pre-launch test).
- */
+/** Map current and grandfathered Stripe Price IDs to the subscribed plan. */
 export function planIdFromPriceId(priceId: string | null | undefined): PlanId {
   // Guard empty price ids first — an unset price must never match an unset
   // env var (`undefined === undefined` would otherwise wrongly return "team").
   if (!priceId) return "free";
   if (priceId === process.env.STRIPE_PRICE_TEAM) return "team";
   if (priceId === process.env.STRIPE_PRICE_PRO) return "pro";
-  return "free";
+
+  const legacyPro = isLegacyPrice(priceId, process.env.STRIPE_LEGACY_PRICE_PRO_IDS);
+  const legacyTeam = isLegacyPrice(priceId, process.env.STRIPE_LEGACY_PRICE_TEAM_IDS);
+  if (legacyPro === legacyTeam) return "free";
+  return legacyPro ? "pro" : "team";
+}
+
+function isLegacyPrice(priceId: string, ids: string | undefined): boolean {
+  return ids?.split(",").some((id) => id.trim() === priceId) ?? false;
 }
 
 /**

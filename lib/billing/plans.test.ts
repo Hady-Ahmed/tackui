@@ -83,6 +83,7 @@ describe("billing/plans", () => {
     afterEach(() => {
       delete process.env.STRIPE_PRICE_PRO;
       delete process.env.STRIPE_PRICE_TEAM;
+      vi.unstubAllEnvs();
       vi.resetModules();
     });
 
@@ -94,6 +95,30 @@ describe("billing/plans", () => {
     it("maps STRIPE_PRICE_PRO → pro", () => {
       process.env.STRIPE_PRICE_PRO = "price_pro_xxx";
       expect(planIdFromPriceId("price_pro_xxx")).toBe("pro");
+    });
+
+    it("preserves the plan for each configured legacy price after a price change", () => {
+      vi.stubEnv("STRIPE_LEGACY_PRICE_PRO_IDS", "price_old_pro, price_older_pro, ");
+      vi.stubEnv("STRIPE_LEGACY_PRICE_TEAM_IDS", " price_old_team,price_older_team");
+      process.env.STRIPE_PRICE_PRO = "price_current_pro";
+      process.env.STRIPE_PRICE_TEAM = "price_current_team";
+
+      expect(planIdFromPriceId("price_old_pro")).toBe("pro");
+      expect(planIdFromPriceId("price_older_pro")).toBe("pro");
+      expect(planIdFromPriceId("price_old_team")).toBe("team");
+      expect(planIdFromPriceId("price_older_team")).toBe("team");
+      expect(planIdFromPriceId("price_old")).toBe("free");
+    });
+
+    it("gives current prices priority and rejects legacy prices claimed by both plans", () => {
+      vi.stubEnv("STRIPE_LEGACY_PRICE_PRO_IDS", "price_shared,price_current_team");
+      vi.stubEnv("STRIPE_LEGACY_PRICE_TEAM_IDS", "price_shared,price_current_pro");
+      process.env.STRIPE_PRICE_PRO = "price_current_pro";
+      process.env.STRIPE_PRICE_TEAM = "price_current_team";
+
+      expect(planIdFromPriceId("price_current_pro")).toBe("pro");
+      expect(planIdFromPriceId("price_current_team")).toBe("team");
+      expect(planIdFromPriceId("price_shared")).toBe("free");
     });
 
     it("defaults to free for unknown / null / undefined price ids", () => {

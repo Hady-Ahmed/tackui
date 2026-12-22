@@ -20,12 +20,6 @@ vi.mock("@/lib/billing/subscription-store", () => ({
   getOrgIdByCustomerId: (...a: unknown[]) => mockGetOrgIdByCustomerId(...a),
 }));
 
-// Mock plans so price-id → plan mapping is deterministic.
-vi.mock("@/lib/billing/plans", () => ({
-  planIdFromPriceId: (priceId: string | null) =>
-    priceId === "price_team" ? "team" : priceId === "price_pro" ? "pro" : "free",
-}));
-
 function stripeInstance() {
   return {
     webhooks: { constructEventAsync: mockConstructEvent },
@@ -67,6 +61,8 @@ async function postWebhook(body = "{}", sig = "t=1,v1=valid") {
 
 describe("POST /api/billing/webhook", () => {
   beforeEach(() => {
+    vi.stubEnv("STRIPE_PRICE_PRO", "price_pro");
+    vi.stubEnv("STRIPE_PRICE_TEAM", "price_team");
     mockConstructEvent.mockReset();
     mockRetrieveSubscription.mockReset();
     mockGetStripe.mockReset();
@@ -76,6 +72,7 @@ describe("POST /api/billing/webhook", () => {
     mockGetStripe.mockReturnValue(stripeInstance());
   });
   afterEach(() => {
+    vi.unstubAllEnvs();
     vi.resetModules();
   });
 
@@ -155,6 +152,23 @@ describe("POST /api/billing/webhook", () => {
     expect(mockUpsert).toHaveBeenCalledWith(
       expect.objectContaining({ orgId: "org-B", plan: "pro" }),
     );
+  });
+
+  it("preserves an active subscriber's Pro plan after the Checkout price changes", async () => {
+    vi.stubEnv("STRIPE_PRICE_PRO", "price_new_pro");
+    vi.stubEnv("STRIPE_LEGACY_PRICE_PRO_IDS", "price_pro");
+    mockConstructEvent.mockResolvedValue(event(
+      "customer.subscription.updated",
+      subscription({ metadata: { orgId: "org-grandfathered" } }),
+    ));
+
+    expect((await postWebhook()).status).toBe(200);
+    expect(mockUpsert).toHaveBeenCalledWith(expect.objectContaining({
+      orgId: "org-grandfathered",
+      stripeSubscriptionId: "sub_123",
+      plan: "pro",
+      status: "active",
+    }));
   });
 
   it("customer.subscription.updated falls back to customer-id lookup", async () => {

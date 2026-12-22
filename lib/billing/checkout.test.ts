@@ -108,6 +108,37 @@ describe("createCheckoutSession", () => {
     expect(mocks.checkout).not.toHaveBeenCalled();
   });
 
+  it("upgrades a grandfathered Pro subscription in place to the current Team price", async () => {
+    vi.stubEnv("STRIPE_PRICE_PRO", "price_new_pro");
+    vi.stubEnv("STRIPE_LEGACY_PRICE_PRO_IDS", "price_pro");
+    vi.stubEnv("STRIPE_LEGACY_PRICE_TEAM_IDS", "price_old_team");
+
+    await expect(createCheckoutSession("workspace", "team", { customerEmail: email, seats: 3 }))
+      .resolves.toEqual({ url: "https://billing.stripe.com/test" });
+    expect(mocks.portal).toHaveBeenCalledWith(expect.objectContaining({
+      customer,
+      flow_data: expect.objectContaining({
+        subscription_update_confirm: {
+          subscription: "sub_existing",
+          items: [{ id: "si_existing", price: "price_team", quantity: 3 }],
+        },
+      }),
+    }));
+    expect(mocks.checkout).not.toHaveBeenCalled();
+  });
+
+  it("uses only the current Pro price for new Checkout sessions", async () => {
+    vi.stubEnv("STRIPE_PRICE_PRO", "price_new_pro");
+    vi.stubEnv("STRIPE_LEGACY_PRICE_PRO_IDS", "price_pro");
+    mocks.getSubscription.mockResolvedValue(null);
+
+    await expect(createCheckoutSession("workspace", "pro", { customerEmail: email }))
+      .resolves.toEqual({ url: checkoutUrl });
+    expect(mocks.checkout).toHaveBeenCalledWith(expect.objectContaining({
+      line_items: [{ price: "price_new_pro", quantity: 1 }],
+    }), expect.anything());
+  });
+
   it.each([
     { ...pro, customer: "cus_other" },
     { ...pro, metadata: { orgId: "another-workspace" } },

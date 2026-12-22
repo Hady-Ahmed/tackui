@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: Preserve paid plans after a Stripe price change.** Configure legacy
+  Price IDs to keep existing subscribers on their plans and eligible Pro
+  subscribers able to upgrade to Team.
+
 - **Fixed: Show the limits that apply after a payment lapse.** The account
   menu still offers access to the existing subscription for payment recovery.
 
