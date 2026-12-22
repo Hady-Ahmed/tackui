@@ -97,6 +97,40 @@ The final branch passed lint, TypeScript, 3,369 Vitest tests, 401 AgentOS tests,
 browser smoke tests. The Alpine app and worker passed the image boot check.
 The database and browser suites used disposable services and test accounts.
 
+## Local OIDC smoke test
+
+The browser smoke passed in a separate worktree based on `main` at `fa58341`
+with the OIDC-only button fix. TackUI ran in self-hosted mode with auth enabled
+on `127.0.0.1:3317`, Keycloak 26.8.4 on `127.0.0.1:8817`, and Postgres 16
+on `127.0.0.1:5547`. The database started without users or workspaces. Google
+and GitHub were unconfigured throughout the check.
+
+- **First sign-in.** Chromium opened `/app`, followed the redirect to sign-in,
+  and used **Continue with SSO**. After the Keycloak callback, TackUI created
+  a personal workspace with the test user as its sole owner and made it active.
+- **Sign-out.** TackUI removed the local session and Keycloak displayed
+  **You are logged out**. Visiting `/app` again required sign-in.
+- **Fresh sign-in.** A new Chromium browser context prompted for the test
+  user's Keycloak credentials. The new TackUI session had the same user ID
+  and active workspace ID. Postgres held one user, one OIDC account, one
+  workspace, one owner membership, and one active session.
+
+The disposable services and database were removed after the run.
+
+For a rerun, create a disposable Keycloak realm and a test user with a
+verified email, a name, and a permanent test password. Use an OpenID Connect
+client with client authentication and Standard flow enabled. Register
+`http://127.0.0.1:3317/api/auth/callback/oidc` as its exact valid redirect URI.
+Keep the scheme, host, and port identical in the browser, `BETTER_AUTH_URL`,
+and the registered callback. Set `OIDC_ISSUER` to the realm URL
+(`http://127.0.0.1:8817/realms/tackui-oidc-smoke` in this run), reachable by
+TackUI and the browser. Supply the client ID and secret, a disposable
+`DATABASE_URL`, `BETTER_AUTH_SECRET`, and `DB_ENCRYPTION_KEY`. Set
+`AUTH_DISABLED=false` and `SAAS_MODE=false`. Start or restart TackUI with
+`npm run dev -- --hostname 127.0.0.1 --port 3317` after setting the environment.
+Use a fresh browser context for the second sign-in so Keycloak has to
+authenticate again. [Keycloak Docker setup](https://www.keycloak.org/getting-started/getting-started-docker)
+
 ## Before production rollout
 
 1. **Confirm network isolation for tenant-selected endpoints.** The web

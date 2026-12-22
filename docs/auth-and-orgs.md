@@ -36,6 +36,11 @@ The `app/api/auth/[...all]/route.ts` handler mounts Better Auth; the enabled
 providers are exposed to the login UI via `GET /api/auth/config`
 (`lib/auth/use-auth-config.ts` fetches it once per page load).
 
+Set `OIDC_ISSUER`, `OIDC_CLIENT_ID`, and `OIDC_CLIENT_SECRET` to enable
+**Continue with SSO** on both sign-in and sign-up pages. OIDC can be the only
+configured external provider. Register the exact
+`{BETTER_AUTH_URL}/api/auth/callback/oidc` URL with the identity provider.
+
 ### Boot
 
 - `BETTER_AUTH_SECRET` — the app **throws on boot** if unset when
