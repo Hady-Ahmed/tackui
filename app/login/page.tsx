@@ -157,7 +157,7 @@ function LoginContent() {
           </div>
         )}
 
-        {config && config.social.length > 0 && (
+        {config && (config.social.length > 0 || config.oidc) && (
           <div className="space-y-2">
             {config.social.includes("google") && (
               <SocialButton provider="google" onClick={() => handleSocial("google")} label="Continue with Google" />

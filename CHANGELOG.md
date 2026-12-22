@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: Show Continue with SSO on OIDC-only installations.** The button is
+  available on both sign-in and sign-up pages when OIDC is configured.
+
 - **Fixed: Read live deployments through Railway’s public API.** The GitHub
   deploy workflow uses Railway’s supported status filter to compare the new
   commit with each running or sleeping service.

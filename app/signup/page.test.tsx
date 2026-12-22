@@ -86,7 +86,7 @@ function fillAndSubmitSignUp() {
   fireEvent.submit(document.querySelector("form") as HTMLFormElement);
 }
 
-describe("SignupPage — transport failures (#592)", () => {
+describe("SignupPage", () => {
   const originalLocation = window.location;
   let locationStub: { href: string; origin: string };
 
@@ -135,6 +135,18 @@ describe("SignupPage — transport failures (#592)", () => {
 
     expect(await screen.findByText(TRANSPORT_COPY)).toBeTruthy();
     expect(locationStub.href).toBe("");
+  });
+
+  it("starts OIDC sign-in when SSO is the only configured external provider", async () => {
+    signInSocial.mockResolvedValueOnce({ error: null });
+
+    await renderSignup({ social: [], oidc: true });
+    fireEvent.click(screen.getByRole("button", { name: "Continue with SSO" }));
+
+    expect(signInSocial).toHaveBeenCalledWith({
+      provider: "oidc",
+      callbackURL: "/app",
+    });
   });
 
   it("a successful sign-up with email verification still shows the check-your-email prompt", async () => {
