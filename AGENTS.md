@@ -281,7 +281,8 @@ no Docker required, no cleanup between runs (see `vitest.config.mjs`).
 - `agent-builder/` — the AgentOS service the agent builder runs on
   (Python/uv, own venv + `uv run pytest`; moved here from the old
   agent-warehouse monorepo — see `docs/agent-builder.md` and the
-  `ci-python.yml` workflow, which tests it only when the folder changes)
+  `ci-python.yml` workflow, which runs on every main push for the Railway
+  gate and on PRs that change the folder)
 - `proxy.ts` — cookie gate + per-IP flood protection + rate limiting
 - `docs/` — architecture deep-dives (index below)
 

@@ -1,15 +1,16 @@
 name: Python CI
 
 # The agent-builder service (agent-builder/) is a Python/uv project
-# living alongside the Next.js app. This workflow runs only when that
-# folder changes — app-only PRs never pay for it. Keep it non-required
+# living alongside the Next.js app. On PRs this workflow runs only when
+# that folder changes. Every main commit gets a result for the Railway
+# deploy gate, including when an earlier AgentOS change is still undeployed.
+# Keep it non-required
 # in branch protection: path-filtered workflows don't report a check at
 # all on PRs that don't touch the folder, and a required check that
 # never appears blocks the merge.
 on:
   push:
     branches: [main]
-    paths: ["agent-builder/**"]
   pull_request:
     paths: ["agent-builder/**"]
 

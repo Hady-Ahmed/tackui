@@ -1,0 +1,46 @@
+name: Deploy to Railway
+
+on:
+  workflow_run:
+    workflows: [CI, Python CI]
+    branches: [main]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  deploy:
+    name: Deploy verified main commit
+    if: >-
+      vars.RAILWAY_AUTODEPLOY_ENABLED == 'true' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    environment: railway-production
+    permissions:
+      actions: read
+      contents: read
+    concurrency:
+      group: railway-production-deploy
+      queue: max
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: node .github/scripts/deploy-railway.mjs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RAILWAY_AUTODEPLOY_ENABLED: ${{ vars.RAILWAY_AUTODEPLOY_ENABLED }}
+          RAILWAY_PROJECT_TOKEN: ${{ secrets.RAILWAY_PROJECT_TOKEN }}
+          RAILWAY_PROJECT_ID: ${{ vars.RAILWAY_PROJECT_ID }}
+          RAILWAY_ENVIRONMENT_ID: ${{ vars.RAILWAY_ENVIRONMENT_ID }}
+          RAILWAY_AGENTOS_SERVICE_ID: ${{ vars.RAILWAY_AGENTOS_SERVICE_ID }}
+          RAILWAY_WEB_SERVICE_ID: ${{ vars.RAILWAY_WEB_SERVICE_ID }}
+          RAILWAY_WORKER_SERVICE_ID: ${{ vars.RAILWAY_WORKER_SERVICE_ID }}

@@ -32,6 +32,48 @@ under SaaS mode
 is bypassed by the cookie gate + per-IP rate limit (Stripe calls
 server-to-server, signature-verified).
 
+## Deploy to Railway after application CI
+
+The opt-in [Deploy to Railway workflow](../.github/workflows/deploy-railway.yml)
+waits for successful `CI` and `Python CI` push runs on the same `main` commit.
+Railway's built-in [Wait for CI](https://docs.railway.com/deployments/github-autodeploys#wait-for-ci)
+also counts Dependabot updates recorded against that commit. This workflow
+uses the two named application workflows. Python CI runs for every push to
+`main` so a later green commit can deploy AgentOS changes from an earlier
+skipped rollout. Python CI stays path-filtered on PRs.
+
+The gate deploys the commit GitHub tested while it is still the tip of `main`.
+It compares each service with its own live revision. Changes under
+`agent-builder/` affect AgentOS. Changes outside that directory affect TackUI
+and the Mission worker. If a service has no recorded live revision, the gate
+deploys it. When AgentOS has changes, it must come online before TackUI and the
+Mission worker can start their deployments. TackUI and the worker deploy in
+parallel. The workflow waits for both rollouts to finish and reports any
+failures. GitHub queues rollout jobs, and a rerun picks up work from the
+current Railway deployments.
+
+### Enable the workflow
+
+1. In Railway, disable native GitHub autodeploys for `agent-builder`,
+   `tackui`, and `mission-worker` while keeping each service linked to its
+   GitHub source on `main`. Apply this as a settings-only change if you need
+   to avoid an immediate redeploy. Leave unrelated staged changes for their
+   own rollout.
+2. In GitHub, create an environment named `railway-production`. Add a
+   `RAILWAY_PROJECT_TOKEN` secret scoped to the production environment in
+   Railway. Add the environment variables `RAILWAY_PROJECT_ID`,
+   `RAILWAY_ENVIRONMENT_ID`, `RAILWAY_AGENTOS_SERVICE_ID`,
+   `RAILWAY_WEB_SERVICE_ID`, and `RAILWAY_WORKER_SERVICE_ID`. The workflow
+   checks the token's environment and the service names before deploying.
+3. Set the GitHub **repository** variable `RAILWAY_AUTODEPLOY_ENABLED` to
+   `true` when ready. The next successful pair of CI runs on `main` triggers
+   the workflow. To roll out the current `main` after enabling it, rerun its
+   `CI` workflow once both application workflows have run on that commit.
+   Clear the variable to pause future automated deployments.
+
+This workflow requests code deployments through Railway's API. Apply staged
+Railway changes and manage rollbacks separately in Railway.
+
 ## Billing (Stripe flat subscriptions, SaaS-only)
 
 - `lib/billing/plans.ts` — plan definitions (Free/Pro/Team) +

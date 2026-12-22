@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: Gate Railway deployments on TackUI’s CI.** The opt-in GitHub
+  Actions workflow deploys the tested main commit after CI and Python CI
+  pass. Dependabot check results no longer decide whether this workflow deploys.
+  Any AgentOS rollout finishes first, then TackUI and the Mission worker can
+  deploy in parallel.
+
 - **Security: Check tenant destinations when connecting.** Hosted AG-UI
   requests, reachability checks, artifact URL fetches, and builder MCP
   connections validate public addresses at connection time. Self-hosters
