@@ -16,7 +16,7 @@
  *   runner has already released `run_state` before a corrective retry;
  * - a stored report is authoritative and processed only once (the
  *   `report_processed` journal row is the idempotency marker);
- * - a tool-level approval pause is detected from unanswered risk-tool calls
+ * - a tool-level approval pause is reported by the Mission dispatcher
  *   (and, when present, the dispatcher's custom event) and becomes an
  *   `approval` blocker on a `waiting_approval` cycle.
  */
@@ -35,14 +35,10 @@ import type {
   AgentRunnerStopRequest,
 } from "@copilotkit/runtime/v2";
 import {
-  checkBuilderRunGate,
   consumeBuilderRunQuota,
-  type BuilderRunResolution,
 } from "@/lib/agents/run-gate";
-import { getAgent } from "@/lib/agents/agent-store";
-import {
-  getAgentsForUser,
-} from "@/lib/agents/registry";
+import { unavailableToolsSchema } from "./setup";
+import { checkMissionRun, createMissionRunnerAgent } from "./execution";
 import type { RequestUser } from "@/lib/auth/request-context";
 import { runWithRunnerContext } from "@/lib/auth/request-context";
 import { withTransaction } from "@/lib/db/pg";
@@ -104,11 +100,7 @@ import { renderCyclePrompt } from "./prompt";
 import { planGateOutcome } from "./gate";
 import { evaluateToolBlocker } from "./resolver";
 import { readToolBlockerRequest } from "./blockers";
-import {
-  approvalCallsSchema,
-  missionToolDecision,
-  missionToolNamesSchema,
-} from "./tool-policy";
+import { approvalCallsSchema } from "./setup";
 import { createMissionCallbackToken } from "./token";
 import { startLeaseHeartbeat, type LeaseHeartbeatHandle } from "./lease";
 import { resolveReportArtifactRefs } from "@/lib/storage/artifacts";
@@ -129,25 +121,6 @@ import type {
 export const MISSION_CONTEXT_KEY = "mission_context";
 export const MISSION_CALLBACK_TOKEN_KEY = "mission_callback_token";
 
-/**
- * Code-owned risk tools (plan §7.5). The dispatcher arms these with
- * `requires_confirmation` when the mission's approval mode is
- * `ask_before_risky`; an unanswered call is the pause signal. Keep this list
- * in sync with `DEFAULT_RISK_TOOLS` in `agent-builder/mission_tools.py` (the
- * worker sends this list on every mission run, so the Python fallback only
- * matters for a context written by an older worker).
- *
- * Phase 1's draft flow sets every field in `create_draft_listing`; if the
- * agent edits a draft with `update_listing` it pauses unnecessarily, which is
- * acceptable (safe, not noisy, because drafts are the normal path).
- */
-export const MISSION_RISK_TOOLS: readonly string[] = [
-  "publish_listing",
-  "delete_listing",
-  "update_inventory",
-  "update_listing",
-];
-
 /** Chat-facing summaries stay short; the full report lives on the cycle row. */
 const CHAT_SUMMARY_CHARS = 600;
 
@@ -166,8 +139,6 @@ export interface RunMissionLimits {
   timeoutMs?: number;
   commandPollMs?: number;
   stopGraceMs?: number;
-  /** Risk tools armed for this run. Production uses MISSION_RISK_TOOLS. */
-  riskTools?: readonly string[];
 }
 
 export interface RunMissionOptions {
@@ -182,11 +153,8 @@ export interface RunMissionOptions {
 
 export interface RunMissionDeps {
   runner?: MissionRunner;
-  resolveAgent?: (
-    user: RequestUser, agentId: string, requireToolPolicy?: boolean, requireSpending?: boolean,
-  ) => Promise<AbstractAgent | null>;
-  loadAgentEntry?: typeof getAgent;
-  checkGate?: typeof checkBuilderRunGate;
+  resolveAgent?: (user: RequestUser, mission: Mission) => AbstractAgent | null;
+  checkGate?: typeof checkMissionRun;
   consumeQuota?: typeof consumeBuilderRunQuota;
   now?: () => Date;
 }
@@ -362,7 +330,7 @@ interface AttemptResult {
   timedOut: boolean;
   stopReason: AttemptStopReason | null;
   runError: string | null;
-  agentUnavailable: boolean;
+  modelUnavailable: boolean;
   approvalPause: ApprovalPause | null;
   pauseRequested: boolean;
   stopCommands: MissionCommand[];
@@ -380,7 +348,6 @@ interface AttemptParams {
   timeoutMs: number;
   commandPollMs: number;
   stopGraceMs: number;
-  riskTools: readonly string[];
   redactValues: readonly string[];
   journal: MissionEventJournal;
   /** Report a short, user-visible live activity for the Chat/header spinner. */
@@ -480,15 +447,6 @@ function scrubReport(
   };
 }
 
-function parseToolArgs(raw: string): unknown {
-  if (!raw.trim()) return undefined;
-  try {
-    return JSON.parse(raw) as unknown;
-  } catch {
-    return raw.slice(0, 2000);
-  }
-}
-
 /**
  * Protocol-level approvals arrive through a blocked report. The model may
  * describe the risky action in `request`, but only the worker's pause path is
@@ -551,7 +509,7 @@ function runAttempt(params: AttemptParams): Promise<AttemptResult> {
     timedOut: false,
     stopReason: null,
     runError: null,
-    agentUnavailable: false,
+    modelUnavailable: false,
     approvalPause: null,
     pauseRequested: false,
     stopCommands: [],
@@ -569,7 +527,7 @@ function runAttempt(params: AttemptParams): Promise<AttemptResult> {
     let pollTimer: NodeJS.Timeout | null = null;
     const calls = new Map<
       string,
-      { name: string; args: string; answered: boolean }
+      { name: string; args: string }
     >();
 
     const cleanup = (): void => {
@@ -583,22 +541,7 @@ function runAttempt(params: AttemptParams): Promise<AttemptResult> {
     const finish = (): void => {
       if (settled) return;
       settled = true;
-      const unanswered = [...calls.entries()]
-        .filter(([, call]) => !call.answered && params.riskTools.includes(call.name))
-        .map(([toolCallId, call]) => ({ toolCallId, ...call }));
-      if (!result.runError && !result.timedOut && result.sawRunFinished) {
-        // The custom event is authoritative when present; otherwise the
-        // Agno pause shape (risk call, no TOOL_CALL_RESULT) is the signal.
-        result.approvalPause =
-          result.approvalPause ??
-          (unanswered[0]
-            ? {
-                toolCallId: unanswered[0].toolCallId,
-                action: unanswered[0].name,
-                args: parseToolArgs(unanswered[0].args),
-              }
-            : null);
-      }
+      if (result.runError || result.timedOut || !result.sawRunFinished) result.approvalPause = null;
       cleanup();
       resolve(result);
     };
@@ -644,7 +587,6 @@ function runAttempt(params: AttemptParams): Promise<AttemptResult> {
             calls.set(toolCallId, {
               name: toolCallName,
               args: "",
-              answered: false,
             });
             params.onActivity?.(toolActivityLabel(toolCallName));
           }
@@ -682,8 +624,6 @@ function runAttempt(params: AttemptParams): Promise<AttemptResult> {
             content?: unknown;
           };
           if (typeof toolCallId !== "string") break;
-          const call = calls.get(toolCallId);
-          if (call) call.answered = true;
           const content =
             typeof rawContent === "string"
               ? scrubText(rawContent, params.redactValues, 1000)
@@ -702,7 +642,7 @@ function runAttempt(params: AttemptParams): Promise<AttemptResult> {
               ? scrubText(rawMessage, params.redactValues, 500)
               : "Run failed";
           result.runError = message || "Run failed";
-          result.agentUnavailable = code === "MISSION_AGENT_UNAVAILABLE";
+          result.modelUnavailable = code === "MISSION_MODEL_UNAVAILABLE";
           params.journal.push("run_error", { message: result.runError });
           break;
         }
@@ -712,9 +652,9 @@ function runAttempt(params: AttemptParams): Promise<AttemptResult> {
           break;
         case EventType.CUSTOM: {
           const { name, value } = event as { name?: unknown; value?: unknown };
-          if (name === "mission.tool_inventory") {
-            const inventory = missionToolNamesSchema.safeParse(value);
-            if (inventory.success) params.journal.push("tool_inventory", { tools: inventory.data });
+          if (name === "mission.tools_unavailable") {
+            const inventory = unavailableToolsSchema.safeParse(value);
+            if (inventory.success) params.journal.push("tools_unavailable", { tools: inventory.data });
           }
           if (name === "mission.approval_required") {
             // A malformed custom event must not erase a valid earlier one.
@@ -850,11 +790,9 @@ function pauseActivity(reason: PausedReason): string {
   switch (reason) {
     case "budget":
       return "Paused: the cycle budget is exhausted";
-    case "spending":
-      return "Needs your approval to raise the spending limit";
     case "quota":
       return "Paused: the platform-key daily quota is exhausted";
-    case "agent_config":
+    case "mission_config":
       return "Paused: the agent needs configuration";
     case "owner_unavailable":
       return "Paused: the mission owner is no longer available";
@@ -874,11 +812,9 @@ function pauseEmailReason(reason: PausedReason): string | null {
   switch (reason) {
     case "budget":
       return "the cycle budget is exhausted";
-    case "spending":
-      return "the next charge needs a higher spending limit";
     case "quota":
       return "the platform-key daily quota is exhausted";
-    case "agent_config":
+    case "mission_config":
       return "the agent needs configuration";
     case "owner_unavailable":
       return "the mission owner is no longer available";
@@ -945,55 +881,6 @@ async function pauseRunningMission(
         reason: pauseEmailReason(reason),
       });
     }
-  }
-  return updated;
-}
-
-/**
- * Terminal failure for a mission whose agent no longer exists. Unlike a
- * configuration error, deleting an agent cannot be fixed in place (the id is
- * immutable), so the mission stops in `failed` with the retry path the plan
- * reserves for it. A retry re-queues and fails again while the agent is gone.
- */
-async function failRunningMission(
-  mission: Mission,
-  options: { workerId: string; cycleId?: string | null; detail: string },
-): Promise<Mission | null> {
-  const updated = await transitionMission({
-    id: mission.id,
-    expected: "running",
-    to: "failed",
-    leaseOwner: options.workerId,
-    patch: {
-      needsAttention: true,
-      currentActivity: "Failed: the agent was deleted",
-      currentActivityAt: new Date(),
-      lastActivityAt: new Date(),
-    },
-  });
-  if (updated) {
-    await addMissionMessage({
-      missionId: mission.id,
-      cycleId: options.cycleId ?? null,
-      role: "system",
-      kind: "system",
-      content: `Failed\n${options.detail}`,
-    });
-    await appendMissionEvent(
-      mission.id,
-      "mission_failed",
-      { detail: options.detail },
-      options.cycleId ?? null,
-    );
-    await notifyMissionTransition({
-      mission: updated,
-      kind: "failed",
-      key: `failed:${
-        options.cycleId ??
-        mission.lastCycleStart?.toISOString() ??
-        "preflight"
-      }`,
-    });
   }
   return updated;
 }
@@ -1243,7 +1130,7 @@ async function recordCycleFailure(
   error: string,
   redactValues: readonly string[],
   workerId: string,
-  options: { timedOut?: boolean; agentUnavailable?: boolean } = {},
+  options: { timedOut?: boolean; modelUnavailable?: boolean } = {},
 ): Promise<RunMissionResult> {
   const safeError = scrubText(error, redactValues, 1000);
   const settled = await withTransaction(async (client) => {
@@ -1251,9 +1138,9 @@ async function recordCycleFailure(
     if (current?.leaseOwner !== workerId) return null;
     const stored = await getMissionCycle(cycle.id, client);
     if (stored?.status !== "running") return null;
-    const failures = current.consecutiveFailures + (options.agentUnavailable ? 0 : 1);
-    const review = reviewAfterFailure(cycle.id, stored.recoveryTools ?? [], options.agentUnavailable ? 0 : failures);
-    const pauseReason = review ? "failures" : options.agentUnavailable ? "agent_config" : null;
+    const failures = current.consecutiveFailures + (options.modelUnavailable ? 0 : 1);
+    const review = reviewAfterFailure(cycle.id, stored.recoveryTools ?? [], options.modelUnavailable ? 0 : failures);
+    const pauseReason = review ? "failures" : options.modelUnavailable ? "mission_config" : null;
     const updated = await transitionMissionTx(client, {
       id: mission.id,
       expected: "running",
@@ -1286,9 +1173,9 @@ async function recordCycleFailure(
   });
   if (settled?.recoveryReview) {
     await notifyMissionTransition({ mission: settled, kind: "blocked", key: `recovery:${settled.recoveryReview.id}` });
-  } else if (settled?.pausedReason === "agent_config") {
+  } else if (settled?.pausedReason === "mission_config") {
     await notifyMissionTransition({
-      mission: settled, kind: "paused", key: `paused:agent_config:${cycle.id}`, reason: pauseEmailReason("agent_config"),
+      mission: settled, kind: "paused", key: `paused:mission_config:${cycle.id}`, reason: pauseEmailReason("mission_config"),
     });
   }
   return {
@@ -1600,14 +1487,6 @@ async function processReport(
     const stored = report.status === "failed" ? await getMissionCycle(cycle.id, client) : null;
     const review = stored ? reviewAfterFailure(cycle.id, stored.recoveryTools ?? [], failures)
       : pausedReason === "stalled" ? { id: randomUUID(), cycleId: cycle.id, reason: "stalled" as const, tools: [] } : null;
-    if (current.spendingRequest) {
-      target = "paused";
-      pausedReason = input.pauseRequested ? "user" : "spending";
-      nextWakeAt = undefined;
-      wakeReason = undefined;
-      blockerDraft = null;
-      activity = pauseActivity(pausedReason);
-    }
     if (open && (target === "completed" || target === "waiting" || target === "queued") &&
         report.status !== "failed" &&
         !rankTasks(report.plan ?? current.plan).some((row) => row.ready)) {
@@ -1747,7 +1626,7 @@ async function processReport(
       if (report.status !== "failed") await archiveMissionReport(client, cycle, report);
       // Durable settlement marker, independent of Timeline retention.
       await client.query("UPDATE mission_cycles SET recovery_resolved_at = now() WHERE id = $1", [cycle.id]);
-      if (report.status === "failed" || current.spendingRequest) {
+      if (report.status === "failed") {
         await redeliverCycleMessagesTx(client, cycle.id);
       } else {
         await completeTriggerEvents(client, cycle.id);
@@ -1990,44 +1869,6 @@ export async function runMission(
   }
 }
 
-async function settleSpendingRequest(
-  mission: Mission,
-  cycle: MissionCycle,
-  input: Pick<ProcessReportInput, "now" | "workerId" | "redactValues">,
-): Promise<RunMissionResult | null> {
-  if (!mission.spendingPolicy) return null;
-  const current = await getMission(mission.id);
-  if (!current?.spendingRequest) return null;
-  if (current.leaseOwner !== input.workerId) {
-    return { missionId: mission.id, cycleId: cycle.id, outcome: "lease_lost" };
-  }
-  const commands = await listPendingMissionCommands(mission.id);
-  const stop = commands.find((command) => command.type === "stop" || command.type === "interrupt");
-  if (stop?.type === "stop" || stop?.type === "interrupt") {
-    return settleInterrupted(current, cycle, stop.type, [stop], input.workerId);
-  }
-  const saved = await getMissionCycle(cycle.id);
-  const parsed = missionReportSchema.safeParse(saved?.report);
-  const pauseCommands = commands.filter((command) => command.type === "pause");
-  if (parsed.success) {
-    const result = await processReport({
-      ...input, mission: current, cycle, cycleId: cycle.id, report: parsed.data,
-      pauseRequested: pauseCommands.length > 0, pauseCommands, reconciled: false,
-    });
-    return { missionId: mission.id, cycleId: cycle.id, outcome: result.outcome };
-  }
-  // Earlier operations in this cycle may have succeeded. Preserve steers
-  // and force the next run to verify external state before repeating work.
-  await finishMissionCycle(cycle.id, "interrupted", { uncertain: true, error: "Mission spending limit reached" });
-  await redeliverCycleMessages(cycle.id);
-  const review = reviewAfterFailure(cycle.id, (await getMissionCycle(cycle.id))?.recoveryTools ?? [], 0);
-  if (review) await discardMissionCycleReport(cycle.id);
-  const paused = await pauseRunningMission(current, pauseCommands.length ? "user" : "spending", {
-    workerId: input.workerId, cycleId: cycle.id, recoveryReview: review,
-  });
-  return { missionId: mission.id, cycleId: cycle.id, outcome: paused ? "paused" : "lease_lost" };
-}
-
 async function runMissionInner(
   claimed: Mission,
   options: RunMissionOptions,
@@ -2038,17 +1879,9 @@ async function runMissionInner(
   if (!runner) {
     throw new Error("runMission requires a runner (deps.runner)");
   }
-  const loadAgentEntry = deps.loadAgentEntry ?? getAgent;
-  const checkGate = deps.checkGate ?? checkBuilderRunGate;
+  const checkGate = deps.checkGate ?? checkMissionRun;
   const consumeQuota = deps.consumeQuota ?? consumeBuilderRunQuota;
-  const resolveAgent =
-    deps.resolveAgent ??
-    (async (
-      user: RequestUser, agentId: string, requireMissionToolPolicy?: boolean, requireMissionSpending?: boolean,
-    ) => {
-      const agents = await getAgentsForUser(user, { requireMissionToolPolicy, requireMissionSpending, requireMissionRecovery: true });
-      return agents[agentId] ?? null;
-    });
+  const resolveAgent = deps.resolveAgent ?? createMissionRunnerAgent;
 
   let mission = await getMission(claimed.id);
   if (!mission) {
@@ -2103,32 +1936,6 @@ async function runMissionInner(
     };
   }
 
-  const agentEntry = await loadAgentEntry(mission.agentId, mission.orgId);
-  if (!agentEntry) {
-    const failed = await failRunningMission(mission, {
-      workerId: options.workerId,
-      detail:
-        "The mission's agent was deleted. Recreate the agent, then retry the mission.",
-    });
-    return {
-      missionId: mission.id,
-      cycleId: null,
-      outcome: failed ? "failed" : "lease_lost",
-    };
-  }
-  if (agentEntry.origin !== "builder" || !agentEntry.remoteAgentId) {
-    const paused = await pauseRunningMission(mission, "agent_config", {
-      workerId: options.workerId,
-      detail:
-        "The mission's agent is no longer a builder agent. Open the agent builder and save it again.",
-    });
-    return {
-      missionId: mission.id,
-      cycleId: null,
-      outcome: paused ? "paused" : "lease_lost",
-    };
-  }
-
   // 3. A report that landed before a crash is authoritative: reconcile it
   //    instead of running the model again (§8.5). This does not spend budget.
   const latest = await getLatestMissionCycle(mission.id);
@@ -2166,11 +1973,6 @@ async function runMissionInner(
     }
   }
 
-  if (mission.spendingRequest) {
-    const paused = await pauseRunningMission(mission, "spending", { workerId: options.workerId });
-    return { missionId: mission.id, cycleId: null, outcome: paused ? "paused" : "lease_lost" };
-  }
-
   const parked = await getWaitingApprovalCycle(mission.id);
   const pending = await getOpenMissionBlocker(mission.id);
   const resumeCycle = pending ? null : parked;
@@ -2194,10 +1996,7 @@ async function runMissionInner(
   }
 
   // 5. Builder gate (plan/billing/credentials/connectors).
-  const resolution: BuilderRunResolution = await checkGate(
-    owner.user,
-    mission.agentId,
-  );
+  const resolution = await checkGate(owner.user, mission);
   const gate = planGateOutcome(resolution);
   if (gate.action === "pause") {
     const paused = await pauseRunningMission(mission, gate.reason, {
@@ -2244,7 +2043,6 @@ async function runMissionInner(
     }
   }
 
-  const riskTools = options.limits?.riskTools ?? MISSION_RISK_TOOLS;
   const secretValues = resolution.contextItems
     .filter((item) => item.secret !== false)
     .map((item) => item.value)
@@ -2288,16 +2086,10 @@ async function runMissionInner(
       cycle = resumed.cycle;
       mission = resumed.mission;
       const calls = decision.calls ?? [{ toolCallId: decision.toolCallId, action: decision.action }];
-      const policy = mission.toolPolicy;
-      const withdrawn = !!policy && calls.some(({ action }) =>
-        !action || missionToolDecision(policy, action) === "deny");
-      const decisionContent = decision.accepted && !withdrawn
-        ? JSON.stringify({ accepted: true })
-        : JSON.stringify({
-            accepted: false,
-            ...(withdrawn ? { note: "The mission's current permissions deny this tool request." }
-              : decision.note ? { note: decision.note } : {}),
-          });
+      const decisionContent = JSON.stringify({
+        accepted: decision.accepted,
+        ...(!decision.accepted && decision.note ? { note: decision.note } : {}),
+      });
       inputMessages = calls.map(({ toolCallId }) => ({
         id: randomUUID(),
         role: "tool" as const,
@@ -2444,9 +2236,6 @@ async function runMissionInner(
   }
 
   secretValues.push(token);
-  const requireToolPolicy = !!mission.toolPolicy;
-  const requireSpending = !!mission.spendingPolicy;
-  const legacyRiskTools = requireToolPolicy || requireSpending ? [] : riskTools;
   const memorySecretKeys = resolution.contextItems
     .filter((item) => item.secret !== false && item.value.length >= 4)
     .map((item) => item.description);
@@ -2454,13 +2243,9 @@ async function runMissionInner(
     recovery_mode: "normal",
     mission_id: mission.id,
     cycle_id: cycle.id,
-    approval_mode: mission.approvalMode,
-    risk_tools: riskTools,
-    ...(mission.toolPolicy ? { tool_policy: mission.toolPolicy } : {}),
-    ...(mission.spendingPolicy ? {
-      spending_enabled: true,
-      spending_tool_names: mission.spendingPolicy.tools.map((tool) => tool.name),
-    } : {}),
+    tools: mission.tools,
+    owner_alerts: mission.ownerAlerts,
+    component: resolution.component,
     ...(memorySecretKeys.length ? { memory_secret_keys: memorySecretKeys } : {}),
     ...(cycle.pendingTaskId ? { independent_work: true } : {}),
   };
@@ -2475,12 +2260,12 @@ async function runMissionInner(
     MISSION_CALLBACK_TOKEN_KEY,
   ];
 
-  const agent = await resolveAgent(owner.user, mission.agentId, requireToolPolicy, requireSpending);
+  const agent = resolveAgent(owner.user, mission);
   if (!agent) {
     return await recordCycleFailure(
       mission,
       cycle,
-      "The agent is unavailable to this workspace (builder platform disabled or misconfigured).",
+      "The execution service is unavailable or misconfigured.",
       secretValues,
       options.workerId,
     );
@@ -2591,7 +2376,6 @@ async function runMissionInner(
           timeoutMs,
           commandPollMs,
           stopGraceMs,
-          riskTools: legacyRiskTools,
           redactValues: secretValues,
           journal,
           onActivity: setActivity,
@@ -2654,10 +2438,6 @@ async function runMissionInner(
       );
     }
 
-    const spendingPause = await settleSpendingRequest(mission, cycle, {
-      now: now(), workerId: options.workerId, redactValues: secretValues,
-    });
-    if (spendingPause) return spendingPause;
 
     if (attempt.runError) {
       if (attempt.runError === "Thread already running") {
@@ -2671,7 +2451,7 @@ async function runMissionInner(
         attempt.runError,
         secretValues,
         options.workerId,
-        { agentUnavailable: attempt.agentUnavailable },
+        { modelUnavailable: attempt.modelUnavailable },
       );
     }
 
@@ -2725,7 +2505,6 @@ async function runMissionInner(
             timeoutMs,
             commandPollMs,
             stopGraceMs,
-            riskTools: legacyRiskTools,
             redactValues: secretValues,
             journal,
             onActivity: setActivity,
@@ -2779,10 +2558,6 @@ async function runMissionInner(
           { timedOut: true },
         );
       }
-      const retrySpendingPause = await settleSpendingRequest(mission, cycle, {
-        now: now(), workerId: options.workerId, redactValues: secretValues,
-      });
-      if (retrySpendingPause) return retrySpendingPause;
       if (retry.runError) {
         await journal.close();
         return await recordCycleFailure(
@@ -2791,7 +2566,7 @@ async function runMissionInner(
           retry.runError,
           secretValues,
           options.workerId,
-          { agentUnavailable: retry.agentUnavailable },
+          { modelUnavailable: retry.modelUnavailable },
         );
       }
       approvalPause = retry.approvalPause;
@@ -2828,7 +2603,7 @@ async function runMissionInner(
 
     // 10. A tool-level approval pause is durable: keep the cycle
     //    waiting_approval and open one approval card.
-    if (approvalPause && (!report?.success || requireToolPolicy || requireSpending)) {
+    if (approvalPause) {
       if (cycle.pendingTaskId) {
         // Defensive fallback for an older dispatcher that still exposes
         // guarded tools. Never replace the original card or resume this call.

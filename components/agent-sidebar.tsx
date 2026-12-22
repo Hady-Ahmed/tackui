@@ -515,7 +515,6 @@ function ExpandedContent({
         {missionsEnabled && (
           <MissionList
             missions={missions}
-            agents={agents}
             activeMissionId={activeMissionId}
             onSelectMission={onSelectMission}
             onNewMission={onNewMission}
@@ -671,7 +670,6 @@ function CollapsedContent({
         <MissionList
           collapsed
           missions={missions}
-          agents={agents}
           activeMissionId={activeMissionId}
           onSelectMission={onSelectMission}
           onNewMission={onNewMission}

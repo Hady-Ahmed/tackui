@@ -22,14 +22,11 @@ mounts ``POST /agui/{agent_id}``, which
    a fresh Knowledge instance is built with the RUNNER's embedding key —
    deliberately no platform-env fallback (BYOK-only) — and
 7. streams AG-UI events with the run's credentials installed for the
-   duration of the stream (runner keys win, platform env keys fall back),
-8. injects the mission-only ``mission_report`` and ``save_artifact`` tools when
-   the run's deps carry the reserved mission items — and REFUSES such a run
-   before it starts when the report capability is unusable (see
-   mission_tools.py),
-9. arms the mission's risky write tools with ``requires_confirmation`` when
-   its approval mode is ``ask_before_risky`` (the worker detects the resulting
-   unanswered call as an approval pause).
+   duration of the stream.
+
+The Mission route shares the streaming machinery. It builds a fresh Agent
+from the Mission's run configuration and applies explicit tool selections
+after discovery, including on approval resume.
 
 Deliberate divergence from the stock AG-UI router: dependencies are NOT
 appended to the user message (``add_dependencies_to_context`` stays False).
@@ -83,10 +80,8 @@ import knowledge as knowledge_store
 # Same module-style import: the mission tool factory is the seam tests
 # monkeypatch, and the dispatcher must see the patched version at run time.
 import mission_tools
-from mission_permissions import enforce_tool_policy
+from mission_permissions import enforce_mission_tools, parse_selected_tools
 from mission_recovery import RecoveryGuard, UNCERTAIN_TOOL_OUTCOME
-from mission_spending import active_meter
-from models import PlatformMixin
 
 # Cap for each MCP connector handshake during run attach. A hung endpoint
 # (unreachable host, silent drop) must not hold the run start indefinitely —
@@ -105,6 +100,7 @@ def plan_per_run_tools(
     config: Dict[str, Any],
     fn_index: Dict[str, Any],
     deps: Optional[Dict[str, Any]],
+    *, require_run_credentials: bool = False,
 ) -> Tuple[Dict[str, Any], List[Function]]:
     """Split stored-config tools into registry-resolved and per-run-constructed.
 
@@ -178,7 +174,7 @@ def plan_per_run_tools(
                     # context. A sent-but-not-a-string value (extract_context
                     # json-decodes the context) warns inside the funnel
                     # instead of being silently dropped.
-                    value = resolve_from_deps(deps, cred.dep_key, cred.env)
+                    value = resolve_from_deps(deps, cred.dep_key, None if require_run_credentials else cred.env)
                     if value:
                         kwargs[cred.arg] = value
                     else:
@@ -476,6 +472,34 @@ def build_agent_for_run(
     return agent, stored.get("config"), fresh_fns
 
 
+def build_mission_for_run(agent_os, mission_id, catalog, deps, component, selected):
+    if not catalog or not isinstance(component, dict) or not isinstance(component.get("model"), dict):
+        raise ModelBindingError("Invalid Mission model configuration.")
+    config = {
+        "id": f"mission-{mission_id}",
+        "model": component["model"],
+        "instructions": component.get("instructions", []),
+        "add_history_to_context": True,
+        "num_history_runs": 10,
+        "connectors": [source for kind, source, _ in selected if kind == "connector"],
+        "tools": [
+            tool for tool in component.get("tools", [])
+            if (entry := catalog.fn_index.get(tool["name"])) is not None
+            and ("toolkit", entry.module, tool["name"]) in selected
+        ],
+    }
+    config, fresh_fns = plan_per_run_tools(config, catalog.fn_index, deps, require_run_credentials=True)
+    agent = Agent.from_dict(config, registry=agent_os.registry, strict=False)
+    if agent.model is None:
+        raise ModelBindingError("Missing Mission model binding.")
+    _refuse_unresolved_model_binding(agent, agent_os)
+    model_key = getattr(agent.model, "credential_dep_key", None)
+    if model_key and (not isinstance(deps.get(model_key), str) or not deps[model_key].strip()):
+        raise ModelBindingError("Missing Mission model credential.")
+    agent.db = agent_os.db
+    return agent, config, fresh_fns
+
+
 def _sanitize_wire_event(event: Any) -> Any:
     """Client-facing wire hygiene on agno's converted AG-UI events.
 
@@ -501,6 +525,7 @@ async def _attach_mcp_connectors(
     connectors: Dict[str, Any],
     attached: list,
     connector_index: Optional[Dict[str, Tuple[str, Optional[str]]]] = None,
+    discovered: Optional[dict] = None,
 ) -> None:
     """Construct MCP toolkits per run from the run's dependencies.
 
@@ -558,7 +583,10 @@ async def _attach_mcp_connectors(
             # Caller-owned list, appended first: even if anything below
             # raises, the opened session stays closable by the teardown.
             attached.append(mcp_tools)
-            agent.tools = (agent.tools or []) + [mcp_tools]
+            if discovered is None:
+                agent.tools = (agent.tools or []) + [mcp_tools]
+            else:
+                discovered[connector_id] = mcp_tools
         except BaseException as e:
             # BaseException, not Exception: asyncio.CancelledError has been
             # a BaseException since 3.8, and an ``except Exception`` here
@@ -603,7 +631,8 @@ async def _stream_component_run(
     run_input: RunAgentInput,
     user_id: Optional[str],
     deps: Optional[Dict[str, Any]],
-    tool_inventory: Optional[List[str]] = None,
+    mission_tool_names: Optional[dict[str, str]] = None,
+    unavailable_tools: Optional[list[str]] = None,
     recovery: Optional[RecoveryGuard] = None,
 ) -> AsyncIterator:
     """The stock AG-UI ``run_entity`` flow, with two deliberate changes:
@@ -622,9 +651,12 @@ async def _stream_component_run(
         tool_messages = extract_tool_messages(messages)
 
         # 2. Frontend tool definitions -> Agno Functions
-        client_tools = None if tool_inventory is not None else parse_client_tools(run_input.tools) or None
+        client_tools = None if mission_tool_names is not None else parse_client_tools(run_input.tools) or None
 
         yield RunStartedEvent(type=EventType.RUN_STARTED, thread_id=run_input.thread_id, run_id=run_id)
+
+        if unavailable_tools:
+            yield CustomEvent(name="mission.tools_unavailable", value=unavailable_tools[:20])
 
         session_state = validate_state(run_input.state, run_input.thread_id)
         if session_state is not None:
@@ -674,7 +706,7 @@ async def _stream_component_run(
                 # continue to the model even after the tool raises StopAgentRun.
                 if recovery is not None and recovery.uncertain:
                     raise RuntimeError(UNCERTAIN_TOOL_OUTCOME)
-                if tool_inventory is not None and isinstance(chunk, RunPausedEvent):
+                if mission_tool_names is not None and isinstance(chunk, RunPausedEvent):
                     requirements = chunk.active_requirements
                     if not 1 <= len(requirements) <= 10:
                         raise ValueError("Invalid number of mission approval requirements")
@@ -683,7 +715,9 @@ async def _stream_component_run(
                         if requirement.pause_type != "confirmation" or not call or not call.tool_name or not call.tool_call_id:
                             raise ValueError("Unsupported mission approval requirement")
                         confirmation_calls.append({
-                            "toolCallId": call.tool_call_id, "action": call.tool_name, "args": call.tool_args,
+                            "toolCallId": call.tool_call_id,
+                            "action": mission_tool_names.get(call.tool_name, call.tool_name),
+                            "args": call.tool_args,
                         })
                 yield chunk
             if recovery is not None and recovery.uncertain:
@@ -696,15 +730,11 @@ async def _stream_component_run(
             run_state=session_state,
         )
         try:
-            inventory_sent = False
             async for event in events_iter:
-                if tool_inventory is not None:
-                    if tool_inventory and not inventory_sent:
-                        yield CustomEvent(name="mission.tool_inventory", value=list(tool_inventory))
-                        inventory_sent = True
+                if mission_tool_names is not None:
                     # Only runtime-generated events carry policy decisions.
                     if isinstance(event, CustomEvent) and event.name in (
-                        "mission.approval_required", "mission.tool_inventory",
+                        "mission.approval_required", "mission.tools_unavailable",
                     ):
                         continue
                     if event.type == EventType.RUN_FINISHED and confirmation_calls:
@@ -791,9 +821,7 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
     """
     encoder = EventEncoder()
 
-    @app.post("/agui/{agent_id}/mission-recovery", name="run_mission_with_recovery")
-    @app.post("/agui/{agent_id}/mission-spending", name="run_mission_with_spending_limit")
-    @app.post("/agui/{agent_id}/mission-policy", name="run_mission_with_tool_policy")
+    @app.post("/mission-runs/{agent_id}", name="run_mission")
     @app.post("/agui/{agent_id}", name="run_stored_component")
     async def run_stored_component(request: Request, agent_id: str, run_input: RunAgentInput):
         # Identity is server-resolved: the JWT sub wins; forwarded user_id is
@@ -812,6 +840,14 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
         # old frontend against a new dispatcher keeps running) — fail
         # CLOSED on a present-but-mismatched claim.
         claims = getattr(request.state, "claims", None)
+        is_mission = request.scope["route"].name == "run_mission"
+        if is_mission and (
+            not isinstance(claims, dict)
+            or claims.get("mission_id") != agent_id
+            or claims.get("thread_id") != run_input.thread_id
+            or not claims.get("sub")
+        ):
+            raise HTTPException(status_code=403, detail="Not authorized to run this Mission")
         claimed_agent_id = claims.get("agent_id") if isinstance(claims, dict) else None
         if claimed_agent_id is not None and claimed_agent_id != agent_id:
             log_warning(
@@ -834,32 +870,26 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
         # streaming generator installs the same dict for the run's duration.
         deps = extract_context(run_input.context)
 
-        # Mission runs are identified by the reserved dependency keys and are
-        # refused here — before any agent is built — when their report
-        # capability is unusable (no/invalid MISSION_CALLBACK_BASE_URL,
-        # malformed mission_context, missing token). The tool is built from
-        # this validation but captures NOTHING: its entrypoint re-reads the
-        # live deps at call time. Normal runs return [] and see no change.
+        mission_fns = []
+        mission_context = {}
+        selected = {}
         try:
-            mission_fns = mission_tools.build_mission_tools(deps)
-            mission_context = (
-                mission_tools.parse_mission_context(deps[mission_tools.MISSION_CONTEXT_KEY])
-                if mission_fns else {}
-            )
-            policy = mission_context.get("tool_policy")
-            policy_endpoint = request.scope["route"].name == "run_mission_with_tool_policy"
-            spending_enabled = mission_context.get("spending_enabled") is True
-            recovery_enabled = mission_context.get("recovery_mode") is not None
-            if request.scope["route"].name == "run_mission_with_recovery" and (
-                not recovery_enabled or not run_input.run_id
-            ):
-                raise mission_tools.MissionConfigError("This run requires mission recovery and a run ID.")
-            if request.scope["route"].name == "run_mission_with_spending_limit" and (
-                not spending_enabled or not run_input.run_id
-            ):
-                raise mission_tools.MissionConfigError("This run requires a mission spending limit and run ID.")
-            if policy_endpoint and policy is None:
-                raise mission_tools.MissionConfigError("This run requires explicit mission tool permissions.")
+            if is_mission:
+                mission_fns = mission_tools.build_mission_tools(deps)
+                mission_context = mission_tools.parse_mission_context(deps.get(mission_tools.MISSION_CONTEXT_KEY))
+                if (
+                    not mission_fns or mission_context["mission_id"] != agent_id
+                    or mission_context.get("recovery_mode") not in ("normal", "report_only")
+                    or not run_input.run_id
+                ):
+                    raise mission_tools.MissionConfigError("Invalid Mission run configuration.")
+                try:
+                    selected = parse_selected_tools(mission_context.get("tools"))
+                except ValueError as error:
+                    raise mission_tools.MissionConfigError(str(error)) from error
+            elif deps:
+                deps.pop(mission_tools.MISSION_CONTEXT_KEY, None)
+                deps.pop(mission_tools.MISSION_CALLBACK_TOKEN_KEY, None)
         except mission_tools.MissionConfigError as e:
             # Same surfacing contract as ModelBindingError: a RUN_ERROR event
             # reaches the member's chat verbatim, while an HTTP error body
@@ -889,14 +919,20 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
             # table create), which must never run on the loop. db_url is the
             # SAME DSN source the knowledge routes resolve
             # (app.state.db_url — installed by build_app).
-            agent_and_config = await anyio.to_thread.run_sync(
-                build_agent_for_run,
-                agent_os,
-                agent_id,
-                catalog,
-                deps,
-                getattr(request.app.state, "db_url", None),
-            )
+            if is_mission:
+                agent_and_config = await anyio.to_thread.run_sync(
+                    build_mission_for_run, agent_os, agent_id, catalog, deps,
+                    mission_context.get("component"), selected,
+                )
+            else:
+                agent_and_config = await anyio.to_thread.run_sync(
+                    build_agent_for_run,
+                    agent_os,
+                    agent_id,
+                    catalog,
+                    deps,
+                    getattr(request.app.state, "db_url", None),
+                )
         except ModelBindingError as e:
             # Refused BEFORE anything ran — no credentials installed, no MCP
             # sessions opened. Surfaced as the AG-UI contract's terminal
@@ -908,44 +944,18 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
                 iter(
                     [
                         encoder.encode(
-                            RunErrorEvent(type=EventType.RUN_ERROR, message=str(e))
+                            RunErrorEvent(type=EventType.RUN_ERROR, message="The Mission model is unavailable. Choose a current model in Plan." if is_mission else str(e),
+                                          code="MISSION_MODEL_UNAVAILABLE" if is_mission else None)
                         )
                     ]
                 ),
                 media_type="text/event-stream",
             )
         if agent_and_config is None:
-            if recovery_enabled:
-                return StreamingResponse(
-                    iter([encoder.encode(RunErrorEvent(
-                        type=EventType.RUN_ERROR,
-                        code="MISSION_AGENT_UNAVAILABLE",
-                        message="This Mission's builder agent is unavailable. Restore it in Agents or start a new Mission with another agent.",
-                    ))]),
-                    media_type="text/event-stream",
-                )
             raise HTTPException(status_code=404, detail="Agent not found")
         agent, stored_config, fresh_fns = agent_and_config
-        if spending_enabled and (
-            not isinstance(agent.model, PlatformMixin)
-            or any(getattr(agent, attr, None) for attr in (
-                "fallback_config", "reasoning_model", "reasoning_agent", "parser_model",
-                "output_model", "followup_model", "followups", "enable_session_summaries",
-                "enable_agentic_memory", "add_knowledge_to_context",
-            ))
-        ):
-            return StreamingResponse(
-                iter([encoder.encode(RunErrorEvent(
-                    type=EventType.RUN_ERROR,
-                    message="Spending limits require a platform model without additional model pipelines.",
-                ))]),
-                media_type="text/event-stream",
-            )
-        # Mission tools ride beside the per-run keyed-toolkit Functions. They
-        # are attached BEFORE the stream starts, so both a fresh run and an
-        # approval resume (which reuses this agent object) can report.
-        if fresh_fns or mission_fns:
-            agent.tools = (agent.tools or []) + fresh_fns + mission_fns
+        if fresh_fns:
+            agent.tools = (agent.tools or []) + fresh_fns
         # The thread id is client-supplied and becomes the session id — refuse
         # a run into another user's session before streaming starts.
         await assert_session_writable(
@@ -974,8 +984,8 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
             # Credentials live for exactly this stream: set before the run,
             # reset after — model clients and toolkits resolve keys from here.
             token = set_run_credentials(deps)
-            meter_token = None
             attached_mcp: list = []
+            discovered = {} if is_mission else None
             try:
                 # MCP connectors connect per run (inside the stream, where the
                 # credential context is live) and close when the stream ends.
@@ -1013,36 +1023,29 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
                                 agent,
                                 wire_connectors,
                                 attached_mcp,
+                                **({"discovered": discovered} if is_mission else {}),
                                 connector_index=(
                                     catalog.connector_index if catalog is not None else {}
                                 ),
                             )
-                # Filter or arm guarded tools after MCP connection tools
-                # have joined the fresh agent's per-run tool list.
-                if policy is None and not spending_enabled and not recovery_enabled:
-                    mission_tools.arm_mission_risk_tools(agent, deps)
-                    inner = _stream_component_run(agent, run_input, user_id=user_id, deps=deps)
-                else:
-                    meter = None
-                    if spending_enabled:
-                        meter = mission_tools.mission_spending_meter(deps, run_input.run_id)
-                        meter_token = active_meter.set(meter)
-                    enforced_policy = policy or {
-                        "default": "allow",
-                        "rules": [
-                            {"tool": name, "decision": "approval"}
-                            for name in mission_tools.mission_risk_tools(mission_context)
-                        ] if mission_context.get("approval_mode", "ask_before_risky") == "ask_before_risky" else [],
-                    }
-                    guard = mission_tools.mission_recovery_guard(deps) if recovery_enabled else None
-                    inventory = enforce_tool_policy(
-                        agent, enforced_policy, mission_fns,
-                        bool(mission_context.get("independent_work")), spending_meter=meter, recovery=guard,
+                if is_mission:
+                    guard = mission_tools.mission_recovery_guard(deps)
+                    names, unavailable = enforce_mission_tools(
+                        agent, selected, catalog.fn_index, discovered, mission_fns,
+                        bool(mission_context.get("independent_work")), guard,
                     )
+                    if unavailable and not guard.report_only:
+                        agent.instructions = [
+                            *(agent.instructions or []),
+                            "Selected tools unavailable this run: " + " ".join(unavailable[:20]),
+                            "If an unavailable tool is needed, report a tool blocker naming the function and source.",
+                        ]
                     inner = _stream_component_run(
-                        agent, run_input, user_id=user_id, deps=deps, tool_inventory=inventory,
-                        recovery=guard,
+                        agent, run_input, user_id=user_id, deps=deps,
+                        mission_tool_names=names, unavailable_tools=unavailable, recovery=guard,
                     )
+                else:
+                    inner = _stream_component_run(agent, run_input, user_id=user_id, deps=deps)
                 try:
                     async for event in inner:
                         yield encoder.encode(event)
@@ -1083,8 +1086,6 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
                 # would otherwise skip it and leave the per-run key context
                 # set. Harmless across tasks today (each request task runs in
                 # its own context copy), but the finally is the correct home.
-                if meter_token is not None:
-                    active_meter.reset(meter_token)
                 reset_run_credentials(token)
 
         return CancellableStreamingResponse(

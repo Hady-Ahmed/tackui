@@ -1,12 +1,12 @@
 import { NextResponse } from "next/server";
 import { readJson } from "@/lib/missions/http";
 import { recordMissionToolAttempt } from "@/lib/missions/recovery";
-import { missionToolName } from "@/lib/missions/tool-policy";
+import { missionToolNameSchema } from "@/lib/missions/setup";
 import { missionCallbackConfigured, MissionTokenError, verifyMissionCallbackToken } from "@/lib/missions/token";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import { z } from "zod";
 
-const attemptSchema = z.object({ tool: missionToolName }).strict();
+const attemptSchema = z.object({ tool: missionToolNameSchema }).strict();
 
 function json(body: unknown, status = 200) {
   return NextResponse.json(body, { status, headers: { "Cache-Control": "no-store" } });

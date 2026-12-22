@@ -48,8 +48,8 @@ beforeEach(async () => {
 async function activeCycle(overrides: Partial<CreateMissionInput> = {}) {
   const mission = await createMission({
     orgId: "alert-org", userId: SYNTHETIC_ID, userName: "Owner", userEmail: "owner@example.test",
-    userRole: "admin", agentId: "agent", threadId: randomUUID(), title: "Manage inventory",
-    goal: "Track inventory", successCriteria: null, constraints: null, approvalMode: "auto",
+    userRole: "admin", model: { provider: "openai", id: "gpt-4o" }, tools: [], ownerAlerts: true, threadId: randomUUID(), title: "Manage inventory",
+    goal: "Track inventory", successCriteria: null, constraints: null,
     maxCycles: 100, cycleTimeoutMinutes: 60, quietHours: null, minWakeMinutes: 5,
     emailNotifications: true, schedule: { frequency: "daily", time: "09:00", tz: "UTC" }, ...overrides,
   });
@@ -120,7 +120,7 @@ it("posts an alert during the live cycle, deduplicates retries, and keeps email 
 it("checks authentication, ownership and run identity, and rejects expired or denied runs", async (ctx) => {
   ctx.skip(!restorePg, "Real Postgres (Docker) unavailable");
   const { mission, claims } = await activeCycle({
-    toolPolicy: { default: "allow", rules: [{ tool: "notify_mission_owner", decision: "deny" }] },
+    ownerAlerts: false,
   });
   const token = sign(claims);
   expect((await send(mission.id, null)).status).toBe(401);

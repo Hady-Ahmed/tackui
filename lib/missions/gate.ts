@@ -2,8 +2,8 @@
  * Mission blocker mapping for the builder run gate (plan §8.4).
  *
  * The gate returns structured `blockers[]`; the worker never parses the 402
- * prose. A `config` blocker (stale requirements, missing agent config) pauses
- * the mission with `agent_config` — there is nothing a mission card can
+ * prose. A `config` blocker (model or catalog configuration) pauses
+ * the mission with `mission_config` — there is nothing a mission card can
  * collect. Every other kind becomes the mission's single open blocker:
  * secret → `secret`, connection → `connection`, tool/connector → `tool`,
  * input → `input`.
@@ -28,7 +28,7 @@ export type MissionGateOutcome =
   | { action: "blocker"; blocker: MissionGateBlockerDraft };
 
 function humanProvider(provider: string | undefined): string {
-  if (!provider) return "this agent";
+  if (!provider) return "this Mission";
   return provider
     .split(/[-_]/)
     .filter(Boolean)
@@ -112,7 +112,7 @@ export function mapRunGateBlocker(blocker: RunGateBlocker): MissionGateBlockerDr
     case "config":
       return {
         kind: "input",
-        title: "Agent configuration needed",
+        title: "Mission configuration needed",
         detail: blocker.message,
         payload: {
           resolution: "add_to_agent",
@@ -139,7 +139,7 @@ export function planGateOutcome(
   if (config) {
     return {
       action: "pause",
-      reason: "agent_config",
+      reason: "mission_config",
       detail: blockers.map((blocker) => blocker.message).join(" "),
     };
   }

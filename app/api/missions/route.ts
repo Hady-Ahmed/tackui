@@ -1,7 +1,7 @@
+import { AgentosError, BuilderValidationError } from "@/lib/agents/builder";
+import { validateMissionSetup } from "@/lib/missions/execution";
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
-import { getAgent } from "@/lib/agents/agent-store";
-import { builderEndpoint } from "@/lib/config/agentos";
 import {
   createMissionTx,
   countActiveMissionsTx,
@@ -32,7 +32,7 @@ export function GET() {
   });
 }
 
-/** POST /api/missions — create a mission on a builder agent. */
+/** POST /api/missions — create a mission. */
 export function POST(request: Request) {
   return withMissionRoute("missionCreate", async (user) => {
     const json = await readJson(request);
@@ -42,29 +42,8 @@ export function POST(request: Request) {
     if (!parsed.success) return validationFailedResponse(parsed.error);
     const body = parsed.data;
 
-    const agent = await getAgent(body.agentId, user.orgId);
-    if (!agent || agent.origin !== "builder") {
-      return NextResponse.json(
-        {
-          error:
-            "Missions require an agent built with the agent builder in your workspace.",
-          code: "MISSION_AGENT_INVALID",
-        },
-        { status: 400 },
-      );
-    }
-    if (!agent.remoteAgentId || !builderEndpoint(agent.remoteAgentId)) {
-      return NextResponse.json(
-        {
-          error:
-            "This builder agent has no AgentOS component endpoint. The platform is not configured or the agent is stale.",
-          code: "MISSION_AGENT_UNAVAILABLE",
-        },
-        { status: 503 },
-      );
-    }
-
     try {
+      await validateMissionSetup(user.orgId, body.model, body.tools);
       const mission = await withUserMissionLock(user.id, async (client) => {
         const active = await countActiveMissionsTx(client, user.id);
         if (active >= activeMissionLimit()) {
@@ -80,7 +59,9 @@ export function POST(request: Request) {
           userName: user.name,
           userEmail: user.email,
           userRole: user.role,
-          agentId: body.agentId,
+          model: body.model,
+          tools: body.tools,
+          ownerAlerts: body.ownerAlerts,
           threadId: randomUUID(),
           title:
             body.title && body.title.trim()
@@ -89,9 +70,6 @@ export function POST(request: Request) {
           goal: body.goal,
           successCriteria: body.successCriteria ?? null,
           constraints: body.constraints ?? null,
-          approvalMode: body.approvalMode,
-          toolPolicy: body.toolPolicy,
-          spendingPolicy: body.spendingPolicy,
           maxCycles: body.maxCycles,
           cycleTimeoutMinutes: body.cycleTimeoutMinutes,
           schedule: body.schedule,
@@ -106,6 +84,9 @@ export function POST(request: Request) {
         { status: 201, headers: { "Cache-Control": "no-store" } },
       );
     } catch (err) {
+      if (err instanceof BuilderValidationError || err instanceof AgentosError) {
+        return NextResponse.json({ error: err.message }, { status: err instanceof AgentosError ? err.status : 400 });
+      }
       return missionErrorResponse(err);
     }
   });

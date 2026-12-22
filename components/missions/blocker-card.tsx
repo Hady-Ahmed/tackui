@@ -1,11 +1,12 @@
 "use client";
 
+import { approvalCallsSchema } from "@/lib/missions/setup";
+
 import { useEffect, useState, type FormEvent } from "react";
 import type {
   PublicMission,
   PublicMissionBlocker,
 } from "@/lib/missions/public";
-import { approvalCallsSchema, missionToolDecision, type MissionToolPolicy } from "@/lib/missions/tool-policy";
 import {
   normalizeMissionBlocker,
   type MissionBlockerQuestion,
@@ -30,7 +31,7 @@ const KIND_GLYPHS: Record<PublicMissionBlocker["kind"], string> = {
 };
 
 const ACTION_LABELS: Record<ToolBlockerResolutionKind, string> = {
-  add_to_agent: "Attach it to the agent",
+  add_to_agent: "Select tools in Plan",
   enable_toolkit: "Enable it on the platform",
   add_connector: "Add the connector",
   build_integration: "Build the integration",
@@ -45,9 +46,8 @@ const CONNECTION_STAGE_LABELS: Record<string, string> = {
 const ACTION_LINKS: Partial<
   Record<ToolBlockerResolutionKind, { href: string; label: string }>
 > = {
-  add_to_agent: { href: "/agents", label: "Open agents" },
   enable_toolkit: { href: "/admin/platform", label: "Open platform tools" },
-  add_connector: { href: "/agents", label: "Open agents" },
+  add_connector: { href: "/agents", label: "Manage workspace connectors" },
 };
 
 interface ConnectionAppField {
@@ -160,8 +160,8 @@ function actorLine(outcome: ToolBlockerOutcome | null): string | null {
     switch (outcome.actor.kind) {
       case "author":
         return outcome.actor.name
-          ? `${outcome.actor.name} (the agent's author)`
-          : "The agent's author";
+          ? `${outcome.actor.name} (the Mission owner)`
+          : "The Mission owner";
       case "org_admin":
         return outcome.actor.name
           ? `${outcome.actor.name} (org admin)`
@@ -261,13 +261,11 @@ function QuestionField({
 export function MissionBlockerCard({
   missionId,
   blocker,
-  toolPolicy,
   onResolved,
   onRefresh,
 }: {
   missionId: string;
   blocker: PublicMissionBlocker;
-  toolPolicy?: MissionToolPolicy | null;
   onResolved: (
     mission: PublicMission,
     blocker: PublicMissionBlocker | null,
@@ -596,9 +594,6 @@ export function MissionBlockerCard({
   const approvalArgs = blocker.payload.args;
   const argumentsOmitted = blocker.payload.argumentsOmitted === true;
   const approvalCalls = approvalCallsSchema.safeParse(blocker.payload.toolCalls).data;
-  const actionNames = approvalCalls?.map((call) => call.action) ?? [approvalAction];
-  const deniedByPolicy = !!toolPolicy && typeof blocker.payload.toolCallId === "string" &&
-    actionNames.some((name) => missionToolDecision(toolPolicy, name) === "deny");
 
   return (
     <section
@@ -989,11 +984,6 @@ export function MissionBlockerCard({
               The full arguments could not be displayed. Deny this request and ask for a smaller call.
             </p>
           )}
-          {deniedByPolicy && (
-            <p className="text-amber-800 dark:text-amber-300">
-              Current permissions deny this request. Deny it to continue.
-            </p>
-          )}
           {approvalRisk && (
             <p className="rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 leading-relaxed text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-100">
               {approvalRisk}
@@ -1023,7 +1013,7 @@ export function MissionBlockerCard({
             <button
               type="button"
               onClick={() => void submitApproval(true)}
-              disabled={busy !== null || deniedByPolicy || argumentsOmitted}
+              disabled={busy !== null || argumentsOmitted}
               className="inline-flex items-center gap-1.5 rounded-lg bg-amber-700 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-amber-800 disabled:opacity-50 dark:bg-amber-500 dark:text-amber-950 dark:hover:bg-amber-400"
             >
               {busy === "approval" ? (

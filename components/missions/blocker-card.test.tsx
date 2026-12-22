@@ -16,7 +16,7 @@ import { MissionBlockerCard } from "./blocker-card";
 function mission(overrides: Partial<PublicMission> = {}): PublicMission {
   return {
     id: "m1",
-    agentId: "a1",
+    model: { provider: "openai", id: "gpt-4o" }, tools: [], ownerAlerts: false,
     threadId: "t1",
     title: "Mission: five drafts",
     goal: "Create five drafts.",
@@ -24,7 +24,6 @@ function mission(overrides: Partial<PublicMission> = {}): PublicMission {
     constraints: null,
     status: "blocked",
     pausedReason: null,
-    approvalMode: "ask_before_risky",
     maxCycles: 100,
     cyclesUsed: 3,
     consecutiveFailures: 0,

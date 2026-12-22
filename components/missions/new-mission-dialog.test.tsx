@@ -1,32 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { PublicAgent } from "@/lib/agents/agents.config";
 import type { PublicMission } from "@/lib/missions/public";
 import { NewMissionDialog } from "./new-mission-dialog";
-
-const builderAgent: PublicAgent = {
-  id: "builder-1",
-  name: "Etsy Builder",
-  description: "Creates drafts",
-  orgId: "o1",
-  authMode: "none",
-  hasJwtSecret: false,
-  jwtSecretStatus: "none",
-  origin: "builder",
-};
-
-const manualAgent: PublicAgent = {
-  ...builderAgent,
-  id: "manual-1",
-  name: "Manual Agent",
-  origin: "manual",
-};
 
 function mission(overrides: Partial<PublicMission> = {}): PublicMission {
   return {
     id: "mission-1",
-    agentId: builderAgent.id,
+    model: { provider: "openai", id: "gpt-4o" }, tools: [], ownerAlerts: false,
     threadId: "thread-1",
     title: "Mission: Create five drafts.",
     goal: "Create five drafts.",
@@ -34,7 +15,6 @@ function mission(overrides: Partial<PublicMission> = {}): PublicMission {
     constraints: null,
     status: "queued",
     pausedReason: null,
-    approvalMode: "ask_before_risky",
     maxCycles: 100,
     cyclesUsed: 0,
     consecutiveFailures: 0,
@@ -65,6 +45,23 @@ function jsonResponse(body: unknown, status = 200) {
   };
 }
 
+const model = { provider: "openai", id: "gpt-4o", platformTier: false, requiresKey: false, depKey: null };
+
+function stubFetch(submit = vi.fn()) {
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    if (url === "/api/models") return jsonResponse({ models: [model] });
+    if (url === "/api/tools") return jsonResponse({ tools: [] });
+    if (url === "/api/credentials") return jsonResponse({ credentials: [], catalog: {} });
+    if (url === "/api/missions/connectors") return jsonResponse({ connectors: [] });
+    return submit(url, init);
+  });
+}
+
+async function chooseModel() {
+  await screen.findByRole("option", { name: "gpt-4o" });
+  fireEvent.change(screen.getByLabelText("Model"), { target: { value: JSON.stringify([model.provider, model.id]) } });
+}
+
 function renderDialog(
   overrides: Partial<Parameters<typeof NewMissionDialog>[0]> = {},
 ) {
@@ -73,7 +70,6 @@ function renderDialog(
   render(
     <NewMissionDialog
       open
-      agents={[builderAgent, manualAgent]}
       onClose={onClose}
       onCreated={onCreated}
       {...overrides}
@@ -88,15 +84,13 @@ afterEach(() => {
 });
 
 describe("NewMissionDialog", () => {
-  it("offers only builder agents and submits the documented defaults", async () => {
+  it("submits the chosen model and defaults without selecting tools", async () => {
     const created = mission();
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ mission: created }, 201));
-    vi.stubGlobal("fetch", fetchMock);
+    stubFetch(fetchMock);
     const { onCreated, onClose } = renderDialog();
 
-    expect(screen.queryByRole("option", { name: "Manual Agent" })).toBeNull();
-    expect(screen.getByRole("option", { name: "Etsy Builder" })).toBeTruthy();
-
+    await chooseModel();
     fireEvent.change(screen.getByLabelText(/Goal/), {
       target: { value: "Create five drafts." },
     });
@@ -106,11 +100,10 @@ describe("NewMissionDialog", () => {
     expect(onClose).not.toHaveBeenCalled();
     const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(JSON.parse(String(init.body))).toEqual({
-      agentId: "builder-1",
+      model: { provider: "openai", id: "gpt-4o" }, tools: [], ownerAlerts: false,
       goal: "Create five drafts.",
       successCriteria: null,
       constraints: null,
-      approvalMode: "ask_before_risky",
       maxCycles: 100,
       cycleTimeoutMinutes: 60,
       minWakeMinutes: 5,
@@ -120,6 +113,7 @@ describe("NewMissionDialog", () => {
   });
 
   it("keeps cycle limits under Advanced and hides the internal min-wake guard", () => {
+    stubFetch();
     renderDialog();
     const summary = screen.getByText("Advanced settings");
     const details = summary.closest("details");
@@ -131,9 +125,10 @@ describe("NewMissionDialog", () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValue(jsonResponse({ mission: mission({ maxCycles: 300 }) }, 201));
-    vi.stubGlobal("fetch", fetchMock);
+    stubFetch(fetchMock);
     renderDialog();
 
+    await chooseModel();
     fireEvent.change(screen.getByLabelText(/Goal/), {
       target: { value: "Create five drafts." },
     });
@@ -168,8 +163,7 @@ describe("NewMissionDialog", () => {
   });
 
   it("shows the server's active-cap error and does not close", async () => {
-    vi.stubGlobal(
-      "fetch",
+    stubFetch(
       vi.fn().mockResolvedValue(
         jsonResponse(
           {
@@ -182,6 +176,7 @@ describe("NewMissionDialog", () => {
     );
     const { onCreated, onClose } = renderDialog();
 
+    await chooseModel();
     fireEvent.change(screen.getByLabelText(/Goal/), {
       target: { value: "Create five drafts." },
     });
@@ -198,9 +193,10 @@ describe("NewMissionDialog", () => {
 
   it("validates numeric fields before making a request", async () => {
     const fetchMock = vi.fn();
-    vi.stubGlobal("fetch", fetchMock);
+    stubFetch(fetchMock);
     renderDialog();
 
+    await chooseModel();
     fireEvent.change(screen.getByLabelText(/Goal/), {
       target: { value: "Create five drafts." },
     });
@@ -220,76 +216,9 @@ describe("NewMissionDialog", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("prefills the Etsy drafts template for a connection-backed agent", () => {
-    const etsyAgent: PublicAgent = {
-      ...builderAgent,
-      requirements: {
-        model: {
-          provider: "openai",
-          id: "gpt-4o",
-          platformTier: false,
-          requiresKey: true,
-          depKey: "openai_api_key",
-          name: "OpenAIResponses",
-        },
-        tools: [
-          {
-            name: "etsy",
-            requiresKey: null,
-            provider: null,
-            connection: "etsy",
-            platformFallback: false,
-          },
-        ],
-        connectors: [],
-      },
-    };
-    renderDialog({ agents: [etsyAgent, manualAgent] });
-
-    fireEvent.click(
-      screen.getByRole("button", { name: "Use Etsy drafts template" }),
-    );
-
-    const goal = screen.getByLabelText(/Goal/) as HTMLTextAreaElement;
-    expect(goal.value).toContain("Create 5 draft listings");
-    expect(goal.value).toContain("Do not publish.");
-    expect(
-      (screen.getByLabelText(/Success criteria/) as HTMLTextAreaElement).value,
-    ).toContain("Five draft listings exist");
-    expect(
-      (screen.getByLabelText(/Constraints/) as HTMLTextAreaElement).value,
-    ).toContain("Do not publish any listing");
-    expect(
-      (screen.getByRole("radio", {
-        name: /Ask before risky actions/,
-      }) as HTMLInputElement).checked,
-    ).toBe(true);
-
-    fireEvent.click(screen.getByRole("button", { name: "Weekly" }));
-    fireEvent.click(screen.getByRole("button", { name: "Use Etsy review template" }));
-    expect(goal.value).toContain("Review my Etsy shop");
-    expect((screen.getByLabelText(/Constraints/) as HTMLTextAreaElement).value)
-      .toContain("Never infer sales");
-    expect(screen.getByRole("button", { name: "Start mission" })).toBeTruthy();
-  });
-
-  it("hides the Etsy template when the agent has no Etsy connection", () => {
-    renderDialog();
-    expect(
-      screen.queryByRole("button", { name: "Use Etsy drafts template" }),
-    ).toBeNull();
-  });
-
-  it("explains that missions need a builder agent when there is none", () => {
-    renderDialog({ agents: [manualAgent] });
-    expect(screen.getByText(/Missions run agents built with the agent builder/)).toBeTruthy();
-    expect(screen.getByRole("link", { name: /Build an agent/ })).toBeTruthy();
-    expect(screen.queryByLabelText(/Goal/)).toBeNull();
-  });
-
   it("dismisses with Escape and the backdrop when idle", async () => {
     const fetchMock = vi.fn();
-    vi.stubGlobal("fetch", fetchMock);
+    stubFetch(fetchMock);
     const { onClose } = renderDialog();
 
     fireEvent.keyDown(window, { key: "Escape" });
@@ -301,8 +230,9 @@ describe("NewMissionDialog", () => {
 
 it("previews a weekly schedule and optionally defers the immediate kickoff", async () => {
   const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ mission: mission() }, 201));
-  vi.stubGlobal("fetch", fetchMock);
+  stubFetch(fetchMock);
   renderDialog();
+  await chooseModel();
   fireEvent.change(screen.getByLabelText(/Goal/), { target: { value: "Manage my shop" } });
   fireEvent.click(screen.getByRole("button", { name: "Weekly" }));
   fireEvent.change(screen.getByLabelText(/Day of week/), { target: { value: "5" } });
@@ -316,41 +246,5 @@ it("previews a weekly schedule and optionally defers the immediate kickoff", asy
   expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({
     schedule: { frequency: "weekly", weekday: 5, time: "10:30", tz: "Europe/London" },
     startOnSchedule: true,
-  });
-});
-
-it("sends an explicit default and an override for an MCP tool", async () => {
-  const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ mission: mission() }, 201));
-  vi.stubGlobal("fetch", fetchMock);
-  renderDialog();
-  fireEvent.change(screen.getByLabelText(/Goal/), { target: { value: "Review orders." } });
-  fireEvent.click(screen.getByLabelText("Set custom tool permissions"));
-  fireEvent.change(screen.getByLabelText("Unlisted tools"), { target: { value: "deny" } });
-  fireEvent.change(screen.getByLabelText("Tool name"), { target: { value: "mcp_get_orders" } });
-  fireEvent.click(screen.getByRole("button", { name: "Add rule" }));
-  fireEvent.change(screen.getByLabelText("Permission for mcp_get_orders"), { target: { value: "allow" } });
-  fireEvent.click(screen.getByRole("button", { name: "Start mission" }));
-  await waitFor(() => expect(fetchMock).toHaveBeenCalled());
-  expect(JSON.parse(String(fetchMock.mock.calls[0][1].body)).toolPolicy).toMatchObject({
-    default: "deny",
-    rules: expect.arrayContaining([{ tool: "mcp_get_orders", decision: "allow" }]),
-  });
-});
-
-it("sends a USD spending cap, model amount and tool amount as integer millionths", async () => {
-  const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ mission: mission() }, 201));
-  vi.stubGlobal("fetch", fetchMock);
-  renderDialog();
-  fireEvent.change(screen.getByLabelText(/Goal/), { target: { value: "Review orders." } });
-  fireEvent.click(screen.getByLabelText("Set a spending limit"));
-  fireEvent.change(screen.getByLabelText("Spending limit (USD)"), { target: { value: "5.25" } });
-  fireEvent.change(screen.getByLabelText("Reserve per model request (USD)"), { target: { value: "0.000125" } });
-  fireEvent.click(screen.getByRole("button", { name: "Add tool amount" }));
-  fireEvent.change(screen.getByLabelText("Tool name"), { target: { value: "mcp_paid" } });
-  fireEvent.change(screen.getByLabelText("USD per call"), { target: { value: "0.05" } });
-  fireEvent.click(screen.getByRole("button", { name: "Start mission" }));
-  await waitFor(() => expect(fetchMock).toHaveBeenCalled());
-  expect(JSON.parse(String(fetchMock.mock.calls[0][1].body)).spendingPolicy).toEqual({
-    limit: 5_250_000, modelRequest: 125, tools: [{ name: "mcp_paid", amount: 50_000 }],
   });
 });

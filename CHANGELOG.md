@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: Set up Missions with a model and selected tools.** Missions run
+  their own configuration. Choose which functions can run automatically or
+  require approval, review access in Plan, and opt into early alerts.
+  Schedule, cycle and runtime controls remain available. Migration 0039
+  removes the saved-agent reference and dollar reservation controls.
+
 - **Fixed: Read live deployments through Railway’s public API.** The GitHub
   deploy workflow uses Railway’s supported status filter to compare the new
   commit with each running or sleeping service.

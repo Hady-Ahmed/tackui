@@ -9,12 +9,10 @@
  */
 
 import { z } from "zod";
-import { missionSpendingSchema } from "./spending-policy";
-import { missionToolPolicySchema } from "./tool-policy";
+import { missionModelSchema, missionToolsSchema } from "./setup";
 import { taskPlanError } from "./tasks";
 import { MISSION_LIFETIME_BUDGET_CAP } from "./limits";
 import {
-  APPROVAL_MODES,
   BLOCKER_KINDS,
   BLOCKER_STATUSES,
   MISSION_COMMAND_STATUSES,
@@ -67,7 +65,6 @@ export const missionCommandStatusSchema = z.enum(MISSION_COMMAND_STATUSES);
 export const missionCycleStatusSchema = z.enum(MISSION_CYCLE_STATUSES);
 export const missionMessageRoleSchema = z.enum(MISSION_MESSAGE_ROLES);
 export const missionMessageKindSchema = z.enum(MISSION_MESSAGE_KINDS);
-export const approvalModeSchema = z.enum(APPROVAL_MODES);
 
 /* ---------------------------------------------------------------------- */
 /* Quiet hours                                                            */
@@ -324,14 +321,13 @@ export function serializedBytes(value: unknown): number {
 /* ---------------------------------------------------------------------- */
 
 export const missionCreateSchema = z.object({
-  agentId: z.string().min(1),
+  model: missionModelSchema,
+  tools: missionToolsSchema.default([]),
+  ownerAlerts: z.boolean().default(false),
   goal: z.string().trim().min(1, "Goal is required").max(4000),
   successCriteria: z.string().trim().max(8000).optional().nullable(),
   constraints: z.string().trim().max(8000).optional().nullable(),
   title: z.string().trim().max(120).optional(),
-  approvalMode: approvalModeSchema.default("ask_before_risky"),
-  toolPolicy: missionToolPolicySchema.optional(),
-  spendingPolicy: missionSpendingSchema.optional(),
   maxCycles: z.number().int().min(25).max(1000).default(100),
   cycleTimeoutMinutes: z.number().int().min(15).max(120).default(60),
   schedule: missionScheduleSchema.nullish(),
@@ -348,12 +344,13 @@ export type MissionCreateBody = z.input<typeof missionCreateSchema>;
 
 export const missionUpdateSchema = z
   .object({
+    model: missionModelSchema.optional(),
+    tools: missionToolsSchema.optional(),
+    ownerAlerts: z.boolean().optional(),
     title: z.string().trim().min(1).max(120).optional(),
     emailNotifications: z.boolean().optional(),
     schedule: missionScheduleSchema.nullish(),
     constraints: z.string().trim().min(1).max(8000).nullish(),
-    toolPolicy: missionToolPolicySchema.optional(),
-  spendingPolicy: missionSpendingSchema.optional(),
   })
   .refine((body) => Object.keys(body).length > 0, {
     error: "No supported fields were provided",

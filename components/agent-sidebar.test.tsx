@@ -303,7 +303,7 @@ describe("AgentSidebar — missions section", () => {
   function mission(overrides: Partial<PublicMission> = {}): PublicMission {
     return {
       id: "m1",
-      agentId: healthyAgent().id,
+      model: { provider: "openai", id: "gpt-4o" }, tools: [], ownerAlerts: false,
       threadId: "t-mission",
       title: "Mission: five drafts",
       goal: "Create five drafts.",
@@ -311,7 +311,6 @@ describe("AgentSidebar — missions section", () => {
       constraints: null,
       status: "running",
       pausedReason: null,
-      approvalMode: "auto",
       maxCycles: 100,
       cyclesUsed: 4,
       consecutiveFailures: 0,

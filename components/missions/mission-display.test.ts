@@ -21,7 +21,7 @@ const NOW = Date.parse("2026-06-01T12:00:00.000Z");
 function mission(overrides: Partial<PublicMission> = {}): PublicMission {
   return {
     id: "m1",
-    agentId: "a1",
+    model: { provider: "openai", id: "gpt-4o" }, tools: [], ownerAlerts: false,
     threadId: "t1",
     title: "Mission: five drafts",
     goal: "Create five drafts.",
@@ -29,7 +29,6 @@ function mission(overrides: Partial<PublicMission> = {}): PublicMission {
     constraints: null,
     status: "queued",
     pausedReason: null,
-    approvalMode: "auto",
     maxCycles: 100,
     cyclesUsed: 3,
     consecutiveFailures: 0,

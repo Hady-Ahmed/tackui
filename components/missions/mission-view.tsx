@@ -1,9 +1,9 @@
 "use client";
 
+import type { MissionSetupDraft } from "./mission-setup";
 import { useCallback, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import type { PublicAgent } from "@/lib/agents/agents.config";
 import type {
   MissionDetailResponse,
   PublicMission,
@@ -20,9 +20,6 @@ import { mergeEvents, mergeMessages } from "./mission-merge";
 import { MissionArtifactsTab } from "./mission-artifacts-tab";
 import type { MissionSchedule } from "@/lib/missions/schemas";
 import { describeSchedule } from "@/lib/missions/wake";
-import type { MissionSpendingPolicy } from "@/lib/missions/spending-policy";
-import { formatMissionSpending } from "./mission-spending";
-import type { MissionToolPolicy } from "@/lib/missions/tool-policy";
 import { MissionPlanTab } from "./mission-plan-tab";
 import {
   MissionTimelineTab,
@@ -37,7 +34,6 @@ import {
   formatNextWake,
   formatRelativeTime,
   missionActivity,
-  missionAgent,
   missionMessageLabel,
   missionStatusDotClass,
   missionStatusLabel,
@@ -128,12 +124,10 @@ function reportArtifactIds(
  */
 export function MissionView({
   missionId,
-  agents,
   onMissionChanged,
   onMissionDeleted,
 }: {
   missionId: string;
-  agents: PublicAgent[];
   onMissionChanged: (mission: PublicMission) => void;
   onMissionDeleted?: (missionId: string) => void;
 }) {
@@ -663,8 +657,7 @@ export function MissionView({
 
   const saveSettings = useCallback(async (
     patch: { emailNotifications: boolean } | { schedule: MissionSchedule | null } |
-      { constraints: string | null } | { toolPolicy: MissionToolPolicy } |
-      { spendingPolicy: MissionSpendingPolicy },
+      { constraints: string | null } | MissionSetupDraft,
   ) => {
     if (busy) return false;
     setBusy("emailNotifications" in patch ? "email" : "settings");
@@ -862,7 +855,6 @@ export function MissionView({
   }
 
   const mission = detail.mission;
-  const agent = missionAgent(agents, mission.agentId);
   const artifactIds = reportArtifactIds(detail.latestReport);
   const active = !TERMINAL_MISSION_STATUSES.includes(mission.status);
   const canPause = !mission.takeover && ["queued", "running", "waiting", "blocked"].includes(mission.status);
@@ -872,7 +864,7 @@ export function MissionView({
   // has headroom (e.g. a top-up whose resume transition lost a race) is
   // resumable, and a budget-exhausted pause never is.
   const hasBudgetHeadroom = mission.cyclesUsed < mission.maxCycles;
-  const canResume = !mission.takeover && !mission.recoveryReview && mission.status === "paused" && hasBudgetHeadroom && !mission.spendingRequest;
+  const canResume = !mission.takeover && !mission.recoveryReview && mission.status === "paused" && hasBudgetHeadroom;
   const showBlocker = detail.blocker &&
     (!(mission.takeover || mission.recoveryReview) || typeof detail.blocker.payload.toolCallId !== "string");
   const lifetimeBudgetExhausted =
@@ -880,11 +872,7 @@ export function MissionView({
   const offerTopUp = shouldOfferBudgetTopUp(mission);
   const canStop = active;
   const canReopen = mission.status === "completed";
-  // A failed mission whose agent no longer exists cannot succeed on retry —
-  // the preflight would fail identically. Only offer Retry when the agent
-  // row is still available; otherwise the banner points to a new mission.
-  const failedAgentMissing = mission.status === "failed" && !agent;
-  const canRetry = mission.status === "failed" && !failedAgentMissing;
+  const canRetry = mission.status === "failed";
   const blockingBlocker =
     mission.status === "blocked" ? (detail.blocker ?? null) : null;
   const requestTask = detail.blocker?.payload.taskId;
@@ -1026,7 +1014,7 @@ export function MissionView({
                 <ChatSpinner className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
               )}
               <span className="truncate">
-                {agent ? agent.name : "Unknown agent"}
+                {mission.model.id}
                 <span className="mx-1.5 text-zinc-300 dark:text-zinc-600">·</span>
                 {missionActivity(mission)}
               </span>
@@ -1206,15 +1194,7 @@ export function MissionView({
             )}
           </div>
         )}
-        {mission.spendingRequest && active && (
-          <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
-            The next operation needs {formatMissionSpending(mission.spendingRequest.amount)} in the spending budget.{" "}
-            <button type="button" className="font-semibold underline" onClick={() => setTab("plan")}>
-              Review spending limit
-            </button>
-          </div>
-        )}
-        {mission.status === "paused" && !mission.takeover && !mission.recoveryReview && !mission.spendingRequest && (
+        {mission.status === "paused" && !mission.takeover && !mission.recoveryReview && (
           <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
             {pausedBannerText(
               mission.pausedReason,
@@ -1225,9 +1205,7 @@ export function MissionView({
         )}
         {mission.status === "failed" && (
           <div className="mt-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
-            {failedAgentMissing
-              ? "The mission's agent was deleted. Start a new mission with an available agent to keep working."
-              : "The mission stopped after an error. Retry when ready."}
+            The mission stopped after an error. Retry when ready.
           </div>
         )}
         {workerStalled && (
@@ -1290,7 +1268,6 @@ export function MissionView({
                   key={detail.blocker.id}
                   missionId={missionId}
                   blocker={detail.blocker}
-                  toolPolicy={mission.toolPolicy}
                   onResolved={handleBlockerResolved}
                   onRefresh={() => void refreshDetail()}
                 />
@@ -1350,7 +1327,7 @@ export function MissionView({
                   parkedApproval={!!detail.blocker && !showBlocker}
                   busy={busy !== null}
                   returnHold={mission.recoveryReview ? "Complete the recovery review before handing back control."
-                    : !hasBudgetHeadroom || mission.spendingRequest ? "Review the mission’s budget before handing back control." : null}
+                    : !hasBudgetHeadroom ? "Review the mission’s budget before handing back control." : null}
                   onTimeline={() => setTab("timeline")}
                   onHandBack={(note) => control("takeover/return", { note, requestedAt: mission.takeover!.requestedAt })}
                 />
@@ -1369,9 +1346,7 @@ export function MissionView({
             {mission.status === "failed" || mission.status === "cancelled" ? (
               <p className="mx-auto w-full max-w-3xl text-xs text-zinc-500 dark:text-zinc-400">
                 {mission.status === "failed"
-                  ? canRetry
-                    ? "Retry from the header to continue."
-                    : "Start a new mission with an available agent to keep working."
+                  ? "Retry from the header to continue."
                   : "This mission was stopped. Start a new one to keep working."}
               </p>
             ) : blockedByBlocker ? (
@@ -1517,12 +1492,8 @@ export function MissionView({
             busy={!!busy}
             onScheduleSave={(schedule) => saveSettings({ schedule })}
             onConstraintsSave={(constraints) => saveSettings({ constraints })}
-            onToolPolicySave={(toolPolicy) => saveSettings({ toolPolicy })}
-            onSpendingSave={(spendingPolicy) => saveSettings({ spendingPolicy })}
-            toolNames={[
-              ...(agent?.requirements?.tools.map((tool) => tool.name) ?? []),
-              ...(detail.availableToolNames ?? []),
-            ]}
+            onSetupSave={saveSettings}
+            unavailableTools={detail.unavailableTools}
           />
         </div>
       )}

@@ -82,13 +82,12 @@ function input(overrides: Partial<CreateMissionInput> = {}): CreateMissionInput 
     userName: "Alice",
     userEmail: "alice@example.com",
     userRole: "user",
-    agentId: "agent-1",
+    model: { provider: "openai", id: "gpt-4o" }, tools: [], ownerAlerts: false,
     threadId: `thread-${Math.random().toString(36).slice(2)}`,
     title: "Mission: five drafts",
     goal: "Create five draft listings.",
     successCriteria: "Five drafts exist.",
     constraints: "Never publish.",
-    approvalMode: "ask_before_risky",
     maxCycles: 100,
     cycleTimeoutMinutes: 60,
     quietHours: null,
@@ -131,7 +130,7 @@ describe("createMission", () => {
       [created.threadId],
     );
     expect(meta.rows[0]).toMatchObject({
-      agent_id: "agent-1",
+      agent_id: `mission-${created.id}`,
       title: "Mission: five drafts",
       user_id: USER,
       org_id: ORG,

@@ -79,7 +79,7 @@ describe("planGateOutcome", () => {
     expect(planGateOutcome(emptyBuilderRunResolution()).action).toBe("run");
   });
 
-  it("pauses agent_config for a config blocker, even alongside others", () => {
+  it("pauses mission_config for a config blocker, even alongside others", () => {
     const outcome = planGateOutcome(
       resolution([
         {
@@ -96,7 +96,7 @@ describe("planGateOutcome", () => {
     );
     expect(outcome).toEqual({
       action: "pause",
-      reason: "agent_config",
+      reason: "mission_config",
       detail: "Add a key. Re-save the agent.",
     });
   });

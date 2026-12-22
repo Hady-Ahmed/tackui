@@ -10,7 +10,7 @@ function missionDetail(
 ): PublicMissionDetail {
   return {
     id: "m1",
-    agentId: "a1",
+    model: { provider: "openai", id: "gpt-4o" }, tools: [], ownerAlerts: false,
     threadId: "t1",
     title: "Mission: five drafts",
     goal: "Create five drafts.",
@@ -18,7 +18,6 @@ function missionDetail(
     constraints: null,
     status: "completed",
     pausedReason: null,
-    approvalMode: "auto",
     maxCycles: 100,
     cyclesUsed: 1,
     consecutiveFailures: 0,

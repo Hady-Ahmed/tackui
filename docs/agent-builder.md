@@ -1158,14 +1158,10 @@ injection). The stash is appended last, so server-resolved items win
 collisions. Arbitrary non-reserved client context still flows. This
 applies to EVERY agent, builder or not.
 
-For mission runs, the dispatcher adds the mission toolset to the per-run
-agent. The owner alert tool uses the live callback token and the server's
-callback origin. It scrubs credentials delivered with the run before
-posting to TackUI. Custom mission tool permissions govern its availability.
-The recovery-enabled Mission dispatcher applies those permissions before
-recording tool attempts. It can also run a report-only correction after
-a missing cycle report. See [mission failure recovery](missions.md#failure-recovery)
-and [mission notifications](missions.md#notifications).
+Missions reuse the model and tool catalogs and this credential resolver.
+The Mission run endpoint builds a fresh AgentOS execution agent from the
+Mission configuration and checks selected functions after discovery and
+on approval resume. See [Mission tool approvals](missions.md#tool-approvals).
 
 ## Platform-key quota — `lib/ratelimit/platform-quota.ts`
 

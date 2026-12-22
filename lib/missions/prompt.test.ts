@@ -12,7 +12,7 @@ function mission(overrides: Partial<Mission> = {}): Mission {
     userName: "Alice",
     userEmail: "alice@example.com",
     userRole: "user",
-    agentId: "agent-1",
+    model: { provider: "openai", id: "gpt-4o" }, tools: [], ownerAlerts: false,
     threadId: "thread-1",
     title: "Mission: five drafts",
     goal: "Create five draft listings.",
@@ -20,7 +20,6 @@ function mission(overrides: Partial<Mission> = {}): Mission {
     constraints: "Never publish.",
     status: "running",
     pausedReason: null,
-    approvalMode: "ask_before_risky",
     maxCycles: 100,
     cyclesUsed: 1,
     consecutiveFailures: 0,
@@ -84,7 +83,6 @@ describe("renderCyclePrompt", () => {
     expect(prompt).toContain("Input blocker contract:");
     expect(prompt).toContain("never `id`");
     expect(prompt).toContain("already attached is not a missing tool");
-    expect(prompt).toContain("Approval mode: ask_before_risky.");
     expect(prompt).toContain("the runtime parks it for review");
     expect(prompt).toContain("GOAL\nCreate five draft listings.");
     expect(prompt).toContain("SUCCESS CRITERIA\nFive drafts exist.");

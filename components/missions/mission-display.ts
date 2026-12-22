@@ -1,4 +1,3 @@
-import type { PublicAgent } from "@/lib/agents/agents.config";
 import type { PublicMission } from "@/lib/missions/public";
 import { MISSION_LIFETIME_BUDGET_CAP } from "@/lib/missions/limits";
 import type {
@@ -80,13 +79,12 @@ export function missionStatusPillClass(status: MissionStatus): string {
 }
 
 const PAUSED_REASON_LABELS: Record<PausedReason, string> = {
-  spending: "Spending limit",
   user: "Paused by you",
   budget: "Paused — cycle budget reached",
   failures: "Paused after repeated failures",
   stalled: "Paused — no progress",
   quota: "Paused — run quota reached",
-  agent_config: "Paused — the agent needs configuration",
+  mission_config: "Paused — check the Mission setup",
   owner_unavailable: "Paused — the owner is unavailable",
   error: "Paused — an unexpected error",
 };
@@ -130,8 +128,6 @@ export function pausedBannerText(
       return hasBudgetHeadroom
         ? "The cycle budget has headroom again. Resume when you’re ready."
         : "The cycle budget is exhausted. Top up the budget to continue.";
-    case "spending":
-      return "The mission paused at its spending limit. Review the limit in Plan.";
     case "user":
       return "Paused by you. Resume when you’re ready.";
     case "failures":
@@ -140,8 +136,8 @@ export function pausedBannerText(
       return "The agent stopped making progress. Review the plan, then resume.";
     case "quota":
       return "The run quota was reached. Resume when your quota resets or your plan changes.";
-    case "agent_config":
-      return "The agent needs configuration before it can continue.";
+    case "mission_config":
+      return "Review the model and tools in Plan, then resume.";
     case "owner_unavailable":
       return "The mission’s owner is no longer available.";
     case "error":
@@ -301,13 +297,6 @@ export function formatNextWake(
     return "—";
   }
   return nextWakeLabel(mission.nextWakeAt, now);
-}
-
-export function missionAgent(
-  agents: PublicAgent[],
-  agentId: string,
-): PublicAgent | undefined {
-  return agents.find((agent) => agent.id === agentId);
 }
 
 const MESSAGE_KIND_LABELS: Partial<Record<MissionMessageKind, string>> = {

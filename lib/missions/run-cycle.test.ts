@@ -29,7 +29,6 @@ import {
   emptyBuilderRunResolution,
   type BuilderRunResolution,
 } from "@/lib/agents/run-gate";
-import type { AgentEntry } from "@/lib/agents/agents.config";
 import {
   getReservedDepKeys,
   getRunContextItems,
@@ -37,7 +36,6 @@ import {
 } from "@/lib/auth/request-context";
 import { SYNTHETIC_ID } from "@/lib/auth/synthetic-id";
 import {
-  MISSION_RISK_TOOLS,
   runMission,
   toolActivityLabel,
   type MissionRunner,
@@ -83,17 +81,6 @@ import { createMissionTrigger, enqueueTriggerEvent, findIncomingTrigger } from "
 const ORG = "org-missions";
 const WORKER = "worker-test";
 const AGENT_ID = "agent-1";
-const THREAD_AGENT = {
-  id: AGENT_ID,
-  name: "Draft agent",
-  description: "",
-  endpoint: "http://agent.test",
-  orgId: ORG,
-  authMode: "none",
-  origin: "builder",
-  remoteAgentId: "remote-agent-1",
-} as AgentEntry;
-
 const savedEnv = {
   AUTH_DISABLED: process.env.AUTH_DISABLED,
   MISSION_CALLBACK_SECRET: process.env.MISSION_CALLBACK_SECRET,
@@ -150,13 +137,12 @@ function missionInput(
     userName: "Local user",
     userEmail: null,
     userRole: "admin",
-    agentId: AGENT_ID,
+    model: { provider: "openai", id: "gpt-4o" }, tools: [], ownerAlerts: false,
     threadId: `thread-${randomUUID()}`,
     title: "Mission: five drafts",
     goal: "Create five draft listings.",
     successCriteria: "Five drafts exist.",
     constraints: "Never publish.",
-    approvalMode: "ask_before_risky",
     maxCycles: 100,
     cycleTimeoutMinutes: 60,
     quietHours: null,
@@ -283,7 +269,6 @@ function options(
       timeoutMs: 10_000,
       stopGraceMs: 500,
       commandPollMs: 10,
-      riskTools: [],
       ...limits,
     },
   };
@@ -317,10 +302,9 @@ function deps(
 ): RunMissionDeps {
   return {
     runner,
-    loadAgentEntry: async () => THREAD_AGENT,
-    checkGate: async () => emptyBuilderRunResolution(),
+    checkGate: async () => ({ ...emptyBuilderRunResolution(), component: {} }),
     consumeQuota: async () => null,
-    resolveAgent: async () => fakeAgent(),
+    resolveAgent: () => fakeAgent(),
     ...overrides,
   };
 }
@@ -391,8 +375,8 @@ describe("runMission — fresh cycle", () => {
       claimed!,
       options(),
       deps(runner, {
-        checkGate: async (): Promise<BuilderRunResolution> => ({
-          ...emptyBuilderRunResolution(),
+        checkGate: async (): Promise<BuilderRunResolution & { component: Record<string, unknown> }> => ({
+          ...emptyBuilderRunResolution(), component: {},
           contextItems: [
             { description: "openai_api_key", value: "sk-test-secret-value" },
           ],
@@ -452,8 +436,9 @@ describe("runMission — fresh cycle", () => {
       recovery_mode: "normal",
       mission_id: created.id,
       cycle_id: cycle?.id,
-      approval_mode: "ask_before_risky",
-      risk_tools: [],
+      component: {},
+      tools: [],
+      owner_alerts: false,
       memory_secret_keys: ["openai_api_key"],
     });
     expect(claims).toEqual({
@@ -512,8 +497,8 @@ describe("runMission — fresh cycle", () => {
       claimed!,
       options(),
       deps(runner, {
-        checkGate: async (): Promise<BuilderRunResolution> => ({
-          ...emptyBuilderRunResolution(),
+        checkGate: async (): Promise<BuilderRunResolution & { component: Record<string, unknown> }> => ({
+          ...emptyBuilderRunResolution(), component: {},
           contextItems: [
             { description: "openai_api_key", value: secret },
           ],
@@ -971,10 +956,9 @@ describe("runMission — fresh cycle", () => {
 /* ---------------------------------------------------------------------- */
 
 describe("runMission — tool approval pause", () => {
-  it("detects an unanswered risk-tool call and resumes the same cycle", async (ctx) => {
+  it("uses the dispatcher approval event and resumes the same cycle", async (ctx) => {
     ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
     const { mission: created, claimed } = await seed();
-    const riskTools = ["publish_listing"];
 
     const paused = fakeRunner([
       ({ emit, finish }) => {
@@ -991,6 +975,7 @@ describe("runMission — tool approval pause", () => {
           }),
         );
         emit(event(EventType.TOOL_CALL_END, { toolCallId: "call-1" }));
+      emit(event(EventType.CUSTOM, { name: "mission.approval_required", value: { calls: [{ toolCallId: "call-1", action: "publish_listing", args: { listingId: "l1" } }] } }));
         emit(event(EventType.RUN_FINISHED));
         finish();
       },
@@ -998,7 +983,7 @@ describe("runMission — tool approval pause", () => {
 
     const first = await runMission(
       claimed!,
-      options({ limits: { riskTools } }),
+      options(),
       deps(paused),
     );
     expect(first.outcome).toBe("waiting_approval");
@@ -1059,7 +1044,7 @@ describe("runMission — tool approval pause", () => {
 
     const second = await runMission(
       claimedAgain,
-      options({ limits: { riskTools } }),
+      options(),
       deps(resumed),
     );
     expect(second.outcome).toBe("completed");
@@ -1136,7 +1121,6 @@ describe("runMission — tool approval pause", () => {
   it("resumes a denied tool call with the note and lets the run continue", async (ctx) => {
     ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
     const { mission: created, claimed } = await seed();
-    const riskTools = ["publish_listing"];
 
     const paused = fakeRunner([
       ({ emit, finish }) => {
@@ -1147,11 +1131,12 @@ describe("runMission — tool approval pause", () => {
           }),
         );
         emit(event(EventType.TOOL_CALL_END, { toolCallId: "call-deny" }));
+      emit(event(EventType.CUSTOM, { name: "mission.approval_required", value: { calls: [{ toolCallId: "call-deny", action: "publish_listing" }] } }));
         emit(event(EventType.RUN_FINISHED));
         finish();
       },
     ]);
-    await runMission(claimed!, options({ limits: { riskTools } }), deps(paused));
+    await runMission(claimed!, options(), deps(paused));
 
     const blocker = (await listMissionBlockers(created.id))[0]!;
     await recordApprovalDecision(
@@ -1184,7 +1169,7 @@ describe("runMission — tool approval pause", () => {
 
     const second = await runMission(
       claimedAgain,
-      options({ limits: { riskTools } }),
+      options(),
       deps(resumed),
     );
 
@@ -1239,19 +1224,7 @@ describe("runMission — tool approval pause", () => {
     expect((await getMission(created.id))?.cyclesUsed).toBe(2);
   });
 
-  it("ships a non-empty code-owned risk list for the write toolkit", () => {
-    expect(MISSION_RISK_TOOLS).toEqual(
-      expect.arrayContaining([
-        "publish_listing",
-        "delete_listing",
-        "update_inventory",
-        "update_listing",
-      ]),
-    );
-    // Draft creation and image upload are intentionally safe.
-    expect(MISSION_RISK_TOOLS).not.toContain("create_draft_listing");
-    expect(MISSION_RISK_TOOLS).not.toContain("upload_listing_image");
-  });
+
 
   it("prefers the dispatcher's custom approval event when present", async (ctx) => {
     ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
@@ -1776,62 +1749,6 @@ describe("runMission — gates and revalidation", () => {
     expect(await getLatestMissionCycle(created.id)).toBeNull();
   });
 
-  it("fails terminally when the mission's agent was deleted", async (ctx) => {
-    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
-    const { mission: created, claimed } = await seed();
-    const runner = fakeRunner([
-      () => {
-        throw new Error("the runner must not start");
-      },
-    ]);
-
-    const result = await runMission(
-      claimed!,
-      options(),
-      deps(runner, { loadAgentEntry: async () => null }),
-    );
-    expect(result.outcome).toBe("failed");
-    expect(runner.calls).toHaveLength(0);
-    const mission = await getMission(created.id);
-    expect(mission?.status).toBe("failed");
-    expect(mission?.needsAttention).toBe(true);
-    expect(await getLatestMissionCycle(created.id)).toBeNull();
-    expect(
-      (await listMissionEvents(created.id, { limit: 50 })).some(
-        (event) => event.type === "mission_failed",
-      ),
-    ).toBe(true);
-    expect(notifyMissionTransition).toHaveBeenCalledWith(
-      expect.objectContaining({
-        kind: "failed",
-        key: "failed:preflight",
-      }),
-    );
-  });
-
-  it("pauses agent_config when the agent is no longer a builder agent", async (ctx) => {
-    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
-    const { mission: created, claimed } = await seed();
-    const runner = fakeRunner([
-      () => {
-        throw new Error("the runner must not start");
-      },
-    ]);
-
-    const result = await runMission(
-      claimed!,
-      options(),
-      deps(runner, {
-        loadAgentEntry: async () => ({ ...THREAD_AGENT, origin: "manual" }),
-      }),
-    );
-    expect(result.outcome).toBe("paused");
-    expect(runner.calls).toHaveLength(0);
-    const mission = await getMission(created.id);
-    expect(mission?.status).toBe("paused");
-    expect(mission?.pausedReason).toBe("agent_config");
-  });
-
   it("pauses and releases the lease when preflight throws", async (ctx) => {
     ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
     const { mission: created, claimed } = await seed();
@@ -1863,23 +1780,23 @@ describe("runMission — gates and revalidation", () => {
     );
   });
 
-  it("pauses without retrying when AgentOS no longer has the builder agent", async (ctx) => {
+  it("pauses without retrying when AgentOS no longer has the selected model", async (ctx) => {
     ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
     const { mission, claimed } = await seed();
     const runner = fakeRunner([({ emit, finish }) => {
       emit(event(EventType.RUN_ERROR, {
-        code: "MISSION_AGENT_UNAVAILABLE",
-        message: "This Mission's builder agent is unavailable.",
+        code: "MISSION_MODEL_UNAVAILABLE",
+        message: "The Mission model is unavailable.",
       }));
       finish();
     }]);
 
     expect((await runMission(claimed!, options(), deps(runner))).outcome).toBe("paused");
     expect(await getMission(mission.id)).toMatchObject({
-      status: "paused", pausedReason: "agent_config", consecutiveFailures: 0, recoveryReview: null,
+      status: "paused", pausedReason: "mission_config", consecutiveFailures: 0, recoveryReview: null,
     });
     expect(await getLatestMissionCycle(mission.id)).toMatchObject({
-      status: "failed", error: "This Mission's builder agent is unavailable.",
+      status: "failed", error: "The Mission model is unavailable.",
     });
     expect(runner.calls).toHaveLength(1);
   });
@@ -1898,7 +1815,7 @@ describe("runMission — gates and revalidation", () => {
       options(),
       deps(runner, {
         checkGate: async () => ({
-          ...emptyBuilderRunResolution(),
+          ...emptyBuilderRunResolution(), component: {},
           blockers: [
             {
               kind: "secret",
@@ -1943,7 +1860,7 @@ describe("runMission — gates and revalidation", () => {
         checkGate: async () => {
           await releaseMissionLease(created.id, WORKER);
           return {
-            ...emptyBuilderRunResolution(),
+            ...emptyBuilderRunResolution(), component: {},
             blockers: [
               {
                 kind: "secret",
@@ -1966,7 +1883,7 @@ describe("runMission — gates and revalidation", () => {
     expect((await getMission(created.id))?.status).toBe("running");
   });
 
-  it("pauses agent_config for a config blocker instead of opening a card", async (ctx) => {
+  it("pauses mission_config for a config blocker instead of opening a card", async (ctx) => {
     ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
     const { mission: created, claimed } = await seed();
     const runner = fakeRunner([
@@ -1980,7 +1897,7 @@ describe("runMission — gates and revalidation", () => {
       options(),
       deps(runner, {
         checkGate: async () => ({
-          ...emptyBuilderRunResolution(),
+          ...emptyBuilderRunResolution(), component: {},
           blockers: [
             {
               kind: "config",
@@ -1993,7 +1910,7 @@ describe("runMission — gates and revalidation", () => {
     );
 
     expect(result.outcome).toBe("paused");
-    expect((await getMission(created.id))?.pausedReason).toBe("agent_config");
+    expect((await getMission(created.id))?.pausedReason).toBe("mission_config");
     expect(await listMissionBlockers(created.id)).toEqual([]);
     const messages = await listMissionMessages(created.id, { limit: 100 });
     expect(
@@ -2016,7 +1933,7 @@ describe("runMission — gates and revalidation", () => {
       options(),
       deps(runner, {
         checkGate: async () => ({
-          ...emptyBuilderRunResolution(),
+          ...emptyBuilderRunResolution(), component: {},
           platformKeyRun: true,
         }),
         consumeQuota: async () => {
@@ -2558,11 +2475,12 @@ describe("independent work during owner requests", () => {
     const runner = fakeRunner([async ({ emit, finish }) => {
       emit(event(EventType.TOOL_CALL_START, { toolCallId: "parked", toolCallName: "publish_listing" }));
       emit(event(EventType.TOOL_CALL_END, { toolCallId: "parked" }));
+      emit(event(EventType.CUSTOM, { name: "mission.approval_required", value: { calls: [{ toolCallId: "parked", action: "publish_listing" }] } }));
       await enqueueMissionCommand(mission.id, "pause");
       emit(event(EventType.RUN_FINISHED));
       finish();
     }]);
-    const opts = options({ limits: { riskTools: ["publish_listing"] } });
+    const opts = options();
     expect((await runMission(claimed!, opts, deps(runner))).outcome).toBe("paused");
     const card = await getOpenMissionBlocker(mission.id);
     const parked = await getLatestMissionCycle(mission.id);
@@ -2631,10 +2549,11 @@ describe("independent work during owner requests", () => {
     const pause = fakeRunner([({ emit, finish }) => {
       emit(event(EventType.TOOL_CALL_START, { toolCallId: "original", toolCallName: "publish_listing" }));
       emit(event(EventType.TOOL_CALL_END, { toolCallId: "original" }));
+      emit(event(EventType.CUSTOM, { name: "mission.approval_required", value: { calls: [{ toolCallId: "original", action: "publish_listing" }] } }));
       emit(event(EventType.RUN_FINISHED));
       finish();
     }]);
-    const opts = options({ limits: { riskTools: ["publish_listing"] } });
+    const opts = options();
     const paused = await runMission(claimed!, opts, deps(pause));
     expect(paused.outcome).toBe("waiting_approval");
     expect((await getMission(mission.id))?.status).toBe("waiting");
@@ -2716,53 +2635,10 @@ it("archives settled history and retrieves old lessons after the working dossier
   expect(await searchMissionMemory(mission.id, "shipping")).toEqual([]);
 });
 
-it("delivers decisions for a guarded batch and rechecks permissions after approval", async (ctx) => {
-  ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
-  const { resolveApproval, updateMission } = await import("./actions");
-  const { mission, claimed } = await seed({
-    toolPolicy: { default: "approval", rules: [{ tool: "get_shop", decision: "allow" }] },
-  });
-  const parked = fakeRunner([async ({ emit, finish }) => {
-    const context = getRunContextItems().find((item) => item.description === "mission_context");
-    expect(JSON.parse(context!.value).tool_policy).toEqual(mission.toolPolicy);
-    emit(event(EventType.CUSTOM, { name: "mission.tool_inventory", value: ["get_shop", "mcp_publish"] }));
-    emit(event(EventType.CUSTOM, { name: "mission.approval_required", value: { calls: [
-      { toolCallId: "call-a", action: "mcp_publish", args: { listing: 1 } },
-      { toolCallId: "call-b", action: "update_listing", args: { listing: 2 } },
-    ] } }));
-    emit(event(EventType.RUN_FINISHED));
-    finish();
-  }]);
-  expect((await runMission(claimed!, options(), deps(parked))).outcome).toBe("waiting_approval");
-  const blocker = await getOpenMissionBlocker(mission.id);
-  expect(blocker?.payload).toMatchObject({
-    action: "2 tool calls",
-    toolCalls: [{ toolCallId: "call-a", action: "mcp_publish" }, { toolCallId: "call-b", action: "update_listing" }],
-  });
-  await resolveApproval(mission, mission.id, blocker!.id, { accepted: true });
-  const changed = await updateMission(mission, mission.id, {
-    toolPolicy: { default: "approval", rules: [{ tool: "mcp_publish", decision: "deny" }] },
-  });
-  expect(changed.toolPolicy?.rules[0].decision).toBe("deny");
-  const resume = fakeRunner([async ({ input, finish }) => {
-    expect(input.messages).toMatchObject([
-      { role: "tool", toolCallId: "call-a" }, { role: "tool", toolCallId: "call-b" },
-    ]);
-    for (const message of input.messages) {
-      expect(JSON.parse(String(message.content))).toMatchObject({ accepted: false });
-    }
-    await storeReport(mission.id, { status: "done", summary: "Skipped the denied tool batch." });
-    finish();
-  }]);
-  expect((await runMission(await reclaim(mission.id), options(), deps(resume))).outcome).toBe("completed");
-});
-
 it("keeps an oversized approval batch deniable without losing its call IDs", async (ctx) => {
   ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
   const { resolveApproval } = await import("./actions");
-  const { mission, claimed } = await seed({
-    toolPolicy: { default: "approval", rules: [] },
-  });
+  const { mission, claimed } = await seed();
   const runner = fakeRunner([({ emit, finish }) => {
     emit(event(EventType.CUSTOM, { name: "mission.approval_required", value: { calls: [
       { toolCallId: "large-args", action: "mcp_update", args: { body: "x".repeat(20_000) } },
@@ -2780,81 +2656,6 @@ it("keeps an oversized approval batch deniable without losing its call IDs", asy
     .rejects.toMatchObject({ code: "MISSION_TOOL_DENIED" });
   expect((await resolveApproval(mission, mission.id, blocker!.id, { accepted: false })).status).toBe("queued");
 });
-
-describe("mission spending limits", () => {
-  it("serializes parallel paid calls and preserves an idempotent reservation", async (ctx) => {
-    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
-    const { reserveMissionSpending } = await import("./spending");
-    const { mission } = await seed({
-      spendingPolicy: { limit: 100, modelRequest: 60, tools: [{ name: "mcp_paid", amount: 60 }] },
-    });
-    const { cycle } = await createMissionCycle({ missionId: mission.id, workerId: WORKER, runId: "paid-run" });
-    const claims = { missionId: mission.id, userId: mission.userId, orgId: mission.orgId, cycleId: cycle.id };
-    const model = { operationId: randomUUID(), runId: "paid-run", kind: "model" as const, name: "model" };
-    const tool = { operationId: randomUUID(), runId: "paid-run", kind: "tool" as const, name: "mcp_paid" };
-    expect(await reserveMissionSpending(claims, { ...tool, name: "unpriced" })).toEqual({ status: "unpriced" });
-    expect(await reserveMissionSpending(claims, { ...tool, runId: "older" })).toEqual({ status: "inactive" });
-    expect(await reserveMissionSpending({ ...claims, orgId: "other" }, tool)).toEqual({ status: "mismatch" });
-
-    const operations = [model, tool];
-    const results = await Promise.all(operations.map((operation) => reserveMissionSpending(claims, operation)));
-    expect(results.map((result) => result.status).sort()).toEqual(["authorized", "limit"]);
-    const authorized = operations[results.findIndex((result) => result.status === "authorized")];
-    expect(await reserveMissionSpending(claims, authorized)).toEqual({ status: "authorized", amount: 60 });
-    expect(await getMission(mission.id)).toMatchObject({ spendingUsed: 60, spendingRequest: { amount: 60 } });
-    const ledger = await query("SELECT id FROM mission_spending WHERE mission_id = $1", [mission.id]);
-    expect(ledger.rows).toEqual([{ id: authorized.operationId }]);
-  });
-
-  it("pauses without another model request, preserves charges, and resumes after an owner top-up", async (ctx) => {
-    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
-    const { reserveMissionSpending } = await import("./spending");
-    const { updateMission, resumeMission } = await import("./actions");
-    const { mission, claimed } = await seed({
-      spendingPolicy: { limit: 100, modelRequest: 60, tools: [{ name: "mcp_paid", amount: 50 }] },
-    });
-    const runner = fakeRunner([async ({ input, emit, finish }) => {
-      const active = await getLatestMissionCycle(mission.id);
-      const reserve = (kind: "model" | "tool", name: string) =>
-        reserveMissionSpending(
-          { missionId: mission.id, userId: mission.userId, orgId: mission.orgId, cycleId: active!.id },
-          { operationId: randomUUID(), runId: input.runId, kind, name },
-        );
-      expect(await reserve("model", "test")).toEqual({ status: "authorized", amount: 60 });
-      expect(await reserve("tool", "mcp_paid")).toEqual({ status: "limit" });
-      emit(event(EventType.RUN_ERROR, { message: "Mock model stopped at spending authorization" }));
-      finish();
-    }]);
-    expect((await runMission(claimed!, options(), deps(runner))).outcome).toBe("paused");
-    expect(runner.calls).toHaveLength(1);
-    expect(await getMission(mission.id)).toMatchObject({
-      pausedReason: "spending", spendingUsed: 60,
-      spendingRequest: { kind: "tool", name: "mcp_paid", amount: 50 },
-    });
-    await expect(resumeMission(mission, mission.id)).rejects.toMatchObject({ code: "MISSION_SPENDING_LIMIT" });
-    await expect(updateMission(mission, mission.id, { spendingPolicy: { ...mission.spendingPolicy!, limit: 59 } }))
-      .rejects.toMatchObject({ code: "MISSION_SPENDING_LIMIT" });
-    expect((await updateMission(mission, mission.id, { spendingPolicy: { ...mission.spendingPolicy!, limit: 109 } })).status)
-      .toBe("paused");
-    expect(await updateMission(mission, mission.id, { spendingPolicy: { ...mission.spendingPolicy!, limit: 170 } }))
-      .toMatchObject({ status: "queued", spendingUsed: 60, spendingRequest: null });
-    const next = fakeRunner([async ({ input, finish }) => {
-      const active = await getLatestMissionCycle(mission.id);
-      const scope = { missionId: mission.id, userId: mission.userId, orgId: mission.orgId, cycleId: active!.id };
-      expect(await reserveMissionSpending(scope, {
-        operationId: randomUUID(), runId: input.runId, kind: "model", name: "test",
-      })).toEqual({ status: "authorized", amount: 60 });
-      expect(await reserveMissionSpending(scope, {
-        operationId: randomUUID(), runId: input.runId, kind: "tool", name: "mcp_paid",
-      })).toEqual({ status: "authorized", amount: 50 });
-      await storeReport(mission.id, { status: "done", summary: "Completed after the approved increase." });
-      finish();
-    }]);
-    expect((await runMission(await reclaim(mission.id), options(), deps(next))).outcome).toBe("completed");
-    expect(await getMission(mission.id)).toMatchObject({ spendingUsed: 170, spendingRequest: null });
-  });
-});
-
 
 describe("owner takeover", () => {
   it("stops an active run and resumes from a fresh prompt with the checkpoint and owner notes", async (ctx) => {
@@ -2926,10 +2727,11 @@ describe("owner takeover", () => {
     const { mission, claimed } = await seed();
     const runner = fakeRunner([({ emit, finish }) => {
       emit(event(EventType.TOOL_CALL_START, { toolCallId: "write-1", toolCallName: "publish_listing" }));
+      emit(event(EventType.CUSTOM, { name: "mission.approval_required", value: { calls: [{ toolCallId: "write-1", action: "publish_listing" }] } }));
       emit(event(EventType.RUN_FINISHED));
       finish();
     }]);
-    expect((await runMission(claimed!, options({ limits: { riskTools: ["publish_listing"] } }), deps(runner))).outcome)
+    expect((await runMission(claimed!, options(), deps(runner))).outcome)
       .toBe("waiting_approval");
     const held = await takeOverMission(mission, mission.id);
     expect(held.status).toBe("paused");

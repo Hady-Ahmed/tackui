@@ -369,7 +369,6 @@ export function ChatShell() {
           <MissionView
             key={activeMissionId}
             missionId={activeMissionId}
-            agents={agents}
             onMissionChanged={handleMissionChanged}
             onMissionDeleted={handleMissionDeleted}
           />
@@ -485,7 +484,6 @@ export function ChatShell() {
       <UpgradeDialog open={upgradeOpen} onClose={() => setUpgradeOpen(false)} />
       <NewMissionDialog
         open={newMissionOpen}
-        agents={agents}
         onClose={() => setNewMissionOpen(false)}
         onCreated={handleMissionCreated}
       />

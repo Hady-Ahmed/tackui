@@ -1,4 +1,4 @@
-import { missionToolNamesSchema } from "@/lib/missions/tool-policy";
+import { unavailableToolsSchema } from "@/lib/missions/setup";
 import { NextResponse } from "next/server";
 import {
   getLatestMissionCycle,
@@ -112,14 +112,14 @@ export function GET(
       getLatestMissionCycle(id),
       getLatestReportedCycle(id),
       getOpenMissionBlocker(id),
-      getLatestMissionEvent(id, "tool_inventory"),
+      getLatestMissionEvent(id, "tools_unavailable"),
     ]);
     const payload: Record<string, unknown> = {
       mission: toPublicMissionDetail(mission),
       latestCycle: toPublicCycle(latestCycle),
       latestReport: toPublicCycle(latestReported),
       blocker: toPublicBlocker(blocker),
-      ...(inventory ? { availableToolNames: missionToolNamesSchema.safeParse(inventory.payload.tools).data ?? [] } : {}),
+      ...(inventory ? { unavailableTools: unavailableToolsSchema.safeParse(inventory.payload.tools).data ?? [] } : {}),
       leaseStaleAfterMs: leaseStaleAfterMs(),
     };
 

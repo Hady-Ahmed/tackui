@@ -148,7 +148,7 @@ vi.mock("@/lib/billing/use-billing", () => ({
 function missionFixture(overrides: Partial<PublicMission> = {}): PublicMission {
   return {
     id: "m1",
-    agentId: "agent-1",
+    model: { provider: "openai", id: "gpt-4o" }, tools: [], ownerAlerts: false,
     threadId: "thread-1",
     title: "Mission: five drafts",
     goal: "Create five drafts.",
@@ -156,7 +156,6 @@ function missionFixture(overrides: Partial<PublicMission> = {}): PublicMission {
     constraints: null,
     status: "queued",
     pausedReason: null,
-    approvalMode: "ask_before_risky",
     maxCycles: 100,
     cyclesUsed: 0,
     consecutiveFailures: 0,

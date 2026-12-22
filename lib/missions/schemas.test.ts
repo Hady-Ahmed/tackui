@@ -194,21 +194,21 @@ describe("missionReportSubmissionSchema", () => {
 });
 
 describe("missionCreateSchema", () => {
-  const valid = { agentId: "agent-1", goal: "Create five draft listings." };
+  const valid = { model: { provider: "openai", id: "gpt-4o" }, goal: "Create five draft listings." };
 
   it("applies product defaults", () => {
     const parsed = missionCreateSchema.parse(valid);
     expect(parsed.maxCycles).toBe(100);
-    expect(parsed.approvalMode).toBe("ask_before_risky");
+    expect(parsed.tools).toEqual([]);
     expect(parsed.cycleTimeoutMinutes).toBe(60);
     expect(parsed.minWakeMinutes).toBe(5);
     expect(parsed.emailNotifications).toBe(false);
   });
 
   it("requires a non-empty goal", () => {
-    expect(missionCreateSchema.safeParse({ agentId: "a", goal: "   " }).success).toBe(false);
+    expect(missionCreateSchema.safeParse({ model: { provider: "openai", id: "gpt-4o" }, goal: "   " }).success).toBe(false);
     expect(
-      missionCreateSchema.safeParse({ agentId: "a", goal: "x".repeat(4001) }).success,
+      missionCreateSchema.safeParse({ model: { provider: "openai", id: "gpt-4o" }, goal: "x".repeat(4001) }).success,
     ).toBe(false);
   });
 
@@ -306,7 +306,7 @@ describe("missionDossierSchema", () => {
 });
 
 it("rejects invalid schedules and deferral without a calendar", () => {
-  const base = { agentId: "a", goal: "Monitor sales", startOnSchedule: true };
+  const base = { model: { provider: "openai", id: "gpt-4o" }, goal: "Monitor sales", startOnSchedule: true };
   expect(missionCreateSchema.safeParse(base).success).toBe(false);
   for (const schedule of [
     { frequency: "weekly", time: "09:00", tz: "UTC" },

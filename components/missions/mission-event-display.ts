@@ -97,6 +97,7 @@ function truncate(value: string): string {
 }
 
 const EVENT_LABELS: Record<string, string> = {
+  tools_unavailable: "Tools unavailable",
   mission_created: "Mission created",
   cycle_started: "Cycle started",
   tool_call: "Tool call",
@@ -115,10 +116,6 @@ const EVENT_LABELS: Record<string, string> = {
   blocker_opened: "Blocker opened",
   blocker_resolved: "Blocker resolved",
   approval_requested: "Approval requested",
-  tool_policy_changed: "Tool permissions changed",
-  tool_inventory: "Tools discovered",
-  spending_policy_changed: "Spending limit changed",
-  spending_limit_reached: "Spending approval needed",
   trigger_received: "Incoming event",
   artifact_saved: "Artifact saved",
   alert_posted: "Important update posted",
