@@ -19,7 +19,7 @@ const env = {
 };
 
 function fixture({ paths = ["lib/example.ts"], ci = {}, heads = [sha], current = old,
-  latest = {}, rolloutStatus = () => "SUCCESS", tokenEnvironment = id(2) } = {}) {
+  currentStatus = "SUCCESS", latest = {}, rolloutStatus = () => "SUCCESS", tokenEnvironment = id(2) } = {}) {
   const githubReads = [];
   const deploys = [];
   const polls = [];
@@ -47,7 +47,10 @@ function fixture({ paths = ["lib/example.ts"], ci = {}, heads = [sha], current =
     const { query, variables } = JSON.parse(options.body);
     if (query.includes("TokenScope")) return reply({ projectToken: { projectId: id(1), environmentId: tokenEnvironment } });
     if (query.includes("ServiceDeployments")) {
-      const live = { id: id(10), status: "SUCCESS", meta: { commitHash: current } };
+      const scope = { projectId: id(1), environmentId: id(2), serviceId: variables.service };
+      assert.deepEqual(variables.input, scope);
+      assert.deepEqual(variables.live, { ...scope, status: { in: ["SUCCESS", "SLEEPING"] } });
+      const live = { id: id(10), status: currentStatus, meta: { commitHash: current } };
       return reply({
         serviceInstance: { serviceName: names[variables.service] },
         latest: recorded(latest[variables.service] ?? live), current: recorded(live),
@@ -149,9 +152,11 @@ test("a superseded commit cannot enter the gate or start a later service", async
 });
 
 test("a repeated run skips an active commit and watches an existing rollout for that commit", async () => {
-  const active = fixture({ current: sha });
-  await active.run();
-  assert.deepEqual(active.deploys, []);
+  for (const currentStatus of ["SUCCESS", "SLEEPING"]) {
+    const active = fixture({ current: sha, currentStatus });
+    await active.run();
+    assert.deepEqual(active.deploys, []);
+  }
 
   const deploying = fixture({ paths: ["agent-builder/dispatcher.py"], latest: {
     [id(3)]: { id: id(15), status: "BUILDING", meta: { commitHash: sha } },

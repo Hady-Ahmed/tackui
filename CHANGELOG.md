@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: Read live deployments through Railway’s public API.** The GitHub
+  deploy workflow uses Railway’s supported status filter to compare the new
+  commit with each running or sleeping service.
+
 - **Fixed: Gate Railway deployments on TackUI’s CI.** The opt-in GitHub
   Actions workflow deploys the tested main commit after CI and Python CI
   pass. Dependabot check results no longer decide whether this workflow deploys.

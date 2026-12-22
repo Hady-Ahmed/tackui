@@ -5,6 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 const SHA = /^[0-9a-f]{40}$/;
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const REQUIRED_WORKFLOWS = ["ci.yml", "ci-python.yml"];
+const LIVE_STATUSES = ["SUCCESS", "SLEEPING"];
 const IN_PROGRESS = new Set(["WAITING", "QUEUED", "BUILDING", "DEPLOYING", "INITIALIZING", "NEEDS_APPROVAL", "REMOVING"]);
 
 const HISTORY = `query ServiceDeployments($input: DeploymentListInput!, $live: DeploymentListInput!, $service: String!, $environment: String!) {
@@ -101,7 +102,7 @@ export async function deployRailway({
 
   async function history(target) {
     const input = { projectId: project, environmentId: environment, serviceId: target.id };
-    return railway(HISTORY, { input, live: { ...input, status: { successfulOnly: true } },
+    return railway(HISTORY, { input, live: { ...input, status: { in: LIVE_STATUSES } },
       service: target.id, environment }, `Read ${target.name} deployments`);
   }
 
@@ -124,7 +125,7 @@ export async function deployRailway({
     if (IN_PROGRESS.has(latest?.status)) {
       if (latest.meta?.commitHash !== commit) throw new Error(`${target.name} already has a different deployment in progress.`);
       deploymentId = latest.id;
-    } else if (["SUCCESS", "SLEEPING"].includes(latest?.status) && latest.meta?.commitHash === commit) {
+    } else if (LIVE_STATUSES.includes(latest?.status) && latest.meta?.commitHash === commit) {
       return;
     } else {
       if (!(await isCurrentMain())) return;
@@ -135,7 +136,7 @@ export async function deployRailway({
 
     for (let attempt = 0; ; attempt++) {
       const { deployment } = await railway("query DeploymentStatus($id: String!) { deployment(id: $id) { status meta } }", { id: deploymentId }, `Read ${target.name} rollout status`);
-      if (["SUCCESS", "SLEEPING"].includes(deployment?.status) && deployment.meta?.commitHash === commit) {
+      if (LIVE_STATUSES.includes(deployment?.status) && deployment.meta?.commitHash === commit) {
         tell(`${target.name} is live on ${commit.slice(0, 7)}.`);
         break;
       }

@@ -43,7 +43,8 @@ uses the two named application workflows. Python CI runs for every push to
 skipped rollout. Python CI stays path-filtered on PRs.
 
 The gate deploys the commit GitHub tested while it is still the tip of `main`.
-It compares each service with its own live revision. Changes under
+It compares each service with its own live revision, including sleeping
+deployments that can wake up to serve traffic. Changes under
 `agent-builder/` affect AgentOS. Changes outside that directory affect TackUI
 and the Mission worker. If a service has no recorded live revision, the gate
 deploys it. When AgentOS has changes, it must come online before TackUI and the
