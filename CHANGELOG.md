@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: Show Stripe Checkout prices in TackUI.** The pricing page and
+  upgrade dialog show Stripe’s current offers, including the Team per-seat
+  price.
+
 - **Fixed: Preserve paid plans after a Stripe price change.** Configure legacy
   Price IDs to keep existing subscribers on their plans and eligible Pro
   subscribers able to upgrade to Team.

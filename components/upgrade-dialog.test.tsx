@@ -13,17 +13,17 @@ import { UpgradeDialog } from "./upgrade-dialog";
  * backdrop lock while a checkout round-trip is in flight.
  *
  * The billing/orgs hooks are mocked at the module boundary (the dialog
- * is a client component; the page owns the real hooks); no fetch runs in
- * these tests except the checkout round-trip's late-completion pins
- * (#578). RTL cleanup runs in afterEach (vitest's `globals: false`
+ * is a client component; the page owns the real hooks). Price lookups
+ * and Checkout use stubbed fetch. RTL cleanup runs in afterEach (vitest's `globals: false`
  * disables auto-cleanup). Follows the repo's component-test template
  * (components/publish-dialog.test.tsx).
  */
 
+const billingState = vi.hoisted(() => ({ plan: "free" }));
 vi.mock("@/lib/billing/use-billing", () => ({
   useBilling: () => ({
     billing: {
-      plan: "free",
+      plan: billingState.plan,
       status: "active",
       seats: null,
       currentPeriodEnd: null,
@@ -63,6 +63,13 @@ vi.mock("@/lib/billing/use-orgs", () => ({
 
 type DialogProps = Parameters<typeof UpgradeDialog>[0];
 
+beforeEach(() => {
+  billingState.plan = "free";
+  vi.stubGlobal("fetch", vi.fn(() => new Promise<never>(() => {})));
+});
+
+afterEach(() => vi.unstubAllGlobals());
+
 function renderDialog(overrides: Partial<DialogProps> = {}) {
   const onClose = vi.fn();
   const renderResult = render(
@@ -70,6 +77,37 @@ function renderDialog(overrides: Partial<DialogProps> = {}) {
   );
   return { renderResult, onClose };
 }
+
+describe("UpgradeDialog — Checkout price display", () => {
+  afterEach(cleanup);
+
+  it("displays the offer prices returned by the server", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ pro: "$10/mo", team: "$12/seat/mo" })));
+    renderDialog();
+
+    expect(await screen.findByText("$10/mo")).toBeTruthy();
+    expect(screen.getByText("$12/seat/mo")).toBeTruthy();
+    expect(fetch).toHaveBeenCalledWith("/api/billing/prices", expect.objectContaining({ signal: expect.any(AbortSignal) }));
+  });
+
+  it("does not display the new-purchase rate for a current subscriber's plan", async () => {
+    billingState.plan = "pro";
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ pro: "$10/mo", team: "$12/seat/mo" })));
+    renderDialog();
+
+    expect(await screen.findByText("$12/seat/mo")).toBeTruthy();
+    expect(screen.queryByText("$10/mo")).toBeNull();
+    expect(screen.getByText("Current")).toBeTruthy();
+  });
+
+  it("keeps Checkout available when Stripe prices cannot be displayed", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 503 })));
+    renderDialog();
+
+    expect(await screen.findAllByText("See price at checkout")).toHaveLength(2);
+    expect((screen.getByRole("button", { name: "Upgrade to Pro" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+});
 
 describe("UpgradeDialog — the dialog role and its name (#539)", () => {
   afterEach(() => {
@@ -235,7 +273,9 @@ describe("UpgradeDialog — a checkout completion after dismissal is ignored (#5
 
   function armFetch(response: ReturnType<typeof deferred<CheckoutResponse>>) {
     const fetchMock = vi.fn(() => response.promise);
-    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("fetch", (url: string) => url === "/api/billing/checkout"
+      ? fetchMock()
+      : Promise.resolve(new Response(null, { status: 503 })));
     return fetchMock;
   }
 
