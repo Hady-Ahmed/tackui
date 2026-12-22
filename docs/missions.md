@@ -423,7 +423,12 @@ signed link.
   (`missions/<missionId>/<uuid>`); the app proxies downloads. The bundled
   compose stack runs a MinIO-compatible server (`pgsty/silo` — upstream
   MinIO deleted its community images in September 2026) and creates the
-  bucket once at startup. Production points at S3/R2 with the same client.
+  bucket once at startup. Hosted deployments can use any compatible private
+  bucket, including Railway Buckets. For a Railway bucket, reference its
+  `ENDPOINT`, `REGION`, `BUCKET`, `ACCESS_KEY_ID`, and `SECRET_ACCESS_KEY`
+  as the matching `STORAGE_*` variables on the TackUI web service. New Railway
+  buckets use virtual-hosted addressing, so leave
+  `STORAGE_FORCE_PATH_STYLE=false`.
   An unconfigured bucket answers 503 `ARTIFACT_STORAGE_UNAVAILABLE`; the
   rest of the app boots normally.
 - **Download.** `GET /api/artifacts/:id` accepts either the owner's session
