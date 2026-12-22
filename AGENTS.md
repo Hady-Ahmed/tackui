@@ -200,7 +200,10 @@ no Docker required, no cleanup between runs (see `vitest.config.mjs`).
   deliberately EXEMPT (operator infrastructure — the endpoint is
   recomputed from `AGENTOS_BASE_URL`, not tenant-supplied). "Completing"
   the guard coverage onto builder runs breaks every run under SaaS mode
-  — see docs/security.md.
+  — see docs/security.md. Tenant-controlled fetches use the guarded
+  dispatcher for the actual socket lookup. AgentOS applies the same rule
+  to registry-resolved MCP URLs. Self-hosters intentionally using private
+  MCP servers opt in on both services.
 - **Rate-limit wiring on new routes:** every new route handler gets a
   per-user limit via `lib/ratelimit` (`checkUserLimit` / `acquireConcurrent`).
   Run-stream routes must exempt stop/connect paths — otherwise

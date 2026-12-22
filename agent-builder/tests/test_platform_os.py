@@ -394,7 +394,7 @@ def test_connector_urls_come_from_the_registry_not_the_wire(client, recording_re
         async def __aexit__(self, *exc):
             pass
 
-    monkeypatch.setattr("agno.tools.mcp.MCPTools", _FakeMCPTools)
+    monkeypatch.setattr("connector_network.create_connector_toolkit", _FakeMCPTools)
 
     text = _run_component(
         client,
@@ -888,7 +888,7 @@ def test_mcp_attach_timeout_skips_hung_connector(app, client, monkeypatch):
         async def __aexit__(self, *exc):
             closed.append("closed")
 
-    monkeypatch.setattr("agno.tools.mcp.MCPTools", _HangingMCPTools)
+    monkeypatch.setattr("connector_network.create_connector_toolkit", _HangingMCPTools)
     # Shrink the cap so the test doesn't wait 20s.
     monkeypatch.setattr(dispatcher_mod, "MCP_ATTACH_TIMEOUT_SECONDS", 0.05)
 
@@ -953,7 +953,7 @@ def test_mcp_attach_timeout_caps_the_cleanup_too(app, client, monkeypatch):
             cleanup_started.append("started")
             await asyncio.Event().wait()  # hangs too — must be capped
 
-    monkeypatch.setattr("agno.tools.mcp.MCPTools", _HangsOnEnterAndExitMCPTools)
+    monkeypatch.setattr("connector_network.create_connector_toolkit", _HangsOnEnterAndExitMCPTools)
     monkeypatch.setattr(dispatcher_mod, "MCP_ATTACH_TIMEOUT_SECONDS", 0.05)
 
     res = _create_component(client, component_id="mcp-cleanup-cap", connectors=["github"])
@@ -1046,7 +1046,7 @@ def test_mcp_attach_cancellation_closes_attached_and_inflight_sessions(app, clie
         async def __aexit__(self, *exc):
             closed.append(self.url)
 
-    monkeypatch.setattr("agno.tools.mcp.MCPTools", _FakeMCPTools)
+    monkeypatch.setattr("connector_network.create_connector_toolkit", _FakeMCPTools)
 
     body = agui_body(
         thread_id="t-attach-cancel",
@@ -1491,7 +1491,7 @@ class _TokenGate:
 
 
 @pytest.mark.asyncio
-async def test_mcp_connector_per_run_token():
+async def test_mcp_connector_per_run_token(monkeypatch):
     """Prove (or kill) per-run MCP token delivery: MCPTools connects with
     per-instance headers against a live streamable-http server."""
     import uvicorn
@@ -1526,27 +1526,26 @@ async def test_mcp_connector_per_run_token():
             await asyncio.sleep(0.1)
         assert server.started, "uvicorn did not start"
 
-        from agno.tools.mcp import MCPTools
+        import connector_network
 
-        # Correct per-run token -> connects and lists the tool.
-        # (The session exists only inside the async context — __aenter__ is
-        # what performs the handshake; a bare initialize() is a silent no-op.)
-        async with MCPTools(
-            url=f"http://127.0.0.1:{port}/mcp",
-            transport="streamable-http",
-            headers={"Authorization": "Bearer test-mcp-token"},
+        # Allow the loopback test fixture only in this test. All MCP requests
+        # still go through the production transport and token handling.
+        monkeypatch.setenv("SAAS_MODE", "true")
+        monkeypatch.setattr(connector_network, "_is_public", lambda address: address == "127.0.0.1")
+        url = f"http://127.0.0.1:{port}/mcp"
+
+        async with connector_network.create_connector_toolkit(
+            url, {"Authorization": "Bearer test-mcp-token"},
         ) as mcp_tools:
-            names = list(mcp_tools.functions.keys()) if hasattr(mcp_tools, "functions") else []
-            assert "echo" in names
+            assert "echo" in mcp_tools.functions
+            result = await mcp_tools.session.call_tool("echo", {"text": "hello"})
+            assert any(getattr(item, "text", None) == "echo:hello" for item in result.content)
 
-        # Wrong token -> the handshake must fail (auth enforced at connect).
         with pytest.raises(Exception):
-            async with MCPTools(
-                url=f"http://127.0.0.1:{port}/mcp",
-                transport="streamable-http",
-                headers={"Authorization": "Bearer wrong-token"},
+            async with connector_network.create_connector_toolkit(
+                url, {"Authorization": "Bearer wrong-token"},
             ):
-                pass  # pragma: no cover — must not be reached
+                pytest.fail("The server accepted the wrong token")
     finally:
         server.should_exit = True
         thread.join(timeout=5)

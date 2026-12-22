@@ -21,6 +21,7 @@ vi.mock("@/lib/auth/context", () => ({
 // SSRF path override to throw UnsafeUrlError.
 vi.mock("@/lib/net/safe-fetch", () => ({
   assertSafeUrl: vi.fn().mockResolvedValue(undefined),
+  fetchGuarded: vi.fn((...args: Parameters<typeof fetch>) => fetch(...args)),
   UnsafeUrlError: class UnsafeUrlError extends Error {
     constructor(public readonly reason: string) {
       super(reason);
@@ -37,7 +38,7 @@ vi.mock("@/lib/config/saas", () => ({
 import { POST } from "./route";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import { getCurrentUser } from "@/lib/auth/context";
-import { assertSafeUrl, UnsafeUrlError } from "@/lib/net/safe-fetch";
+import { assertSafeUrl, fetchGuarded, UnsafeUrlError } from "@/lib/net/safe-fetch";
 import { TEXT_LIMIT } from "@/lib/log/error";
 
 const originalFetch = globalThis.fetch;
@@ -209,5 +210,12 @@ describe("POST /api/agents/reachability-probe", () => {
   it("lets assertSafeUrl runtime errors propagate (not masked as SSRF)", async () => {
     vi.mocked(assertSafeUrl).mockRejectedValueOnce(new Error("DNS blew up"));
     await expect(POST(makeRequest(validBody))).rejects.toThrow("DNS blew up");
+  });
+
+  it("reports a private destination rejected by the connection as a guarded endpoint", async () => {
+    vi.mocked(fetchGuarded).mockRejectedValueOnce(new UnsafeUrlError("private address"));
+    const res = await POST(makeRequest(validBody));
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "not permitted" });
   });
 });

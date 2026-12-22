@@ -225,10 +225,10 @@ stored values, and there is always exactly one row per id (a re-push without
 `label` clears it). Body:
 
 - `url` (string, required, 1-2000 chars) — must be an absolute `http(s)`
-  URL: scheme `http`/`https` with a host. Shape only — this service never
-  fetches a connector URL outside the MCP handshake the run client already
-  authorized; the SSRF decision (private-address refusal) belongs to the run
-  client's create-time guard.
+  URL with a host. This endpoint checks the URL shape. AgentOS checks the
+  resolved addresses when opening an MCP connection. Self-hosters who
+  intentionally use a private MCP endpoint set `ALLOW_PRIVATE_ENDPOINTS=true`
+  on AgentOS and TackUI. `SAAS_MODE=true` forces the public-only policy.
 - `label` (string or null, optional, at most 200 chars) — cosmetic.
 
 Response: `{"ok": true, "revision": <n>}` — the new revision. Unknown body

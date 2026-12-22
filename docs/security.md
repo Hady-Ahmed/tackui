@@ -17,24 +17,15 @@ cloud-metadata endpoints.
   reachability probe (`POST /api/agents/reachability-probe`) before fetching;
   catalog template create/PATCH. The install route does not re-check — it
   copies the endpoint from the already-validated template row.
-- **Re-guarded at request time (tenant-supplied endpoints):** run-time
-  traffic for manual/template agents goes through `fetchGuardedRedirects`
-  (lib/net/safe-fetch.ts), which re-runs the guard on the request URL and
-  follows redirects MANUALLY with the guard re-run on EVERY hop (capped at
-  5). A public endpoint that 302s to an internal address must not turn a
-  validated URL into a pass-through — Node's `fetch` follows redirects
-  silently by default. A 3xx without a `Location` header is returned
-  as-is. This is the per-run guarantee: network reality drifts (DNS
-  rebinding, a template edited to a new endpoint) and every request is
-  checked at the moment it is made. The listing path (`getAgents`)
-  deliberately does NOT re-check — an agent whose endpoint became
-  unresolvable must fail that run with an honest error, not vanish from
-  the runtime's agent list (which crashed CopilotKit's `useAgent` on the
-  whole chat page). In the chat, that failure surfaces as
-  author-actionable copy ("This agent's backend isn't responding. The
-  author may need to fix it.") — the raw guard reason never leaves the
-  server; it rides the rethrown error's `cause` into the bounded log
-  seam.
+- **Checked at connection time.** Manual and catalog agent runs, reachability
+  checks, and artifact URL fetches use the same public-only Undici dispatcher.
+  Its DNS callback validates all answers and gives the socket those numeric
+  addresses. TLS and the HTTP Host header retain the original hostname.
+  Agent and artifact redirects use the same dispatcher at every hop, with a
+  cap of five. Reachability checks return the first response. A 3xx without
+  a `Location` header is returned as-is. Agent listings stay available when
+  an endpoint goes down. A run to that endpoint reports a backend error and
+  records its cause server-side.
 - **Builder agents are exempt from the run-time guard — by trust, not
   oversight.** The SSRF guard defends against TENANT-supplied URLs; a
   builder agent's endpoint is recomputed from `AGENTOS_BASE_URL` at
@@ -48,10 +39,9 @@ cloud-metadata endpoints.
   through the guard: every URL they can influence (manual endpoints,
   template endpoints, probe URLs) is guarded at save time and at request
   time.
-- **Fail-closed DNS:** an unresolvable hostname is REFUSED (`UnsafeUrlError`),
-  not passed through — the old fail-open behavior was a rebinding window
-  (an attacker's authoritative server can refuse the guard's lookup and
-  resolve public for the real fetch).
+- **Fail-closed DNS.** An empty, unresolvable, or non-public destination
+  fails before the socket opens. A hostname with mixed public and private
+  answers is refused.
 - **Blocked ranges** (beyond RFC 1918/loopback/link-local/multicast):
   carrier-grade NAT 100.64.0.0/10 (cloud internal services), IETF protocol
   assignments 192.0.0.0/24, benchmark 198.18.0.0/15, TEST-NET documentation
@@ -182,6 +172,14 @@ connector id, ignores any wire URL outright, and skips an unregistered
 id loudly (the run proceeds without it). Agent saves re-register their
 referenced connectors belt-and-braces (idempotent upserts) so a
 restored platform DB can't leave saved configs pointing at lost ids.
+
+AgentOS validates DNS again for each new MCP connection and passes the
+validated numeric address to TCP. The HTTP client retains the registered
+hostname for TLS, uses the MCP SDK's same-origin redirect handling, and
+ignores ambient proxy settings for guarded connections. Self-hosters who
+intentionally attach a private MCP server set `ALLOW_PRIVATE_ENDPOINTS=true`
+on **both** TackUI and AgentOS. Set `SAAS_MODE=true` on both services for a
+hosted deployment so neither honors this opt-in.
 
 ## Run-gate 402s (builder agents)
 

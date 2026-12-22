@@ -39,10 +39,13 @@ dependencies = [
     { name = "elevenlabs" },
     { name = "exa-py" },
     { name = "fastapi" },
+    { name = "fastmcp" },
     { name = "firecrawl-py" },
     { name = "google-genai" },
     { name = "greenlet" },
     { name = "groq" },
+    { name = "httpcore2" },
+    { name = "httpx2" },
     { name = "jira" },
     { name = "matplotlib" },
     { name = "notion-client" },
@@ -69,7 +72,6 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
-    { name = "fastmcp" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "testcontainers" },
@@ -86,10 +88,13 @@ requires-dist = [
     { name = "elevenlabs", specifier = "==2.77.0" },
     { name = "exa-py", specifier = "==2.28.0" },
     { name = "fastapi", specifier = "==0.162.2" },
+    { name = "fastmcp", specifier = "==4.1.6" },
     { name = "firecrawl-py", specifier = "==4.55.0" },
     { name = "google-genai", specifier = "==3.6.1" },
     { name = "greenlet", specifier = ">=3.2,<4" },
     { name = "groq", specifier = "==1.7.0" },
+    { name = "httpcore2", specifier = "==2.16.0" },
+    { name = "httpx2", specifier = "==2.16.0" },
     { name = "jira", specifier = "==3.10.5" },
     { name = "matplotlib", specifier = "==3.11.2" },
     { name = "notion-client", specifier = "==3.1.0" },
@@ -116,7 +121,6 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "fastmcp", specifier = "==4.1.6" },
     { name = "pytest", specifier = "==9.2.0" },
     { name = "pytest-asyncio", specifier = "==1.4.1.post1" },
     { name = "testcontainers", extras = ["postgres"], specifier = "==4.15.0" },

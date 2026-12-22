@@ -526,7 +526,7 @@ async def _attach_mcp_connectors(
     best-effort before the error re-raises (its connection never made it
     into ``attached``, so nobody else would close it).
     """
-    from agno.tools.mcp import MCPTools
+    from connector_network import create_connector_toolkit
 
     index = connector_index or {}
     for connector_id, spec in connectors.items():
@@ -547,7 +547,7 @@ async def _attach_mcp_connectors(
             headers["Authorization"] = f"Bearer {token}"
         mcp_tools = None
         try:
-            mcp_tools = MCPTools(url=url, transport="streamable-http", headers=headers or None)
+            mcp_tools = create_connector_toolkit(url=url, headers=headers or None)
             # Cap the handshake: a hung connector endpoint (unreachable
             # host, silent drop) would otherwise hold the run's start
             # indefinitely — the member sees an eternal spinner and the

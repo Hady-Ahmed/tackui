@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getCurrentUser } from "@/lib/auth/context";
 import { SSRF_REJECTION_MESSAGE } from "@/lib/config/saas";
-import { assertSafeUrl, UnsafeUrlError } from "@/lib/net/safe-fetch";
+import { assertSafeUrl, fetchGuarded, UnsafeUrlError } from "@/lib/net/safe-fetch";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import { logError, TEXT_LIMIT } from "@/lib/log/error";
 import { validationFailedResponse } from "@/lib/api/validation";
@@ -56,11 +56,11 @@ export async function POST(request: Request) {
   }
 
   try {
-    const res = await fetch(endpoint, {
+    const res = await fetchGuarded(endpoint, {
       method: "GET",
       signal: AbortSignal.timeout(5000),
-      redirect: "manual",
     });
+    await res.body?.cancel();
 
     return NextResponse.json({
       ok: true,
@@ -68,6 +68,9 @@ export async function POST(request: Request) {
       message: `Server reachable (HTTP ${res.status})`,
     });
   } catch (err) {
+    if (err instanceof UnsafeUrlError) {
+      return NextResponse.json({ error: SSRF_REJECTION_MESSAGE }, { status: 400 });
+    }
     // Mask raw error messages — they can leak internal hostnames/IPs
     // (e.g. DNS resolution failures). Log the detail server-side only.
     const isTimeout =

@@ -119,9 +119,8 @@ describe("isPrivateIp", () => {
       expect(isPrivateIp("64:FF9B:1::8.8.8.8", 6)).toBe(true);
       // The well-known prefix (groups[2] == 0) stays on the decode path.
       expect(isPrivateIp("64:ff9b::8.8.8.8", 6)).toBe(false);
-      // Adjacent prefix shape that is NOT local-use: 64:ff9b with a
-      // different third group is neither branch.
-      expect(isPrivateIp("64:ff9b:2::8.8.8.8", 6)).toBe(false);
+      // The adjacent unassigned prefix also falls outside global unicast.
+      expect(isPrivateIp("64:ff9b:2::8.8.8.8", 6)).toBe(true);
     });
 
     it("fails closed on unparseable IPv6 literals", () => {
@@ -240,6 +239,21 @@ describe("assertSafeUrl", () => {
       vi.resetModules();
       const { assertSafeUrl: fresh } = await import("./safe-fetch");
       await expect(fresh("http://example.com/")).resolves.toBeUndefined();
+    });
+
+    it("refuses non-public DNS results at the fetch connection", async () => {
+      const lookup = vi.fn().mockResolvedValue([
+        { address: "93.184.216.34", family: 4 },
+        { address: "127.0.0.1", family: 4 },
+      ]);
+      vi.doMock("node:dns/promises", () => ({ lookup }));
+      vi.resetModules();
+      const { fetchGuarded } = await import("./safe-fetch");
+      await expect(fetchGuarded("http://guarded.example.test/", {})).rejects.toMatchObject({
+        name: "UnsafeUrlError",
+        message: "hostname resolves to a private address",
+      });
+      expect(lookup).toHaveBeenCalledExactlyOnceWith("guarded.example.test", { all: true, family: 0 });
     });
 
     it("rejects when DNS lookup fails (fail-closed)", async () => {
