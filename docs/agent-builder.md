@@ -1338,8 +1338,11 @@ connector id the component's config doesn't declare is refused
   via `agentRead` (60/min).
 - **AgentOS-side enforcement:** the builder also writes the referenced
   connector **ids** into the stored component config; the dispatcher
-  refuses wire `mcp_connectors` keys outside that list (fail-closed,
-  warning + skip). Config carries ids only — never URLs or tokens.
+  refuses wire `mcp_connectors` keys outside that list. Config carries only
+  connector IDs. The MCP transport checks the resolved addresses before
+  opening a socket. Self-hosters with private MCP servers set
+  `ALLOW_PRIVATE_ENDPOINTS=true` on AgentOS and TackUI. Hosted deployments set
+  `SAAS_MODE=true` on both services to force the guard.
 - **Upgrade note (pre-registry agents):** components created before the
   connector registry carry connector *names* in their stored config.
   After the registry redesign deploys, the wire carries ids and the

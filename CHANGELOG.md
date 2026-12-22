@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Security: Check tenant destinations when connecting.** Hosted AG-UI
+  requests, reachability checks, artifact URL fetches, and builder MCP
+  connections validate public addresses at connection time. Self-hosters
+  using private MCP servers set `ALLOW_PRIVATE_ENDPOINTS=true` on AgentOS
+  as well as TackUI.
+
 - **Fixed: Show Stripe Checkout prices in TackUI.** The pricing page and
   upgrade dialog show Stripe’s current offers, including the Team per-seat
   price.

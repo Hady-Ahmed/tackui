@@ -1,5 +1,6 @@
 import { lookup as dnsLookup } from "node:dns/promises";
 import { isIP } from "node:net";
+import { Agent } from "undici";
 import { SSRF_GUARD_FORCE_ON } from "@/lib/config/saas";
 
 /**
@@ -21,17 +22,10 @@ import { SSRF_GUARD_FORCE_ON } from "@/lib/config/saas";
  * private network (cloud metadata, internal services). See
  * lib/config/saas.ts (`SSRF_GUARD_FORCE_ON`).
  *
- * Limitation: this is a pre-fetch DNS check. The check-time half of DNS
- * rebinding is closed (an unresolvable name is refused, not passed
- * through), but check-time-public → fetch-time-private rebinding is NOT
- * fully defeated — Node's fetch doesn't expose IP pinning, so a
- * re-resolve between this check and the actual connection can still
- * land inside. The pre-check blocks raw IP literals and obvious
- * internal hostnames, which covers the vast majority of real-world SSRF.
- * Run-time re-validation (see lib/agents/registry.ts) re-runs this guard
- * against the endpoint on every manual/template-agent run — builder-agent
- * runs to the operator-configured platform are deliberately exempt
- * (operator infrastructure, not a tenant URL).
+ * Save-time validation checks the current DNS answers. At runtime the
+ * dispatcher validates the addresses supplied to TCP, while keeping the URL's
+ * hostname for Host and TLS. Operator-configured AgentOS runs use their
+ * separate transport.
  */
 
 const ALLOW_PRIVATE =
@@ -55,13 +49,16 @@ export async function assertSafeUrl(
   url: string,
   opts?: { allowPrivate?: boolean },
 ): Promise<void> {
-  // The SaaS host always runs the guard, ignoring ALLOW_PRIVATE_ENDPOINTS.
-  // A single shared instance must never let a tenant reach the host's
-  // private network (cloud metadata, internal services). Self-hosters keep
-  // the opt-in (single-tenant — they own the network they'd reach).
-  const allow = SSRF_GUARD_FORCE_ON ? false : opts?.allowPrivate ?? ALLOW_PRIVATE;
-  if (allow) return;
+  if (allowsPrivate(opts?.allowPrivate)) return;
+  const host = guardedHost(url);
+  if (!isIP(host)) await resolvePublicAddresses(host);
+}
 
+function allowsPrivate(override = ALLOW_PRIVATE): boolean {
+  return !SSRF_GUARD_FORCE_ON && override;
+}
+
+function guardedHost(url: string): string {
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -69,46 +66,72 @@ export async function assertSafeUrl(
     throw new UnsafeUrlError("invalid URL");
   }
 
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new UnsafeUrlError("unsupported URL protocol");
+  }
   const hostname = parsed.hostname;
   if (!hostname) throw new UnsafeUrlError("missing hostname");
 
-  // IPv6 literals in URLs are bracketed: http://[::1]:8000/
-  // URL.hostname returns the brackets; strip them for isIP() to work.
-  const hostForCheck = hostname.startsWith("[") && hostname.endsWith("]")
-    ? hostname.slice(1, -1)
-    : hostname;
-
-  // If the hostname is an IP literal, check it directly.
-  const ipVersion = isIP(hostForCheck);
-  if (ipVersion > 0) {
-    if (isPrivateIp(hostForCheck, ipVersion as 4 | 6)) {
-      throw new UnsafeUrlError("hostname resolves to a private address");
-    }
-    return;
+  // URL.hostname includes brackets on IPv6 literals.
+  const host = hostname.startsWith("[") ? hostname.slice(1, -1) : hostname;
+  const version = isIP(host);
+  if ((version === 4 || version === 6) && isPrivateIp(host, version)) {
+    throw new UnsafeUrlError("hostname resolves to a private address");
   }
+  return host;
+}
 
-  // Otherwise resolve via DNS and reject if ANY resolved address is private.
-  let addresses: string[];
+async function resolvePublicAddresses(hostname: string) {
+  let addresses;
   try {
-    const result = await dnsLookup(hostname, { all: true, family: 0 });
-    addresses = result.map((r) => r.address);
+    addresses = await dnsLookup(hostname, { all: true, family: 0 });
   } catch {
-    // Fail CLOSED. The old behavior passed unresolved names through
-    // ("let the downstream fetch report the error") — a rebinding window:
-    // an attacker-controlled authoritative server can refuse the guard's
-    // lookup and resolve public for the real fetch. A host that doesn't
-    // resolve can never work anyway, so refusing here is strictly better.
     throw new UnsafeUrlError("hostname could not be resolved");
   }
 
   if (addresses.length === 0) {
     throw new UnsafeUrlError("hostname could not be resolved");
   }
-  for (const addr of addresses) {
-    const v = isIP(addr);
-    if (v > 0 && isPrivateIp(addr, v as 4 | 6)) {
+  for (const { address, family } of addresses) {
+    if ((family !== 4 && family !== 6) || isIP(address) !== family || isPrivateIp(address, family)) {
       throw new UnsafeUrlError("hostname resolves to a private address");
     }
+  }
+  return addresses;
+}
+
+const publicDispatcher = new Agent({
+  connect: {
+    autoSelectFamily: true,
+    lookup(hostname, options, callback) {
+      void resolvePublicAddresses(hostname).then((addresses) => {
+        const matching = addresses.filter(({ family }) => !options.family || options.family === family);
+        const first = matching[0];
+        if (!first) {
+          callback(new UnsafeUrlError("hostname has no matching address family"), "", 0);
+        } else if (options.all) {
+          callback(null, matching);
+        } else {
+          callback(null, first.address, first.family);
+        }
+      }, (error: Error) => callback(error, "", 0));
+    },
+  },
+});
+
+/** Opens one request through the public-only dispatcher without following redirects. */
+export async function fetchGuarded(url: string, init: RequestInit): Promise<Response> {
+  const options: RequestInit & { dispatcher?: Agent } = { ...init, redirect: "manual" };
+  if (!allowsPrivate()) {
+    // IP literals bypass the lookup callback, so check them before dispatch.
+    guardedHost(url);
+    options.dispatcher = publicDispatcher;
+  }
+  try {
+    return await fetch(url, options);
+  } catch (error) {
+    if (error instanceof TypeError && error.cause instanceof UnsafeUrlError) throw error.cause;
+    throw error;
   }
 }
 
@@ -146,6 +169,8 @@ function isPrivateV4(ip: string): boolean {
   if (a === 192 && b === 0 && c === 0) return true;
   // 192.0.2.0/24 — TEST-NET-1 (documentation; not publicly routable)
   if (a === 192 && b === 0 && c === 2) return true;
+  // 192.88.99.0/24 — deprecated 6to4 relay anycast
+  if (a === 192 && b === 88 && c === 99) return true;
   // 192.168.0.0/16 — private (RFC 1918)
   if (a === 192 && b === 168) return true;
   // 198.18.0.0/15 — benchmark testing (RFC 2544)
@@ -260,18 +285,12 @@ function isPrivateV6(ip: string): boolean {
     return true;
   }
 
-  const firstSegment = groups[0];
-  const firstByte = firstSegment >> 8;
-
-  // fc00::/7 — unique local address (RFC 4193). First 7 bits = 1111110.
-  // Matches fc and fd as the first byte.
-  if ((firstByte & 0xfe) === 0xfc) return true;
-
-  // fe80::/10 — link-local. First 10 bits = 1111111010.
-  if ((firstSegment & 0xffc0) === 0xfe80) return true;
-
-  // ff00::/8 — multicast. First byte = 0xff.
-  if (firstByte === 0xff) return true;
+  const [first, second] = groups;
+  // Only global unicast, excluding special-purpose protocol assignments,
+  // documentation prefixes and deprecated 6to4 relay addresses.
+  if ((first & 0xe000) !== 0x2000) return true;
+  if (first === 0x2001 && (second < 0x0200 || second === 0x0db8)) return true;
+  if (first === 0x2002 || (first === 0x3fff && second < 0x1000)) return true;
 
   return false;
 }
@@ -309,14 +328,14 @@ export async function fetchGuardedRedirects(
 ): Promise<Response> {
   let current = url;
   for (let hop = 0; ; hop++) {
-    await assertSafeUrl(current);
-    const res = await fetch(current, { ...init, redirect: "manual" });
+    const res = await fetchGuarded(current, init);
     if (res.status < 300 || res.status >= 400) return res;
+    const location = res.headers.get("location");
+    if (!location) return res;
+    await res.body?.cancel();
     if (hop >= maxHops) {
       throw new UnsafeUrlError("too many redirects");
     }
-    const location = res.headers.get("location");
-    if (!location) return res;
 
     let next: URL;
     try {

@@ -40,6 +40,10 @@ dependencies = [
     # state delta: No module named 'jsonpatch'" and clients only ever saw the
     # opening STATE_SNAPSHOT.
     "agno[mcp,tavily,website,pdf,csv,docx,excel,pptx,markdown,text,pgvector,agui]==3.1.12",
+    # The MCP transport supplies HTTP Core with an address-checked network backend.
+    "fastmcp==4.1.6",
+    "httpcore2==2.16.0",
+    "httpx2==2.16.0",
     "openai==3.46.0",
     "sqlalchemy==2.1.8",
     # SQLAlchemy 2.1 drops greenlet from its default dependencies (it
@@ -116,10 +120,6 @@ dev = [
     # warehouse lock's tested versions (see the note above).
     "pytest==9.2.0",
     "pytest-asyncio==1.4.1.post1",
-    # tests/test_platform_os.py imports fastmcp directly (live MCP server
-    # fixture). agno's mcp extra brings it transitively; the dev dep pins
-    # the import the tests actually make.
-    "fastmcp==4.1.6",
     # tests/conftest.py boots a throwaway Postgres via testcontainers (the
     # agno db + catalog both need a real server now that sqlite is gone).
     "testcontainers[postgres]==4.15.0",
