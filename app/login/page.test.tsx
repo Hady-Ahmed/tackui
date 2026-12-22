@@ -34,12 +34,14 @@ const {
   sendVerificationEmail,
   router,
   currentRedirect,
+  providers,
 } = vi.hoisted(() => ({
   signInEmail: vi.fn(),
   signInSocial: vi.fn(),
   sendVerificationEmail: vi.fn(),
   router: { push: vi.fn(), refresh: vi.fn() },
   currentRedirect: { value: null as string | null },
+  providers: { social: ["google"], oidc: false },
 }));
 
 vi.mock("@/lib/auth/auth-client", () => ({
@@ -61,8 +63,7 @@ vi.mock("@/lib/auth/use-auth-config", () => ({
   useAuthConfig: () => ({
     config: {
       emailAndPassword: true,
-      social: ["google"],
-      oidc: false,
+      ...providers,
       authDisabled: false,
       emailVerification: true,
       user: null,
@@ -83,7 +84,7 @@ function fillAndSubmitSignIn() {
   fireEvent.submit(document.querySelector("form") as HTMLFormElement);
 }
 
-describe("LoginPage — transport failures (#592)", () => {
+describe("LoginPage", () => {
   const originalLocation = window.location;
   let locationStub: { href: string; origin: string };
 
@@ -94,6 +95,8 @@ describe("LoginPage — transport failures (#592)", () => {
     router.push.mockReset();
     router.refresh.mockReset();
     currentRedirect.value = null;
+    providers.social = ["google"];
+    providers.oidc = false;
     locationStub = { href: "", origin: "http://localhost:3000" };
     delete (window as { location?: Location }).location;
     (window as { location?: Location }).location =
@@ -212,6 +215,21 @@ describe("LoginPage — transport failures (#592)", () => {
 
     expect(await screen.findByText(TRANSPORT_COPY)).toBeTruthy();
     expect(locationStub.href).toBe("");
+  });
+
+  it("starts OIDC sign-in when SSO is the only configured external provider", () => {
+    providers.social = [];
+    providers.oidc = true;
+    currentRedirect.value = "/app/agents";
+    signInSocial.mockResolvedValueOnce({ error: null });
+
+    render(<LoginPage />);
+    fireEvent.click(screen.getByRole("button", { name: "Continue with SSO" }));
+
+    expect(signInSocial).toHaveBeenCalledWith({
+      provider: "oidc",
+      callbackURL: "/app/agents",
+    });
   });
 
   it("email sign-in success still hard-navigates to the redirect target", async () => {
