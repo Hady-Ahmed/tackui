@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import type { PlanPriceLabels } from "@/lib/billing/prices";
 import { useBilling } from "@/lib/billing/use-billing";
 import { useOrgs } from "@/lib/billing/use-orgs";
 import { ModalShell } from "@/components/modal-shell";
@@ -56,6 +57,18 @@ function UpgradeDialogBody({ onClose }: { onClose: () => void }) {
   const [seats, setSeats] = useState(2);
   const [submitting, setSubmitting] = useState<null | "pro" | "team">(null);
   const [error, setError] = useState<string | null>(null);
+  const [prices, setPrices] = useState<PlanPriceLabels | null>(null);
+
+  useEffect(() => {
+    const request = new AbortController();
+    fetch("/api/billing/prices", { signal: request.signal })
+      .then(async (response): Promise<PlanPriceLabels | null> => response.ok ? response.json() : null)
+      .catch(() => null)
+      .then((labels) => {
+        if (!request.signal.aborted) setPrices(labels ?? { pro: null, team: null });
+      });
+    return () => request.abort();
+  }, []);
 
   const panelRef = useRef<HTMLDivElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
@@ -117,11 +130,10 @@ function UpgradeDialogBody({ onClose }: { onClose: () => void }) {
     }
   }
 
-  const tiers: { id: "pro" | "team"; name: string; price: string; features: string[] }[] = [
+  const tiers: { id: "pro" | "team"; name: string; features: string[] }[] = [
     {
       id: "pro",
       name: "Pro",
-      price: "$10/mo · 3 agents running at a time",
       features: [
         "Much higher usage on every catalog agent",
         "Unlimited agents",
@@ -132,7 +144,6 @@ function UpgradeDialogBody({ onClose }: { onClose: () => void }) {
     {
       id: "team",
       name: "Team",
-      price: "$15/seat/mo · 5 agents running at a time",
       features: [
         "Everything in Pro, for every seat",
         "5 agents running at a time",
@@ -182,7 +193,11 @@ function UpgradeDialogBody({ onClose }: { onClose: () => void }) {
               <div className="flex items-center justify-between">
                 <div>
                   <p className="font-medium text-zinc-900 dark:text-zinc-50">{tier.name}</p>
-                  <p className="text-xs text-zinc-500">{tier.price}</p>
+                  {!isCurrent && (
+                    <p className="text-xs text-zinc-500">
+                      {prices === null ? "Loading price…" : prices[tier.id] ?? "See price at checkout"}
+                    </p>
+                  )}
                 </div>
                 {isCurrent ? (
                   <span className="text-xs font-medium text-zinc-500">Current</span>

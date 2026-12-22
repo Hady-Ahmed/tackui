@@ -2,7 +2,8 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { BILLING_ENABLED } from "@/lib/config/saas";
-import { getPlanLimits, type PlanId } from "@/lib/billing/plans";
+import { getPlanLimits } from "@/lib/billing/plans";
+import { getPlanPriceLabels, type PlanPriceLabels } from "@/lib/billing/prices";
 import { MarketingLayout } from "@/components/marketing-layout";
 import { getCurrentUser } from "@/lib/auth/context";
 
@@ -15,18 +16,13 @@ import { getCurrentUser } from "@/lib/auth/context";
  * and the rolling-window footnote below (see the usage-limit copy policy
  * in docs/catalog.md).
  *
- * The dollar amounts shown here are marketing prices that must match the
- * Stripe Prices configured via STRIPE_PRICE_PRO / STRIPE_PRICE_TEAM —
- * Stripe is the source of truth at checkout, so update both together.
- * Paid tiers link to /signup (so the user signs up, then upgrades from
- * the account menu's "Manage subscription" → Stripe Customer Portal /
- * Checkout).
+ * Paid amounts are read from the configured Checkout Prices. The account
+ * menu handles purchases and billing management after sign-in.
  */
-const TIERS: { id: PlanId; tagline: string; price: string; features: string[] }[] = [
+const TIERS: { id: "free" | keyof PlanPriceLabels; tagline: string; features: string[] }[] = [
   {
     id: "free",
     tagline: "Try it out. See what agents can actually do.",
-    price: "$0",
     features: [
       "Run any agent from the catalog",
       "Daily usage limits on catalog agents (enough to get a feel)",
@@ -38,7 +34,6 @@ const TIERS: { id: PlanId; tagline: string; price: string; features: string[] }[
   {
     id: "pro",
     tagline: "For when one agent isn't enough.",
-    price: "$10/mo",
     features: [
       "Much higher usage on every catalog agent",
       "Unlimited agents",
@@ -50,7 +45,6 @@ const TIERS: { id: PlanId; tagline: string; price: string; features: string[] }[
   {
     id: "team",
     tagline: "For teams running agents together.",
-    price: "$15/seat/mo",
     features: [
       "Everything in Pro, for every seat",
       "Shared workspace with invites",
@@ -72,7 +66,7 @@ export const metadata: Metadata = {
 export default async function PricingPage() {
   if (!BILLING_ENABLED) redirect("/app");
 
-  const user = await getCurrentUser();
+  const [user, prices] = await Promise.all([getCurrentUser(), getPlanPriceLabels()]);
 
   return (
     <MarketingLayout>
@@ -110,7 +104,7 @@ export default async function PricingPage() {
                 <div className="flex items-baseline justify-between gap-2">
                   <h2 className="text-lg font-semibold">{limits.label}</h2>
                   <span className="text-sm font-medium text-zinc-700 dark:text-zinc-300">
-                    {tier.price}
+                    {tier.id === "free" ? "$0" : prices[tier.id] ?? "See price at checkout"}
                   </span>
                 </div>
                 <p className="mt-1 text-sm text-zinc-500">{tier.tagline}</p>

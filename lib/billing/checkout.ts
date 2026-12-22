@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { withKeyedLock } from "@/lib/db/keyed-lock";
 import { getStripe, type Stripe } from "./stripe";
-import { priceIdForPlan } from "./plans";
+import { planIdFromPriceId, priceIdForPlan } from "./plans";
 import { getSubscription } from "./subscription-store";
 import { getCheckoutAttempt, recordCheckoutSession, reserveCheckoutAttempt } from "./checkout-attempt-store";
 
@@ -167,7 +167,7 @@ async function createUpgradeConfirmation(
 ): Promise<BillingSession> {
   const [item] = subscription.items.data;
   if (plan !== "team" || (subscription.status !== "active" && subscription.status !== "trialing") ||
-      subscription.items.data.length !== 1 || item?.price.id !== priceIdForPlan("pro")) {
+      subscription.items.data.length !== 1 || planIdFromPriceId(item?.price.id) !== "pro") {
     return existingSubscription;
   }
   const configuration = process.env.STRIPE_PORTAL_UPGRADE_CONFIGURATION_ID;

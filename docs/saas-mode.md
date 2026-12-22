@@ -46,6 +46,12 @@ server-to-server, signature-verified).
   `!BILLING_ENABLED`). `getStripe()` + `getWebhookSecret()` (empty-string
   `STRIPE_WEBHOOK_SECRET` is treated as `null` — a blank secret would
   silently reject all webhook signatures → Stripe infinite-retry storm).
+- `lib/billing/prices.ts` — display amounts for the current Checkout prices.
+  Price lookups are cached for one minute per plan and configured ID. The
+  pricing page and upgrade dialog show the amount and billing period from
+  Stripe, including the per-seat unit for Team. If a price cannot be fetched
+  or displayed, the UI says “See price at checkout.” Existing subscribers
+  can see their own rate in Manage billing.
 - `lib/billing/subscription-store.ts` — async CRUD on the `subscriptions`
   table (zod-validated, `pg.Pool`-backed, mirrors `agent-store.ts`):
   `getSubscription`, `getOrgPlan` (stored plan or default),
@@ -85,6 +91,8 @@ Routes:
   Stripe-account compromise re-attributing subscriptions).
 - `app/api/billing/subscription/route.ts` — GET (auth) → current plan +
   limits for the account-menu badge.
+- `app/api/billing/prices/route.ts` — GET (auth) → display prices for offers
+  in the upgrade dialog.
 - `components/upgrade-dialog.tsx` — plan upgrade modal (Pro/Team options,
   Team seats input min 2) → POST `/api/billing/checkout` → Stripe.
   Shows which workspace is being upgraded + a tip suggesting creating a
@@ -138,6 +146,26 @@ for your deployment. Set `STRIPE_PORTAL_UPGRADE_CONFIGURATION_ID` to that
 configuration's ID. Keep the default portal configuration for billing
 management. Existing subscriptions that need payment attention can be
 managed there before upgrading. See [Stripe's confirmation flow](https://docs.stripe.com/customer-management/portal-deep-links#subscription-update-confirm).
+
+### Replace a Price while keeping existing subscriptions
+
+Create the replacement recurring Price on the same Stripe product. Before
+switching `STRIPE_PRICE_PRO` or `STRIPE_PRICE_TEAM`, put the outgoing ID in
+`STRIPE_LEGACY_PRICE_PRO_IDS` or `STRIPE_LEGACY_PRICE_TEAM_IDS` on the web
+service. Each legacy variable accepts a comma-separated list. Retain the
+older IDs for as long as existing subscriptions use them, and list each ID
+under its own plan. The current checkout Price IDs take precedence if an ID
+also appears in a legacy list. A legacy ID listed under both plans has no
+paid-plan mapping.
+
+The webhook uses the legacy IDs to preserve a subscriber's plan when Stripe
+sends a subscription update. An eligible Pro subscription on an older Price
+can still upgrade to the current Team Price. New purchases use the current
+Price IDs and existing subscriptions keep their Stripe rate unless explicitly
+changed. When replacing the Team Price, add the new Price to the relevant
+Portal configurations and retain any Price still needed for existing seat
+management. The public pricing page and upgrade dialog pick up the new
+amounts from the configured Price IDs. See [Stripe's price management guide](https://docs.stripe.com/products-prices/manage-prices#create-a-price).
 
 ## Plan enforcement (SaaS-only)
 

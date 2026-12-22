@@ -53,9 +53,10 @@ the selection expired the old link. In a separate sandbox Billing API test,
 Stripe declined the same invoice twice. TackUI received the signed incomplete
 subscription event and blocked a second purchase. A valid payment activated
 the same Team subscription with three seats and TackUI received the signed
-update. Stripe's hosted Checkout opened, but its card fields did not load in
-the test browser, so decline and recovery inside the hosted form remain
-unverified.
+update. A later browser test used Stripe's hosted sandbox Checkout. Stripe
+displayed a card decline, then accepted a different test card in the same
+session. Stripe showed one active Pro subscription, and the signed webhook
+updated the disposable TackUI workspace to active Pro with one seat.
 
 The local restore drill copied two PostgreSQL 16 databases and private
 artifact bytes into empty targets. The restored stack retained an authenticated
@@ -103,12 +104,12 @@ The database and browser suites used disposable services and test accounts.
    registered MCP URLs for execution. Require private-network egress controls
    for tenant traffic in both services and verify those controls in the
    deployment. See the [OWASP SSRF prevention guide](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html).
-2. **Verify deployed billing and hosted Checkout recovery.** At rollout,
+2. **Verify deployed billing.** At rollout,
    verify the deployed webhook and portal return origin, and set
    `STRIPE_PORTAL_UPGRADE_CONFIGURATION_ID` to the deployment's dedicated
    configuration. Expire any open links issued before Checkout tracking,
-   reconcile any existing duplicate subscriptions, and complete a test-card
-   decline followed by a successful payment in Stripe's hosted Checkout.
+   reconcile any existing duplicate subscriptions, and check that a genuine
+   live billing event updates the production workspace.
 3. **Deploy the app, worker, and AgentOS together.** The new combined catalog
    save needs the updated AgentOS to be atomic. Use the same app and worker
    image. Run the app boot migrations and confirm the worker has reached its
