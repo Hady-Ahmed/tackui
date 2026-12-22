@@ -57,6 +57,8 @@ export async function startMissionStack(dbUrl, appUrl, cleanup) {
       AGNO_TELEMETRY: "false",
       OPENAI_BASE_URL: `${PROVIDER_URL}/v1`,
       ETSY_API_BASE_URL: PROVIDER_URL,
+      ALLOW_PRIVATE_ENDPOINTS: "true",
+      SAAS_MODE: "false",
       PYTHONUNBUFFERED: "1",
       MISSION_CALLBACK_BASE_URL: appUrl,
       NO_PROXY: "127.0.0.1,localhost",

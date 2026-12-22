@@ -3,7 +3,7 @@ import { expect, test } from "@playwright/test";
 import type { MissionDetailResponse, PublicMission } from "@/lib/missions/public";
 import { login, watchConsoleErrors } from "../helpers";
 import {
-  AGENT_NAME, DRAFT_TITLE, HANDOFF_NOTE, LISTING_ID, PROVIDER_URL, RESULT, REVIEW_NOTE,
+  MODEL_ID, DRAFT_TITLE, HANDOFF_NOTE, LISTING_ID, PROVIDER_URL, RESULT, REVIEW_NOTE,
 } from "./scenario.mjs";
 
 test("launches a scheduled mission, wakes on a webhook, approves a tool, reviews failure and hands control back", async ({
@@ -24,9 +24,9 @@ test("launches a scheduled mission, wakes on a webhook, approves a tool, reviews
   const mission = await test.step("Launch a daily mission and defer its first run", async () => {
     await page.getByRole("button", { name: "New mission", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "New mission" });
-    const agent = dialog.getByLabel("Agent", { exact: true });
-    await expect(agent).toBeEnabled();
-    await agent.selectOption({ label: AGENT_NAME });
+    await dialog.getByLabel("Model", { exact: true }).selectOption({ label: MODEL_ID });
+    await dialog.getByRole("button", { name: "Expand Etsy", exact: true }).click();
+    await dialog.getByRole("checkbox", { name: "Update listing", exact: true }).check();
     await dialog.getByRole("button", { name: "Daily", exact: true }).click();
     await dialog.getByLabel("Check-in time", { exact: true }).fill(
       new Date(Date.now() + 12 * 60 * 60 * 1000).toISOString().slice(11, 16),

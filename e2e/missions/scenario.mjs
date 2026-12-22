@@ -3,7 +3,6 @@ export const AGENTOS_PORT = Number(process.env.E2E_AGENTOS_PORT || 3996);
 export const PROVIDER_URL = `http://127.0.0.1:${PROVIDER_PORT}`;
 export const AGENTOS_URL = `http://127.0.0.1:${AGENTOS_PORT}`;
 
-export const AGENT_NAME = "E2E Mission Agent";
 export const MODEL_ID = "e2e-mission-model";
 export const SHOP_ID = 501;
 export const LISTING_ID = 702;

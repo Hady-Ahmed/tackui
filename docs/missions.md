@@ -76,7 +76,7 @@ asks for immediate work on a sleeping mission.
 | `running` | A worker holds the lease and a cycle is in flight. |
 | `waiting` | A future check-in or agent wake is scheduled. |
 | `blocked` | The mission needs an answer before it can do more work. |
-| `paused` | Stopped by the user, budget, repeated failures, quota, or an owner/agent configuration problem. |
+| `paused` | Stopped by the user, budget, repeated failures, quota, or an owner or Mission configuration problem. |
 | `completed` | A finite mission reported `done`. Only a reopen (`completed → queued`) revives it. |
 | `failed` | Terminal failure. Retry queues another cycle when the owner is ready. |
 | `cancelled` | Terminal. A cancelled mission cannot be reopened. |
@@ -866,7 +866,7 @@ and rescheduling until the owner views the mission.
 
 In-app attention is independent of email. `needs_attention` is set on
 scheduled check-ins, new requests, `completed`, `failed`, and system pauses (budget, quota,
-failures, stalled, agent/owner configuration, worker error), and cleared when
+failures, stalled, Mission or owner configuration, worker error), and cleared when
 the mission view opens through `POST /api/missions/:id/seen` (immediately,
 when a poll brings in attention-worthy state while open, and when a hidden
 tab becomes visible). Clearing only flips `needs_attention` and does not bump
