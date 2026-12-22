@@ -105,25 +105,27 @@ export async function deployRailway({
       service: target.id, environment }, `Read ${target.name} deployments`);
   }
 
-  const states = await Promise.all(targets.map(history));
-  if (states.some((state, i) => state.serviceInstance?.serviceName !== targets[i].name)) {
-    throw new Error("The configured Railway IDs do not match the expected production services.");
-  }
+  const [agentOS, ...appServices] = await Promise.all(targets.map(async (target) => {
+    const state = await history(target);
+    if (state.serviceInstance?.serviceName !== target.name) {
+      throw new Error("The configured Railway IDs do not match the expected production services.");
+    }
+    return { target, live: state.current.edges[0]?.node };
+  }));
 
-  for (const [i, target] of targets.entries()) {
-    const live = states[i].current.edges[0]?.node;
+  async function deployTarget({ target, live }) {
     const base = live?.meta?.commitHash;
-    if (base === commit) continue;
+    if (base === commit) return;
     // Compare against what's installed so changes from a skipped merge are
     // still picked up even if the newest merge touched another service.
-    if (SHA.test(base) && !diff(base, commit).some(path => path.startsWith("agent-builder/") === target.python)) continue;
+    if (SHA.test(base) && !diff(base, commit).some(path => path.startsWith("agent-builder/") === target.python)) return;
     const latest = (await history(target)).latest.edges[0]?.node;
     let deploymentId;
     if (IN_PROGRESS.has(latest?.status)) {
       if (latest.meta?.commitHash !== commit) throw new Error(`${target.name} already has a different deployment in progress.`);
       deploymentId = latest.id;
     } else if (["SUCCESS", "SLEEPING"].includes(latest?.status) && latest.meta?.commitHash === commit) {
-      continue;
+      return;
     } else {
       if (!(await isCurrentMain())) return;
       ({ serviceInstanceDeployV2: deploymentId } = await railway(DEPLOY, { service: target.id, environment, commit }, `Deploy ${target.name}`));
@@ -142,6 +144,15 @@ export async function deployRailway({
       }
       await wait(10000);
     }
+  }
+
+  await deployTarget(agentOS);
+  // Keep the workflow active until both rollouts settle, even if one fails.
+  const rollouts = await Promise.allSettled(appServices.map(deployTarget));
+  const failures = rollouts.filter(result => result.status === "rejected").map(result => result.reason);
+  if (failures.length) {
+    const message = failures.map(error => error instanceof Error ? error.message : String(error)).join("\n");
+    throw new AggregateError(failures, message);
   }
 }
 

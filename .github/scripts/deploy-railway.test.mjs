@@ -19,10 +19,11 @@ const env = {
 };
 
 function fixture({ paths = ["lib/example.ts"], ci = {}, heads = [sha], current = old,
-  latest = {}, finalStatus = "SUCCESS", tokenEnvironment = id(2) } = {}) {
+  latest = {}, rolloutStatus = () => "SUCCESS", tokenEnvironment = id(2) } = {}) {
   const githubReads = [];
   const deploys = [];
   const polls = [];
+  const deploymentServices = new Map(Object.entries(latest).map(([service, record]) => [record.id, names[service]]));
   let headReads = 0;
   const reply = (data) => Response.json({ data });
   const recorded = (one) => ({ edges: [{ node: one }] });
@@ -55,12 +56,15 @@ function fixture({ paths = ["lib/example.ts"], ci = {}, heads = [sha], current =
     if (query.includes("DeployCommit")) {
       assert.equal(variables.commit, sha);
       assert.equal(variables.environment, id(2));
-      deploys.push(names[variables.service]);
-      return reply({ serviceInstanceDeployV2: id(11) });
+      const service = names[variables.service];
+      const deploymentId = id(10 + deploys.push(service));
+      deploymentServices.set(deploymentId, service);
+      return reply({ serviceInstanceDeployV2: deploymentId });
     }
     assert.ok(query.includes("DeploymentStatus"));
     polls.push(variables.id);
-    return reply({ deployment: { status: finalStatus, meta: { commitHash: sha } } });
+    const status = await rolloutStatus(deploymentServices.get(variables.id));
+    return reply({ deployment: { status, meta: { commitHash: sha } } });
   }
 
   const run = (overrides) => deployRailway({ env, trigger, fetchImpl, diff: () => paths, wait: async () => {}, tell: () => {}, ...overrides });
@@ -101,13 +105,37 @@ test("green CI deploys only changed services and never queries Dependabot", asyn
   assert.deepEqual(python.deploys, ["agent-builder"]);
 });
 
-test("changes since the last live commit are included and AgentOS rolls out first", async () => {
-  const f = fixture();
-  await f.run({ diff: (base, candidate) => {
+test("AgentOS rolls out first, then TackUI and the worker roll out in parallel", { timeout: 2000 }, async () => {
+  const agentOSPolling = Promise.withResolvers();
+  const agentOSLive = Promise.withResolvers();
+  const tackuiPolling = Promise.withResolvers();
+  const workerPolling = Promise.withResolvers();
+  const appServicesLive = Promise.withResolvers();
+  const f = fixture({ rolloutStatus(service) {
+    if (service === "agent-builder") {
+      agentOSPolling.resolve();
+      return agentOSLive.promise;
+    }
+    if (service === "tackui") tackuiPolling.resolve();
+    if (service === "mission-worker") workerPolling.resolve();
+    return appServicesLive.promise;
+  } });
+  const rollout = f.run({ diff: (base, candidate) => {
     assert.deepEqual([base, candidate], [old, sha]);
     return ["agent-builder/dispatcher.py", "lib/example.ts"];
   } });
-  assert.deepEqual(f.deploys, ["agent-builder", "tackui", "mission-worker"]);
+
+  try {
+    await agentOSPolling.promise;
+    assert.deepEqual(f.deploys, ["agent-builder"]);
+    agentOSLive.resolve("SUCCESS");
+    await Promise.all([tackuiPolling.promise, workerPolling.promise]);
+    assert.deepEqual(f.deploys.slice(1).sort(), ["mission-worker", "tackui"]);
+  } finally {
+    agentOSLive.resolve("SUCCESS");
+    appServicesLive.resolve("SUCCESS");
+    await rollout;
+  }
 });
 
 test("a superseded commit cannot enter the gate or start a later service", async () => {
@@ -140,7 +168,18 @@ test("a token for a different environment cannot start a deployment", async () =
 });
 
 test("a failed AgentOS deployment leaves the later services alone", async () => {
-  const f = fixture({ paths: ["agent-builder/dispatcher.py", "lib/example.ts"], finalStatus: "FAILED" });
+  const f = fixture({ paths: ["agent-builder/dispatcher.py", "lib/example.ts"], rolloutStatus: () => "FAILED" });
   await assert.rejects(f.run(), /agent-builder did not become live/);
   assert.deepEqual(f.deploys, ["agent-builder"]);
+});
+
+test("a failed TackUI deployment still waits for the worker to finish", async () => {
+  const messages = [];
+  const f = fixture({ async rolloutStatus(service) {
+    if (service === "tackui") return "FAILED";
+    await new Promise(resolve => setImmediate(resolve));
+    return "SUCCESS";
+  } });
+  await assert.rejects(f.run({ tell: message => messages.push(message) }), /tackui did not become live/);
+  assert.ok(messages.some(message => message.startsWith("mission-worker is live")));
 });

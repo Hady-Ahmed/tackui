@@ -46,9 +46,11 @@ The gate deploys the commit GitHub tested while it is still the tip of `main`.
 It compares each service with its own live revision. Changes under
 `agent-builder/` affect AgentOS. Changes outside that directory affect TackUI
 and the Mission worker. If a service has no recorded live revision, the gate
-deploys it. When both sides change, AgentOS must come online before the web and
-worker deployments start. GitHub queues rollout jobs, and a rerun picks up work
-from the current Railway deployments.
+deploys it. When AgentOS has changes, it must come online before TackUI and the
+Mission worker can start their deployments. TackUI and the worker deploy in
+parallel. The workflow waits for both rollouts to finish and reports any
+failures. GitHub queues rollout jobs, and a rerun picks up work from the
+current Railway deployments.
 
 ### Enable the workflow
 
