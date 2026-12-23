@@ -4,6 +4,26 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: Use a quieter loading state for saved conversations.** Opening
+  a conversation shows a text status after 200 ms. The streaming cursor
+  appears during live replies. Assistant message actions wait for history
+  replay to finish.
+
+- **Fixed: Remove the loading flash on New chat.** A fresh conversation
+  opens directly to the composer.
+
+- **Changed: Separate chat and Missions in the sidebar.** Browse or search
+  all agents, find labeled links for creating agents and opening knowledge
+  bases, and load older conversations in pages of 25. Conversation actions
+  live in each row's menu.
+
+- **Changed: Keep all agents accessible in the chat sidebar.** The list
+  scrolls after three rows and remembers recently selected agents across
+  reloads in the same browser.
+
+- **Fixed: Make the chat sidebar scrollbar less obtrusive.** It uses a thin
+  thumb and a transparent track in both themes.
+
 - **Fixed: Deleting a Mission also clears its AgentOS history.** The Mission
   worker deletes the matching session and its runs. It retries if AgentOS is
   unavailable. Migration 0040 adds the cleanup queue.

@@ -1047,9 +1047,7 @@ export class PostgresAgentRunner extends AgentRunner {
   private eventsCache = new Map<string, BaseEvent[]>();
 
   // Promise from the constructor's fire-and-forget refreshCacheFromDB().
-  // Tests await this to avoid a race where the refresh overwrites cache
-  // state seeded by the test. Production code never needs to await this —
-  // the first connect()/run() repopulates the cache from PG anyway.
+  // Sidebar reads wait for the initial snapshot before displaying history.
   private refreshPromise: Promise<void>;
 
   constructor() {
@@ -1064,9 +1062,6 @@ export class PostgresAgentRunner extends AgentRunner {
 
   /**
    * Wait for the constructor's fire-and-forget cache refresh to complete.
-   * Only needed in tests to avoid races between the async refresh and
-   * direct cache seeding. Production code never needs to call this —
-   * the first connect()/run() repopulates the cache from PG.
    */
   async awaitRefreshed(): Promise<void> {
     await this.refreshPromise;

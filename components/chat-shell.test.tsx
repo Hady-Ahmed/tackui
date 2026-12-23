@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ReactNode } from "react";
 import {
   act,
   cleanup,
@@ -10,6 +11,7 @@ import {
 } from "@testing-library/react";
 import { ChatShell } from "./chat-shell";
 import { MobileAwareTextArea } from "./mobile-aware-textarea";
+import type { PublicAgent } from "@/lib/agents/agents.config";
 import type { PublicMission } from "@/lib/missions/public";
 
 /**
@@ -28,20 +30,31 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn() }),
 }));
 
-const { chatProps } = vi.hoisted(() => ({
+const { chatProps, chatConfigurations } = vi.hoisted(() => ({
   chatProps: [] as Array<{
     className?: string;
     input?: { textArea?: unknown };
+    threadId?: string;
   }>,
+  chatConfigurations: [] as Array<{ threadId: string; hasExplicitThreadId: boolean }>,
 }));
 
 vi.mock("@copilotkit/react-core/v2", () => ({
   CopilotChat: (props: {
     className?: string;
     input?: { textArea?: unknown };
+    threadId?: string;
   }) => {
     chatProps.push(props);
     return <div data-testid="copilot-chat" className={props.className} />;
+  },
+  CopilotChatConfigurationProvider: ({ children, ...configuration }: {
+    children: ReactNode;
+    threadId: string;
+    hasExplicitThreadId: boolean;
+  }) => {
+    chatConfigurations.push(configuration);
+    return children;
   },
   CopilotChatInput: { TextArea: () => null },
   useCopilotKit: () => ({
@@ -51,15 +64,23 @@ vi.mock("@copilotkit/react-core/v2", () => ({
 
 vi.mock("./agent-sidebar", () => ({
   AgentSidebar: (props: {
+    agents: PublicAgent[];
+    activeAgent: string;
     missionsEnabled: boolean;
     onSelectMission: (id: string) => void;
     onSelectAgent: (id: string) => void;
     onSelectThread: (id: string) => void;
     onNewChat: () => void;
     onNewMission: () => void;
+    onTabChange: (tab: "chat" | "missions") => void;
   }) => (
     <aside>
       <span data-testid="missions-enabled">{String(props.missionsEnabled)}</span>
+      <span data-testid="active-agent">{props.activeAgent}</span>
+      <span data-testid="agent-order">{props.agents.map((agent) => agent.id).join(",")}</span>
+      {props.agents.map((agent) => (
+        <button key={agent.id} type="button" onClick={() => props.onSelectAgent(agent.id)}>{`Choose ${agent.name}`}</button>
+      ))}
       <button
         type="button"
         data-testid="select-mission"
@@ -85,6 +106,8 @@ vi.mock("./agent-sidebar", () => ({
         data-testid="new-mission"
         onClick={() => props.onNewMission()}
       />
+      <button type="button" data-testid="chat-tab" onClick={() => props.onTabChange("chat")} />
+      <button type="button" data-testid="missions-tab" onClick={() => props.onTabChange("missions")} />
     </aside>
   ),
 }));
@@ -182,6 +205,7 @@ function missionFixture(overrides: Partial<PublicMission> = {}): PublicMission {
  *  mount. `missionsStatus` lets a test drive the 503 "not configured" path. */
 function stubShellFetch(
   options: {
+    agents?: PublicAgent[];
     missions?: PublicMission[];
     missionsStatus?: number;
   } = {},
@@ -192,7 +216,7 @@ function stubShellFetch(
       return {
         ok: true,
         status: 200,
-        json: async () => [
+        json: async () => options.agents ?? [
           {
             id: "agent-1",
             name: "Test Agent",
@@ -233,7 +257,9 @@ describe("ChatShell — mobile viewport contract", () => {
     cleanup();
     vi.unstubAllGlobals();
     vi.useRealTimers();
+    localStorage.clear();
     chatProps.length = 0;
+    chatConfigurations.length = 0;
     window.history.replaceState(null, "", "/app");
   });
 
@@ -270,6 +296,64 @@ describe("ChatShell — mobile viewport contract", () => {
     // #621: the composer's Enter handling is customized through the input
     // slot; losing this prop silently restores Enter-to-send on phones.
     expect(chatProps.at(-1)?.input?.textArea).toBe(MobileAwareTextArea);
+  });
+
+  it("opens fresh threads without replay and restores history only for saved conversations", async () => {
+    stubShellFetch();
+    render(<ChatShell />);
+    await screen.findByTestId("copilot-chat");
+    const initial = chatConfigurations.at(-1);
+    expect(initial?.hasExplicitThreadId).toBe(false);
+    const newChat = screen.getByTestId("new-chat");
+    fireEvent.click(newChat);
+    const next = chatConfigurations.at(-1);
+    expect(next?.hasExplicitThreadId).toBe(false);
+    expect(next?.threadId).not.toBe(initial?.threadId);
+    fireEvent.click(newChat);
+    expect(chatConfigurations.at(-1)?.threadId).not.toBe(next?.threadId);
+    expect(chatConfigurations.at(-1)?.hasExplicitThreadId).toBe(false);
+
+    fireEvent.click(screen.getByTestId("select-thread"));
+    expect(chatConfigurations.at(-1)).toMatchObject({ threadId: "thread-2", hasExplicitThreadId: true });
+    fireEvent.click(newChat);
+    expect(chatConfigurations.at(-1)?.hasExplicitThreadId).toBe(false);
+    expect(chatProps.every((props) => props.threadId === undefined)).toBe(true);
+  });
+
+  it("places visited agents first and restores the last selection and full order on reload", async () => {
+    const ids = ["agent-1", "agent-2", "agent-3", "agent-4"];
+    const agents = ids.map((id): PublicAgent => ({
+      id, name: id, description: "Preview agent", orgId: "org-1",
+      authMode: "none", hasJwtSecret: false, jwtSecretStatus: "none",
+    }));
+    stubShellFetch({ agents });
+    const view = render(<ChatShell />);
+    await screen.findByRole("button", { name: "Choose agent-4" });
+    expect(screen.getByTestId("agent-order").textContent).toBe(ids.join(","));
+    fireEvent.click(screen.getByRole("button", { name: "Choose agent-4" }));
+    fireEvent.click(screen.getByRole("button", { name: "Choose agent-3" }));
+    expect(screen.getByTestId("agent-order").textContent).toBe("agent-3,agent-4,agent-1,agent-2");
+
+    view.unmount();
+    render(<ChatShell />);
+    await screen.findByRole("button", { name: "Choose agent-4" });
+    expect(screen.getByTestId("agent-order").textContent).toBe("agent-3,agent-4,agent-1,agent-2");
+    expect(screen.getByTestId("active-agent").textContent).toBe("agent-3");
+  });
+
+  it("uses a valid agent deep link before saved history and skips removed agents", async () => {
+    localStorage.setItem("recentChatAgents:org-1", JSON.stringify(["removed-agent", "agent-1"]));
+    window.history.pushState(null, "", "/app?agent=agent-2");
+    const agents = ["agent-1", "agent-2", "agent-3"].map((id): PublicAgent => ({
+      id, name: id, description: "Preview agent", orgId: "org-1",
+      authMode: "none", hasJwtSecret: false, jwtSecretStatus: "none",
+    }));
+    stubShellFetch({ agents });
+    render(<ChatShell />);
+    await screen.findByRole("button", { name: "Choose agent-2" });
+    expect(screen.getByTestId("active-agent").textContent).toBe("agent-2");
+    expect(screen.getByTestId("agent-order").textContent).toBe("agent-2,agent-1,agent-3");
+    expect(localStorage.getItem("recentChatAgents:org-1")).toBe('["agent-2","agent-1"]');
   });
 
   it("selects a mission deep link and keeps it in the URL for OAuth returns", async () => {
@@ -313,6 +397,21 @@ describe("ChatShell — mobile viewport contract", () => {
 
     expect(await screen.findByTestId("mission-view")).toBeTruthy();
     expect(screen.getByTestId("mission-view").textContent).toBe("m1");
+    expect(window.location.search).toContain("mission=m1");
+  });
+
+  it("switches tabs while remembering the selected mission and updating the URL", async () => {
+    window.history.pushState(null, "", "/app?mission=m1");
+    stubShellFetch({ missions: [missionFixture()] });
+    render(<ChatShell />);
+    await screen.findByTestId("mission-view");
+
+    fireEvent.click(screen.getByTestId("chat-tab"));
+    expect(await screen.findByTestId("copilot-chat")).toBeTruthy();
+    expect(window.location.search).not.toContain("mission=");
+
+    fireEvent.click(screen.getByTestId("missions-tab"));
+    expect((await screen.findByTestId("mission-view")).textContent).toBe("m1");
     expect(window.location.search).toContain("mission=m1");
   });
 

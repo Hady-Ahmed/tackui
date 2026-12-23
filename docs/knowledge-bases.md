@@ -335,9 +335,8 @@ row's right edge.
   `ExpandableText` component (#625); when the text overflows, a
   Show more / Show less toggle reveals it, and a short description
   renders no control.
-- **Sidebar**: a "Knowledge bases" icon-link to `/knowledge` in the
-  chat sidebar's expanded header row (alongside Browse catalog) and in
-  the collapsed rail's bottom link group — both spots, same pattern.
+- **Sidebar**: the **Knowledge bases** link above the account controls opens
+  `/knowledge`. The collapsed rail shows the same link as an icon.
 
 ## Not in this batch
 

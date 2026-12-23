@@ -8,7 +8,9 @@ restart is needed (why: [architecture.md](./architecture.md#agent-registry-runti
 
 ## Adding an agent
 
-Via the admin UI (`/agents` page → "Add agent" form) or `POST /api/agents` with:
+In the Chat sidebar, open **Add agent** → **Create an agent** to go
+directly to the add form on `/agents`. To connect a backend through the
+REST API, send `POST /api/agents` with:
 
 ```json
 {

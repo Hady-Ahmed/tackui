@@ -1,17 +1,18 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type Ref } from "react";
 import Link from "next/link";
-import { useThreads, useAgent } from "@copilotkit/react-core/v2";
 import type { PublicAgent } from "@/lib/agents/agents.config";
 import type { PublicMission } from "@/lib/missions/public";
 import type { RequiredPlan } from "@/lib/catalog/catalog.config";
 import { planSatisfies, type PlanId } from "@/lib/billing/plans";
 import { useBilling } from "@/lib/billing/use-billing";
-import { ConfirmDialog } from "./confirm-dialog";
+import { ConversationList } from "./conversation-list";
+import { SidebarActionMenu } from "./sidebar-action-menu";
 import { AccountMenu } from "./account-menu";
 import { ThemeToggle } from "./theme-toggle";
 import { MissionList } from "./missions/mission-list";
+import { missionNeedsYou } from "./missions/mission-display";
 
 function planLabel(required: RequiredPlan): string {
   return required === "pro" ? "Pro" : "Team";
@@ -82,6 +83,7 @@ function AgentDot({ dot, titled = true }: { dot: DotSpec; titled?: boolean }) {
     />
   );
 }
+export type SidebarTab = "chat" | "missions";
 
 interface AgentSidebarProps {
   agents: PublicAgent[];
@@ -91,16 +93,20 @@ interface AgentSidebarProps {
   onNewChat: () => void;
   onSelectThread: (threadId: string) => void;
   missions: PublicMission[];
-  /** False when the missions API is unavailable (503) — hide the section. */
   missionsEnabled: boolean;
   activeMissionId: string | null;
   onSelectMission: (id: string) => void;
   onNewMission: () => void;
+  tab: SidebarTab;
+  onTabChange: (tab: SidebarTab) => void;
   collapsed: boolean;
   onToggleCollapse: () => void;
   mobileOpen: boolean;
   onCloseMobile: () => void;
 }
+
+const focusRing = "focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-blue-500";
+const sidebarButton = `rounded-md text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100 ${focusRing}`;
 
 export function AgentSidebar({
   agents,
@@ -114,944 +120,551 @@ export function AgentSidebar({
   activeMissionId,
   onSelectMission,
   onNewMission,
+  tab,
+  onTabChange,
   collapsed,
   onToggleCollapse,
   mobileOpen,
   onCloseMobile,
 }: AgentSidebarProps) {
-  // The viewer's org plan (null when billing isn't configured —
-  // self-host, or SaaS without Stripe). Cached module-level and already
-  // fetched by the AccountMenu in this sidebar, so no extra request.
   const { billing } = useBilling();
   const plan = billing?.plan ?? null;
+  const [browseAgents, setBrowseAgents] = useState(false);
+  const [search, setSearch] = useState("");
+  const agentList = useRef<HTMLUListElement>(null);
+  const browseButton = useRef<HTMLButtonElement>(null);
+  const browseHeading = useRef<HTMLHeadingElement>(null);
+  const focusSearch = useCallback((input: HTMLInputElement | null) => {
+    if (!input) return;
+    const target = window.matchMedia?.("(pointer: coarse)").matches ? browseHeading.current : input;
+    target?.focus({ preventScroll: true });
+  }, []);
+  const id = useId();
 
-  const selectAgentAndClose = useCallback(
-    (id: string) => {
-      onSelectAgent(id);
-      onCloseMobile();
-    },
-    [onSelectAgent, onCloseMobile],
-  );
-  const newChatAndClose = useCallback(() => {
+  useEffect(() => {
+    if (agentList.current) agentList.current.scrollTop = 0;
+  }, [activeAgent]);
+
+  const selectedTab = missionsEnabled ? tab : "chat";
+  const needsAttention = missions.filter(missionNeedsYou).length;
+  const canBrowseAgents = agents.length > 3;
+  const showAgentBrowser = browseAgents && canBrowseAgents;
+  const query = search.trim().toLocaleLowerCase();
+  const matchingAgents = showAgentBrowser ? agents
+    .filter((agent) => [agent.name, agent.description, agent.templateTagline, agent.templateDescription]
+      .some((value) => value?.toLocaleLowerCase().includes(query)))
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" })) : [];
+
+  const selectAgent = (agentId: string) => {
+    setBrowseAgents(false);
+    setSearch("");
+    onSelectAgent(agentId);
+    onCloseMobile();
+  };
+  const closeBrowser = () => {
+    setBrowseAgents(false);
+    setSearch("");
+    requestAnimationFrame(() => browseButton.current?.focus({ preventScroll: true }));
+  };
+  const selectThread = (threadId: string) => {
+    onSelectThread(threadId);
+    onCloseMobile();
+  };
+  const newChat = () => {
     onNewChat();
     onCloseMobile();
-  }, [onNewChat, onCloseMobile]);
-  const selectThreadAndClose = useCallback(
-    (threadId: string) => {
-      onSelectThread(threadId);
-      onCloseMobile();
-    },
-    [onSelectThread, onCloseMobile],
-  );
-  const selectMissionAndClose = useCallback(
-    (id: string) => {
-      onSelectMission(id);
-      onCloseMobile();
-    },
-    [onSelectMission, onCloseMobile],
-  );
-  const newMissionAndClose = useCallback(() => {
+  };
+  const newMission = () => {
     onNewMission();
     onCloseMobile();
-  }, [onNewMission, onCloseMobile]);
+  };
+  const selectMission = (missionId: string) => {
+    onSelectMission(missionId);
+    onCloseMobile();
+  };
 
   return (
     <>
-      {/* Desktop sidebar — inline, collapsible. Hidden on mobile (<md). */}
+      {mobileOpen && (
+        <div className="fixed inset-0 z-40 bg-black/40 md:hidden" onClick={onCloseMobile} aria-hidden="true" />
+      )}
       <aside
-        className={`hidden md:flex flex-col overflow-hidden border-r border-zinc-200 bg-white transition-[width] duration-200 ease-in-out dark:border-zinc-800 dark:bg-zinc-950 ${
-          collapsed ? "w-14 items-center py-3" : "w-64"
-        }`}
+        aria-label="Chat sidebar"
+        className={`fixed inset-y-0 left-0 z-50 flex w-64 shrink-0 flex-col overflow-hidden border-r border-zinc-200 bg-white shadow-xl transition-[transform,visibility] duration-200 ease-in-out md:static md:z-auto md:visible md:translate-x-0 md:shadow-none dark:border-zinc-800 dark:bg-zinc-950 ${
+          mobileOpen ? "visible translate-x-0" : "invisible -translate-x-full"
+        } ${collapsed ? "md:hidden" : ""}`}
       >
-        {collapsed ? (
-          <CollapsedContent
-            agents={agents}
-            activeAgent={activeAgent}
-            plan={plan}
-            missions={missions}
-            missionsEnabled={missionsEnabled}
-            activeMissionId={activeMissionId}
-            onSelectMission={onSelectMission}
-            onNewMission={onNewMission}
-            onSelectAgent={onSelectAgent}
-            onNewChat={onNewChat}
-            onToggleCollapse={onToggleCollapse}
-          />
-        ) : (
-          <ExpandedContent
-            agents={agents}
-            activeAgent={activeAgent}
-            activeThreadId={activeThreadId}
-            plan={plan}
-            missions={missions}
-            missionsEnabled={missionsEnabled}
-            activeMissionId={activeMissionId}
-            onSelectMission={onSelectMission}
-            onNewMission={onNewMission}
-            onSelectAgent={onSelectAgent}
-            onNewChat={onNewChat}
-            onSelectThread={onSelectThread}
-            onToggleCollapse={onToggleCollapse}
-          />
-        )}
-      </aside>
-
-      {/* Mobile drawer — fixed overlay with backdrop. Always rendered
-          and animated via CSS transform/opacity (no mount/unmount
-          flicker). Hidden on desktop (md:hidden). */}
-      <div className="md:hidden">
-        <div
-          className={`fixed inset-0 z-40 bg-black/40 transition-opacity duration-200 ease-in-out ${
-            mobileOpen ? "opacity-100" : "pointer-events-none opacity-0"
-          }`}
-          onClick={onCloseMobile}
-          aria-hidden="true"
-        />
-        <aside
-          className={`fixed inset-y-0 left-0 z-50 flex w-64 flex-col overflow-hidden border-r border-zinc-200 bg-white shadow-xl transition-[transform,visibility] duration-200 ease-in-out dark:border-zinc-800 dark:bg-zinc-950 ${
-            mobileOpen ? "visible translate-x-0" : "invisible -translate-x-full"
-          }`}
-        >
-          <ExpandedContent
-            agents={agents}
-            activeAgent={activeAgent}
-            activeThreadId={activeThreadId}
-            plan={plan}
-            missions={missions}
-            missionsEnabled={missionsEnabled}
-            activeMissionId={activeMissionId}
-            onSelectMission={selectMissionAndClose}
-            onNewMission={newMissionAndClose}
-            onSelectAgent={selectAgentAndClose}
-            onNewChat={newChatAndClose}
-            onSelectThread={selectThreadAndClose}
-            onToggleCollapse={onCloseMobile}
-            isMobile
-          />
-        </aside>
-      </div>
-    </>
-  );
-}
-
-function ExpandedContent({
-  agents,
-  activeAgent,
-  activeThreadId,
-  plan,
-  missions,
-  missionsEnabled,
-  activeMissionId,
-  onSelectMission,
-  onNewMission,
-  onSelectAgent,
-  onNewChat,
-  onSelectThread,
-  onToggleCollapse,
-  isMobile = false,
-}: {
-  agents: PublicAgent[];
-  activeAgent: string;
-  activeThreadId: string;
-  /** Viewer's org plan (null when billing isn't configured — never gate). */
-  plan: string | null;
-  missions: PublicMission[];
-  missionsEnabled: boolean;
-  activeMissionId: string | null;
-  onSelectMission: (id: string) => void;
-  onNewMission: () => void;
-  onSelectAgent: (id: string) => void;
-  onNewChat: () => void;
-  onSelectThread: (threadId: string) => void;
-  onToggleCollapse: () => void;
-  isMobile?: boolean;
-}) {
-  const missionThreadIds = new Set(missions.map((mission) => mission.threadId));
-  // The mission view takes over <main>; don't keep the previous agent or
-  // thread row highlighted as if it were the selected surface too.
-  const missionActive = activeMissionId !== null;
-  return (
-    <>
-      <div className="flex items-center justify-between border-b border-zinc-200 p-4 dark:border-zinc-800">
-        <div>
-          <h1 className="text-sm font-semibold text-zinc-900 dark:text-zinc-50">
-            TackUI
-          </h1>
-          <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-            Unified agent frontend
-          </p>
+        <div className="flex shrink-0 items-center justify-between px-4 pb-3 pt-4">
+          <h1 className="text-sm font-semibold text-zinc-900 dark:text-zinc-50">TackUI</h1>
+          <button type="button" onClick={onCloseMobile} className={`p-2 md:hidden ${sidebarButton}`} aria-label="Close sidebar">
+            <SidebarIcon name="close" />
+          </button>
+          <button type="button" onClick={onToggleCollapse} className={`hidden p-2 md:block ${sidebarButton}`} aria-label="Collapse sidebar" title="Collapse sidebar">
+            <SidebarIcon name="back" />
+          </button>
         </div>
-        <button
-          onClick={onToggleCollapse}
-          title={isMobile ? "Close sidebar" : "Collapse sidebar"}
-          className="shrink-0 rounded p-1 text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
-          aria-label={isMobile ? "Close sidebar" : "Collapse sidebar"}
-        >
-          {isMobile ? (
-            <svg
-              xmlns="http://www.w3.org/2000/svg"
-              viewBox="0 0 16 16"
-              fill="currentColor"
-              className="h-4 w-4"
-            >
-              <path
-                fillRule="evenodd"
-                d="M4.22 4.22a.75.75 0 0 1 1.06 0L8 6.94l2.72-2.72a.75.75 0 1 1 1.06 1.06L9.06 8l2.72 2.72a.75.75 0 1 1-1.06 1.06L8 9.06l-2.72 2.72a.75.75 0 0 1-1.06-1.06L6.94 8 4.22 5.28a.75.75 0 0 1 0-1.06Z"
-                clipRule="evenodd"
-              />
-            </svg>
-          ) : (
-            <svg
-              xmlns="http://www.w3.org/2000/svg"
-              viewBox="0 0 16 16"
-              fill="currentColor"
-              className="h-4 w-4"
-            >
-              <path
-                fillRule="evenodd"
-                d="M9.78 4.22a.75.75 0 0 1 0 1.06L7.06 8l2.72 2.72a.75.75 0 1 1-1.06 1.06L5.47 8.53a.75.75 0 0 1 0-1.06l3.25-3.25a.75.75 0 0 1 1.06 0Z"
-                clipRule="evenodd"
-              />
-            </svg>
-          )}
-        </button>
-      </div>
-
-      <div className="p-3">
-        <button
-          onClick={onNewChat}
-          className="flex w-full items-center justify-center rounded-lg border border-zinc-200 px-3 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
-        >
-          + New Chat
-        </button>
-      </div>
-
-      <nav className="flex-1 overflow-y-auto px-2 pb-4">
-        <div className="flex items-center gap-1 px-2 py-1">
-          <p className="text-xs font-medium uppercase tracking-wide text-zinc-400">
-            Agents
-          </p>
-          <div className="ml-auto flex items-center gap-0.5">
-            <Link
-              href="/app/catalog"
-              title="Browse catalog"
-              aria-label="Browse catalog"
-              className="rounded p-1 text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-600 dark:hover:bg-zinc-800 dark:hover:text-zinc-300"
-            >
-              {/* Open-book glyph — the agent catalog. */}
-              <svg
-                xmlns="http://www.w3.org/2000/svg"
-                viewBox="0 0 16 16"
-                fill="currentColor"
-                className="h-4 w-4"
-                aria-hidden="true"
-              >
-                <path d="M7.25 3.68772C6.25693 3.24568 5.15715 3 4 3C3.44413 3 2.9015 3.05669 2.37757 3.16462C2.15412 3.21064 2 3.4115 2 3.63964V11.6344C2 11.9794 2.34235 12.2215 2.67903 12.1459C3.10405 12.0504 3.54614 12 4 12C5.1977 12 6.31344 12.3509 7.25 12.9556V3.68772Z" />
-                <path d="M8.75 12.9556C9.68656 12.3509 10.8023 12 12 12C12.4539 12 12.8959 12.0504 13.321 12.1459C13.6577 12.2215 14 11.9794 14 11.6344V3.63964C14 3.4115 13.8459 3.21064 13.6224 3.16462C13.0985 3.05669 12.5559 3 12 3C10.8428 3 9.74308 3.24568 8.75 3.68772V12.9556Z" />
-              </svg>
-            </Link>
-            <Link
-              href="/knowledge"
-              title="Knowledge bases"
-              aria-label="Knowledge bases"
-              className="rounded p-1 text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-600 dark:hover:bg-zinc-800 dark:hover:text-zinc-300"
-            >
-              {/* Database glyph — the knowledge bases (the reusable
-                  document corpora agents attach in the builder). */}
-              <svg
-                xmlns="http://www.w3.org/2000/svg"
-                viewBox="0 0 16 16"
-                fill="currentColor"
-                className="h-4 w-4"
-                aria-hidden="true"
-              >
-                <path d="M8 7c3.314 0 6-1.343 6-3s-2.686-3-6-3-6 1.343-6 3 2.686 3 6 3Z" />
-                <path d="M8 8.5c1.84 0 3.579-.37 4.914-1.037A6.33 6.33 0 0 0 14 6.78V8c0 1.657-2.686 3-6 3S2 9.657 2 8V6.78c.346.273.72.5 1.087.683C4.42 8.131 6.16 8.5 8 8.5Z" />
-                <path d="M8 12.5c1.84 0 3.579-.37 4.914-1.037.366-.183.74-.41 1.086-.684V12c0 1.657-2.686 3-6 3s-6-1.343-6-3v-1.22c.346.273.72.5 1.087.683C4.42 12.131 6.16 12.5 8 12.5Z" />
-              </svg>
-            </Link>
-            <Link
-              href="/agents?add=1"
-              title="Add agent"
-              aria-label="Add agent"
-              className="rounded p-1 text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-600 dark:hover:bg-zinc-800 dark:hover:text-zinc-300"
-            >
-              {/* Plus glyph — the one agent entry point: opens /agents with
-                  the add panel open (builder form by default; org admins
-                  can flip to the connect-your-own-backend form). Members
-                  build agents here too — the builder is
-                  member-accessible. */}
-              <svg
-                xmlns="http://www.w3.org/2000/svg"
-                viewBox="0 0 24 24"
-                fill="currentColor"
-                className="h-4 w-4"
-                aria-hidden="true"
-              >
-                <path d="M12 5.25a.75.75 0 0 1 .75.75v5.25H18a.75.75 0 0 1 0 1.5h-5.25V18a.75.75 0 0 1-1.5 0v-5.25H6a.75.75 0 0 1 0-1.5h5.25V6a.75.75 0 0 1 .75-.75Z" />
-              </svg>
-            </Link>
-          </div>
-        </div>
-        <ul className="space-y-0.5">
-          {agents.map((agent) => {
-            const removed = Boolean(agent.templateRemovedAt);
-            // Deactivated template (reversible kill switch) — distinct
-            // from tombstones: re-show restores the agent.
-            const paused = !removed && Boolean(agent.templateUnpublished);
-            // Plan-gated install whose template's requiredPlan outranks
-            // the viewer's plan (gated-after-install, or the org
-            // downgraded) — the third silently-dead state. Not muted:
-            // unlike Removed/Paused it's recoverable by upgrading.
-            // SaaS-only: plan is null without billing; self-host never
-            // gates. Chip precedence: Removed > Paused > plan-locked.
-            const planLocked =
-              plan != null &&
-              !removed &&
-              !paused &&
-              !!agent.templateRequiredPlan &&
-              !planSatisfies(plan as PlanId, agent.templateRequiredPlan);
-            // Both dead states get the same muted row treatment (bg +
-            // opacity); the chip tells them apart.
-            const muted = removed || paused;
-            // State dot for the avatar's corner (shared resolver with
-            // the collapsed rail): amber = Paused, blue = plan-locked,
-            // probe colors for manual agents; removed + healthy managed
-            // agents show none.
-            const dot = agentDot(agent, plan);
-            // Hover completes the clamped subtitle: managed agents get
-            // the live tagline (whose tail the 2-line clamp may hide)
-            // plus the description — the tooltip renders the newlines
-            // as breaks, and a blank line separates the two. Everyone
-            // else (manual/tombstoned — no template fields annotated)
-            // just the description.
-            const hoverTitle =
-              [agent.templateTagline, agent.templateDescription]
-                .filter(Boolean)
-                .join("\n\n") || agent.description;
-            return (
-              <li key={agent.id}>
-                <button
-                  onClick={() => onSelectAgent(agent.id)}
-                  title={hoverTitle}
-                  className={`flex w-full flex-col items-start rounded-lg px-3 py-2 text-left transition-colors ${
-                    activeAgent === agent.id && !missionActive
-                      ? "bg-blue-50 text-blue-700 dark:bg-blue-950 dark:text-blue-300"
-                      : muted
-                        ? "bg-zinc-100/70 text-zinc-700 hover:bg-zinc-200/70 dark:bg-zinc-900/70 dark:text-zinc-300 dark:hover:bg-zinc-800/70"
-                        : "text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
-                  } ${removed ? "opacity-60" : muted ? "opacity-70" : ""}`}
-                >
-                  <div className="flex w-full items-center gap-2">
-                    {/* Avatar in the old dot spot — every row gets the
-                        same left structure, so healthy managed agents no
-                        longer sit on an invisible spacer that shifted
-                        their titles. Emoji = the template's icon (live-
-                        stamped on GET /api/agents, no re-install); no
-                        icon = the catalog-style first-letter
-                        placeholder. The state dot rides the corner. */}
-                    <div className="relative shrink-0">
-                      {agent.templateIcon ? (
-                        <span
-                          className="flex h-6 w-6 items-center justify-center text-lg leading-none"
-                          aria-hidden="true"
-                        >
-                          {agent.templateIcon}
-                        </span>
-                      ) : (
-                        <span className="flex h-6 w-6 items-center justify-center rounded-full bg-blue-100 text-[11px] font-medium text-blue-700 dark:bg-blue-950 dark:text-blue-300">
-                          {agent.name.charAt(0).toUpperCase()}
-                        </span>
-                      )}
-                      {dot && <AgentDot dot={dot} />}
-                    </div>
-                    <span className="text-sm font-medium">{agent.name}</span>
-                    {removed && (
-                      <span className="ml-auto shrink-0 rounded-full bg-zinc-200 px-1.5 py-0.5 text-[10px] font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400">
-                        Removed
-                      </span>
-                    )}
-                    {paused && (
-                      <span className="ml-auto shrink-0 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-950 dark:text-amber-300">
-                        Paused
-                      </span>
-                    )}
-                    {planLocked && agent.templateRequiredPlan && (
-                      <span
-                        className="ml-auto shrink-0 rounded-full bg-blue-600 px-1.5 py-0.5 text-[10px] font-medium text-white"
-                        title={`Requires the ${planLabel(
-                          agent.templateRequiredPlan,
-                        )} plan — your workspace's plan doesn't include it. Past chats stay viewable.`}
-                      >
-                        🔒 {planLabel(agent.templateRequiredPlan)}
-                      </span>
-                    )}
-                  </div>
-                  <span className="mt-0.5 line-clamp-2 whitespace-pre-line text-xs text-zinc-400">
-                    {removed
-                      ? "No longer available — past chats remain viewable"
-                      : paused
-                        ? // Actor-neutral (#432): the pause is reached by
-                          // every unpublish authority (author unpublish,
-                          // the auto-unpublish on the author deleting
-                          // their agent, org-admin governance, platform
-                          // takedown) and the installer's row cannot tell
-                          // them apart — naming a wrong actor would send
-                          // the appeal to the wrong door.
-                          "This listing is currently unpublished — it may come back."
-                        : // Managed agents show the live template's
-                          // tagline (annotateAgentTemplateState stamps it
-                          // on GET /api/agents) so template edits show up
-                          // without a re-install; tombstones/manual agents
-                          // fall back to the row's own description.
-                          (agent.templateTagline ?? agent.description)}
-                  </span>
-                </button>
-              </li>
-            );
-          })}
-        </ul>
 
         {missionsEnabled && (
-          <MissionList
-            missions={missions}
-            activeMissionId={activeMissionId}
-            onSelectMission={onSelectMission}
-            onNewMission={onNewMission}
-          />
+          <SidebarTabs id={id} tab={selectedTab} onChange={onTabChange} needsAttention={needsAttention} />
         )}
 
-        {activeAgent && (
-          <ConversationList
-            agentId={activeAgent}
-            activeThreadId={missionActive ? "" : activeThreadId}
-            missionThreadIds={missionThreadIds}
-            onSelectThread={onSelectThread}
-            onNewChat={onNewChat}
-          />
-        )}
-      </nav>
+        <div
+          id={`${id}-chat-panel`}
+          role={missionsEnabled ? "tabpanel" : undefined}
+          aria-labelledby={missionsEnabled ? `${id}-chat-tab` : undefined}
+          hidden={selectedTab !== "chat"}
+          className="flex min-h-0 flex-1 flex-col"
+        >
+          <div className="shrink-0 px-3 pb-2 pt-1">
+            <PrimarySidebarAction label="New chat" onClick={newChat} />
+          </div>
 
-      <div className="border-t border-zinc-200 p-3 dark:border-zinc-800">
-        <AccountMenu />
-        <ThemeToggle />
-      </div>
+          {showAgentBrowser && (
+            <nav aria-label="Agent browser" className="sidebar-scrollbar min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+              <section aria-label="All agents" onKeyDown={(event) => {
+                if (event.key === "Escape") closeBrowser();
+              }}>
+                <button type="button" onClick={closeBrowser} className={`mb-2 flex min-h-9 items-center gap-1.5 px-2 text-sm ${sidebarButton}`}>
+                  <SidebarIcon name="back" />
+                  Back to chat
+                </button>
+                <h2 ref={browseHeading} tabIndex={-1} className="px-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">All agents</h2>
+                <div className="px-2 py-2">
+                  <input
+                    type="search"
+                    aria-label="Search agents"
+                    placeholder="Search agents"
+                    value={search}
+                    ref={focusSearch}
+                    onChange={(event) => setSearch(event.target.value)}
+                    className="w-full rounded-lg border border-zinc-200 bg-transparent px-2.5 py-2 text-sm text-zinc-900 placeholder:text-zinc-500 focus-visible:outline-2 focus-visible:outline-blue-500 dark:border-zinc-700 dark:text-zinc-100 dark:placeholder:text-zinc-400"
+                  />
+                </div>
+                {matchingAgents.length > 0 ? (
+                  <AgentRows agents={matchingAgents} activeAgent={activeAgent} plan={plan} onSelectAgent={selectAgent} browse />
+                ) : (
+                  <p role="status" className="px-2 py-3 text-sm text-zinc-600 dark:text-zinc-400">No agents match your search.</p>
+                )}
+              </section>
+            </nav>
+          )}
+
+          <nav hidden={showAgentBrowser} aria-label="Chat navigation" className="sidebar-scrollbar min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+            <section aria-label="Agents" className="pb-2">
+              <div className="flex min-h-9 items-center justify-between gap-1 px-2">
+                <h2 className="text-xs font-semibold text-zinc-600 dark:text-zinc-400">Agents</h2>
+                <AddAgentMenu />
+              </div>
+              {agents.length > 0 && (
+                <AgentRows agents={agents} activeAgent={activeAgent} plan={plan} onSelectAgent={selectAgent} listRef={agentList} />
+              )}
+              {canBrowseAgents && (
+                <button
+                  type="button" ref={browseButton}
+                  onClick={() => setBrowseAgents(true)}
+                  className={`mt-1 flex min-h-9 w-full items-center gap-2 px-3 text-left text-sm font-medium ${sidebarButton}`}
+                >
+                  All agents <span className="text-xs tabular-nums text-zinc-500 dark:text-zinc-400">{agents.length}</span>
+                  <span className="ml-auto rotate-180"><SidebarIcon name="back" /></span>
+                </button>
+              )}
+            </section>
+            {activeAgent && (
+              <ConversationList
+                key={activeAgent} agentId={activeAgent} activeThreadId={activeThreadId}
+                missionThreadIds={new Set(missions.map((mission) => mission.threadId))}
+                onSelectThread={selectThread} onNewChat={newChat}
+              />
+            )}
+          </nav>
+        </div>
+
+        {missionsEnabled && (
+          <div
+            id={`${id}-missions-panel`} role="tabpanel" aria-labelledby={`${id}-missions-tab`}
+            hidden={selectedTab !== "missions"}
+            className="flex min-h-0 flex-1 flex-col"
+          >
+            <div className="shrink-0 px-3 pb-2 pt-1">
+              <PrimarySidebarAction label="New mission" onClick={newMission} />
+            </div>
+            <nav aria-label="Mission history" className="sidebar-scrollbar min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+              <MissionList missions={missions} activeMissionId={activeMissionId} onSelectMission={selectMission} onNewMission={newMission} inTab />
+            </nav>
+          </div>
+        )}
+
+        <div className="shrink-0 border-t border-zinc-200 p-2 dark:border-zinc-800">
+          <KnowledgeLink />
+          <div className="px-1">
+            <AccountMenu />
+            <ThemeToggle />
+          </div>
+        </div>
+      </aside>
+
+      {collapsed && (
+        <aside aria-label="Collapsed sidebar" className="hidden w-14 shrink-0 flex-col items-center overflow-hidden border-r border-zinc-200 bg-white px-1 py-2.5 md:flex dark:border-zinc-800 dark:bg-zinc-950">
+          <button type="button" onClick={onToggleCollapse} className={`mb-2 p-2 ${sidebarButton}`} aria-label="Expand sidebar" title="Expand sidebar">
+            <span className="block rotate-180"><SidebarIcon name="back" /></span>
+          </button>
+          {missionsEnabled && <SidebarTabs id={`${id}-rail`} tab={selectedTab} onChange={onTabChange} needsAttention={needsAttention} compact />}
+          <div
+            id={`${id}-rail-chat-panel`}
+            role={missionsEnabled ? "tabpanel" : undefined}
+            aria-labelledby={missionsEnabled ? `${id}-rail-chat-tab` : undefined}
+            hidden={selectedTab !== "chat"}
+            className="flex min-h-0 w-full flex-1 flex-col items-center"
+          >
+            <PrimarySidebarAction label="New chat" onClick={newChat} compact />
+            <nav aria-label="Agents" className="sidebar-scrollbar mt-2 flex w-full flex-1 flex-col items-center gap-1 overflow-y-auto">
+              <AgentTiles agents={agents} activeAgent={activeAgent} plan={plan} onSelectAgent={selectAgent} />
+            </nav>
+            {canBrowseAgents && (
+              <button type="button" aria-label="All agents" title="All agents" className={`p-2 ${sidebarButton}`} onClick={() => {
+                setBrowseAgents(true);
+                onToggleCollapse();
+              }}>
+                <SidebarIcon name="search" />
+              </button>
+            )}
+            <AddAgentMenu compact />
+          </div>
+          {missionsEnabled && (
+            <div
+              id={`${id}-rail-missions-panel`} role="tabpanel" aria-labelledby={`${id}-rail-missions-tab`}
+              hidden={selectedTab !== "missions"}
+              className="flex min-h-0 w-full flex-1 flex-col items-center"
+            >
+              <PrimarySidebarAction label="New mission" onClick={newMission} compact />
+              <MissionList missions={missions} activeMissionId={activeMissionId} onSelectMission={selectMission} onNewMission={newMission} collapsed inTab />
+            </div>
+          )}
+          <div className="mt-2 flex shrink-0 flex-col items-center gap-1 border-t border-zinc-200 pt-2 dark:border-zinc-800">
+            <KnowledgeLink compact />
+            <ThemeToggle collapsed />
+            <AccountMenu collapsed />
+          </div>
+        </aside>
+      )}
     </>
   );
 }
 
-function CollapsedContent({
-  agents,
-  activeAgent,
-  plan,
-  missions,
-  missionsEnabled,
-  activeMissionId,
-  onSelectMission,
-  onNewMission,
-  onSelectAgent,
-  onNewChat,
-  onToggleCollapse,
-}: {
+function SidebarTabs({ id, tab, onChange, needsAttention, compact = false }: {
+  id: string;
+  tab: SidebarTab;
+  onChange: (tab: SidebarTab) => void;
+  needsAttention: number;
+  compact?: boolean;
+}) {
+  const chatRef = useRef<HTMLButtonElement>(null);
+  const missionsRef = useRef<HTMLButtonElement>(null);
+  return (
+    <div
+      role="tablist" aria-label="Workspace views" aria-orientation={compact ? "vertical" : "horizontal"}
+      className={compact
+        ? "mb-2 flex w-full shrink-0 flex-col gap-0.5"
+        : "mx-3 mb-2 grid shrink-0 grid-cols-2 gap-0.5 rounded-lg bg-zinc-100 p-0.5 dark:bg-zinc-900"}
+    >
+      {(["chat", "missions"] as const).map((value) => {
+        const selected = value === tab;
+        const label = value === "chat" ? "Chat" : "Missions";
+        const count = value === "missions" ? needsAttention : 0;
+        const ariaLabel = count ? `${label}, ${count} ${count === 1 ? "mission needs" : "missions need"} attention` : label;
+        return (
+          <button
+            key={value} type="button" role="tab" id={`${id}-${value}-tab`} aria-controls={`${id}-${value}-panel`}
+            ref={value === "chat" ? chatRef : missionsRef}
+            aria-selected={selected} aria-label={ariaLabel} title={compact ? ariaLabel : undefined} tabIndex={selected ? 0 : -1}
+            onClick={() => onChange(value)}
+            onKeyDown={(event) => {
+              const arrows = compact ? ["ArrowUp", "ArrowDown"] : ["ArrowLeft", "ArrowRight"];
+              if (!arrows.includes(event.key) && event.key !== "Home" && event.key !== "End") return;
+              event.preventDefault();
+              const next = event.key === "Home" ? "chat" : event.key === "End" ? "missions" : value === "chat" ? "missions" : "chat";
+              onChange(next);
+              (next === "chat" ? chatRef : missionsRef).current?.focus();
+            }}
+            className={`relative flex min-h-8 items-center justify-center gap-1.5 rounded-md font-medium ${focusRing} ${compact ? "text-[10px]" : "text-sm"} ${
+              selected
+                ? "bg-white text-zinc-950 shadow-xs dark:bg-zinc-800 dark:text-zinc-50"
+                : "text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100"
+            }`}
+          >
+            {label}
+            {count > 0 && (compact
+              ? <span aria-hidden="true" className="absolute right-0.5 top-0.5 size-1.5 rounded-full bg-amber-500" />
+              : <span aria-hidden="true" className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] leading-none tabular-nums text-amber-800 dark:bg-amber-950 dark:text-amber-300">{count}</span>)}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function PrimarySidebarAction({ label, onClick, compact }: { label: string; onClick: () => void; compact?: boolean }) {
+  return (
+    <button
+      type="button" onClick={onClick} aria-label={label} title={compact ? label : undefined}
+      className={`flex min-h-9 items-center justify-center gap-2 rounded-lg border border-zinc-200 bg-white text-sm font-medium text-zinc-900 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100 dark:hover:bg-zinc-800 ${focusRing} ${compact ? "w-9" : "w-full max-md:min-h-11"}`}
+    >
+      <SidebarIcon name="add" />
+      {!compact && label}
+    </button>
+  );
+}
+
+function AddAgentMenu({ compact }: { compact?: boolean }) {
+  return (
+    <SidebarActionMenu
+      label="Add agent"
+      actions={[
+        { label: "Create an agent", href: "/agents?add=1" },
+        { label: "Browse catalog", href: "/app/catalog" },
+      ]}
+      className={`flex min-h-9 items-center gap-1.5 px-2 text-xs font-medium max-md:min-h-11 ${sidebarButton}`}
+      align={compact ? "start" : "end"}
+    >
+      <SidebarIcon name="add" />
+      {!compact && "Add agent"}
+    </SidebarActionMenu>
+  );
+}
+
+function KnowledgeLink({ compact }: { compact?: boolean }) {
+  return (
+    <Link
+      href="/knowledge" aria-label="Knowledge bases" title={compact ? "Knowledge bases" : undefined}
+      className={`flex min-h-9 items-center gap-2 px-2.5 text-sm font-medium ${sidebarButton}`}
+    >
+      <SidebarIcon name="knowledge" />
+      {!compact && "Knowledge bases"}
+    </Link>
+  );
+}
+
+function SidebarIcon({ name }: { name: "add" | "back" | "close" | "knowledge" | "search" }) {
+  return (
+    <svg viewBox="0 0 20 20" className="size-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {name === "add" && <path d="M10 4v12M4 10h12" />}
+      {name === "back" && <path d="m12 5-5 5 5 5" />}
+      {name === "close" && <path d="m5 5 10 10M15 5 5 15" />}
+      {name === "knowledge" && <><path d="M7 3.5H5a1.5 1.5 0 0 0-1.5 1.5v9A1.5 1.5 0 0 0 5 15.5h2" /><rect x="7" y="3.5" width="9.5" height="13" rx="1.5" /><path d="M10 7h3.5M10 10h3.5" /></>}
+      {name === "search" && <><circle cx="8.5" cy="8.5" r="4.5" /><path d="m12 12 4 4" /></>}
+    </svg>
+  );
+}
+
+function AgentRows({ agents, activeAgent, plan, onSelectAgent, browse = false, listRef }: {
   agents: PublicAgent[];
   activeAgent: string;
-  /** Viewer's org plan (null when billing isn't configured — never gate). */
   plan: string | null;
-  missions: PublicMission[];
-  missionsEnabled: boolean;
-  activeMissionId: string | null;
-  onSelectMission: (id: string) => void;
-  onNewMission: () => void;
   onSelectAgent: (id: string) => void;
-  onNewChat: () => void;
-  onToggleCollapse: () => void;
+  browse?: boolean;
+  listRef?: Ref<HTMLUListElement>;
+}) {
+  return (
+    <ul
+      ref={listRef}
+      aria-label={browse ? undefined : "Agents by recent use"}
+      className={browse ? "space-y-0.5" : "sidebar-scrollbar max-h-[10.75rem] space-y-0.5 overflow-y-auto"}
+    >
+      {agents.map((agent) => {
+        const removed = Boolean(agent.templateRemovedAt);
+        // Deactivated template (reversible kill switch) — distinct
+        // from tombstones: re-show restores the agent.
+        const paused = !removed && Boolean(agent.templateUnpublished);
+        // Plan-gated install whose template's requiredPlan outranks
+        // the viewer's plan (gated-after-install, or the org
+        // downgraded) — the third silently-dead state. Not muted:
+        // unlike Removed/Paused it's recoverable by upgrading.
+        // SaaS-only: plan is null without billing; self-host never
+        // gates. Chip precedence: Removed > Paused > plan-locked.
+        const planLocked =
+          plan != null &&
+          !removed &&
+          !paused &&
+          !!agent.templateRequiredPlan &&
+          !planSatisfies(plan as PlanId, agent.templateRequiredPlan);
+        // Both dead states get the same muted row treatment (bg +
+        // opacity); the chip tells them apart.
+        const muted = removed || paused;
+        // State dot for the avatar's corner (shared resolver with
+        // the collapsed rail): amber = Paused, blue = plan-locked,
+        // probe colors for manual agents; removed + healthy managed
+        // agents show none.
+        const dot = agentDot(agent, plan);
+        // Hover completes the clamped subtitle: managed agents get
+        // the live tagline (whose tail the 2-line clamp may hide)
+        // plus the description — the tooltip renders the newlines
+        // as breaks, and a blank line separates the two. Everyone
+        // else (manual/tombstoned — no template fields annotated)
+        // just the description.
+        const hoverTitle =
+          [agent.templateTagline, agent.templateDescription]
+            .filter(Boolean)
+            .join("\n\n") || agent.description;
+        return (
+          <li key={agent.id}>
+            <button
+              type="button"
+              onClick={() => onSelectAgent(agent.id)}
+              aria-current={activeAgent === agent.id ? "true" : undefined}
+              title={hoverTitle}
+              className={`flex w-full flex-col items-start justify-center rounded-lg px-3 text-left transition-colors ${focusRing} ${browse ? "py-2" : "h-14 py-1.5"} ${
+                activeAgent === agent.id
+                  ? "bg-blue-50 text-blue-700 dark:bg-blue-950 dark:text-blue-300"
+                  : muted
+                    ? "bg-zinc-100/70 text-zinc-700 hover:bg-zinc-200/70 dark:bg-zinc-900/70 dark:text-zinc-300 dark:hover:bg-zinc-800/70"
+                    : "text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
+              } ${removed ? "opacity-60" : muted ? "opacity-70" : ""}`}
+            >
+              <div className="flex w-full items-center gap-2">
+                {/* Avatar in the old dot spot — every row gets the
+                    same left structure, so healthy managed agents no
+                    longer sit on an invisible spacer that shifted
+                    their titles. Emoji = the template's icon (live-
+                    stamped on GET /api/agents, no re-install); no
+                    icon = the catalog-style first-letter
+                    placeholder. The state dot rides the corner. */}
+                <div className="relative shrink-0">
+                  {agent.templateIcon ? (
+                    <span
+                      className="flex h-6 w-6 items-center justify-center text-lg leading-none"
+                      aria-hidden="true"
+                    >
+                      {agent.templateIcon}
+                    </span>
+                  ) : (
+                    <span className="flex h-6 w-6 items-center justify-center rounded-full bg-blue-100 text-[11px] font-medium text-blue-700 dark:bg-blue-950 dark:text-blue-300">
+                      {agent.name.charAt(0).toUpperCase()}
+                    </span>
+                  )}
+                  {dot && <AgentDot dot={dot} />}
+                </div>
+                <span className="min-w-0 truncate text-sm font-medium">{agent.name}</span>
+                {removed && (
+                  <span className="ml-auto shrink-0 rounded-full bg-zinc-200 px-1.5 py-0.5 text-[10px] font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400">
+                    Removed
+                  </span>
+                )}
+                {paused && (
+                  <span className="ml-auto shrink-0 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-950 dark:text-amber-300">
+                    Paused
+                  </span>
+                )}
+                {planLocked && agent.templateRequiredPlan && (
+                  <span
+                    className="ml-auto shrink-0 rounded-full bg-blue-600 px-1.5 py-0.5 text-[10px] font-medium text-white"
+                    title={`Requires the ${planLabel(
+                      agent.templateRequiredPlan,
+                    )} plan — your workspace's plan doesn't include it. Past chats stay viewable.`}
+                  >
+                    🔒 {planLabel(agent.templateRequiredPlan)}
+                  </span>
+                )}
+              </div>
+              <span className={`mt-0.5 w-full wrap-anywhere text-xs text-zinc-600 dark:text-zinc-400 ${browse ? "line-clamp-2" : "line-clamp-1"}`}>
+                {removed
+                  ? "No longer available — past chats remain viewable"
+                  : paused
+                    ? // Actor-neutral (#432): the pause is reached by
+                      // every unpublish authority (author unpublish,
+                      // the auto-unpublish on the author deleting
+                      // their agent, org-admin governance, platform
+                      // takedown) and the installer's row cannot tell
+                      // them apart — naming a wrong actor would send
+                      // the appeal to the wrong door.
+                      "This listing is currently unpublished — it may come back."
+                    : // Managed agents show the live template's
+                      // tagline (annotateAgentTemplateState stamps it
+                      // on GET /api/agents) so template edits show up
+                      // without a re-install; tombstones/manual agents
+                      // fall back to the row's own description.
+                      (agent.templateTagline ?? agent.description)}
+              </span>
+            </button>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function AgentTiles({ agents, activeAgent, plan, onSelectAgent }: {
+  agents: PublicAgent[];
+  activeAgent: string;
+  plan: string | null;
+  onSelectAgent: (id: string) => void;
 }) {
   return (
     <>
-      <button
-        onClick={onToggleCollapse}
-        title="Expand sidebar"
-        className="mb-3 rounded p-1.5 text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
-        aria-label="Expand sidebar"
-      >
-        <svg
-          xmlns="http://www.w3.org/2000/svg"
-          viewBox="0 0 16 16"
-          fill="currentColor"
-          className="h-4 w-4"
-        >
-          <path
-            fillRule="evenodd"
-            d="M6.22 4.22a.75.75 0 0 1 1.06 0l3.25 3.25a.75.75 0 0 1 0 1.06L7.28 11.78a.75.75 0 1 1-1.06-1.06L8.94 8 6.22 5.28a.75.75 0 0 1 0-1.06Z"
-            clipRule="evenodd"
-          />
-        </svg>
-      </button>
-
-      <button
-        onClick={onNewChat}
-        title="New chat"
-        className="mb-3 flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-200 text-lg text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
-        aria-label="New chat"
-      >
-        +
-      </button>
-
-      <nav className="flex flex-1 flex-col items-center gap-1 overflow-y-auto">
-        {agents.map((agent) => {
-          const isActive =
-            activeAgent === agent.id && activeMissionId === null;
-          const removed = Boolean(agent.templateRemovedAt);
-          const paused = !removed && Boolean(agent.templateUnpublished);
-          // Plan-locked (see ExpandedContent) — recoverable, so no mute;
-          // the blue dot + tooltip carry the state.
-          const planLocked =
-            plan != null &&
-            !removed &&
-            !paused &&
-            !!agent.templateRequiredPlan &&
-            !planSatisfies(plan as PlanId, agent.templateRequiredPlan);
-          const muted = removed || paused;
-          // State dot on the avatar's corner — shared resolver with the
-          // expanded rows (amber = Paused, blue = plan-locked, probe
-          // colors for manual agents; managed agents without a flag show
-          // none — never probed).
-          const dot = agentDot(agent, plan);
-          const lockedLabel = agent.templateRequiredPlan
-            ? planLabel(agent.templateRequiredPlan)
-            : "";
-          return (
-            <button
-              key={agent.id}
-              onClick={() => onSelectAgent(agent.id)}
-              title={
-                removed
-                  ? `${agent.name} (removed)`
-                  : paused
-                    ? `${agent.name} (paused — the listing is unpublished)`
-                    : planLocked
-                      ? `${agent.name} (requires the ${lockedLabel} plan)`
-                      : agent.name
-              }
-              className={`relative flex h-9 w-9 items-center justify-center rounded-full text-sm font-medium transition-colors ${
-                isActive
-                  ? "bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300"
-                  : muted
-                    ? "bg-zinc-100 text-zinc-600 hover:bg-zinc-200 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800"
-                    : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
-              } ${removed ? "opacity-50" : muted ? "opacity-60" : ""}`}
-              aria-label={
-                removed
-                  ? `${agent.name} (removed)`
-                  : paused
-                    ? `${agent.name} (paused — the listing is unpublished)`
-                    : planLocked
-                      ? `${agent.name} (requires the ${lockedLabel} plan)`
-                      : agent.name
-              }
-            >
-              {agent.templateIcon ? (
-                <span className="text-lg leading-none" aria-hidden="true">
-                  {agent.templateIcon}
-                </span>
-              ) : (
-                agent.name.charAt(0).toUpperCase()
-              )}
-              {/* State dot rides the avatar's corner — same overlay
-                  treatment as the expanded rows (AgentDot's `titled` is
-                  off here; the button's own title/aria covers the tile). */}
-              {dot && <AgentDot dot={dot} titled={false} />}
-            </button>
-          );
-        })}
-      </nav>
-
-      {missionsEnabled && (
-        <MissionList
-          collapsed
-          missions={missions}
-          activeMissionId={activeMissionId}
-          onSelectMission={onSelectMission}
-          onNewMission={onNewMission}
-        />
-      )}
-
-      <div className="mt-2 flex flex-col items-center gap-1">
-        <Link
-          href="/agents?add=1"
-          title="Add agent"
-          className="flex h-9 w-9 items-center justify-center rounded-lg text-zinc-500 transition-colors hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
-          aria-label="Add agent"
-        >
-          {/* Plus glyph — the one agent entry point: opens /agents with the
-              add panel open (builder form by default; org admins can flip
-              to the connect-your-own-backend form). Members build agents
-              here too — the builder is member-accessible. */}
-          <svg
-            xmlns="http://www.w3.org/2000/svg"
-            viewBox="0 0 24 24"
-            fill="currentColor"
-            className="h-4 w-4"
-            aria-hidden="true"
+      {agents.map((agent) => {
+        const isActive = activeAgent === agent.id;
+        const removed = Boolean(agent.templateRemovedAt);
+        const paused = !removed && Boolean(agent.templateUnpublished);
+        // Plan-locked — recoverable, so no mute;
+        // the blue dot + tooltip carry the state.
+        const planLocked =
+          plan != null &&
+          !removed &&
+          !paused &&
+          !!agent.templateRequiredPlan &&
+          !planSatisfies(plan as PlanId, agent.templateRequiredPlan);
+        const muted = removed || paused;
+        // State dot on the avatar's corner — shared resolver with the
+        // expanded rows (amber = Paused, blue = plan-locked, probe
+        // colors for manual agents; managed agents without a flag show
+        // none — never probed).
+        const dot = agentDot(agent, plan);
+        const lockedLabel = agent.templateRequiredPlan
+          ? planLabel(agent.templateRequiredPlan)
+          : "";
+        return (
+          <button
+            key={agent.id}
+            onClick={() => onSelectAgent(agent.id)}
+            title={
+              removed
+                ? `${agent.name} (removed)`
+                : paused
+                  ? `${agent.name} (paused — the listing is unpublished)`
+                  : planLocked
+                    ? `${agent.name} (requires the ${lockedLabel} plan)`
+                    : agent.name
+            }
+            className={`relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-sm font-medium transition-colors ${
+              isActive
+                ? "bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300"
+                : muted
+                  ? "bg-zinc-100 text-zinc-600 hover:bg-zinc-200 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800"
+                  : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
+            } ${removed ? "opacity-50" : muted ? "opacity-60" : ""}`}
+            aria-label={
+              removed
+                ? `${agent.name} (removed)`
+                : paused
+                  ? `${agent.name} (paused — the listing is unpublished)`
+                  : planLocked
+                    ? `${agent.name} (requires the ${lockedLabel} plan)`
+                    : agent.name
+            }
           >
-            <path d="M12 5.25a.75.75 0 0 1 .75.75v5.25H18a.75.75 0 0 1 0 1.5h-5.25V18a.75.75 0 0 1-1.5 0v-5.25H6a.75.75 0 0 1 0-1.5h5.25V6a.75.75 0 0 1 .75-.75Z" />
-          </svg>
-        </Link>
-        <Link
-          href="/app/catalog"
-          title="Browse catalog"
-          className="flex h-9 w-9 items-center justify-center rounded-lg text-zinc-500 transition-colors hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
-          aria-label="Browse catalog"
-        >
-          {/* Open-book glyph — the agent catalog. */}
-          <svg
-            xmlns="http://www.w3.org/2000/svg"
-            viewBox="0 0 16 16"
-            fill="currentColor"
-            className="h-4 w-4"
-            aria-hidden="true"
-          >
-            <path d="M7.25 3.68772C6.25693 3.24568 5.15715 3 4 3C3.44413 3 2.9015 3.05669 2.37757 3.16462C2.15412 3.21064 2 3.4115 2 3.63964V11.6344C2 11.9794 2.34235 12.2215 2.67903 12.1459C3.10405 12.0504 3.54614 12 4 12C5.1977 12 6.31344 12.3509 7.25 12.9556V3.68772Z" />
-            <path d="M8.75 12.9556C9.68656 12.3509 10.8023 12 12 12C12.4539 12 12.8959 12.0504 13.321 12.1459C13.6577 12.2215 14 11.9794 14 11.6344V3.63964C14 3.4115 13.8459 3.21064 13.6224 3.16462C13.0985 3.05669 12.5559 3 12 3C10.8428 3 9.74308 3.24568 8.75 3.68772V12.9556Z" />
-          </svg>
-        </Link>
-        <Link
-          href="/knowledge"
-          title="Knowledge bases"
-          className="flex h-9 w-9 items-center justify-center rounded-lg text-zinc-500 transition-colors hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
-          aria-label="Knowledge bases"
-        >
-          {/* Database glyph — the knowledge bases (the reusable document
-              corpora agents attach in the builder). */}
-          <svg
-            xmlns="http://www.w3.org/2000/svg"
-            viewBox="0 0 16 16"
-            fill="currentColor"
-            className="h-4 w-4"
-            aria-hidden="true"
-          >
-            <path d="M8 7c3.314 0 6-1.343 6-3s-2.686-3-6-3-6 1.343-6 3 2.686 3 6 3Z" />
-            <path d="M8 8.5c1.84 0 3.579-.37 4.914-1.037A6.33 6.33 0 0 0 14 6.78V8c0 1.657-2.686 3-6 3S2 9.657 2 8V6.78c.346.273.72.5 1.087.683C4.42 8.131 6.16 8.5 8 8.5Z" />
-            <path d="M8 12.5c1.84 0 3.579-.37 4.914-1.037.366-.183.74-.41 1.086-.684V12c0 1.657-2.686 3-6 3s-6-1.343-6-3v-1.22c.346.273.72.5 1.087.683C4.42 12.131 6.16 12.5 8 12.5Z" />
-          </svg>
-        </Link>
-      </div>
-
-      <div className="mt-2 flex flex-col items-center gap-1">
-        <ThemeToggle collapsed />
-        <AccountMenu collapsed />
-      </div>
-    </>
-  );
-}
-
-function ConversationList({
-  agentId,
-  activeThreadId,
-  missionThreadIds,
-  onSelectThread,
-  onNewChat,
-}: {
-  agentId: string;
-  activeThreadId: string;
-  missionThreadIds: ReadonlySet<string>;
-  onSelectThread: (threadId: string) => void;
-  onNewChat: () => void;
-}) {
-  const { threads, isLoading, refetchThreads } = useThreads({ agentId });
-  const { agent } = useAgent({ agentId });
-  // Mission threads are run by the worker, not the chat runtime; they are
-  // surfaced in the Missions section, never as ordinary conversations.
-  const visibleThreads = (threads ?? []).filter(
-    (thread) => !missionThreadIds.has(thread.id),
-  );
-  const refetchRef = useRef(refetchThreads);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [editValue, setEditValue] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const editInputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    refetchRef.current = refetchThreads;
-  }, [refetchThreads]);
-
-  useEffect(() => {
-    if (!agent) return;
-    const subscription = agent.subscribe({
-      onRunFinalized: () => refetchRef.current(),
-      onRunFailed: () => refetchRef.current(),
-    });
-    return () => subscription.unsubscribe();
-  }, [agent]);
-
-  useEffect(() => {
-    if (editingId && editInputRef.current) {
-      editInputRef.current.focus();
-      editInputRef.current.select();
-    }
-  }, [editingId]);
-
-  const startRename = (threadId: string, currentName: string) => {
-    setEditingId(threadId);
-    setEditValue(currentName || "");
-    setError(null);
-  };
-
-  const cancelRename = () => {
-    setEditingId(null);
-    setEditValue("");
-    setError(null);
-  };
-
-  const [renaming, setRenaming] = useState(false);
-
-  const submitRename = async (threadId: string) => {
-    // In-flight guard: a double-Enter or double-click on ✓ must not fire
-    // the PATCH twice.
-    if (renaming) return;
-    const title = editValue.trim();
-    if (!title) {
-      cancelRename();
-      return;
-    }
-    setRenaming(true);
-    try {
-      const res = await fetch(`/api/threads/${threadId}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title }),
-      });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        setError(
-          (typeof data === "object" && data && "error" in data
-            ? String((data as { error: unknown }).error)
-            : null) || "Rename failed",
-        );
-        return;
-      }
-      cancelRename();
-      refetchThreads();
-    } catch {
-      // Network failure must not die silently — same copy as the other
-      // mutating surfaces.
-      setError("Couldn't reach the server — please try again.");
-    } finally {
-      setRenaming(false);
-    }
-  };
-
-  const [pendingDelete, setPendingDelete] = useState<{
-    id: string;
-    name: string;
-  } | null>(null);
-  const [deleting, setDeleting] = useState(false);
-
-  /** The row's Delete click (#518): opens the styled confirm with the
-   *  conversation's display name captured at ask time, instead of the
-   *  native `confirm()`. */
-  const requestDelete = (threadId: string, name: string) => {
-    setPendingDelete({ id: threadId, name });
-  };
-
-  /** The dialog's confirmed Delete — the SAME delete mechanics the
-   *  native confirm used to gate (#518 changes the ask, not the
-   *  delete). The dialog stays up and locks while the round-trip is in
-   *  flight, and closes on any outcome — an error surfaces on the
-   *  list's error banner behind the dismissed dialog. */
-  const confirmDelete = async () => {
-    if (!pendingDelete || deleting) return;
-    const threadId = pendingDelete.id;
-    setDeleting(true);
-    try {
-      const res = await fetch(`/api/threads/${threadId}`, {
-        method: "DELETE",
-      });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        setError(
-          (typeof data === "object" && data && "error" in data
-            ? String((data as { error: unknown }).error)
-            : null) || "Delete failed",
-        );
-        setPendingDelete(null);
-        return;
-      }
-      setPendingDelete(null);
-      if (threadId === activeThreadId) onNewChat();
-      refetchThreads();
-    } catch {
-      // Network failure must not die silently — same copy as the other
-      // mutating surfaces.
-      setError("Couldn't reach the server — please try again.");
-      setPendingDelete(null);
-    } finally {
-      setDeleting(false);
-    }
-  };
-
-  const cancelDelete = () => {
-    if (!deleting) setPendingDelete(null);
-  };
-
-  if (isLoading) {
-    return (
-      <div className="mt-4">
-        <p className="px-2 py-1 text-xs font-medium uppercase tracking-wide text-zinc-400">
-          Conversations
-        </p>
-        <div className="px-3 py-2 text-xs text-zinc-400">Loading...</div>
-      </div>
-    );
-  }
-
-  if (!threads || visibleThreads.length === 0) {
-    return (
-      <div className="mt-4">
-        <p className="px-2 py-1 text-xs font-medium uppercase tracking-wide text-zinc-400">
-          Conversations
-        </p>
-        <div className="px-3 py-2 text-xs text-zinc-400">
-          No conversations yet
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="mt-4">
-      <p className="px-2 py-1 text-xs font-medium uppercase tracking-wide text-zinc-400">
-        Conversations
-      </p>
-      {error && (
-        <p className="mx-2 mb-1 rounded bg-red-50 px-2 py-1 text-[11px] text-red-600 dark:bg-red-950 dark:text-red-400">
-          {error}
-        </p>
-      )}
-      <ul className="space-y-0.5">
-        {visibleThreads.map((thread) => {
-          const isEditing = editingId === thread.id;
-          const name = thread.name || "New conversation";
-
-          if (isEditing) {
-            return (
-              <li
-                key={thread.id}
-                className="flex items-center gap-1 rounded-lg px-2 py-1"
-              >
-                <input
-                  ref={editInputRef}
-                  value={editValue}
-                  onChange={(e) => setEditValue(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      submitRename(thread.id);
-                    } else if (e.key === "Escape") {
-                      e.preventDefault();
-                      cancelRename();
-                    }
-                  }}
-                  maxLength={200}
-                  className="w-full rounded border border-blue-400 bg-white px-2 py-1 text-sm outline-none dark:bg-zinc-900 dark:text-zinc-50"
-                />
-                <button
-                  onClick={() => submitRename(thread.id)}
-                  disabled={renaming}
-                  title="Save"
-                  className="shrink-0 text-xs font-medium text-green-600 hover:underline disabled:opacity-50 dark:text-green-400"
-                >
-                  ✓
-                </button>
-                <button
-                  onClick={cancelRename}
-                  title="Cancel"
-                  className="shrink-0 text-xs font-medium text-zinc-400 hover:underline"
-                >
-                  ✕
-                </button>
-              </li>
-            );
-          }
-
-          return (
-            <li
-              key={thread.id}
-              className={`group flex items-center gap-1 rounded-lg pr-1 transition-colors ${
-                activeThreadId === thread.id
-                  ? "bg-zinc-100 dark:bg-zinc-800"
-                  : "hover:bg-zinc-50 dark:hover:bg-zinc-900"
-              }`}
-            >
-              <button
-                onClick={() => onSelectThread(thread.id)}
-                className={`flex-1 truncate px-3 py-2 text-left text-sm ${
-                  activeThreadId === thread.id
-                    ? "font-medium text-zinc-900 dark:text-zinc-50"
-                    : "text-zinc-600 dark:text-zinc-400"
-                }`}
-              >
-                {name}
-              </button>
-              <span className="flex shrink-0 items-center opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
-                <button
-                  onClick={() => startRename(thread.id, name)}
-                  title="Rename"
-                  aria-label={`Rename conversation ${name}`}
-                  className="rounded px-1 py-1 text-xs text-zinc-400 hover:text-zinc-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500 dark:hover:text-zinc-200"
-                >
-                  <svg
-                    xmlns="http://www.w3.org/2000/svg"
-                    viewBox="0 0 16 16"
-                    fill="currentColor"
-                    className="h-3.5 w-3.5"
-                    aria-hidden="true"
-                  >
-                    <path d="M11.06.94a1.5 1.5 0 0 0-2.12 0l-7.5 7.5a1.5 1.5 0 0 0-.44 1.06v2.5a.75.75 0 0 0 .75.75h2.5a1.5 1.5 0 0 0 1.06-.44l7.5-7.5a1.5 1.5 0 0 0 0-2.12l-1.75-1.75ZM3.75 12L9 6.75 10.25 8 5 13.25H3.75V12Z" />
-                  </svg>
-                </button>
-                <button
-                  onClick={() => requestDelete(thread.id, name)}
-                  title="Delete"
-                  aria-label={`Delete conversation ${name}`}
-                  className="rounded px-1 py-1 text-xs text-zinc-400 hover:text-red-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500 dark:hover:text-red-400"
-                >
-                  <svg
-                    xmlns="http://www.w3.org/2000/svg"
-                    viewBox="0 0 16 16"
-                    fill="currentColor"
-                    className="h-3.5 w-3.5"
-                    aria-hidden="true"
-                  >
-                    <path
-                      fillRule="evenodd"
-                      d="M5 2.5A.5.5 0 0 1 5.5 2H10.5a.5.5 0 0 1 .5.5V4h2.5a.5.5 0 0 1 0 1H13v8a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5h-.5a.5.5 0 0 1 0-1H5V2.5Zm1 1V4h4V3.5H6ZM5 6.5a.5.5 0 0 1 1 0v5a.5.5 0 0 1-1 0v-5Zm3 0a.5.5 0 0 1 1 0v5a.5.5 0 0 1-1 0v-5Zm3 0a.5.5 0 0 1 1 0v5a.5.5 0 0 1-1 0v-5Z"
-                      clipRule="evenodd"
-                    />
-                  </svg>
-                </button>
+            {agent.templateIcon ? (
+              <span className="text-lg leading-none" aria-hidden="true">
+                {agent.templateIcon}
               </span>
-            </li>
-          );
-        })}
-      </ul>
-
-      {/* The conversation delete confirm (#518) — the shared styled
-          dialog instead of the native `confirm()`: names the victim,
-          real Cancel/Delete buttons, Escape and backdrop dismiss =
-          cancel, and the buttons lock while the DELETE round-trip is in
-          flight. */}
-      {pendingDelete && (
-        <ConfirmDialog
-          label={`Delete conversation "${pendingDelete.name}"`}
-          message={`Delete conversation "${pendingDelete.name}"? This cannot be undone.`}
-          confirmLabel="Delete"
-          confirmingLabel="Deleting…"
-          busy={deleting}
-          onConfirm={() => void confirmDelete()}
-          onCancel={cancelDelete}
-        />
-      )}
-    </div>
+            ) : (
+              agent.name.charAt(0).toUpperCase()
+            )}
+            {/* State dot rides the avatar's corner — same overlay
+                treatment as the expanded rows (AgentDot's `titled` is
+                off here; the button's own title/aria covers the tile). */}
+            {dot && <AgentDot dot={dot} titled={false} />}
+          </button>
+        );
+      })}
+    </>
   );
 }

@@ -598,12 +598,13 @@ The dispatcher keeps `mission_report`, `recall_mission_memory`, and
 
 ## UI shell (`/app`)
 
-The app keeps its single `ChatShell` surface; missions are a section of the
-existing sidebar and a view in the main pane, not a new route tree.
+The app keeps its single `ChatShell` surface. The sidebar's **Missions** tab
+opens mission history and switches the main pane to the selected mission.
 
-- **Sidebar.** The expanded sidebar lists missions under the agents:
+- **Sidebar.** **Missions** has its own **New mission** action. The tab shows
+  an attention count when a mission needs the owner. Its list puts
   needs-attention first, then running, queued/waiting, paused, completed,
-  and failed/cancelled. A row carries the agent avatar with a status dot,
+  and failed/cancelled. A row carries an initial with a status dot,
   the title, a live subtitle ("Needs you", the current activity, the next
   wake, or a pause reason), and `cycles_used / max_cycles`. A `blocked`
   mission stays in the needs-you count and keeps its amber row/tile state

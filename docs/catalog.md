@@ -5,6 +5,9 @@ install. The onboarding flow: share a `/catalog#slug` link → visitor
 signs up → clicks "Add to workspace" → the agent is running. Cards
 show what each agent needs to run.
 
+In the Chat sidebar, open **Add agent** → **Browse catalog** to browse
+templates for the current workspace.
+
 ## Two publication models (migration 0019 — `agent_templates.origin`)
 
 The catalog carries two kinds of listing, and the difference is what an

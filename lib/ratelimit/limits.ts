@@ -22,6 +22,8 @@ export function maxFromEnv(envName: string, fallback: number): number {
  * operations (agent runs, SSRF-adjacent probes, mutations).
  */
 export const LIMITS = {
+  /** GET /api/threads — paged conversation history. */
+  threadRead: { max: 120, windowMs: 60_000 },
   /** Per-user: agent run requests (POST /api/copilotkit). 20/min. */
   copilotkit: { max: 20, windowMs: 60_000 },
   /** Per-user: concurrent in-flight SSE streams. 3 at a time. */

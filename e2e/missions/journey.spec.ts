@@ -22,7 +22,8 @@ test("launches a scheduled mission, wakes on a webhook, approves a tool, reviews
   }
   await login(page);
   const mission = await test.step("Launch a daily mission and defer its first run", async () => {
-    await page.getByRole("button", { name: "New mission", exact: true }).click();
+    await page.getByRole("tab", { name: /^Missions/ }).click();
+    await page.getByRole("tabpanel", { name: /^Missions/ }).getByRole("button", { name: "New mission", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "New mission" });
     await dialog.getByLabel("Model", { exact: true }).selectOption({ label: MODEL_ID });
     await dialog.getByRole("button", { name: "Expand Etsy", exact: true }).click();
@@ -70,7 +71,7 @@ test("launches a scheduled mission, wakes on a webhook, approves a tool, reviews
     const duplicate = await request.post(endpoint, delivery);
     expect(duplicate.status()).toBe(200);
     expect(await duplicate.json()).toMatchObject({ duplicate: true });
-    await page.getByRole("tab", { name: "Chat", exact: true }).click();
+    await page.getByRole("main").getByRole("tab", { name: "Chat", exact: true }).click();
   });
 
   await test.step("Approve the parked Etsy call and surface an uncertain write", async () => {

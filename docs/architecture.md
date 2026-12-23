@@ -76,7 +76,8 @@ effect or render. The helper module imports nothing
 
 Agents are stored in a Postgres table (`agents`, shared with the thread runner
 + Better Auth via the same `pg.Pool` — see `lib/db/pg.ts`) and managed at
-runtime via the `/agents` admin page (sidebar + icon or `/agents?add=1`) or
+runtime via the `/agents` admin page (sidebar **Add agent** → **Create an agent**
+or `/agents?add=1`) or
 the `/api/agents` REST API. No restart is needed when adding, editing, or
 removing agents — `CopilotRuntime` receives `getAgents` as a factory function,
 called per-request, so DB changes reflect immediately on the next `/run`.
@@ -400,8 +401,11 @@ always the source of truth:**
 
 Single-instance deployments (OSS self-hosters, solo mode) have no staleness —
 every write updates the local cache synchronously after the DB write.
-`useThreads` refetches on run completion and on window focus, so the sidebar
-always reflects the latest cache state.
+The sidebar reads `GET /api/threads` with an agent ID. The handler waits for
+the initial runner cache load and uses the same user and workspace visibility
+rules as the runtime. Results sort by most recent activity, with thread IDs
+breaking timestamp ties. Each page uses the last row as its cursor. The
+sidebar refreshes as runs finish, after changes, and on window focus.
 
 **Multi-instance SaaS caveat:** each instance has its OWN in-memory cache. A
 thread created on instance A won't appear in instance B's cache until B
@@ -445,6 +449,24 @@ ag-ui-langgraph), or custom — at a full URL (e.g. `http://localhost:8000/agent
 Settings and management pages share the Back to chat link. It keeps its
 accessible name when the label is visually hidden at phone widths.
 
+The chat sidebar uses a thin scrollbar with a transparent track on desktop
+and in the mobile drawer. Browsers in forced-colors mode use their native
+scrollbar styling.
+
+The **Chat** tab contains agent switching and conversation history. The
+Agents list shows up to three rows at a time and scrolls to the rest. Agents
+are ordered by most recent selection. Agents that haven't been selected
+follow in their original workspace order. The browser remembers the order
+and selected agent for that workspace across reloads. **All agents** opens
+an alphabetical list searchable by name and description.
+**Add agent** opens links to create an agent or browse the catalog, and
+**Knowledge bases** opens the workspace's document library.
+
+Conversations start with the 25 most recent for the selected agent. **Load
+older conversations** appends another page. Each conversation's actions menu
+offers Rename and Delete, with a confirmation before deletion. **Missions**
+has its own tab and appears when missions are configured.
+
 ### Tool-result rendering
 
 Tool-call rendering uses the `useRenderTool` wildcard in
@@ -462,10 +484,17 @@ Pure helpers live in `lib/tools/format.ts` (tested).
 
 ### Multi-agent switching
 
-`chat-shell.tsx` keys `CopilotChat` by `agentId + threadId` and clears the
-agent's in-memory messages on unmount — this prevents duplicate messages on
-switch, since CopilotKit's `/connect` replays all historic events and
-`AbstractAgent.apply()` appends content to existing messages.
+`chat-shell.tsx` keys the CopilotKit chat by agent and thread and clears the
+agent's in-memory state when leaving a conversation. CopilotKit uses
+`/connect` to restore an existing conversation opened from history. New
+chats get a client-generated thread ID and show the empty composer without
+opening a history stream.
+
+While CopilotKit replays a saved conversation, the composer stays in place
+and the message view hides the streaming cursor and assistant actions.
+**Opening conversation…**
+appears only if history is still loading after 200 ms. Live responses use
+the normal streaming cursor.
 
 ### Mobile viewport and the composer
 

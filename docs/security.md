@@ -437,6 +437,7 @@ Enforced in route handlers, post-auth, keyed by `user.id`. Limits (see
 | `/api/catalog` GET + `/api/catalog/[id]` GET | 60/min per user (shares `agentRead`) | — |
 | `/api/catalog` POST + `/api/catalog/[id]` PATCH/DELETE + `/api/catalog/[id]/install` POST | 10/min per user (shares the `agentMutate` bucket) | — |
 | `/api/threads/[id]` PATCH/DELETE | 30/min per user (`threadMutate`) | — |
+| `/api/threads` GET | 120/min per user (`threadRead`) | — |
 | `/api/models` GET + `/api/tools` GET | 60/min per user (shares `agentRead`) | — |
 | `/api/auth/can-manage-agents` GET | 60/min per user (shares `agentRead` bucket) | — |
 | `/api/credentials` GET + `/api/connectors` GET | 60/min per user (shares `agentRead` bucket) | — |
