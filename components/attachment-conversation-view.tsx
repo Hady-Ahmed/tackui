@@ -38,7 +38,7 @@ function FilePickerButton({ disabled, onAddFile }: ComponentProps<typeof Copilot
       title="Add attachments"
       disabled={disabled || !onAddFile}
       onClick={onAddFile}
-      className="ms-1 inline-flex size-9 shrink-0 items-center justify-center rounded-full text-zinc-600 enabled:cursor-pointer enabled:hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-blue-600 disabled:opacity-40 dark:text-zinc-300 dark:enabled:hover:bg-zinc-700 dark:focus-visible:outline-blue-400"
+      className="ms-1 inline-flex size-11 shrink-0 items-center justify-center rounded-full text-zinc-600 enabled:cursor-pointer enabled:hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-blue-600 disabled:opacity-40 md:size-9 dark:text-zinc-300 dark:enabled:hover:bg-zinc-700 dark:focus-visible:outline-blue-400"
     >
       <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" className="size-5">
         <path d="M10 4v12M4 10h12" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
@@ -94,30 +94,32 @@ function AttachmentComposer(props: ComponentProps<typeof CopilotChatInput>) {
   return (
     <Submit.Provider value={sendFiles}>
       {draft.length > 0 && (
-        <div className="pointer-events-auto mx-auto flex max-h-40 max-w-3xl flex-wrap items-start gap-2 overflow-y-auto px-4 pb-2 sm:px-2" aria-label="Draft attachments" inert={controls?.sending}>
-          <CopilotChatAttachmentQueue
-            attachments={attachments.filter((attachment) => attachment.type === "image")}
-            onRemoveAttachment={(id) => controls?.remove(id)}
-            className="cpk:p-0"
-          />
-          {attachments.filter((attachment) => attachment.type === "document").map((attachment) => (
-            <div key={attachment.id} className="flex max-w-full items-center gap-2 rounded-lg border border-zinc-200 bg-zinc-50 px-2 py-1.5 text-sm dark:border-zinc-800 dark:bg-zinc-900">
-              <span className="shrink-0 rounded bg-zinc-200 px-1.5 py-1 text-xs font-medium dark:bg-zinc-800" aria-hidden="true">
-                {attachment.source.mimeType === "application/pdf" ? "PDF" : "TXT"}
-              </span>
-              <span className="min-w-0 truncate" title={attachment.filename}>{attachment.filename}</span>
-              <button
-                type="button"
-                aria-label={`Remove ${attachment.filename}`}
-                className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-zinc-600 hover:bg-zinc-200 focus-visible:outline-2 focus-visible:outline-blue-600 dark:text-zinc-300 dark:hover:bg-zinc-800"
-                onClick={() => controls?.remove(attachment.id)}
-              >
-                <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" className="size-3.5">
-                  <path d="m4 4 8 8m0-8-8 8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-                </svg>
-              </button>
-            </div>
-          ))}
+        <div className="pointer-events-auto mx-auto max-w-3xl overflow-x-auto px-4 pb-2 [scrollbar-width:thin] sm:px-2 md:max-h-40 md:overflow-y-auto" aria-label="Draft attachments">
+          <div className="flex items-center gap-2 md:flex-wrap md:items-start" inert={controls?.sending}>
+            <CopilotChatAttachmentQueue
+              attachments={attachments.filter((attachment) => attachment.type === "image")}
+              onRemoveAttachment={(id) => controls?.remove(id)}
+              className="cpk:p-0 max-md:shrink-0 max-md:flex-nowrap max-md:[&>div]:size-12"
+            />
+            {attachments.filter((attachment) => attachment.type === "document").map((attachment) => (
+              <div key={attachment.id} className="flex max-w-full shrink-0 items-center gap-2 rounded-lg border border-zinc-200 bg-zinc-50 py-0.5 pl-2 pr-1 text-sm max-md:max-w-48 md:px-2 md:py-1.5 dark:border-zinc-800 dark:bg-zinc-900">
+                <span className="shrink-0 rounded bg-zinc-200 px-1.5 py-1 text-xs font-medium dark:bg-zinc-800" aria-hidden="true">
+                  {attachment.source.mimeType === "application/pdf" ? "PDF" : "TXT"}
+                </span>
+                <span className="min-w-0 truncate" title={attachment.filename}>{attachment.filename}</span>
+                <button
+                  type="button"
+                  aria-label={`Remove ${attachment.filename}`}
+                  className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-zinc-600 hover:bg-zinc-200 focus-visible:outline-2 focus-visible:outline-blue-600 md:size-7 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                  onClick={() => controls?.remove(attachment.id)}
+                >
+                  <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" className="size-3.5">
+                    <path d="m4 4 8 8m0-8-8 8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                  </svg>
+                </button>
+              </div>
+            ))}
+          </div>
         </div>
       )}
       {controls?.progress && (
@@ -125,7 +127,7 @@ function AttachmentComposer(props: ComponentProps<typeof CopilotChatInput>) {
           <div role="status" className="text-zinc-600 dark:text-zinc-300">
             Uploading {draft.length} {draft.length === 1 ? "file" : "files"}…
           </div>
-          <button type="button" className="cursor-pointer rounded-md px-2 py-1 font-medium text-blue-700 hover:underline focus-visible:outline-2 focus-visible:outline-blue-600 dark:text-blue-300" onClick={controls.cancel}>
+          <button type="button" className="min-h-11 shrink-0 cursor-pointer rounded-md px-3 py-1 font-medium text-blue-700 hover:underline focus-visible:outline-2 focus-visible:outline-blue-600 md:min-h-0 md:px-2 dark:text-blue-300" onClick={controls.cancel}>
             Cancel
           </button>
         </div>

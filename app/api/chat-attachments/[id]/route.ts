@@ -15,7 +15,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   if (!file) return Response.json({ error: "Attachment not found." }, { status: 404 });
   try {
     const object = await getObject(file.storage_key);
-    const inline = file.mime.startsWith("image/");
+    const inline = file.mime.startsWith("image/") && new URL(request.url).searchParams.get("download") !== "1";
     const name = encodeURIComponent(file.name.toWellFormed()).replace(/['()*]/g, (char) => "%" + char.charCodeAt(0).toString(16));
     return new Response(object.body, { headers: {
       "Content-Type": file.mime,

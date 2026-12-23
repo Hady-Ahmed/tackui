@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Added: Download images from their chat preview.** Open a saved image to
+  download it with its filename.
+
+- **Changed: Keep mobile attachments in one scrollable row.** The upload
+  status stays beside a larger Cancel control.
+
 - **Fixed: Show file-only messages without a blank text bubble.** Copy is
   available when a message includes text.
 

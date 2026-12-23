@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useState, type ComponentProps } from "react";
-import { CopilotChat, CopilotChatUserMessage, type CopilotChatReasoningMessage } from "@copilotkit/react-core/v2";
+import { CopilotChat, CopilotChatAttachmentRenderer, CopilotChatUserMessage, type CopilotChatReasoningMessage } from "@copilotkit/react-core/v2";
+import { attachmentId } from "@/lib/attachments/parts";
+import { ChatAttachmentImage } from "./chat-attachment-image";
 import { ChatToolCallsView } from "./tools/tool-renders";
 
 const OPENING_DELAY_MS = 200;
@@ -25,18 +27,42 @@ function ChatUserMessage(props: ComponentProps<typeof CopilotChatUserMessage>) {
   const hasText = typeof content === "string"
     ? Boolean(content.trim())
     : content?.some((part) => part.type === "text" && part.text.trim());
-  if (hasText) return <CopilotChatUserMessage {...props} />;
-
   const hasOtherActions = props.onEditMessage || props.additionalToolbarItems ||
     (props.onSwitchToBranch && (props.numberOfBranches ?? 0) > 1);
+  const messageProps = hasText ? props : {
+    ...props,
+    messageRenderer: EmptyMessageSlot,
+    copyButton: EmptyMessageSlot,
+    toolbar: hasOtherActions ? props.toolbar : EmptyMessageSlot,
+  };
+  const media = Array.isArray(content) ? content.filter((part) =>
+    part.type === "image" || part.type === "document" || part.type === "audio" || part.type === "video",
+  ) : [];
+  if (props.children || !media.some((part) => part.type === "image" && attachmentId(part))) {
+    return <CopilotChatUserMessage {...messageProps} />;
+  }
 
   return (
-    <CopilotChatUserMessage
-      {...props}
-      messageRenderer={EmptyMessageSlot}
-      copyButton={EmptyMessageSlot}
-      toolbar={hasOtherActions ? props.toolbar : EmptyMessageSlot}
-    />
+    <CopilotChatUserMessage {...messageProps}>
+      {({ messageRenderer, toolbar }) => (
+        <CopilotChatUserMessage.Container
+          data-message-id={props.message.id}
+          data-testid="copilot-user-message"
+          className={`copilotKitMessage copilotKitUserMessage cpk:pt-10 ${props.className ?? ""}`}
+        >
+          <div className="mb-2 flex max-w-full flex-wrap justify-end gap-2">
+            {media.map((part, index) => {
+              const name = typeof part.metadata?.filename === "string" ? part.metadata.filename : undefined;
+              return part.type === "image" && part.source.type === "url" && attachmentId(part)
+                ? <ChatAttachmentImage key={index} url={part.source.value} name={name ?? "Image attachment"} />
+                : <CopilotChatAttachmentRenderer key={index} type={part.type} source={part.source} filename={name} />;
+            })}
+          </div>
+          {messageRenderer}
+          {toolbar}
+        </CopilotChatUserMessage.Container>
+      )}
+    </CopilotChatUserMessage>
   );
 }
 

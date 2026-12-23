@@ -7,7 +7,8 @@ and offers **Cancel**. The draft stays available on upload failure or
 cancellation. After upload the user message carries authenticated attachment
 references and the agent run starts. A file can be sent on its own. A message
 with only files shows the attachments directly, and Copy is available for a
-message that includes text.
+message that includes text. On a phone, swipe the attachment row to see the
+rest of the queued files.
 
 ## Configuration
 
@@ -50,9 +51,9 @@ attachments stay visible in chat and are summarized by filename for later
 agent runs.
 
 Private objects live under `chat-attachments/` in the configured bucket.
-History stores file references. An authenticated route proxies image
-thumbnails and serves text files and PDFs as downloads. The application
-checks access on every read.
+History stores file references. Tap or click an image to open its preview,
+then use **Download image** to save it. TXT and PDF links download directly.
+The application checks access on every preview and download.
 
 Every staged file has a 24-hour expiration before the bucket write starts.
 Saving the run commits its attachment references and removes their expiration
