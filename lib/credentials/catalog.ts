@@ -62,9 +62,8 @@ export type CredentialsCatalog = Record<string, CredentialCatalogEntry>;
  * catalog's `toolkit` slug is the source there; this helper stays for
  * single-key shapes and back-compat snapshots.
  */
-export function providerForDepKey(keyName: string): string {
-  return keyName.endsWith("_api_key") ? keyName.slice(0, -"_api_key".length) : keyName;
-}
+export { providerForDepKey, fieldForDepKey } from "./dep-keys";
+import { providerForDepKey, fieldForDepKey } from "./dep-keys";
 
 /**
  * Display-label helpers live in ./label.ts — pure string functions, so
@@ -75,17 +74,6 @@ export function providerForDepKey(keyName: string): string {
 export { prettifyProviderLabel, prettifyFieldLabel } from "./label";
 import { prettifyProviderLabel, prettifyFieldLabel } from "./label";
 import { logWarn } from "@/lib/log/error";
-
-/**
- * The field name a provider's dep key carries: the dep key is
- * `<provider>_<field>`, so with the provider known the field is the rest.
- * "tavily_api_key" + "tavily" → "api_key"; "x_consumer_key" + "x" →
- * "consumer_key".
- */
-export function fieldForDepKey(provider: string, depKey: string): string {
-  const prefix = `${provider}_`;
-  return depKey.startsWith(prefix) ? depKey.slice(prefix.length) : depKey;
-}
 
 /**
  * Derive the credentials catalog from the two platform catalogs. A provider

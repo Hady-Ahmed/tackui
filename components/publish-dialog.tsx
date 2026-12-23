@@ -2,10 +2,8 @@
 
 /**
  * PublishDialog — the author's publish/unpublish surface for one builder
- * agent (#414). Opened from the agent's own row on /agents ("Publish…",
- * or "Unpublish" when a live listing exists — the issue's two controls on
- * one surface, both routed through this dialog because the dialog is the
- * only place that resolves the fresh listing state).
+ * agent (#414). The builder editor and /agents row both open this dialog,
+ * which resolves the listing's current state.
  *
  * On open it fetches, in parallel:
  * - `GET /api/agents/builder/[id]/publish` — the author's listing state
@@ -14,7 +12,7 @@
  * - `GET /api/agents/[id]/knowledge/attachment` — the agent's attached KB
  *   (`{kb, canCurate, kbOwnerName}`), the publish dialog's KB section:
  *   - no KB → no KB section at all;
- *   - the viewer IS the KB owner → the inline "Shareable on publish"
+ *   - the viewer IS the KB owner → the inline "Include a copy of the documents"
  *     toggle (optimistic flip through the same PATCH /api/kb/[id] route
  *     the /knowledge page's toggle uses — one fact, two surfaces), with
  *     the one-line explanation of what installers get. Turning it ON
@@ -31,9 +29,9 @@
  * notes that installed copies keep their copy — nothing is deleted —
  * though their agents pause until republish; the listing just leaves
  * the catalog). Publish POST answers are handled per the route's
- * documented semantics: 201/200 close the dialog; 409 "already
+ * documented semantics: 201/200 show the published pane; 409 "already
  * published" switches to the published pane (the response names the
- * listing, so the author lands on the unpublish control); 409 state
+ * listing, so the author can open it); 409 state
  * errors, 429s and 5xx/transport failures surface as retryable/exitable
  * error copy per the form conventions (extractErrorMessage, network →
  * "please try again"). PATCH answers: 200 closes the dialog (the row
@@ -59,7 +57,7 @@
  * mid-flight.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { RefObject } from "react";
 import type { PublicAgent } from "@/lib/agents/agents.config";
 import type { PublicBuilderListing } from "@/lib/catalog/template-store";
@@ -70,7 +68,9 @@ import {
   shareableOnPublishQuestion,
 } from "@/lib/agents/shareable-on-publish";
 import { extractErrorMessage } from "@/components/builder/builder-config";
+import { CatalogCardCopy } from "@/components/catalog-card-copy";
 import { ModalShell } from "@/components/modal-shell";
+import { attributionLine } from "@/lib/catalog/catalog.config";
 import { useDialogFocus } from "@/components/use-dialog-focus";
 
 /** The attached KB as the dialog reads it — a subset of the full KbEntry
@@ -339,21 +339,23 @@ export function PublishDialog({
       }
       const data = await res.json().catch(() => ({}));
       if (res.status === 409 && isListing(data?.listing)) {
-        // "Already published" names the existing listing — land the
-        // author on the published pane, where the unpublish control is.
+        // A concurrent publish already made this listing live.
         setState({ kind: "ready", listing: data.listing });
         setPaneOverride("published");
-        setError(
-          extractErrorMessage(data, "This agent is already published."),
-        );
+        setError("This agent is already published.");
         return;
       }
       if (!res.ok) {
         setError(extractErrorMessage(data, `Publish failed (${res.status})`));
         return;
       }
-      onStateChange(data as PublicBuilderListing);
-      onClose();
+      if (!isListing(data)) {
+        setError("Couldn't read the published listing — reopen the dialog to check its status.");
+        return;
+      }
+      onStateChange(data);
+      setState({ kind: "ready", listing: data });
+      setPaneOverride("published");
     } catch {
       setError("Couldn't reach the server — please try again.");
     } finally {
@@ -482,7 +484,7 @@ export function PublishDialog({
     <ModalShell
       label={`Publish ${agent.name}`}
       panelRef={panelRef}
-      panelClassName="max-h-[90vh] w-full max-w-lg overflow-y-auto"
+      panelClassName={`max-h-[90dvh] w-full overflow-y-auto ${pane === "form" ? "max-w-3xl" : "max-w-lg"}`}
       onDismiss={busy ? undefined : onClose}
     >
       {state.kind === "loading" ? (
@@ -519,6 +521,7 @@ export function PublishDialog({
           kbError={kbError}
           currentUserId={currentUserId}
           submitting={submitting}
+          toggling={toggling}
           error={error}
           initialFocusRef={formNameRef}
           onToggleShareable={toggleShareable}
@@ -537,7 +540,6 @@ export function PublishDialog({
         <PublishedPane
           listing={listing}
           error={error}
-          submitting={submitting}
           onEdit={() => {
             setError(null);
             setPaneOverride("form");
@@ -597,6 +599,7 @@ function PublishFormPane({
   kbError,
   currentUserId,
   submitting,
+  toggling,
   error,
   initialFocusRef,
   onToggleShareable,
@@ -615,6 +618,7 @@ function PublishFormPane({
   kbError: string | null;
   currentUserId: string | null;
   submitting: boolean;
+  toggling: boolean;
   error: string | null;
   /** The dialog's initial-focus target — the form's first field (#503). */
   initialFocusRef: RefObject<HTMLInputElement | null>;
@@ -644,34 +648,17 @@ function PublishFormPane({
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        onSubmit(card);
+        if (!submitting && !toggling) onSubmit(card);
       }}
     >
       <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50">
         {editing ? "Edit listing" : "Publish to the catalog"}
       </h2>
       <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
-        {editing ? (
-          // #431: the copy is author-authored listing metadata, editable
-          // while published — no unpublish, no pause for installers.
-          "You’re editing the published listing’s card copy — your changes go live immediately, without unpublishing. Your agent’s configuration keeps live-tracking."
-        ) : (
-          <>
-            Anyone browsing the catalog can install their own copy of this
-            agent — it runs with their own API keys in their own workspace,
-            isolated from yours. The recipe stays yours: installed copies
-            are sealed, their configuration locked — and unpublishing the
-            listing pauses them until you republish. The listing copy below
-            is yours to author; your agent&apos;s configuration keeps
-            live-tracking.
-          </>
-        )}
+        {editing
+          ? "Changes to the card appear in the catalog when you save."
+          : "Installers get their own copy and use their own API keys. You manage the agent’s configuration."}
       </p>
-      {!editing && (
-        <p className="mt-2 text-xs font-medium text-zinc-600 dark:text-zinc-300">
-          {attributionPreview(authorName, orgName)}
-        </p>
-      )}
 
       {error && (
         <div className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
@@ -679,89 +666,97 @@ function PublishFormPane({
         </div>
       )}
 
-      <div className="mt-4 space-y-3">
-        <label className="block">
-          <span className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-            Name<span className="ml-0.5 text-red-500">*</span>
-          </span>
-          <input
-            ref={initialFocusRef}
-            value={card.name}
-            onChange={(e) => update({ name: e.target.value })}
-            required
-            maxLength={100}
-            className={dialogInputClass()}
+      <div className="mt-5 grid items-start gap-5 md:grid-cols-2 md:gap-6">
+        <div className="space-y-3">
+          <div className="grid grid-cols-[minmax(0,1fr)_6.5rem] gap-3">
+            <label className="block">
+              <span className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                Name<span className="ml-0.5 text-red-500">*</span>
+              </span>
+              <input
+                ref={initialFocusRef}
+                value={card.name}
+                onChange={(e) => update({ name: e.target.value })}
+                required
+                maxLength={100}
+                className={dialogInputClass()}
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                Icon <span className="font-normal text-zinc-500 dark:text-zinc-400">(optional)</span>
+              </span>
+              <input
+                value={card.icon}
+                onChange={(e) => update({ icon: e.target.value })}
+                maxLength={8}
+                placeholder="Emoji"
+                className={dialogInputClass()}
+              />
+            </label>
+          </div>
+          <label className="block">
+            <span className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+              Tagline<span className="ml-0.5 text-red-500">*</span>
+            </span>
+            <input
+              value={card.tagline}
+              onChange={(e) => update({ tagline: e.target.value })}
+              required
+              maxLength={200}
+              placeholder="Summarize what the agent helps with"
+              className={dialogInputClass()}
+            />
+          </label>
+          <label className="block">
+            <span className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+              Description<span className="ml-0.5 text-red-500">*</span>
+            </span>
+            <textarea
+              value={card.description}
+              onChange={(e) => update({ description: e.target.value })}
+              required
+              maxLength={2000}
+              rows={4}
+              className={dialogInputClass()}
+            />
+          </label>
+          <KbSection
+            kbState={kbState}
+            kbError={kbError}
+            ownerIsViewer={ownerIsViewer}
+            submitting={submitting || toggling}
+            onToggle={onToggleShareable}
+            onRetry={onRetryKb}
           />
-        </label>
-        <label className="block">
-          <span className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-            Tagline<span className="ml-0.5 text-red-500">*</span>
-          </span>
-          <input
-            value={card.tagline}
-            onChange={(e) => update({ tagline: e.target.value })}
-            required
-            maxLength={200}
-            placeholder="One line that sells the agent"
-            className={dialogInputClass()}
-          />
-          <span className="mt-1 block text-[11px] text-zinc-400">
-            The card&apos;s one-line summary.
-          </span>
-        </label>
-        <label className="block">
-          <span className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-            Description<span className="ml-0.5 text-red-500">*</span>
-          </span>
-          <textarea
-            value={card.description}
-            onChange={(e) => update({ description: e.target.value })}
-            required
-            maxLength={2000}
-            rows={4}
-            className={dialogInputClass()}
-          />
-          <span className="mt-1 block text-[11px] text-zinc-400">
-            What the agent does. Line breaks render on the card.
-          </span>
-        </label>
-        <label className="block">
-          <span className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-            Icon <span className="font-normal text-zinc-400">(optional)</span>
-          </span>
-          <input
-            value={card.icon}
-            onChange={(e) => update({ icon: e.target.value })}
-            maxLength={8}
-            placeholder="🌦️"
-            className={dialogInputClass()}
-          />
-          <span className="mt-1 block text-[11px] text-zinc-400">
-            One emoji — the card falls back to the first letter without one.
-          </span>
-        </label>
+        </div>
+
+        <section aria-label="Catalog card preview" className="min-w-0">
+          <p className="mb-2 text-xs font-medium text-zinc-700 dark:text-zinc-300">Catalog card preview</p>
+          <div className="rounded-xl border border-zinc-200 p-5 dark:border-zinc-800">
+            <CatalogCardCopy
+              name={card.name.trim() || "Agent name"}
+              icon={card.icon.trim()}
+              byline={attributionLine(authorName, orgName)}
+              tagline={card.tagline.trim()}
+              description={card.description.trim()}
+            />
+          </div>
+        </section>
       </div>
 
-      <KbSection
-        kbState={kbState}
-        kbError={kbError}
-        ownerIsViewer={ownerIsViewer}
-        submitting={submitting}
-        onToggle={onToggleShareable}
-        onRetry={onRetryKb}
-      />
-
-      <div className="mt-5 flex justify-end gap-2">
+      <div className="sticky -bottom-6 -mx-6 -mb-6 mt-5 flex justify-end gap-2 border-t border-zinc-200 bg-white px-6 py-3 dark:border-zinc-800 dark:bg-zinc-950">
         <button
           type="button"
           onClick={onCancel}
-          className="rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+          disabled={submitting || toggling}
+          className="rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
         >
           Cancel
         </button>
         <button
           type="submit"
-          disabled={submitting}
+          disabled={submitting || toggling}
           className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
         >
           {submitting
@@ -796,6 +791,7 @@ function KbSection({
   // The inline ask (#627) — enabling discloses the corpus to future
   // installers, so the switch waits here; disabling stays one click.
   const [confirming, setConfirming] = useState(false);
+  const sharingScopeId = useId();
   if (kbState.kind === "loading") return null;
   if (kbState.kind === "error") {
     return (
@@ -833,6 +829,7 @@ function KbSection({
         <input
           type="checkbox"
           role="switch"
+          aria-describedby={sharingScopeId}
           checked={kb.shareableOnPublish}
           disabled={submitting}
           onChange={() => {
@@ -843,18 +840,18 @@ function KbSection({
             setConfirming(true);
           }}
           className="mt-0.5 h-4 w-4 shrink-0 rounded border-zinc-300 text-blue-600 dark:border-zinc-600"
-          aria-label="Shareable on publish"
         />
         <span className="min-w-0">
           <span className="block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-            Shareable on publish
-          </span>
-          <span className="mt-0.5 block text-[11px] text-zinc-500 dark:text-zinc-400">
-            On: installers get a copy of these documents. Off: installers
-            get an empty knowledge base to fill with their own.
+            Include a copy of the documents
           </span>
         </span>
       </label>
+      <p id={sharingScopeId} className="mt-1 pl-6 text-xs text-zinc-600 dark:text-zinc-400">
+        This setting saves immediately and applies to future installs of any
+        published agent using &ldquo;{kb.name}&rdquo;. With sharing off,
+        installers get an empty knowledge base.
+      </p>
       {/* The ask appears inline (the dialog already owns the page's one
           modal — useDialogFocus forbids co-mounted traps): the switch
           stays OFF, no PATCH fires until Share on publish. */}
@@ -906,26 +903,15 @@ function kbOwnerFallback(kb: AttachedKb, kbOwnerName: string | null): string {
   return kbOwnerName ?? "another member";
 }
 
-function attributionPreview(
-  authorName: string | null,
-  orgName: string | null,
-): string {
-  return `by ${authorName ?? "you"}${orgName ? ` · ${orgName}` : ""}`;
-}
-
 function PublishedPane({
   listing,
   error,
-  submitting,
   onEdit,
   onUnpublish,
   onClose,
 }: {
   listing: PublicBuilderListing;
   error: string | null;
-  submitting: boolean;
-  /** Opens the edit-listing form (#431) — the card copy is author-
-   *  authored listing metadata, editable while published. */
   onEdit: () => void;
   onUnpublish: () => void;
   onClose: () => void;
@@ -936,43 +922,40 @@ function PublishedPane({
         Published
       </h2>
       <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
-        &ldquo;{listing.name}&rdquo; is live in the catalog at{" "}
-        <span className="font-mono text-xs">/catalog#{listing.slug}</span>.
-        Workspaces that install it get their own copy — it runs with their
-        own API keys. The recipe stays yours: installers can&apos;t edit
-        it.
+        &ldquo;{listing.name}&rdquo; is live in the catalog.
       </p>
       {error && (
-        <div className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
+        <div role="status" className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
           {error}
         </div>
       )}
-      <div className="mt-5 flex justify-end gap-2">
+      <div className="mt-5 flex flex-wrap justify-end gap-2">
         <button
           type="button"
           onClick={onClose}
-          className="rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+          className="rounded-lg px-3 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
         >
           Close
         </button>
-        <a
-          href={`/catalog#${listing.slug}`}
-          className="rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
-        >
-          View listing
-        </a>
         <button
           type="button"
           onClick={onEdit}
-          className="rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+          className="rounded-lg border border-zinc-200 px-3 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
         >
           Edit listing
         </button>
+        <a
+          href={`/app/catalog#${listing.slug}`}
+          className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700"
+        >
+          View listing
+        </a>
+      </div>
+      <div className="mt-4 border-t border-zinc-200 pt-3 dark:border-zinc-800">
         <button
           type="button"
           onClick={onUnpublish}
-          disabled={submitting}
-          className="rounded-lg bg-zinc-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-zinc-700 disabled:opacity-50 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200"
+          className="rounded px-1 py-1 text-xs font-medium text-zinc-600 hover:text-red-700 hover:underline dark:text-zinc-400 dark:hover:text-red-300"
         >
           Unpublish
         </button>

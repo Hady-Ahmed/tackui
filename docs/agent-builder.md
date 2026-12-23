@@ -545,6 +545,11 @@ with the same ordering and failure posture.
 
 ## Publishing to the catalog (#416 — publish core)
 
+The editor's **Publish to catalog** action uses the saved agent. Save pending
+changes first. Once the listing is live, the same action becomes **Manage
+listing**. See [the catalog UI](./catalog.md#publish--catalog-ui-414) for the card
+preview, document sharing, and install actions.
+
 A builder agent can be published to the catalog as a **builder-origin
 listing** (`agent_templates.origin = 'builder'`, migration 0019). The
 listing live-tracks the agent (no config copy — the install flow

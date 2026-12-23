@@ -278,8 +278,8 @@ row's right edge.
   surfaces render the same copy from
   `lib/agents/shareable-on-publish.ts`. Turning it OFF stops future
   copies and stays one click — the privacy-safe direction never grows
-  friction. The publish dialog's inline toggle edits the SAME column
-  through the SAME route — one fact, two surfaces; the ask renders
+  friction. **Include a copy of the documents** in the publish dialog
+  edits the same column through the same route. The confirmation renders
   inline there (the dialog already owns the page's one modal), while
   /knowledge uses the shared ConfirmDialog with a primary-toned
   confirm.

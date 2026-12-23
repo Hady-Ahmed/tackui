@@ -102,6 +102,7 @@ export function BuilderForm({
   connectorsError,
   retryConnectors,
   onSaved,
+  onPublish,
   onOpenChat,
   onDeleted,
   publishListing,
@@ -139,6 +140,7 @@ export function BuilderForm({
   retryConnectors: () => Promise<void>;
   /** Lets the parent open a created agent or refresh the edited row. */
   onSaved: (agent: PublicAgent) => void;
+  onPublish?: () => void;
   onOpenChat: () => void;
   /** A successful delete (edit mode only). The parent refreshes the table. */
   onDeleted?: () => void;
@@ -914,6 +916,17 @@ export function BuilderForm({
               >
                 Open in chat
               </button>
+              {onPublish && (
+                <button
+                  type="button"
+                  onClick={onPublish}
+                  disabled={saving || deleting || !noChanges}
+                  title={!noChanges ? "Save changes before publishing" : undefined}
+                  className="rounded-lg border border-zinc-200 px-3 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                >
+                  {publishListing?.isActive ? "Manage listing" : "Publish to catalog"}
+                </button>
+              )}
               <span role="status" className="text-sm text-zinc-600 dark:text-zinc-300">
                 {savedNotice && noChanges ? "Changes saved" : !noChanges && !staleSnapshot && !saving ? "Unsaved changes" : ""}
               </span>

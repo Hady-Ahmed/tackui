@@ -424,6 +424,22 @@ describe("BuilderForm — saving and returning to chat", () => {
     expect(onCancel).toHaveBeenCalledOnce();
   });
 
+  it("opens publishing for the saved agent and requires saving draft edits first", async () => {
+    const onPublish = vi.fn();
+    const patchBodies = stubEditFetch();
+    render(<BuilderForm {...builderProps({ mode: "edit", agentId: SAVE_AGENT.id, onPublish })} />);
+
+    const publish = await screen.findByRole<HTMLButtonElement>("button", { name: "Publish to catalog" });
+    fireEvent.click(publish);
+    expect(onPublish).toHaveBeenCalledOnce();
+    expect(patchBodies).toEqual([]);
+
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "Uncommitted draft" } });
+    expect(publish.disabled).toBe(true);
+    fireEvent.click(publish);
+    expect(onPublish).toHaveBeenCalledOnce();
+  });
+
   it("saves in place, updates the baseline, and opens chat only on request", async () => {
     const onSaved = vi.fn();
     const onOpenChat = vi.fn();

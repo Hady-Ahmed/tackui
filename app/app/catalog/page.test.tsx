@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { PublicAgent } from "@/lib/agents/agents.config";
 import type { CatalogSurfaceEntry } from "@/lib/catalog/catalog.config";
 import CatalogPage from "./page";
 
@@ -74,6 +75,8 @@ function builderEntry(
 type StubOptions = {
   /** The GET /api/catalog list answer. */
   catalog?: CatalogSurfaceEntry[];
+  agents?: PublicAgent[];
+  credentials?: { provider: string; fields: string[] }[];
   /** GET /api/catalog/[id] per builder card (the knowledge preview). */
   detailByListing?: Record<string, { status: number; body: unknown }>;
   /** POST install results, by template id. */
@@ -105,7 +108,10 @@ function stubFetch(options: StubOptions) {
       return json(options.catalog ?? []);
     }
     if (url === "/api/agents" && method === "GET") {
-      return json([]);
+      return json(options.agents ?? []);
+    }
+    if (url === "/api/credentials" && method === "GET") {
+      return json({ credentials: options.credentials ?? [] });
     }
     const detail = url.match(/^\/api\/catalog\/([^/]+)$/);
     if (detail && method === "GET") {
@@ -312,6 +318,81 @@ describe("CatalogPage — builder-origin cards (#414)", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Install your own copy" }));
     await screen.findByText(/your workspace already has its own copy of weather bot/i);
+  });
+});
+
+const INSTALLED_COPY: PublicAgent = {
+  id: "installed-agent",
+  name: "Weather Bot",
+  description: "Forecasts by city",
+  orgId: "installing-workspace",
+  sourceTemplateId: "tpl-builder",
+  origin: "builder",
+  authMode: "none",
+  hasJwtSecret: false,
+  jwtSecretStatus: "none",
+  requirements: {
+    model: {
+      provider: "openai-responses",
+      id: "gpt-4.1-mini",
+      name: "OpenAIResponses",
+      depKey: "openai_api_key",
+      platformTier: false,
+    },
+    tools: [],
+    connectors: [],
+  },
+};
+
+describe("CatalogPage — listing and chat handoffs", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    window.history.replaceState(null, "", "/");
+  });
+
+  const cardDetail = { "tpl-builder": { status: 200, body: { knowledge: { state: "none" } } } };
+
+  it("opens key setup for the model's vendor after installing a new copy", async () => {
+    stubFetch({
+      catalog: [builderEntry()],
+      detailByListing: cardDetail,
+      installResults: { "tpl-builder": { status: 201, body: { installed: true, agent: INSTALLED_COPY } } },
+    });
+    // The returned agent is usable immediately if the list refresh fails.
+    const fetchMock = vi.mocked(fetch);
+    const fetchRoute = fetchMock.getMockImplementation()!;
+    let installed = false;
+    fetchMock.mockImplementation(async (input, init) => {
+      if (String(input) === "/api/agents" && installed) return new Response(null, { status: 503 });
+      const response = await fetchRoute(input, init);
+      if (init?.method === "POST") installed = true;
+      return response;
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Install your own copy" }));
+    const addKey = await screen.findByRole("link", { name: "Add API key" });
+    expect(addKey.getAttribute("href")).toBe("/app/credentials#key-openai");
+    expect(screen.getByText("OpenAI API key required")).toBeTruthy();
+    expect(screen.getByText("Installed", { exact: true })).toBeTruthy();
+  });
+
+  it("focuses the linked listing and opens the workspace's installed agent when its key is saved", async () => {
+    window.history.replaceState(null, "", "/app/catalog#weather-bot");
+    stubFetch({
+      catalog: [builderEntry()],
+      agents: [INSTALLED_COPY],
+      credentials: [{ provider: "openai", fields: ["api_key"] }],
+      detailByListing: cardDetail,
+    });
+    renderPage();
+
+    const chat = await screen.findByRole("link", { name: "Open in chat" });
+    expect(chat.getAttribute("href")).toBe("/app?agent=installed-agent");
+    const listing = screen.getByRole("article", { name: "Weather Bot" });
+    expect(listing.id).toBe("weather-bot");
+    expect(document.activeElement).toBe(listing);
   });
 });
 

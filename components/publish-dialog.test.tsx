@@ -200,10 +200,10 @@ describe("PublishDialog — the KB section (#414)", () => {
     renderDialog();
 
     // The toggle renders (the KB section exists) and starts OFF.
-    const toggle = await screen.findByRole("switch", { name: /shareable on publish/i });
+    const toggle = await screen.findByRole("switch", { name: /include a copy of the documents/i });
     expect((toggle as HTMLInputElement).checked).toBe(false);
     // The one-line explanation of what installers get is there too.
-    expect(screen.getByText(/installers get a copy of these documents/i)).toBeTruthy();
+    expect(screen.getByText(/applies to future installs of any published agent/i)).toBeTruthy();
 
     // The ask is inline (the dialog is already the page's modal): the
     // switch stays OFF and no PATCH fires until Share on publish.
@@ -245,7 +245,7 @@ describe("PublishDialog — the KB section (#414)", () => {
     });
     renderDialog();
 
-    const toggle = await screen.findByRole("switch", { name: /shareable on publish/i });
+    const toggle = await screen.findByRole("switch", { name: /include a copy of the documents/i });
     fireEvent.click(toggle);
     fireEvent.click(
       within(
@@ -273,7 +273,7 @@ describe("PublishDialog — the KB section (#414)", () => {
     });
     renderDialog();
 
-    const toggle = await screen.findByRole("switch", { name: /shareable on publish/i });
+    const toggle = await screen.findByRole("switch", { name: /include a copy of the documents/i });
     expect((toggle as HTMLInputElement).checked).toBe(true);
     fireEvent.click(toggle);
 
@@ -306,7 +306,7 @@ describe("PublishDialog — the KB section (#414)", () => {
     renderDialog();
 
     await screen.findByText("Publish to the catalog");
-    expect(screen.queryByText(/shareable on publish/i)).toBeNull();
+    expect(screen.queryByRole("switch")).toBeNull();
     expect(screen.queryByText(/knowledge base/i)).toBeNull();
   });
 
@@ -345,12 +345,15 @@ describe("PublishDialog — the publish flow", () => {
     expect(
       (screen.getByLabelText(/description/i) as HTMLTextAreaElement).value,
     ).toBe("Forecasts by city");
-    // The attribution preview: the session user + active org.
-    expect(screen.getByText("by Ada Lovelace · Tack UI")).toBeTruthy();
+    const preview = within(screen.getByRole("region", { name: "Catalog card preview" }));
+    expect(preview.getByText("by Ada Lovelace · Tack UI")).toBeTruthy();
+    expect(preview.getByRole("heading", { name: "Weather Bot" })).toBeTruthy();
+    expect(preview.getByText("Forecasts by city")).toBeTruthy();
 
     fireEvent.change(screen.getByLabelText(/tagline/i), {
       target: { value: "Live forecasts" },
     });
+    expect(preview.getByText("Live forecasts")).toBeTruthy();
     // fireEvent.submit — the deterministic form-submission trigger (a
     // submit-button click's implicit submission is flaky under jsdom).
     fireEvent.submit(
@@ -363,8 +366,10 @@ describe("PublishDialog — the publish flow", () => {
       tagline: "Live forecasts",
       description: "Forecasts by city",
     });
-    await waitFor(() => expect(onStateChange).toHaveBeenCalledWith(LISTING));
-    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    const viewListing = await screen.findByRole("link", { name: "View listing" });
+    expect(viewListing.getAttribute("href")).toBe("/app/catalog#weather-bot");
+    expect(onStateChange).toHaveBeenCalledWith(LISTING);
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it("409 already published: lands on the published pane with the error and the View listing link", async () => {
@@ -391,7 +396,7 @@ describe("PublishDialog — the publish flow", () => {
     await screen.findByRole("heading", { name: "Published" });
     await screen.findByText(/already published/i);
     const view = screen.getByText("View listing").closest("a");
-    expect(view?.getAttribute("href")).toBe("/catalog#weather-bot");
+    expect(view?.getAttribute("href")).toBe("/app/catalog#weather-bot");
     expect(onStateChange).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
     // The published pane offers the Unpublish control.
@@ -439,7 +444,7 @@ describe("PublishDialog — the publish flow", () => {
 
     // Opens at the published pane (initialView "publish" + active listing).
     await screen.findByText("Published");
-    expect(screen.getByText(/\/catalog#weather-bot/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "View listing" }).getAttribute("href")).toBe("/app/catalog#weather-bot");
 
     // Unpublish → the confirm pane, with the truthful copy (installed
     // copies keep their copy; nothing is deleted; their agents pause
@@ -493,8 +498,8 @@ describe("PublishDialog — edit listing copy while published (#431)", () => {
     ).toBe("Stored listing copy");
     expect(screen.getByRole("button", { name: /^save$/i })).toBeTruthy();
     expect(screen.queryByText("Publish to the catalog")).toBeNull();
-    // The attribution preview is publish-flow framing — not on the edit.
-    expect(screen.queryByText(/by Ada Lovelace/)).toBeNull();
+    const preview = within(screen.getByRole("region", { name: "Catalog card preview" }));
+    expect(preview.getByText("Stored listing copy")).toBeTruthy();
   });
 
   it("saving PATCHes the card copy and closes the dialog on 200", async () => {
@@ -571,13 +576,13 @@ describe("PublishDialog — edit listing copy while published (#431)", () => {
   });
 });
 
-describe("PublishDialog — the sealed-copy relabel (#433)", () => {
+describe("PublishDialog — publishing expectations", () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
   });
 
-  it("the publish form's explainer promises a copy — never an editable one", async () => {
+  it("explains copy ownership and API keys before publishing", async () => {
     stubFetch({
       publishState: { status: 200, body: { listing: null } },
       attachment: { status: 200, body: { kb: null, canCurate: false, kbOwnerName: null } },
@@ -585,32 +590,8 @@ describe("PublishDialog — the sealed-copy relabel (#433)", () => {
     renderDialog();
 
     await screen.findByText("Publish to the catalog");
-    // The relabeled explainer (#433): the installer owns the runtime —
-    // own keys, isolated workspace — the recipe stays the author's, and
-    // the withdrawal semantics say unpublishing pauses installed copies.
-    expect(screen.getByText(/install their own copy of this agent/i)).toBeTruthy();
-    expect(screen.getByText(/isolated from yours/i)).toBeTruthy();
-    expect(screen.getByText(/installed copies are sealed, their configuration locked/i)).toBeTruthy();
-    expect(screen.getByText(/unpublishing the listing pauses them until you republish/i)).toBeTruthy();
-    // The over-promise must not survive anywhere in the dialog.
-    expect(screen.queryByText(/editable copy/i)).toBeNull();
-  });
-
-  it("the published pane's install line is sealed-shape and composes with the Edit listing control", async () => {
-    stubFetch({
-      publishState: { status: 200, body: { listing: LISTING } },
-      attachment: { status: 200, body: { kb: null, canCurate: false, kbOwnerName: null } },
-    });
-    renderDialog();
-
-    await screen.findByText("Published");
-    expect(screen.getByText(/workspaces that install it get their own copy/i)).toBeTruthy();
-    expect(screen.getByText(/it runs with their own api keys/i)).toBeTruthy();
-    expect(screen.getByText(/the recipe stays yours: installers can't edit it/i)).toBeTruthy();
-    // The over-promise must not survive...
-    expect(screen.queryByText(/editable copy/i)).toBeNull();
-    // ...and the relabel composes with #431's affordance on the pane.
-    expect(screen.getByRole("button", { name: /edit listing/i })).toBeTruthy();
+    expect(screen.getByText(/installers get their own copy and use their own api keys/i)).toBeTruthy();
+    expect(screen.getByText(/you manage the agent’s configuration/i)).toBeTruthy();
   });
 });
 

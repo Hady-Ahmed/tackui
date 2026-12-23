@@ -725,6 +725,9 @@ function AgentsPageInner() {
 
   const showPanel = formOpen;
   const panelIsBuilder = editing ? editing.kind === "builder" : addKind === "builder";
+  const editedBuilder = editing?.kind === "builder"
+    ? agents.find((agent) => agent.id === editing.id && canEditOwnBuilderAgent(agent, currentUserId))
+    : undefined;
 
   return (
     <div className="min-h-screen bg-zinc-50 dark:bg-black">
@@ -840,6 +843,7 @@ function AgentsPageInner() {
                   connectorsError={connectorsError}
                   retryConnectors={loadConnectors}
                   onSaved={handleBuilderSaved}
+                  onPublish={editedBuilder ? () => setPublishDialog({ agent: editedBuilder, initialView: "publish" }) : undefined}
                   onOpenChat={() => {
                     if (editing) router.push(chatHref(editing.id, editing.id === fromAgent ? fromThread : null));
                   }}

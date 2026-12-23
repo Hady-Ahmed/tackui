@@ -13,7 +13,9 @@ import { useCanManageAgents } from "@/lib/auth/use-can-manage-agents";
 import { useBilling } from "@/lib/billing/use-billing";
 import { UpgradeDialog } from "@/components/upgrade-dialog";
 import { BackToChat } from "@/components/back-to-chat";
-import { ExpandableText } from "@/components/expandable-text";
+import { CatalogCardCopy } from "@/components/catalog-card-copy";
+import { useFocusFragment } from "@/components/use-focus-fragment";
+import { requiredCredentialFields } from "@/lib/agents/credential-requirements";
 import { ReportListingDialog } from "@/components/report-listing-dialog";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { buildTakedownConfirmMessage } from "@/lib/catalog/takedown-confirm";
@@ -61,12 +63,15 @@ import { extractErrorMessage, prettySlug } from "@/components/builder/builder-co
 /** The builder-arm shape of a surface entry (the moderation callbacks'). */
 type BuilderSurfaceEntry = Extract<CatalogSurfaceEntry, { origin: "builder" }>;
 
+type SavedCredential = { provider: string; fields: string[] };
+
 export default function CatalogPage() {
   const router = useRouter();
   const { canManage, loading: canManageLoading } = useCanManageAgents();
   const { billing } = useBilling();
   const [entries, setEntries] = useState<CatalogSurfaceEntry[]>([]);
   const [agents, setAgents] = useState<PublicAgent[]>([]);
+  const [savedCredentials, setSavedCredentials] = useState<SavedCredential[] | null>();
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -93,6 +98,34 @@ export default function CatalogPage() {
   const maxAgents = isSaas ? (billing?.limits?.maxAgents ?? null) : null;
   const liveAgentCount = agents.filter((a) => !a.templateRemovedAt).length;
   const atCap = maxAgents !== null && liveAgentCount >= maxAgents;
+  const hasInstalledBuilder = agents.some(
+    (agent) => agent.sourceTemplateId && !agent.templateRemovedAt && agent.requirements,
+  );
+  useFocusFragment(!canManageLoading && !loading);
+
+  useEffect(() => {
+    if (!hasInstalledBuilder) return;
+    let active = true;
+    async function loadCredentials() {
+      try {
+        const res = await fetch("/api/credentials");
+        const data = res.ok ? await res.json() : null;
+        if (active) setSavedCredentials(Array.isArray(data?.credentials) ? data.credentials : null);
+      } catch {
+        // Chat remains available if key status can't be checked.
+        if (active) setSavedCredentials(null);
+      }
+    }
+    function onPageShow(event: PageTransitionEvent) {
+      if (event.persisted) void loadCredentials();
+    }
+    void loadCredentials();
+    window.addEventListener("pageshow", onPageShow);
+    return () => {
+      active = false;
+      window.removeEventListener("pageshow", onPageShow);
+    };
+  }, [hasInstalledBuilder]);
 
   const load = useCallback(async () => {
     try {
@@ -155,6 +188,13 @@ export default function CatalogPage() {
             ? `Your workspace already has its own copy of ${entry.name}.`
             : `${entry.name} is up to date.`,
       );
+      const installedAgent: PublicAgent | undefined = data.agent;
+      if (installedAgent?.sourceTemplateId === entry.id) {
+        setAgents((previous) => [
+          ...previous.filter((agent) => agent.sourceTemplateId !== entry.id),
+          installedAgent,
+        ]);
+      }
       await load();
     } catch {
       setError("Network error — please try again.");
@@ -238,7 +278,7 @@ export default function CatalogPage() {
         </header>
 
         {message && (
-          <div className="mb-6 rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-700 dark:border-green-900 dark:bg-green-950 dark:text-green-300">
+          <div role="status" className="mb-6 rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-700 dark:border-green-900 dark:bg-green-950 dark:text-green-300">
             {message}
           </div>
         )}
@@ -258,7 +298,8 @@ export default function CatalogPage() {
               <CatalogCard
                 key={entry.id}
                 entry={entry}
-                installed={agents.find((a) => a.sourceTemplateId === entry.id)}
+                installed={agents.find((a) => a.sourceTemplateId === entry.id && !a.templateRemovedAt)}
+                savedCredentials={savedCredentials}
                 orgPlan={orgPlan}
                 isSaas={isSaas}
                 atCap={atCap}
@@ -315,6 +356,7 @@ export default function CatalogPage() {
 function CatalogCard({
   entry,
   installed,
+  savedCredentials,
   orgPlan,
   isSaas,
   atCap,
@@ -327,6 +369,7 @@ function CatalogCard({
 }: {
   entry: CatalogSurfaceEntry;
   installed: PublicAgent | undefined;
+  savedCredentials: SavedCredential[] | null | undefined;
   orgPlan: PlanId;
   isSaas: boolean;
   atCap: boolean;
@@ -356,63 +399,26 @@ function CatalogCard({
   const ctaLabel = isBuilder ? "Install your own copy" : "Add to workspace";
 
   return (
-    <div className="flex flex-col rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-950">
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex min-w-0 items-start gap-3">
-          {entry.icon ? (
-            <span className="text-2xl leading-none" aria-hidden="true">
-              {entry.icon}
-            </span>
-          ) : (
-            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-blue-100 text-sm font-medium text-blue-700 dark:bg-blue-950 dark:text-blue-300">
-              {entry.name.charAt(0).toUpperCase()}
-            </span>
-          )}
-          <div className="min-w-0">
-            <h3 className="font-medium text-zinc-900 dark:text-zinc-50">
-              {entry.name}
-            </h3>
-            {isBuilder ? (
-              // The builder card's byline: who published it, and from
-              // which workspace. Server-derived display names; null
-              // falls back to the honest collective (never a raw id).
-              <p className="mt-0.5 text-xs text-zinc-400">
-                {attributionLine(entry.authorName, entry.authorOrgName)}
-              </p>
-            ) : (
-              entry.category && (
-                <p className="mt-0.5 text-xs text-zinc-400">{entry.category}</p>
-              )
-            )}
-          </div>
-        </div>
-        {!isBuilder && entry.requiredPlan && (
+    <article
+      id={entry.slug}
+      tabIndex={-1}
+      aria-labelledby={`${entry.id}-name`}
+      className="flex scroll-mt-6 flex-col rounded-xl border border-zinc-200 bg-white p-5 target:border-blue-500 dark:border-zinc-800 dark:bg-zinc-950 dark:target:border-blue-500"
+    >
+      <CatalogCardCopy
+        name={entry.name}
+        nameId={`${entry.id}-name`}
+        icon={entry.icon}
+        byline={isBuilder ? attributionLine(entry.authorName, entry.authorOrgName) : entry.category}
+        tagline={entry.tagline}
+        description={entry.description}
+        badge={!isBuilder && entry.requiredPlan && (
           <span className="shrink-0 rounded-full bg-blue-600 px-2 py-0.5 text-[11px] font-medium text-white">
             {locked ? "🔒 " : ""}
             {entry.requiredPlan === "pro" ? "Pro" : "Team"}
           </span>
         )}
-      </div>
-
-      {/* Cards clamp long copy (tagline 2 / description 4 lines) so one
-          verbose template can't blow the grid into giant uneven rows —
-          the Show more/less toggle only renders on actual overflow. */}
-      {entry.tagline && (
-        <ExpandableText
-          text={entry.tagline}
-          lines={2}
-          className="mt-3 text-sm font-medium text-zinc-700 dark:text-zinc-300"
-        />
-      )}
-      {entry.description && (
-        <ExpandableText
-          text={entry.description}
-          lines={4}
-          // pre-line: literal line breaks typed in the admin form render
-          // as breaks (HTML collapses newlines in a plain <p> otherwise).
-          className="mt-2 whitespace-pre-line text-sm text-zinc-500 dark:text-zinc-400"
-        />
-      )}
+      />
 
       {/* Builder cards: the three-state knowledge preview + the
           owned-copy framing — what installing actually creates. */}
@@ -431,14 +437,7 @@ function CatalogCard({
             unlock
           </button>
         ) : installed ? (
-          // Live propagation for platform installs (template edits reach
-          // installed agents automatically — there's no user-facing
-          // update action); builder installs are snapshots, so the check
-          // line says "your copy", never "up to date".
-          <div className="flex w-full items-center justify-center gap-2 rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-500 dark:border-zinc-800">
-            <span className="text-green-600 dark:text-green-400">✓</span>
-            {isBuilder ? "Your copy is installed" : "Added to workspace"}
-          </div>
+          <InstalledActions agent={installed} savedCredentials={savedCredentials} />
         ) : canManage ? (
           atCap ? (
             // At the plan's agent cap the install would just 402 — the
@@ -490,6 +489,50 @@ function CatalogCard({
           </div>
         )}
       </div>
+    </article>
+  );
+}
+
+function InstalledActions({
+  agent,
+  savedCredentials,
+}: {
+  agent: PublicAgent;
+  savedCredentials: SavedCredential[] | null | undefined;
+}) {
+  const required = agent.requirements ? requiredCredentialFields(agent.requirements) : null;
+  const checking = Boolean(required?.size && savedCredentials === undefined);
+  const missing = savedCredentials && required
+    ? [...required].find(([provider, fields]) => {
+        const saved = savedCredentials.find((item) => item.provider === provider)?.fields ?? [];
+        return [...fields].some((field) => !saved.includes(field));
+      })
+    : undefined;
+  const provider = missing?.[0];
+  const singleApiKey = missing?.[1].size === 1 && missing[1].has("api_key");
+
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+        <span className="font-medium text-green-700 dark:text-green-400">Installed</span>
+        {provider && (
+          <span className="text-zinc-600 dark:text-zinc-400">
+            {prettySlug(provider)} {singleApiKey ? "API key required" : "credentials required"}
+          </span>
+        )}
+      </div>
+      {checking ? (
+        <p className="rounded-lg border border-zinc-200 px-4 py-2 text-center text-sm text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
+          Checking API keys…
+        </p>
+      ) : (
+        <a
+          href={provider ? `/app/credentials#key-${encodeURIComponent(provider)}` : `/app?agent=${encodeURIComponent(agent.id)}`}
+          className="block rounded-lg bg-blue-600 px-4 py-2 text-center text-sm font-medium text-white transition-colors hover:bg-blue-700"
+        >
+          {provider ? "Add API key" : "Open in chat"}
+        </a>
+      )}
     </div>
   );
 }

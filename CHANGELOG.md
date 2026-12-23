@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: Publish and launch agents from the catalog flow.** Publish from
+  the editor with a live card preview, then open the exact listing. Installed
+  cards link to chat or to the API keys the agent requires.
+
 - **Fixed: Close the agent editor in place.** A single Close editor control
   returns to the Agents list, and Back to chat still opens the original conversation.
 

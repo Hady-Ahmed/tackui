@@ -184,7 +184,7 @@ function PublicCatalogCard({
           </p>
         )}
         <Link
-          href={signedIn ? "/app/catalog" : "/signup"}
+          href={signedIn ? `/app/catalog#${entry.slug}` : "/signup"}
           className={`block rounded-lg px-4 py-2 text-center text-sm font-medium transition-all active:scale-[0.98] ${
             signedIn
               ? "bg-zinc-900 text-white hover:bg-zinc-700 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200"

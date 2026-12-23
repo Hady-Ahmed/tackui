@@ -576,8 +576,8 @@ SaaS-only:
 
 The publish flow's designed surface is the catalog itself: a published
 listing is visible and installable in-app (`/app/catalog`) and on the
-public `/catalog` page (SaaS mode), and the author manages it from the
-agents table.
+public `/catalog` page (SaaS mode). The author manages the listing from
+the agent editor or the agents table.
 
 - **Browse list shape** — `GET /api/catalog`'s default list is the
   CATALOG SURFACE: active platform templates (existing order) followed
@@ -610,7 +610,9 @@ agents table.
   are `whitespace-nowrap` — a long slug no longer forces the name, gate
   and action cluster onto extra lines — while the endpoint column
   truncates (full URL in its `title`).
-- **The author's surfaces** — the /agents table renders the publish
+- **The author's surfaces** — the editor offers **Publish to catalog** on a
+  saved, author-owned builder agent and **Manage listing** after it goes
+  live. The /agents table also renders the publish
   affordance on author-owned builder rows (`canEditBuilderRow`, the
   exact gate the routes enforce): "Publish…" on a never/un-published
   agent, or the "Published" chip + "Unpublish" for a live listing
@@ -624,11 +626,13 @@ agents table.
   author-or-org-manager, `agentRead` bucket, answers
   `{ listing: PublicBuilderListing | null }`). A failed state read
   renders a muted retry line — never a silently hidden affordance.
-- **The publish dialog** (`components/publish-dialog.tsx`) — opened
-  from the row, it fetches the publish state and the attachment GET
+- **The publish dialog** (`components/publish-dialog.tsx`) fetches the
+  publish state and the attachment GET
   (`{ kb, canCurate, kbOwnerName }`) in parallel and renders: the
-  publish form, the published pane (`/catalog#slug` link + Edit
-  listing + Unpublish), and the unpublish confirm. The form's prefill
+  publish form, the published pane, and the unpublish confirm. Publishing
+  lands on the published pane. Its primary **View listing** link opens
+  and focuses the exact card at `/app/catalog#slug` in both deployment modes.
+  **Edit listing** and **Unpublish** are secondary actions. The form's prefill
   priority: an existing (possibly unpublished) listing's stored card
   copy — an unpublish cycle preserves the author's copy — else the
   agent's own name/description. The published pane's **Edit listing**
@@ -637,9 +641,9 @@ agents table.
   editable while published; 200 closes the dialog and updates the row
   from the response, errors surface in-pane like the form's. The form
   mode is derived from the listing state: a LIVE listing's form PATCHes
-  the edit, an unpublished one POSTs the re-publish. The attribution
-  preview "by \<you\> · \<org\>" is the session user + active org
-  (both client-side facts on the author's own surface). The confirm
+  the edit, an unpublished one POSTs the re-publish. The live card preview
+  shares the catalog card's name, icon, tagline, description, and byline
+  layout. The byline uses the session user and active org. The confirm
   copy states the truth: the listing leaves the catalog and new
   installs stop, installed workspaces keep their copy (nothing is
   deleted) but their agents pause until republish (installed copies
@@ -648,15 +652,16 @@ agents table.
   response names the listing). Focus is managed per the app-wide dialog
   contract (#503): the form panes open on their first field, the
   unpublish confirm on Cancel, Tab cycles within the dialog, and close
-  returns focus to the row control that opened it.
+  returns focus to the control that opened it.
   Rate-limit bodies surface as-is (retryable); network/5xx failures
   surface the "please try again" copy. The KB section rides the form:
   - no KB attached → no section at all;
   - the author IS the KB owner (`kb.createdBy === currentUserId` —
     the pinned gate; admin authors use /knowledge) → the inline
-    "Shareable on publish" toggle, optimistic through
+    **Include a copy of the documents** toggle, optimistic through
     `PATCH /api/kb/[id]` with revert-on-failure — the SAME column the
-    /knowledge page's toggle edits, so the two surfaces can't drift;
+    /knowledge page's toggle edits. It saves immediately and affects
+    future installs of any published agent using that knowledge base;
   - a different owner → a read-only line naming them (the attachment
     GET's `kbOwnerName`), falling back to "org admins" for legacy
     no-owner rows.
@@ -668,11 +673,15 @@ agents table.
   helper (catalog.config — client-safe). Platform cards keep the
   managed-plugin framing (category, plan badge, "Add to workspace");
   builder cards carry the attribution byline, the owned-copy framing
-  ("Install your own copy" CTA; "✓ Your copy is installed" once
-  installed — the no-op answer's `installed: false` keys the "already
+  ("Install your own copy" CTA; **Installed** once installed — the
+  no-op answer's `installed: false` keys the "already
   has its own copy" message, since the install endpoint never re-syncs
   and the sync (#434) is a separate, installer-initiated affordance),
-  and the knowledge preview.
+  and the knowledge preview. Installed cards offer **Open in chat** for
+  the workspace's own agent. If the saved credential field names lack
+  a required model, embedding, or toolkit key, the card offers **Add API
+  key** and links to that provider on the API keys page. This is a
+  presence check. The run gate still validates dependencies.
 - **The installer card's knowledge preview** — fetched lazily per
   builder card via `GET /api/catalog/[id]` (the live three-state
   resolution; a service read per card, like the KB page's counts).

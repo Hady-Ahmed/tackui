@@ -44,6 +44,7 @@ import { consumePlatformKeyQuota } from "@/lib/ratelimit/platform-quota";
 import { getEnforcementLimits, formatCountdown } from "@/lib/plans/enforcement";
 import { SAAS_MODE } from "@/lib/config/saas";
 import { getAgent } from "./agent-store";
+import { toolCredentialContract } from "./credential-requirements";
 import type { AgentEntry, AgentRequirements } from "./agents.config";
 import type { RunContextItem, RequestUser } from "@/lib/auth/request-context";
 
@@ -361,14 +362,9 @@ export async function resolveBuilderRequirements(
     // single-dep field is null (upstream row inconsistency) — skipping it
     // would let a tool the gate can never satisfy run unrequested and
     // fail mid-run. Fail closed: demand the contract's deps.
-    const contract = tool.credentials?.length
-      ? tool.credentials
-      : tool.requiresKey
-        ? [{ depKey: tool.requiresKey, label: "API key" }]
-        : [];
-    if (contract.length === 0) continue;
-    const provider =
-      tool.provider ?? providerForDepKey(contract[0].depKey);
+    const toolCredentials = toolCredentialContract(tool);
+    if (!toolCredentials) continue;
+    const { provider, fields: contract } = toolCredentials;
     for (const cred of contract) reservedDepKeys.add(cred.depKey);
     const fields = runnerFields[provider] ?? {};
     const missing = contract.filter(

@@ -43,6 +43,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { BackToChat } from "@/components/back-to-chat";
 import { ConfirmDialog } from "@/components/confirm-dialog";
+import { useFocusFragment } from "@/components/use-focus-fragment";
 import { prettifyProviderLabel } from "@/lib/credentials/label";
 
 /** One saved row from GET /api/credentials. */
@@ -82,6 +83,7 @@ export function CredentialsPage() {
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [knowledgeDegraded, setKnowledgeDegraded] = useState(false);
   const [loading, setLoading] = useState(true);
+  useFocusFragment(!loading);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [savingProvider, setSavingProvider] = useState<string | null>(null);
@@ -377,7 +379,7 @@ export function CredentialsPage() {
                   const incomplete =
                     known === true && meta != null && !coversContract(c.provider);
                   return (
-                    <li key={c.provider} className="py-3">
+                    <li id={`key-${c.provider}`} tabIndex={-1} key={c.provider} className="scroll-mt-6 py-3 target:rounded-lg target:outline-2 target:outline-blue-500">
                       <div className="flex items-center justify-between gap-3">
                         <div className="min-w-0">
                           <p className="truncate text-sm font-medium">{label}</p>
@@ -538,8 +540,10 @@ export function CredentialsPage() {
                   const complete = fields.every((f) => (values[f.key] ?? "").trim().length > 0);
                   return (
                     <li
+                      id={`key-${provider}`}
+                      tabIndex={-1}
                       key={provider}
-                      className="rounded-xl border border-zinc-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-950"
+                      className="scroll-mt-6 rounded-xl border border-zinc-200 bg-white p-3 target:border-blue-500 dark:border-zinc-800 dark:bg-zinc-950 dark:target:border-blue-500"
                     >
                       <div className="flex items-center justify-between gap-3">
                         <div className="min-w-0">
