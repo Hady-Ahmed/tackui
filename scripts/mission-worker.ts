@@ -8,7 +8,7 @@
  * read env at module load, and Next.js does not hot-reload them.
  *
  * This process never runs migrations — the app does that at boot. It waits
- * (bounded) for migration 0039, then claims and runs missions. SIGINT/SIGTERM
+ * (bounded) for its required migration, then claims and runs missions. SIGINT/SIGTERM
  * stop claiming, abort in-flight runs, and give them a bounded window to mark
  * their cycle interrupted and release the lease; anything slower is settled by
  * lease recovery.

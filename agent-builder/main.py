@@ -22,6 +22,7 @@ Wiring:
 import os
 from pathlib import Path
 from typing import Dict, List, Optional
+from uuid import UUID
 
 from dotenv import load_dotenv
 load_dotenv(Path(__file__).parent / ".env")
@@ -79,7 +80,7 @@ def platform_scope_mappings() -> Dict[str, List[str]]:
 
 
 def attach_platform_routes(app: FastAPI) -> None:
-    """The builder-facing platform catalog endpoints.
+    """The catalog and Mission cleanup endpoints used by TackUI.
 
     The client proxies these (server-side, service token): /platform/models
     renders the model picker — every enabled model row is selectable, and
@@ -90,6 +91,19 @@ def attach_platform_routes(app: FastAPI) -> None:
     reflect the current catalog rows and refresh live when the admin edits
     them (revision-counter rebuild, no restart).
     """
+
+    @app.delete("/platform/missions/{mission_id}/sessions/{thread_id}", name="platform_mission_session_delete")
+    def delete_mission_session(mission_id: UUID, thread_id: UUID, request: Request):
+        db = request.app.state.agent_os.db
+        session_id = str(thread_id)
+        session = db.get_session(session_id, deserialize=False, runs_limit=1)
+        if (
+            session is not None
+            and session.get("session_type") == "agent"
+            and session.get("agent_id") == f"mission-{mission_id}"
+        ):
+            db.delete_session(session_id, user_id=session["user_id"])
+        return {"ok": True}
 
     @app.get("/platform/models", name="platform_model_catalog")
     def get_platform_models(request: Request):

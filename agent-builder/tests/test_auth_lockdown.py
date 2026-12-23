@@ -26,6 +26,7 @@ PLATFORM_ADMIN_REQUESTS = [
     ("DELETE", "/platform/connectors/{connector_id}", None),
     ("GET", "/platform/models", None),
     ("GET", "/platform/tools", None),
+    ("DELETE", "/platform/missions/{mission_id}/sessions/{thread_id}", None),
     # Knowledge (#233) — admin/service-token scope only (tackui proxies).
     ("GET", "/platform/knowledge/config", None),
     ("GET", "/platform/knowledge/{component_id}", None),

@@ -1162,6 +1162,10 @@ Missions reuse the model and tool catalogs and this credential resolver.
 The Mission run endpoint builds a fresh AgentOS execution agent from the
 Mission configuration and checks selected functions after discovery and
 on approval resume. See [Mission tool approvals](missions.md#tool-approvals).
+After a Mission is deleted, the worker's service token can call
+`DELETE /platform/missions/:missionId/sessions/:threadId`. AgentOS verifies
+the session's execution agent ID before deleting the session and its runs.
+A missing session is a successful no-op, so the worker can safely retry.
 
 ## Platform-key quota — `lib/ratelimit/platform-quota.ts`
 
