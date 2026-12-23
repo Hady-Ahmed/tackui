@@ -856,6 +856,16 @@ describe("KnowledgeManager — the curation panel", () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+    window.history.replaceState(null, "", "/knowledge");
+  });
+
+  it("opens the base named by the builder's document link", async () => {
+    window.history.replaceState(null, "", "/knowledge?kb=kb-own");
+    stubKbFetch({ kbs: () => [OWN, OTHER], docsByKb: { "kb-own": [DOC_DONE] } });
+    renderManager();
+    await screen.findByRole("heading", { name: "Handbook" });
+    expect(await screen.findByText("handbook.pdf")).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Wiki" })).toBeNull();
   });
 
   it("opens one upload source at a time below the document list", async () => {

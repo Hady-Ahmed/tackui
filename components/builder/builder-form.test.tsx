@@ -45,8 +45,8 @@ import { buildAgentDeleteConfirmMessage } from "@/lib/catalog/delete-confirm";
  */
 
 vi.mock("next/link", () => ({
-  default: ({ href, children }: { href: string; children: ReactNode }) => (
-    <a href={href}>{children}</a>
+  default: ({ href, target, children }: { href: string; target?: string; children: ReactNode }) => (
+    <a href={href} target={target}>{children}</a>
   ),
 }));
 
@@ -142,6 +142,7 @@ function builderProps(
     connectorsError: null,
     retryConnectors: async () => {},
     onSaved: () => {},
+    onOpenChat: () => {},
     onCancel: () => {},
     ...overrides,
   };
@@ -314,7 +315,7 @@ describe("BuilderForm — the key-aware defaulting effect (component wiring)", (
 
 /* ---------------------------------------------------------------------- */
 /* Zero-diff save (#388): an untouched edit form must not PATCH at all —     */
-/* the button says "Open in chat" and the click navigates silently. The      */
+/* the builder saves edits separately from opening chat.                    */
 /* pure-logic pins live in builder-config.test.ts; this covers the wiring    */
 /* they can't: prefill → baseline → label → the no-PATCH submit.             */
 /* ------------------------------------------------------------------------ */
@@ -344,7 +345,7 @@ const SAVE_AGENT: PublicAgent = {
   },
 };
 
-describe("BuilderForm — the zero-diff save (edit mode)", () => {
+describe("BuilderForm — saving and returning to chat", () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
@@ -374,8 +375,9 @@ describe("BuilderForm — the zero-diff save (edit mode)", () => {
         };
       }
       if (url === `/api/agents/builder/${SAVE_AGENT.id}` && method === "PATCH") {
-        patchBodies.push(JSON.parse(String(init?.body ?? "{}")));
-        return { ok: true, status: 200, json: async () => SAVE_AGENT };
+        const patch = JSON.parse(String(init?.body ?? "{}"));
+        patchBodies.push(patch);
+        return { ok: true, status: 200, json: async () => ({ ...SAVE_AGENT, ...patch }) };
       }
       return {
         ok: false,
@@ -387,12 +389,8 @@ describe("BuilderForm — the zero-diff save (edit mode)", () => {
     return patchBodies;
   }
 
-  it("zero edits: the button reads 'Open in chat' and the click navigates without any PATCH", async () => {
-    // The live repro: an untouched save still PATCHed (a prefilled,
-    // unchanged instructions field rode along) and the service
-    // published a content-identical config version. The fix elides
-    // same-value instructions in the payload, so the zero-diff save is
-    // a true no-op: no PATCH, straight to onSaved.
+  it("keeps Save changes separate and opens chat without PATCHing an untouched form", async () => {
+    const onOpenChat = vi.fn();
     const onSaved = vi.fn();
     const patchBodies = stubEditFetch();
     render(
@@ -402,16 +400,21 @@ describe("BuilderForm — the zero-diff save (edit mode)", () => {
           agentId: SAVE_AGENT.id,
           credentials: credentialsWith(["openai"]),
           onSaved,
+          onOpenChat,
         })}
       />,
     );
-    fireEvent.click(await screen.findByRole("button", { name: "Open in chat" }));
-    await waitFor(() => expect(onSaved).toHaveBeenCalledWith(SAVE_AGENT));
+    const open = await screen.findByRole<HTMLButtonElement>("button", { name: "Open in chat" });
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Save changes" }).disabled).toBe(true);
+    fireEvent.click(open);
+    expect(onOpenChat).toHaveBeenCalledOnce();
+    expect(onSaved).not.toHaveBeenCalled();
     expect(patchBodies).toEqual([]);
   });
 
-  it("a genuine change: the button flips to 'Save changes' and the PATCH carries only the changed field", async () => {
+  it("saves in place, updates the baseline, and opens chat only on request", async () => {
     const onSaved = vi.fn();
+    const onOpenChat = vi.fn();
     const patchBodies = stubEditFetch();
     render(
       <BuilderForm
@@ -420,15 +423,26 @@ describe("BuilderForm — the zero-diff save (edit mode)", () => {
           agentId: SAVE_AGENT.id,
           credentials: credentialsWith(["openai"]),
           onSaved,
+          onOpenChat,
         })}
       />,
     );
-    await screen.findByRole("button", { name: "Open in chat" });
+    const open = await screen.findByRole<HTMLButtonElement>("button", { name: "Open in chat" });
     fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "Renamed" } });
-    expect(screen.getByRole("button", { name: "Save changes" })).toBeTruthy();
+    expect(open.disabled).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
-    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    await screen.findByText("Changes saved");
+    expect(onSaved).toHaveBeenCalledWith(expect.objectContaining({ name: "Renamed" }));
+    expect(onOpenChat).not.toHaveBeenCalled();
     expect(patchBodies).toEqual([{ name: "Renamed" }]);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Save changes" }).disabled).toBe(true);
+
+    fireEvent.change(screen.getByLabelText(/^Description/), { target: { value: "New description" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await screen.findByText("Changes saved");
+    expect(patchBodies).toEqual([{ name: "Renamed" }, { description: "New description" }]);
+    fireEvent.click(open);
+    expect(onOpenChat).toHaveBeenCalledOnce();
   });
 });
 
@@ -581,6 +595,7 @@ describe("BuilderForm — the Tools palette name spans (#483, #619)", () => {
 
   it("toolkit header and tool-row names truncate instead of stacking per-glyph — the full label stays in the DOM", () => {
     render(<BuilderForm {...builderProps({ tools: TOOLKIT_TOOLS })} />);
+    fireEvent.click(screen.getByText("Tools", { selector: "summary span" }));
     // The collapsed toolkit header: the span whose whole text is the
     // toolkit label (the key badge reads the longer "Needs your Tavily
     // key" phrase, so the exact match lands on the name span).
@@ -633,6 +648,7 @@ describe("BuilderForm — the Tools palette name spans (#483, #619)", () => {
       },
     ];
     render(<BuilderForm {...builderProps({ tools: etsyTools })} />);
+    fireEvent.click(screen.getByText("Tools", { selector: "summary span" }));
 
     expect(screen.getByText(/Requires Etsy connection/)).toBeTruthy();
     expect(
@@ -648,6 +664,7 @@ describe("BuilderForm — the Tools palette name spans (#483, #619)", () => {
 
   it("first expand leaves an empty selection empty — the chevron is pure disclosure (#628)", () => {
     render(<BuilderForm {...builderProps({ tools: TOOLKIT_TOOLS })} />);
+    fireEvent.click(screen.getByText("Tools", { selector: "summary span" }));
     const toolkit = screen.getByRole("checkbox", {
       name: "Select all Tavily tools",
     }) as HTMLInputElement;
@@ -668,6 +685,7 @@ describe("BuilderForm — the Tools palette name spans (#483, #619)", () => {
 
   it("first expand via the toolkit name is also selection-free (#628)", () => {
     render(<BuilderForm {...builderProps({ tools: TOOLKIT_TOOLS })} />);
+    fireEvent.click(screen.getByText("Tools", { selector: "summary span" }));
     const toolkit = screen.getByRole("checkbox", {
       name: "Select all Tavily tools",
     }) as HTMLInputElement;
@@ -688,6 +706,7 @@ describe("BuilderForm — the Tools palette name spans (#483, #619)", () => {
 
   it("the toolkit checkbox is still the select-all — checking and unchecking cover every tool (#628)", () => {
     render(<BuilderForm {...builderProps({ tools: TOOLKIT_TOOLS })} />);
+    fireEvent.click(screen.getByText("Tools", { selector: "summary span" }));
     fireEvent.click(screen.getByRole("button", { name: "Expand Tavily" }));
     const toolkit = screen.getByRole("checkbox", {
       name: "Select all Tavily tools",
@@ -727,6 +746,12 @@ describe("BuilderForm — the Tools palette name spans (#483, #619)", () => {
         })}
       />,
     );
+    const summary = screen.getByText("Connectors", { selector: "summary span" }).closest("summary")!;
+    expect(summary.closest("details")?.open).toBe(false);
+    expect(summary.textContent).toContain("0 selected");
+    fireEvent.click(summary);
+    fireEvent.click(screen.getByRole("checkbox", { name: new RegExp(connectorName) }));
+    expect(summary.textContent).toContain("1 selected");
     const name = screen.getByText(connectorName);
     const url = screen.getByText(connectorUrl);
     // The name sits in a flex line beside its token chip and wraps rather
@@ -738,16 +763,13 @@ describe("BuilderForm — the Tools palette name spans (#483, #619)", () => {
     expect(url.className).toContain("block");
     expect(url.className).toContain("truncate");
     expect(url.textContent).toBe(connectorUrl);
-    // The catalog size is legible even before anything is selected.
-    expect(
-      screen.getByText(/1 available — MCP servers the agent can use at run time/),
-    ).toBeTruthy();
+
   });
 });
 
 /* ---------------------------------------------------------------------- */
 /* Knowledge section (#236 → picker + live view) — capability gating,       */
-/* attachment lifecycle, live-view curation, polling, badge. The pure-logic */
+/* attachment lifecycle, document summary, polling, and key badge.        */
 /* cases live in builder-config.test.ts; this file covers what a pure       */
 /* function can't: the fetch wiring per state, the picker's attach/switch/  */
 /* detach calls, the staged create-mode attach, the poll loop's start/stop, */
@@ -869,20 +891,10 @@ type KbFetchOptions = {
         | { status: number; body?: unknown }
         | Promise<KnowledgeDocRow[] | { status: number; body?: unknown }>)
   /** Awaited per attachment GET before the canned `{kb: …}` body returns
-   *  (consumed per call, like postGates) — holding one stages the switch
+   *  (consumed per call) — holding one stages the switch
    *  window: the re-read is in flight while the picker still shows the
    *  OLD attachment. */
   attachmentGates?: Array<() => Promise<void>>;
-  deleteResult?: { ok: boolean; status: number; body: unknown };
-  /** The DELETE rejects after `onDelete` fired — the lost response after
-   *  the delete reached the server (a network blip). */
-  deleteThrows?: boolean;
-  onDelete?: () => void;
-  /** POST /kb content results consumed per call (a batch walks the array). */
-  postResults?: Array<{ ok: boolean; status: number; body: unknown }>;
-  /** Awaited per POST before the canned result returns — holding one
-   *  stages a mid-batch in-flight upload. */
-  postGates?: Array<() => Promise<void>>;
   /** The attachment lifecycle routes' canned results (default 200 {};
    *  PUT results are consumed per call, so a retry test can fail the
    *  first attempt and pass the second). */
@@ -891,8 +903,7 @@ type KbFetchOptions = {
   /** POST /api/agents/builder — the create flow's canned result. */
   createResult?: { ok: boolean; status: number; body: unknown };
   /** DELETE /api/agents/builder/b9 — the edit-panel delete-confirm's
-   *  canned result (#501: the dialog's confirmed round-trip; the KB
-   *  routes above own the doc-row deletes). */
+   *  canned result (#501: the dialog's confirmed round-trip). */
   agentDeleteResult?: { ok: boolean; status: number; body: unknown };
 };
 
@@ -901,15 +912,12 @@ type KbFetchOptions = {
  * the capability proxies (the per-agent route in edit mode, the
  * deployment-level route in create mode — both end in /knowledge/config),
  * the attachment lifecycle (GET/PUT/DELETE on …/knowledge/attachment),
- * the org KB list (GET /api/kb), the KB-addressed content routes
- * (GET/POST /api/kb/[id]/content, DELETE …/[contentId]), the create
+ * the org KB list and document summary GET, the create
  * flow's POST /api/agents/builder, and the edit-panel delete-confirm's
  * DELETE /api/agents/builder/b9 (#501). Unguarded POSTs 500 loudly — only
  * tests that pass the matching results exercise them.
  */
 function stubKnowledgeFetch(options: KbFetchOptions) {
-  const contentDeleteCalls: string[] = [];
-  const postContentCalls: string[] = [];
   const putAttachCalls: Array<Record<string, unknown>> = [];
   const deleteAttachCalls: number[] = [];
   const createCalls: number[] = [];
@@ -993,13 +1001,6 @@ function stubKnowledgeFetch(options: KbFetchOptions) {
       }
       return jsonRes(options.kbs?.() ?? []);
     }
-    if (url.includes("/content/") && method === "DELETE") {
-      contentDeleteCalls.push(url);
-      options.onDelete?.();
-      if (options.deleteThrows) throw new TypeError("network blip after the delete reached the server");
-      const result = options.deleteResult ?? { ok: true, status: 200, body: { ok: true } };
-      return jsonRes(result.body, result.status);
-    }
     const listRoute = url.match(/^\/api\/kb\/([^/]+)\/content$/);
     if (listRoute && method === "GET") {
       const out = await (options.list?.(decodeURIComponent(listRoute[1]!)) ?? []);
@@ -1007,14 +1008,6 @@ function stubKnowledgeFetch(options: KbFetchOptions) {
       // A {status, body} return stages the raw response verbatim — the
       // stale NON-OK resolution the generation guard must swallow.
       return jsonRes(out.body ?? {}, out.status);
-    }
-    if (url.endsWith("/content") && method === "POST") {
-      postContentCalls.push(url);
-      const gate = options.postGates?.shift();
-      if (gate) await gate();
-      const result = options.postResults?.[postContentCalls.length - 1];
-      if (result) return jsonRes(result.body, result.status);
-      return jsonRes({ error: "unexpected POST in this test" }, 500);
     }
     if (url === "/api/agents/builder" && method === "POST") {
       createCalls.push(createCalls.length);
@@ -1027,8 +1020,7 @@ function stubKnowledgeFetch(options: KbFetchOptions) {
     }
     if (url === `/api/agents/builder/${KB_AGENT.id}` && method === "DELETE") {
       // The edit-panel delete's confirmed round-trip (#501) — the
-      // dialog's confirmDelete; the /content route above owns the
-      // doc-row deletes.
+      // dialog's confirmDelete.
       agentDeleteCalls.push(url);
       const result = options.agentDeleteResult ?? { ok: true, status: 200, body: {} };
       return jsonRes(result.body, result.status);
@@ -1039,7 +1031,7 @@ function stubKnowledgeFetch(options: KbFetchOptions) {
     return jsonRes({ error: `unrouted fetch: ${method} ${url}` }, 500);
   });
   vi.stubGlobal("fetch", fetchMock);
-  return { fetchMock, contentDeleteCalls, postContentCalls, putAttachCalls, deleteAttachCalls, createCalls, agentDeleteCalls };
+  return { fetchMock, putAttachCalls, deleteAttachCalls, createCalls, agentDeleteCalls };
 }
 
 function editProps(overrides: Partial<BuilderFormProps> = {}): BuilderFormProps {
@@ -1431,75 +1423,23 @@ describe("BuilderForm — the Knowledge section", () => {
 
   /* --- Edit mode: picker + live view ---------------------------------- */
 
-  it("capability available + a KB attached: the picker selects it and the live view renders the doc rows", async () => {
+  it.each([true, false])("shows an attached document count and links directly to its base (curatable: %s)", async (canCurate) => {
     stubKnowledgeFetch({
       kbs: () => [KB_ONE, KB_TWO],
       attached: () => KB_ONE,
+      canCurate,
       list: () => [kbRow()],
     });
     render(<BuilderForm {...editProps()} />);
-    await screen.findByText("Handbook.pdf");
-    // The live view addresses the KB — its header names it.
-    expect(screen.getByText(/Documents in Docs/)).toBeTruthy();
-    expect(screen.getByText("Ready")).toBeTruthy();
-    // The picker's selection tracks the attachment truth; the select and
-    // the action button agree, so no button renders. (The value rides the
-    // same async resolve as the live view — wait for it, don't race it.)
-    await waitFor(() => expect(pickerSelect().value).toBe("kb-1"));
-    expect(screen.queryByRole("button", { name: "Attach knowledge base" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Switch knowledge base" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Detach knowledge base" })).toBeNull();
-    // Key connected? Not yet — the header shows the demand (no model
-    // badge covers OpenAI — the model is Anthropic).
-    expect(screen.getByText(/Needs your OpenAI key/)).toBeTruthy();
-  });
-
-  it("a non-curatable viewer's live view is read-only — the doc list renders, no upload/delete affordances, the note says why (#384)", async () => {
-    // An agent author attaching a COLLEAGUE's KB: reads are member-wide
-    // (the doc list renders), but every upload/delete would always 403 —
-    // the server-derived canCurate bit gates the controls off and the
-    // truthful note takes their place.
-    stubKnowledgeFetch({
-      kbs: () => [KB_ONE],
-      attached: () => KB_ONE,
-      canCurate: false,
-      list: () => [kbRow()],
-    });
-    render(<BuilderForm {...editProps()} />);
-    await screen.findByText("Handbook.pdf");
-    expect(screen.getByText("Ready")).toBeTruthy();
-    // The note — the full sentence, pinned.
-    expect(
-      screen.getByText(
-        /You can view this knowledge base but not change it — only its owner and org admins can add or remove documents\./,
-      ),
-    ).toBeTruthy();
-    // No affordance that would always 403.
+    const documents = await screen.findByRole("link", { name: canCurate ? "Manage documents" : "View documents" });
+    await screen.findByText("1 document");
+    expect(documents.getAttribute("href")).toBe("/knowledge?kb=kb-1");
+    expect(documents.getAttribute("target")).toBe("_blank");
+    expect(pickerSelect().value).toBe("kb-1");
     expect(screen.queryByLabelText("Upload files")).toBeNull();
-    expect(screen.queryByText("Choose files…")).toBeNull();
-    expect(screen.queryByText("Paste text")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Add text" })).toBeNull();
-    expect(screen.queryByText("Web page")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Add URL" })).toBeNull();
-    expect(screen.queryByText("Advanced — chunk size and overlap")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
-    // The picker stays the author's — attach/switch/detach is the agent
-    // edit, independent of KB curation.
-    expect(screen.getByLabelText("Knowledge base")).toBeTruthy();
-  });
-
-  it("a curator's live view keeps the full curation UI — upload rows and per-doc delete, no read-only note", async () => {
-    stubKnowledgeFetch({
-      kbs: () => [KB_ONE],
-      attached: () => KB_ONE,
-      canCurate: true,
-      list: () => [kbRow()],
-    });
-    render(<BuilderForm {...editProps()} />);
-    await screen.findByText("Handbook.pdf");
-    expect(screen.queryByText(/You can view this knowledge base but not change it/)).toBeNull();
-    expect(screen.getByLabelText("Upload files")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Delete" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Delete$/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Detach knowledge base" })).toBeNull();
+    expect(screen.getByText(/Needs your OpenAI key/)).toBeTruthy();
   });
 
   it("a 2xx attachment body without the canCurate bit is malformed — the error banner, never a guessed posture", async () => {
@@ -1514,7 +1454,7 @@ describe("BuilderForm — the Knowledge section", () => {
     });
     render(<BuilderForm {...editProps()} />);
     await screen.findByText(/Couldn't read the attached knowledge base/);
-    expect(screen.queryByText("Handbook.pdf")).toBeNull();
+    expect(screen.queryByText("1 document")).toBeNull();
     expect(screen.queryByLabelText("Upload files")).toBeNull();
     expect(screen.queryByLabelText("Knowledge base")).toBeNull();
   });
@@ -1527,7 +1467,7 @@ describe("BuilderForm — the Knowledge section", () => {
     });
     render(<BuilderForm {...editProps()} />);
     await waitFor(() => expect(pickerSelect().value).toBe(""));
-    expect(screen.queryByText(/Documents in/)).toBeNull();
+    expect(screen.queryByRole("link", { name: "Manage documents" })).toBeNull();
     await waitForPickerReady();
     fireEvent.change(pickerSelect(), { target: { value: "kb-1" } });
     fireEvent.click(screen.getByRole("button", { name: "Attach knowledge base" }));
@@ -1548,7 +1488,7 @@ describe("BuilderForm — the Knowledge section", () => {
       list: () => [],
     });
     render(<BuilderForm {...editProps()} />);
-    await screen.findByText(/Documents in Docs/);
+    await screen.findByRole("link", { name: "Manage documents" });
     await waitForPickerReady();
     fireEvent.change(pickerSelect(), { target: { value: "kb-2" } });
     fireEvent.click(screen.getByRole("button", { name: "Switch knowledge base" }));
@@ -1562,7 +1502,7 @@ describe("BuilderForm — the Knowledge section", () => {
       list: () => [kbRow()],
     });
     render(<BuilderForm {...editProps()} />);
-    await screen.findByText(/Documents in Docs/);
+    await screen.findByRole("link", { name: "Manage documents" });
     await waitForPickerReady();
     fireEvent.change(pickerSelect(), { target: { value: "" } });
     fireEvent.click(screen.getByRole("button", { name: "Detach knowledge base" }));
@@ -1585,7 +1525,7 @@ describe("BuilderForm — the Knowledge section", () => {
       ],
     });
     render(<BuilderForm {...editProps()} />);
-    await screen.findByText(/Documents in Docs/);
+    await screen.findByRole("link", { name: "Manage documents" });
     await waitForPickerReady();
     fireEvent.change(pickerSelect(), { target: { value: "kb-2" } });
     fireEvent.click(screen.getByRole("button", { name: "Switch knowledge base" }));
@@ -1607,7 +1547,7 @@ describe("BuilderForm — the Knowledge section", () => {
       /The agent builder is unavailable right now — please try again shortly./,
     );
     expect(screen.queryByLabelText("Knowledge base")).toBeNull();
-    expect(screen.queryByText(/Documents in/)).toBeNull();
+    expect(screen.queryByRole("link", { name: "Manage documents" })).toBeNull();
     // Retry re-resolves (flip the stub's answer through a fresh render
     // would lose the banner — instead assert the retry button exists and
     // re-fires the GET).
@@ -1789,27 +1729,9 @@ describe("BuilderForm — the Knowledge section", () => {
       list: () => [kbRow()],
     });
     render(<BuilderForm {...editProps({ credentials: credentialsWith(["openai"]) })} />);
-    await screen.findByText("Handbook.pdf");
+    await screen.findByText("1 document");
     expect(screen.getByText(/Runs on your OpenAI key/)).toBeTruthy();
     expect(screen.queryByText(/Needs your OpenAI key/)).toBeNull();
-  });
-
-  it("document names claim a full row on phones instead of collapsing beside the meta (#622)", async () => {
-    stubKnowledgeFetch({
-      attached: () => KB_ONE,
-      list: () => [kbRow({ name: "Onboarding checklist.md" })],
-    });
-    render(
-      <BuilderForm
-        {...editProps({ credentials: credentialsWith(["openai"]) })}
-      />,
-    );
-    const name = await screen.findByText("Onboarding checklist.md");
-    // The live view duplicates /knowledge's doc row (#622): below `sm`
-    // the name owns the line, at `sm`+ it shares it with the meta.
-    expect(name.className).toContain("basis-full");
-    expect(name.className).toContain("sm:basis-auto");
-    expect(name.className).toContain("break-words");
   });
 
   it("an unattached agent shows no key badge — uploads need an attached KB first", async () => {
@@ -1851,120 +1773,13 @@ describe("BuilderForm — the Knowledge section", () => {
     expect(listCalls).toBe(afterSettleSeen);
   });
 
-  it("delete: the styled confirm gates the DELETE; confirming deletes and refetches — KB-addressed", async () => {
-    const { fetchMock, contentDeleteCalls } = stubKnowledgeFetch({
-      attached: () => KB_ONE,
-      list: () => [kbRow()],
-    });
-    render(<BuilderForm {...editProps()} />);
-    await screen.findByText("Handbook.pdf");
-    // The row's Delete opens the styled confirm (#518) — the ask names
-    // the document and states what a DOC delete actually does
-    // (docs/knowledge-bases.md): pure corpus curation, attached agents
-    // keep working.
-    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
-    const ask = await screen.findByRole("dialog", {
-      name: 'Delete "Handbook.pdf" from the knowledge base',
-    });
-    expect(ask.textContent).toContain("This cannot be undone.");
-    expect(ask.textContent).toContain(
-      "Agents attached to this knowledge base keep working",
-    );
-    // Cancel = no DELETE.
-    fireEvent.click(within(ask).getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(contentDeleteCalls).toHaveLength(0);
-
-    // Reopen and confirm: the DELETE lands on the KB-addressed route.
-    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
-    fireEvent.click(
-      within(
-        await screen.findByRole("dialog", {
-          name: 'Delete "Handbook.pdf" from the knowledge base',
-        }),
-      ).getByRole("button", { name: "Delete" }),
-    );
-    await waitFor(() => expect(contentDeleteCalls).toHaveLength(1));
-    expect(contentDeleteCalls[0]).toBe("/api/kb/kb-1/content/row-1");
-    // The dialog closes on any outcome; the list re-fetches after the
-    // delete (the truth about "last doc").
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    await waitFor(() =>
-      expect(
-        fetchMock.mock.calls.filter(
-          (c) => String(c[0]).endsWith("/content") && (c[1]?.method ?? "GET") === "GET",
-        ).length,
-      ).toBeGreaterThanOrEqual(2),
-    );
-  });
-
-  it("a failed delete surfaces the route's error and reloads the list (no detach-retry machinery — curation is KB-addressed now)", async () => {
-    // The KB-addressed DELETE is pure corpus curation: there is no config
-    // half to fail after landing, so a failure is just an error — and the
-    // list reload either way is the truth.
-    stubKnowledgeFetch({
-      attached: () => KB_ONE,
-      list: () => [kbRow()],
-      deleteResult: {
-        ok: false,
-        status: 502,
-        body: { error: "The agent builder is unavailable right now — please try again shortly." },
-      },
-    });
-    render(<BuilderForm {...editProps()} />);
-    await screen.findByText("Handbook.pdf");
-    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
-    fireEvent.click(
-      within(
-        await screen.findByRole("dialog", {
-          name: 'Delete "Handbook.pdf" from the knowledge base',
-        }),
-      ).getByRole("button", { name: "Delete" }),
-    );
-    const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("please try again shortly");
-    // The row SURVIVED (the stub always returns it) — no amber retry
-    // notice exists anywhere to claim otherwise.
-    expect(screen.getByText("Handbook.pdf")).toBeTruthy();
-    expect(screen.queryByText(/The document was removed/)).toBeNull();
-    // The dialog closed with the error behind it.
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  });
-
-  it("a lost delete response reloads the list as the truth", async () => {
-    // The delete REACHED the server, then the response was lost (network
-    // blip): the catch shows the transport error and the reload reflects
-    // the vanished row.
-    let deleted = false;
-    stubKnowledgeFetch({
-      attached: () => KB_ONE,
-      list: () => (deleted ? [] : [kbRow()]),
-      deleteThrows: true,
-      onDelete: () => {
-        deleted = true;
-      },
-    });
-    render(<BuilderForm {...editProps()} />);
-    await screen.findByText("Handbook.pdf");
-    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
-    fireEvent.click(
-      within(
-        await screen.findByRole("dialog", {
-          name: 'Delete "Handbook.pdf" from the knowledge base',
-        }),
-      ).getByRole("button", { name: "Delete" }),
-    );
-    await screen.findByRole("alert");
-    await waitFor(() => expect(screen.queryByText("Handbook.pdf")).toBeNull());
-  });
-
   it("a doc-list fetch in flight across a switch is dropped — the old KB's rows never overwrite the new attachment's list (#385)", async () => {
     // The pre-switch content GET is held so it resolves AFTER the switch
     // has fully landed (PUT → re-resolve → the new KB's list written).
     // The generation guard must drop it: without the guard this response
     // overwrites the new KB's rows with the old KB's.
     const OLD_ROWS = [kbRow({ id: "old-1", name: "Handbook.pdf" })];
-    const NEW_ROWS = [kbRow({ id: "new-1", name: "Wiki page.md" })];
+    const NEW_ROWS = [kbRow({ id: "new-1", name: "Wiki page.md" }), kbRow({ id: "new-2" })];
     const held: Array<() => void> = [];
     let kb1ListFetched = false;
     let attachedNow: { id: string; name: string } = KB_ONE;
@@ -1988,121 +1803,22 @@ describe("BuilderForm — the Knowledge section", () => {
     attachedNow = KB_TWO;
     fireEvent.change(pickerSelect(), { target: { value: "kb-2" } });
     fireEvent.click(screen.getByRole("button", { name: "Switch knowledge base" }));
-    await screen.findByText(/Documents in Wiki/);
-    await screen.findByText("Wiki page.md");
+    await screen.findByRole("link", { name: "Manage documents" });
+    await screen.findByText("2 documents");
     // NOW the stale pre-switch fetch resolves with the OLD KB's rows.
     await act(async () => {
       held.splice(0).forEach((release) => release());
       for (let i = 0; i < 20; i++) await Promise.resolve();
     });
-    expect(screen.queryByText("Handbook.pdf")).toBeNull();
-    expect(screen.getByText("Wiki page.md")).toBeTruthy();
-  });
-
-  it("a doc-list fetch that STARTS inside the switch window is dropped too — the scheduled refresh reads the old ref before the re-read lands (#385)", async () => {
-    // The generation bumps when the attachment actually changes (the
-    // re-read's ref write), NOT at re-read entry: between the PUT
-    // landing and the re-read resolving, the attachment is still the OLD
-    // KB — the scheduled refresh (not cleared by the switch) can fire in
-    // that window, read the old ref, and capture whatever generation is
-    // current. Only a bump AT the ref write invalidates that fetch; an
-    // entry bump ran before it started, so its (slow) old-KB response
-    // would pass the guard and overwrite the new attachment's rows.
-    vi.useFakeTimers();
-    const OLD_ROWS = [kbRow({ id: "old-1", name: "Handbook.pdf" })];
-    const NEW_ROWS = [kbRow({ id: "new-1", name: "Wiki page.md" })];
-    const attachmentHeld: Array<() => void> = [];
-    const staleHeld: Array<() => void> = [];
-    let kb1ListCalls = 0;
-    let attachedNow: { id: string; name: string } = KB_ONE;
-    stubKnowledgeFetch({
-      kbs: () => [KB_ONE, KB_TWO],
-      attached: () => attachedNow,
-      // The mount's GET answers immediately; the SWITCH's re-read is
-      // held — that is the window under test.
-      attachmentGates: [
-        async () => {},
-        () => new Promise<void>((resolve) => attachmentHeld.push(resolve)),
-      ],
-      list: (kbId) => {
-        if (kbId !== "kb-1") return NEW_ROWS;
-        kb1ListCalls += 1;
-        // 1 = the mount's load, 2 = the post-upload refresh — both
-        // answer immediately; 3 = the scheduled refresh firing inside
-        // the window, held slow.
-        if (kb1ListCalls === 3) {
-          return new Promise<KnowledgeDocRow[]>((resolve) =>
-            staleHeld.push(() => resolve(OLD_ROWS)),
-          );
-        }
-        return OLD_ROWS;
-      },
-      postResults: [
-        { ok: true, status: 202, body: { id: "c1", name: "d", status: "completed" } },
-      ],
-    });
-    render(<BuilderForm {...editProps()} />);
-    // Drain the mount: capability → attachment → KB list → doc list.
-    // queryByLabelText (never getBy): the picker only renders once the
-    // attachment read leaves "loading", and waitFor doesn't tick under
-    // fake timers.
-    for (let i = 0; i < 30; i++) {
-      await vi.advanceTimersByTimeAsync(1);
-      const picker = screen.queryByLabelText("Knowledge base") as
-        | HTMLSelectElement
-        | null;
-      if (picker && !picker.disabled) break;
-    }
-    expect((screen.queryByLabelText("Knowledge base") as HTMLSelectElement).value).toBe("kb-1");
-    // One completed upload → exactly one delayed refresh timer (a
-    // completed row never engages the processing poll).
-    const input = screen.getByLabelText("Upload files") as HTMLInputElement;
-    fireEvent.change(input, {
-      target: { files: [new File(["x"], "a.md", { type: "text/markdown" })] },
-    });
-    for (let i = 0; i < 8; i++) await vi.advanceTimersByTimeAsync(1);
-    expect(kb1ListCalls).toBe(2);
-    expect(pickerSelect().disabled).toBe(false);
-    // The switch: the PUT lands, the re-read is HELD — the window is
-    // open, the picker still shows the OLD attachment.
-    attachedNow = KB_TWO;
-    fireEvent.change(pickerSelect(), { target: { value: "kb-2" } });
-    fireEvent.click(screen.getByRole("button", { name: "Switch knowledge base" }));
-    for (let i = 0; i < 8 && attachmentHeld.length === 0; i++) {
-      await vi.advanceTimersByTimeAsync(1);
-    }
-    expect(attachmentHeld).toHaveLength(1);
-    // The window is real: the live view still names the OLD KB (the
-    // picker's value is the user's pending target, not the truth).
-    expect(screen.queryByText(/Documents in Docs/)).toBeTruthy();
-    expect(pickerSelect().disabled).toBe(true);
-    // The scheduled refresh fires INSIDE the window: it fetches the OLD
-    // KB's list, and that response is held slow.
-    await vi.advanceTimersByTimeAsync(KB_POLL_MS);
-    expect(kb1ListCalls).toBe(3);
-    expect(staleHeld).toHaveLength(1);
-    // Complete the switch: the re-read resolves → the ref write bumps
-    // the generation → the new KB's list loads.
-    attachmentHeld.splice(0).forEach((release) => release());
-    for (let i = 0; i < 30 && !screen.queryByText("Wiki page.md"); i++) {
-      await vi.advanceTimersByTimeAsync(1);
-    }
-    expect(screen.queryByText("Wiki page.md")).toBeTruthy();
-    // NOW the window's old-KB response resolves — the guard must drop
-    // it: the old rows never render under the new attachment.
-    await act(async () => {
-      staleHeld.splice(0).forEach((release) => release());
-      for (let i = 0; i < 20; i++) await Promise.resolve();
-    });
-    expect(screen.queryByText("Handbook.pdf")).toBeNull();
-    expect(screen.queryByText("Wiki page.md")).toBeTruthy();
+    expect(screen.queryByText("1 document")).toBeNull();
+    expect(screen.getByText("2 documents")).toBeTruthy();
   });
 
   it("a stale doc-list response resolving NON-OK is dropped as well — no stale error under the new attachment (#385)", async () => {
     // The guard precedes the `!res.ok` write too: a pre-switch fetch
     // that resolves with a failure after the switch landed must not
     // paint the OLD KB's load failure over the new attachment's list.
-    const NEW_ROWS = [kbRow({ id: "new-1", name: "Wiki page.md" })];
+    const NEW_ROWS = [kbRow({ id: "new-1", name: "Wiki page.md" }), kbRow({ id: "new-2" })];
     const held: Array<() => void> = [];
     let kb1ListFetched = false;
     let attachedNow: { id: string; name: string } = KB_ONE;
@@ -2127,8 +1843,8 @@ describe("BuilderForm — the Knowledge section", () => {
     attachedNow = KB_TWO;
     fireEvent.change(pickerSelect(), { target: { value: "kb-2" } });
     fireEvent.click(screen.getByRole("button", { name: "Switch knowledge base" }));
-    await screen.findByText(/Documents in Wiki/);
-    await screen.findByText("Wiki page.md");
+    await screen.findByRole("link", { name: "Manage documents" });
+    await screen.findByText("2 documents");
     // NOW the stale pre-switch fetch resolves NON-OK.
     await act(async () => {
       held.splice(0).forEach((release) => release());
@@ -2136,7 +1852,7 @@ describe("BuilderForm — the Knowledge section", () => {
     });
     expect(screen.queryByText(/old corpus unavailable/)).toBeNull();
     expect(screen.queryByText(/Failed to load the document list/)).toBeNull();
-    expect(screen.queryByText("Wiki page.md")).toBeTruthy();
+    expect(screen.queryByText("2 documents")).toBeTruthy();
   });
 
   it("the attachment Retry re-syncs the doc list after a landed mutation whose re-read failed — a pre-mutation fetch's parked rows never render under the retried attachment (#390)", async () => {
@@ -2154,7 +1870,7 @@ describe("BuilderForm — the Knowledge section", () => {
     // fetch would let the parked rows flash under the new attachment
     // while it resolves.
     const OLD_ROWS = [kbRow({ id: "old-1", name: "Handbook.pdf" })];
-    const NEW_ROWS = [kbRow({ id: "new-1", name: "Wiki page.md" })];
+    const NEW_ROWS = [kbRow({ id: "new-1", name: "Wiki page.md" }), kbRow({ id: "new-2" })];
     const staleHeld: Array<() => void> = [];
     const freshHeld: Array<() => void> = [];
     let kb1ListCalls = 0;
@@ -2201,7 +1917,7 @@ describe("BuilderForm — the Knowledge section", () => {
     fireEvent.change(pickerSelect(), { target: { value: "kb-2" } });
     fireEvent.click(screen.getByRole("button", { name: "Switch knowledge base" }));
     await screen.findByText(RE_READ_ERROR);
-    expect(screen.queryByText(/Documents in/)).toBeNull();
+    expect(screen.queryByRole("link", { name: "Manage documents" })).toBeNull();
     // The pre-mutation fetch resolves INSIDE the failed-re-read window:
     // the guard lets it through (no bump ever happened), and the old
     // rows park in the doc-list state behind the hidden section.
@@ -2209,7 +1925,7 @@ describe("BuilderForm — the Knowledge section", () => {
       staleHeld.splice(0).forEach((release) => release());
       for (let i = 0; i < 20; i++) await Promise.resolve();
     });
-    expect(screen.queryByText("Handbook.pdf")).toBeNull();
+    expect(screen.queryByText("1 document")).toBeNull();
     // #402: the failed re-read fired no trailing doc-list reload — the
     // kb-1 fetch count already holds at the mount's load (the only
     // parker whose rows the wipe had to cover) right after the failed
@@ -2218,8 +1934,8 @@ describe("BuilderForm — the Knowledge section", () => {
     // Retry — the re-read lands on the NEW attachment and the section
     // re-renders. The parked rows must not surface with it.
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    await screen.findByText(/Documents in Wiki/);
-    expect(screen.queryByText("Handbook.pdf")).toBeNull();
+    await screen.findByRole("link", { name: "Manage documents" });
+    expect(screen.queryByText("1 document")).toBeNull();
     // #402: the failed re-read fired no trailing doc-list reload — the
     // kb-1 fetches hold at the mount's load, the only parker whose rows
     // the wipe had to cover.
@@ -2228,13 +1944,13 @@ describe("BuilderForm — the Knowledge section", () => {
     // both wiped, so the doc list renders nothing under the header,
     // never the old corpus.
     expect(kb2ListCalls).toBe(1);
-    expect(screen.queryByText("Wiki page.md")).toBeNull();
+    expect(screen.queryByText("2 documents")).toBeNull();
     await act(async () => {
       freshHeld.splice(0).forEach((release) => release());
       for (let i = 0; i < 20; i++) await Promise.resolve();
     });
-    expect(screen.getByText("Wiki page.md")).toBeTruthy();
-    expect(screen.queryByText("Handbook.pdf")).toBeNull();
+    expect(screen.getByText("2 documents")).toBeTruthy();
+    expect(screen.queryByText("1 document")).toBeNull();
   });
 
   it("a Retry whose re-read fails AGAIN keeps the banner up with the section hidden and fires no doc-list reload (#390)", async () => {
@@ -2248,7 +1964,7 @@ describe("BuilderForm — the Knowledge section", () => {
     // counters are the load-bearing pins. A further Retry then succeeding
     // proves the flow still recovers (the #390 assertions follow).
     const OLD_ROWS = [kbRow({ id: "old-1", name: "Handbook.pdf" })];
-    const NEW_ROWS = [kbRow({ id: "new-1", name: "Wiki page.md" })];
+    const NEW_ROWS = [kbRow({ id: "new-1", name: "Wiki page.md" }), kbRow({ id: "new-2" })];
     const staleHeld: Array<() => void> = [];
     const freshHeld: Array<() => void> = [];
     let kb1ListCalls = 0;
@@ -2296,7 +2012,7 @@ describe("BuilderForm — the Knowledge section", () => {
     fireEvent.change(pickerSelect(), { target: { value: "kb-2" } });
     fireEvent.click(screen.getByRole("button", { name: "Switch knowledge base" }));
     await screen.findByText(RE_READ_ERROR);
-    expect(screen.queryByText(/Documents in/)).toBeNull();
+    expect(screen.queryByRole("link", { name: "Manage documents" })).toBeNull();
     // The pre-mutation fetch resolves INSIDE the failed-re-read window:
     // the guard lets it through (no bump ever happened), parking the old
     // rows behind the hidden section.
@@ -2304,7 +2020,7 @@ describe("BuilderForm — the Knowledge section", () => {
       staleHeld.splice(0).forEach((release) => release());
       for (let i = 0; i < 20; i++) await Promise.resolve();
     });
-    expect(screen.queryByText("Handbook.pdf")).toBeNull();
+    expect(screen.queryByText("1 document")).toBeNull();
     // Retry — the re-read FAILS AGAIN. The banner stays up, the section
     // stays hidden, the parked rows stay parked, and no doc-list fetch
     // fires: the kb-1 counter holds at the mount load alone (the failed
@@ -2315,24 +2031,24 @@ describe("BuilderForm — the Knowledge section", () => {
       for (let i = 0; i < 20; i++) await Promise.resolve();
     });
     expect(screen.getByText(RE_READ_ERROR)).toBeTruthy();
-    expect(screen.queryByText(/Documents in/)).toBeNull();
-    expect(screen.queryByText("Handbook.pdf")).toBeNull();
+    expect(screen.queryByRole("link", { name: "Manage documents" })).toBeNull();
+    expect(screen.queryByText("1 document")).toBeNull();
     expect(kb1ListCalls).toBe(1);
     expect(kb2ListCalls).toBe(0);
     // Retry again — this re-read LANDS on the new attachment: the section
     // re-syncs exactly as the #390 test pins it.
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    await screen.findByText(/Documents in Wiki/);
-    expect(screen.queryByText("Handbook.pdf")).toBeNull();
+    await screen.findByRole("link", { name: "Manage documents" });
+    expect(screen.queryByText("1 document")).toBeNull();
     expect(kb1ListCalls).toBe(1);
     expect(kb2ListCalls).toBe(1);
-    expect(screen.queryByText("Wiki page.md")).toBeNull();
+    expect(screen.queryByText("2 documents")).toBeNull();
     await act(async () => {
       freshHeld.splice(0).forEach((release) => release());
       for (let i = 0; i < 20; i++) await Promise.resolve();
     });
-    expect(screen.getByText("Wiki page.md")).toBeTruthy();
-    expect(screen.queryByText("Handbook.pdf")).toBeNull();
+    expect(screen.getByText("2 documents")).toBeTruthy();
+    expect(screen.queryByText("1 document")).toBeNull();
   });
 
   it("the retry's landed re-read wipes the parked doc-list ERROR too — a pre-mutation fetch's stale failure never renders under the retried attachment (#390)", async () => {
@@ -2345,7 +2061,7 @@ describe("BuilderForm — the Knowledge section", () => {
     // may flash under the new attachment while the fresh load is in
     // flight, and the fresh load's own answer then renders.
     const OLD_ROWS = [kbRow({ id: "old-1", name: "Handbook.pdf" })];
-    const NEW_ROWS = [kbRow({ id: "new-1", name: "Wiki page.md" })];
+    const NEW_ROWS = [kbRow({ id: "new-1", name: "Wiki page.md" }), kbRow({ id: "new-2" })];
     const staleHeld: Array<() => void> = [];
     const freshHeld: Array<() => void> = [];
     let kb1ListCalls = 0;
@@ -2392,7 +2108,7 @@ describe("BuilderForm — the Knowledge section", () => {
     fireEvent.change(pickerSelect(), { target: { value: "kb-2" } });
     fireEvent.click(screen.getByRole("button", { name: "Switch knowledge base" }));
     await screen.findByText(RE_READ_ERROR);
-    expect(screen.queryByText(/Documents in/)).toBeNull();
+    expect(screen.queryByRole("link", { name: "Manage documents" })).toBeNull();
     // NOW the pre-mutation fetch resolves NON-OK inside the window: the
     // guard lets it through, parking its error behind the hidden section
     // — since #402 it is the last write the retry's landed re-read has
@@ -2405,20 +2121,20 @@ describe("BuilderForm — the Knowledge section", () => {
     // re-renders: the wipe covers the parked ERROR the same way it covers
     // the parked rows — no stale error banner under the new attachment.
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    await screen.findByText(/Documents in Wiki/);
+    await screen.findByRole("link", { name: "Manage documents" });
     expect(screen.queryByText(STALE_ERROR)).toBeNull();
     expect(screen.queryByText(/Failed to load the document list/)).toBeNull();
-    expect(screen.queryByText("Handbook.pdf")).toBeNull();
+    expect(screen.queryByText("1 document")).toBeNull();
     // The reload is in flight for the NEW KB (held) — rows and error are
     // both wiped, so the doc list renders nothing under the header.
     expect(kb1ListCalls).toBe(1);
     expect(kb2ListCalls).toBe(1);
-    expect(screen.queryByText("Wiki page.md")).toBeNull();
+    expect(screen.queryByText("2 documents")).toBeNull();
     await act(async () => {
       freshHeld.splice(0).forEach((release) => release());
       for (let i = 0; i < 20; i++) await Promise.resolve();
     });
-    expect(screen.getByText("Wiki page.md")).toBeTruthy();
+    expect(screen.getByText("2 documents")).toBeTruthy();
     expect(screen.queryByText(STALE_ERROR)).toBeNull();
   });
 
@@ -2487,7 +2203,7 @@ describe("BuilderForm — the Knowledge section", () => {
     // A further Retry's re-read lands: the live view replaces the banner
     // — the flag re-arms, it doesn't wedge the button.
     fireEvent.click(reEnabled);
-    await screen.findByText(/Documents in Docs/);
+    await screen.findByRole("link", { name: "Manage documents" });
     expect(screen.queryByText(RE_READ_ERROR)).toBeNull();
   });
 
@@ -2560,106 +2276,6 @@ describe("BuilderForm — the Knowledge section", () => {
     expect(screen.queryByText(CAPABILITY_ERROR)).toBeNull();
   });
 
-  it("a landed upload schedules one delayed re-fetch (the row insert races the 202)", async () => {
-    // The service writes the contents row AFTER the 202 — the immediate
-    // list load can see no new row, and with no OTHER row processing the
-    // poll never engages. The delayed re-fetch closes that gap.
-    vi.useFakeTimers();
-    let listCalls = 0;
-    stubKnowledgeFetch({
-      attached: () => KB_ONE,
-      list: () => {
-        listCalls += 1;
-        return [];
-      },
-      postResults: [{ ok: true, status: 202, body: { id: "c1", name: "d", status: "processing" } }],
-    });
-    render(<BuilderForm {...editProps()} />);
-    for (let i = 0; i < 14; i++) await vi.advanceTimersByTimeAsync(1);
-    const afterInitialLoad = listCalls;
-    const input = screen.getByLabelText("Upload files") as HTMLInputElement;
-    const file = new File(["x"], "a.md", { type: "text/markdown" });
-    fireEvent.change(input, { target: { files: [file] } });
-    // Upload + the immediate refresh after it.
-    for (let i = 0; i < 8; i++) await vi.advanceTimersByTimeAsync(1);
-    const afterImmediate = listCalls;
-    expect(afterImmediate).toBeGreaterThan(afterInitialLoad);
-    // …and exactly ONE delayed re-fetch (replaced-not-stacked: two would
-    // mean the rapid-fire scheduling stacked timers), which stops after.
-    await vi.advanceTimersByTimeAsync(KB_POLL_MS + 50);
-    const afterDelayed = listCalls;
-    expect(afterDelayed).toBe(afterImmediate + 1);
-    await vi.advanceTimersByTimeAsync(KB_POLL_MS * 2);
-    expect(listCalls).toBe(afterDelayed);
-  });
-
-  it("a file batch that stops at a failing file still shows the files that landed", async () => {
-    let listCalls = 0;
-    stubKnowledgeFetch({
-      attached: () => KB_ONE,
-      list: () => {
-        listCalls += 1;
-        return [kbRow()];
-      },
-      postResults: [
-        { ok: true, status: 202, body: { id: "c1", name: "d1", status: "processing" } },
-        { ok: false, status: 400, body: { error: "Unsupported format" } },
-      ],
-    });
-    render(<BuilderForm {...editProps()} />);
-    await screen.findByText("Handbook.pdf");
-    const input = screen.getByLabelText("Upload files") as HTMLInputElement;
-    const files = [
-      new File(["a"], "a.md", { type: "text/markdown" }),
-      // Passes the client check (extension+size) — the ROUTE 400s it, the
-      // shape the batch-stop path actually covers.
-      new File(["b"], "b.pdf", { type: "application/pdf" }),
-    ];
-    fireEvent.change(input, { target: { files } });
-    // The batch stopped at file 2 — but file 1 LANDED, so the list still
-    // refreshes (unconditional) instead of leaving file 1 invisible.
-    await waitFor(() => expect(listCalls).toBeGreaterThanOrEqual(2));
-    expect(screen.getByText(/Unsupported format/)).toBeTruthy();
-    // A plain route error carries no structured code — no Manage keys
-    // link may ride it (#485).
-    expect(screen.queryByRole("link", { name: "Manage keys →" })).toBeNull();
-  });
-
-  it("a key-gate 400 carries the Manage keys link to /app/credentials; a later client-side failure clears it (#485)", async () => {
-    stubKnowledgeFetch({
-      attached: () => KB_ONE,
-      list: () => [kbRow()],
-      postResults: [
-        {
-          ok: false,
-          status: 400,
-          body: {
-            error: "This knowledge base embeds with your own OpenAI key — connect one in API keys and try again.",
-            code: "KB_EMBEDDING_KEY_MISSING",
-          },
-        },
-      ],
-    });
-    render(<BuilderForm {...editProps()} />);
-    await screen.findByText("Handbook.pdf");
-    const input = screen.getByLabelText("Upload files") as HTMLInputElement;
-    fireEvent.change(input, {
-      target: { files: [new File(["a"], "a.md", { type: "text/markdown" })] },
-    });
-    await waitFor(() =>
-      expect(screen.getByText(/embeds with your own OpenAI key/)).toBeTruthy(),
-    );
-    expect(screen.getByRole("link", { name: "Manage keys →" }).getAttribute("href")).toBe("/app/credentials");
-
-    // A client-side validation failure (a refused extension — no fetch
-    // fires) replaces the message — the link must not survive it.
-    fireEvent.change(input, { target: { files: [new File(["b"], "b.exe")] } });
-    await waitFor(() =>
-      expect(screen.getByText(/isn't a supported format/)).toBeTruthy(),
-    );
-    expect(screen.queryByRole("link", { name: "Manage keys →" })).toBeNull();
-  });
-
   it("create mode's only error-bearing KB flows (no upload surface there) stay link-free: a failed staged attach renders the plain message (#485)", async () => {
     // Create mode has NO upload surface (curation lives on the KB page),
     // so its banner spots can never receive the key-gate code — only the
@@ -2685,191 +2301,6 @@ describe("BuilderForm — the Knowledge section", () => {
     fireEvent.click(screen.getByRole("button", { name: "Create agent" }));
     await screen.findByText(/please try again/);
     expect(screen.queryByRole("link", { name: "Manage keys →" })).toBeNull();
-  });
-  it("the picker disables while an upload batch is in flight — no switch can redirect the remaining files (#385)", async () => {
-    // File 1's POST is held mid-batch: the batch is in flight, so the
-    // picker must refuse interaction until it drains (the upload helper
-    // re-reads the KB id per call — a switch here would send files 2..n
-    // to the NEW KB). The released batch completes on the KB it started.
-    const held: Array<() => void> = [];
-    const { postContentCalls } = stubKnowledgeFetch({
-      attached: () => KB_ONE,
-      list: () => [],
-      postResults: [
-        { ok: true, status: 202, body: { id: "c1", name: "d1", status: "processing" } },
-        { ok: true, status: 202, body: { id: "c2", name: "d2", status: "processing" } },
-      ],
-      postGates: [() => new Promise<void>((resolve) => held.push(resolve))],
-    });
-    render(<BuilderForm {...editProps()} />);
-    await waitForPickerReady();
-    const input = screen.getByLabelText("Upload files") as HTMLInputElement;
-    fireEvent.change(input, {
-      target: {
-        files: [
-          new File(["a"], "a.md", { type: "text/markdown" }),
-          new File(["b"], "b.md", { type: "text/markdown" }),
-        ],
-      },
-    });
-    await waitFor(() => expect(postContentCalls).toEqual(["/api/kb/kb-1/content"]));
-    expect(pickerSelect().disabled).toBe(true);
-    held.splice(0).forEach((release) => release());
-    await waitFor(() => expect(postContentCalls).toHaveLength(2));
-    expect(postContentCalls[1]).toBe("/api/kb/kb-1/content");
-    await waitFor(() => expect(pickerSelect().disabled).toBe(false));
-  });
-
-  it("a service-rejected upload renders the builder's honest no-retry copy — never refresh/retry advice (#285)", async () => {
-    // The copy's selection (form-body 4xx) and the route passthrough are
-    // pinned in lib/agents/builder.test.ts and the KB content route's
-    // tests; this pins the last hop: the route's error body reaches the
-    // author verbatim through the inline alert, so the fallback copy
-    // actually surfaces instead of a refresh loop.
-    stubKnowledgeFetch({
-      attached: () => KB_ONE,
-      postResults: [
-        {
-          ok: false,
-          status: 422,
-          body: {
-            error:
-              "The agent builder couldn't accept this upload. Check the file and settings — if they look right, this format may not be supported yet.",
-          },
-        },
-      ],
-    });
-    render(<BuilderForm {...editProps()} />);
-    await screen.findByText("Paste text");
-    fireEvent.change(screen.getByLabelText("Pasted text document name"), {
-      target: { value: "Notes" },
-    });
-    fireEvent.change(screen.getByLabelText("Paste text to add as a document"), {
-      target: { value: "hello" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Add text" }));
-    const alert = await screen.findByText(/couldn't accept this upload/);
-    expect(alert.textContent).toBe(
-      "The agent builder couldn't accept this upload. Check the file and settings — if they look right, this format may not be supported yet.",
-    );
-    // The decision's negative test at the UI layer: the permanent-
-    // rejection message carries no retry advice in any form.
-    expect(alert.textContent).not.toMatch(/try again|refresh|retry/i);
-  });
-
-  it("a URL upload with Advanced chunk params is refused client-side — inline error, no request (#269)", async () => {
-    // The pure check lives in builder-config.test.ts; this pins the
-    // URL handler's wiring: the Advanced fields are global state, so a
-    // URL row's Add with them set surfaces the inline error BEFORE any
-    // request (the fetch stub 500s loudly on POSTs — it must never be hit).
-    const { fetchMock } = stubKnowledgeFetch({ attached: () => KB_ONE });
-    render(<BuilderForm {...editProps()} />);
-    await screen.findByText("Web page");
-    fireEvent.click(screen.getByText("Advanced — chunk size and overlap"));
-    fireEvent.change(screen.getByLabelText("Chunk size"), { target: { value: "500" } });
-    fireEvent.change(screen.getByLabelText("Page URL to add as a document"), {
-      target: { value: "https://example.com/doc" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Add URL" }));
-    await screen.findByRole("alert");
-    expect(screen.getByRole("alert").textContent).toContain("URL uploads");
-    expect(screen.getByRole("alert").textContent).toContain("Advanced");
-    const posts = fetchMock.mock.calls.filter((c) => (c[1]?.method ?? "GET") === "POST");
-    expect(posts).toHaveLength(0);
-  });
-
-  it("failed rows show the re-upload guidance (no resume)", async () => {
-    stubKnowledgeFetch({ attached: () => KB_ONE, list: () => [kbRow({ status: "failed" })] });
-    render(<BuilderForm {...editProps()} />);
-    await screen.findByText("Failed");
-    expect(screen.getByText(/Delete this document and upload it again/)).toBeTruthy();
-  });
-
-  it("a failed row shows the captured failure reason (e.g. an expired key)", async () => {
-    // The live-demo gap that asked for this: agno stores the classified
-    // reason on the row ("authentication (HTTP 401) ... Check the
-    // embedder's API key and permissions") and the wire carries it —
-    // "Failed" alone left the author guessing.
-    stubKnowledgeFetch({
-      attached: () => KB_ONE,
-      list: () => [
-        kbRow({
-          status: "failed",
-          statusMessage:
-            'Embedding failed for "chine" (0 of 1 chunks embedded). Reason: authentication (HTTP 401). Check the embedder\'s API key and permissions.',
-        }),
-      ],
-    });
-    render(<BuilderForm {...editProps()} />);
-    await screen.findByText("Failed");
-    expect(screen.getByText(/authentication \(HTTP 401\)/)).toBeTruthy();
-    expect(screen.getByText(/Check the embedder's API key/)).toBeTruthy();
-    // The remedy guidance still rides below the reason.
-    expect(screen.getByText(/Delete this document and upload it again/)).toBeTruthy();
-  });
-
-  it("a partial row shows the captured partial reason (agno's N-of-M status message)", async () => {
-    // agno writes a status_message on PARTIAL rows too ("N of M chunks
-    // were embedded; Z failed and are not retrievable…") and the wire
-    // carries it for every row — "Partial" alone left the author
-    // guessing exactly like the failed-row case above.
-    stubKnowledgeFetch({
-      attached: () => KB_ONE,
-      list: () => [
-        kbRow({
-          status: "partial",
-          statusMessage:
-            "1 of 3 chunks were embedded; 2 failed and are not retrievable. Re-ingest this content to retry the missing chunks.",
-        }),
-      ],
-    });
-    render(<BuilderForm {...editProps()} />);
-    await screen.findByText("Partial");
-    expect(screen.getByText(/1 of 3 chunks were embedded/)).toBeTruthy();
-    expect(screen.getByText(/2 failed and are not retrievable/)).toBeTruthy();
-    // The failed remedy never rides a partial row — something was kept
-    // (agno's own copy says re-ingest, not delete + re-upload).
-    expect(screen.queryByText(/Delete this document and upload it again/)).toBeNull();
-  });
-
-  it("a partial row without a captured reason stays the bare chip only", async () => {
-    // The wire permits a null statusMessage (agno always writes one on
-    // a partial row, but the contract allows absence) — the conditional
-    // must not grow an empty block, the same no-empty-line discipline
-    // the description second line follows.
-    stubKnowledgeFetch({ attached: () => KB_ONE, list: () => [kbRow({ status: "partial" })] });
-    render(<BuilderForm {...editProps()} />);
-    await screen.findByText("Partial");
-    const card = screen.getByText("Handbook.pdf").closest("div.rounded-lg");
-    expect(card?.childElementCount).toBe(1);
-  });
-
-  it("a doc row renders its description as a second line; a row without one stays single-line", async () => {
-    // The #253 wire extension: agno's Content description rides the list
-    // payload and renders under the name when a row carries one. The
-    // paste-text flow maps name to what the user typed and carries NO
-    // description — its row must not grow an empty second line.
-    stubKnowledgeFetch({
-      attached: () => KB_ONE,
-      list: () => [
-        kbRow({
-          id: "row-desc",
-          description: "The team handbook — policies and onboarding.",
-        }),
-        kbRow({ id: "row-bare", name: "Pasted text" }),
-      ],
-    });
-    render(<BuilderForm {...editProps()} />);
-    await screen.findByText("The team handbook — policies and onboarding.");
-    // Structural pin: the described row's card holds the name/chip/size/
-    // date line PLUS the description line; the bare row's card holds the
-    // one line alone.
-    const describedCard = screen
-      .getByText("Handbook.pdf")
-      .closest("div.rounded-lg");
-    const bareCard = screen.getByText("Pasted text").closest("div.rounded-lg");
-    expect(describedCard?.childElementCount).toBe(2);
-    expect(bareCard?.childElementCount).toBe(1);
   });
 });
 
@@ -2902,7 +2333,7 @@ describe("BuilderForm — the edit-panel delete-confirm dialog (#501)", () => {
     render(
       <BuilderForm {...editProps({ publishListing: liveListing(), onDeleted })} />,
     );
-    await screen.findByText("Handbook.pdf");
+    await screen.findByText("1 document");
     fireEvent.click(screen.getByRole("button", { name: "Delete agent" }));
     const dialog = await screen.findByRole("dialog");
     // The dialog renders the single-sourced message verbatim — with the
@@ -2934,7 +2365,7 @@ describe("BuilderForm — the edit-panel delete-confirm dialog (#501)", () => {
       list: () => [kbRow()],
     });
     const view = render(<BuilderForm {...editProps({ publishListing: null })} />);
-    await screen.findByText("Handbook.pdf");
+    await screen.findByText("1 document");
     fireEvent.click(screen.getByRole("button", { name: "Delete agent" }));
     const dialog = await screen.findByRole("dialog");
     expect(
@@ -2974,7 +2405,7 @@ describe("BuilderForm — the edit-panel delete-confirm dialog (#501)", () => {
     });
     const onDeleted = vi.fn();
     render(<BuilderForm {...editProps({ onDeleted })} />);
-    await screen.findByText("Handbook.pdf");
+    await screen.findByText("1 document");
     fireEvent.click(screen.getByRole("button", { name: "Delete agent" }));
     await screen.findByRole("dialog");
     fireEvent.keyDown(window, { key: "Escape" });
@@ -2990,7 +2421,7 @@ describe("BuilderForm — the edit-panel delete-confirm dialog (#501)", () => {
     });
     const onDeleted = vi.fn();
     render(<BuilderForm {...editProps({ publishListing: liveListing(), onDeleted })} />);
-    await screen.findByText("Handbook.pdf");
+    await screen.findByText("1 document");
     fireEvent.click(screen.getByRole("button", { name: "Delete agent" }));
     const askDialog = await screen.findByRole("dialog");
     // Defer the DELETE: the first click starts an in-flight round-trip
@@ -3054,7 +2485,7 @@ describe("BuilderForm — the edit-panel delete-confirm dialog (#501)", () => {
     });
     const onDeleted = vi.fn();
     render(<BuilderForm {...editProps({ onDeleted })} />);
-    await screen.findByText("Handbook.pdf");
+    await screen.findByText("1 document");
     fireEvent.click(screen.getByRole("button", { name: "Delete agent" }));
     const dialog = await screen.findByRole("dialog");
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));

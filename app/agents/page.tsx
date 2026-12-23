@@ -16,6 +16,7 @@ import {
   type CredentialsState,
   type PlatformModel,
 } from "@/components/builder/builder-config";
+import { canEditOwnBuilderAgent, chatHref } from "@/lib/agents/agent-navigation";
 import { ConnectorsAdmin } from "@/components/connectors-admin";
 import { DeleteConfirmDialog } from "@/components/delete-confirm-dialog";
 import { UpgradeDialog } from "@/components/upgrade-dialog";
@@ -67,6 +68,10 @@ type Editing = {
   hasJwtSecret: boolean;
   jwtSecretStatus: AgentSecretStatus;
 };
+
+function builderEditing(agent: PublicAgent): Editing {
+  return { id: agent.id, kind: "builder", name: agent.name, hasJwtSecret: false, jwtSecretStatus: "none" };
+}
 
 /**
  * /agents — the one workspace agent-management surface. Three agent kinds,
@@ -131,6 +136,10 @@ function AgentsPageInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const addParam = searchParams.get("add");
+  const editParam = searchParams.get("edit");
+  const fromAgent = searchParams.get("fromAgent");
+  const fromThread = searchParams.get("fromThread");
+  const returnToChat = fromAgent ? chatHref(fromAgent, fromThread) : undefined;
   const { data: session, isPending } = authClient.useSession();
   const { config } = useAuthConfig();
   const { canManage, loading: canManageLoading } = useCanManageAgents();
@@ -158,7 +167,7 @@ function AgentsPageInner() {
   // URL visits and hydration, and never closes a panel the user opened
   // manually afterwards.
   const [openedFromAddParam, setOpenedFromAddParam] = useState(false);
-  if (addParam === "1" && !openedFromAddParam) {
+  if (addParam === "1" && !editParam && !openedFromAddParam) {
     setOpenedFromAddParam(true);
     setAddKind("builder");
     setFormOpen(true);
@@ -168,6 +177,18 @@ function AgentsPageInner() {
   // The signed-in user id — drives the author-only Edit gate on builder
   // rows (same rule the backend PATCH/DELETE enforce).
   const currentUserId = session?.user.id ?? config?.user?.id ?? null;
+  const [handledEdit, setHandledEdit] = useState<string | null>(null);
+  if (editParam && editParam !== handledEdit && !loading && !listError && currentUserId) {
+    setHandledEdit(editParam);
+    const requested = agents.find((agent) => agent.id === editParam);
+    if (requested && canEditOwnBuilderAgent(requested, currentUserId)) {
+      setEditing(builderEditing(requested));
+      setError(null);
+      setFormOpen(true);
+    } else {
+      setError("This agent is unavailable to edit.");
+    }
+  }
 
   // Per-row publish state + the publish dialog (#414). The state fetch
   // fires for builder rows the viewer can act on: their own (the
@@ -485,7 +506,7 @@ function AgentsPageInner() {
     if (formOpen) {
       panelRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
     }
-  }, [formOpen, editing, addKind]);
+  }, [formOpen, editing?.id, addKind]);
 
   const updateForm = (patch: Partial<FormState>) => {
     setForm((prev) => ({ ...prev, ...patch }));
@@ -520,15 +541,7 @@ function AgentsPageInner() {
   };
 
   const startEditBuilder = (agent: PublicAgent) => {
-    setEditing({
-      id: agent.id,
-      kind: "builder",
-      name: agent.name,
-      hasJwtSecret: false,
-      // Builder rows carry no local secret (auth resolves from the
-      // platform env at run time).
-      jwtSecretStatus: "none",
-    });
+    setEditing(builderEditing(agent));
     setError(null);
     setFormOpen(true);
   };
@@ -539,6 +552,7 @@ function AgentsPageInner() {
     setError(null);
     resetFormTest();
     setFormOpen(false);
+    if (editParam) router.replace(returnToChat ?? "/agents");
   };
 
   // Header-button toggle: opening from closed starts a clean builder
@@ -680,11 +694,13 @@ function AgentsPageInner() {
     if (!deleting) setDeleteConfirm(null);
   };
 
-  // Builder form outcomes. A save opens the agent in chat (the same
-  // deep-link the standalone builder page used — /app?agent=<id> selects
-  // it immediately); a delete refreshes the table in place.
   const handleBuilderSaved = (saved: PublicAgent) => {
-    router.push(`/app?agent=${saved.id}`);
+    if (!editing) {
+      router.push(chatHref(saved.id));
+      return;
+    }
+    setEditing(builderEditing(saved));
+    setAgents((previous) => previous.map((agent) => agent.id === saved.id ? { ...agent, ...saved } : agent));
   };
   const handleBuilderDeleted = () => {
     void fetchAgents();
@@ -711,7 +727,7 @@ function AgentsPageInner() {
               one with the agent builder, or connect your own AG-UI backend.
             </p>
           </div>
-          <BackToChat />
+          <BackToChat href={returnToChat} />
         </header>
 
         {error && (
@@ -810,6 +826,9 @@ function AgentsPageInner() {
                   connectorsError={connectorsError}
                   retryConnectors={loadConnectors}
                   onSaved={handleBuilderSaved}
+                  onOpenChat={() => {
+                    if (editing) router.push(chatHref(editing.id, editing.id === fromAgent ? fromThread : null));
+                  }}
                   onDeleted={handleBuilderDeleted}
                   onCancel={closePanel}
                 />

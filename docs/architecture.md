@@ -406,6 +406,9 @@ the initial runner cache load and uses the same user and workspace visibility
 rules as the runtime. Results sort by most recent activity, with thread IDs
 breaking timestamp ties. Each page uses the last row as its cursor. The
 sidebar refreshes as runs finish, after changes, and on window focus.
+When returning from an agent editor, chat verifies the exact conversation
+against Postgres using its ID, agent, workspace and viewer. This works
+when the conversation has yet to reach the local runner cache.
 
 **Multi-instance SaaS caveat:** each instance has its OWN in-memory cache. A
 thread created on instance A won't appear in instance B's cache until B

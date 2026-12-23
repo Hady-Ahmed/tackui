@@ -14,6 +14,9 @@ import { UpgradeDialog } from "./upgrade-dialog";
 import { MissionView } from "./missions/mission-view";
 import { NewMissionDialog } from "./missions/new-mission-dialog";
 import { classifyRunFailure } from "@/lib/agents/run-failure-copy";
+import { canEditOwnBuilderAgent, chatHref } from "@/lib/agents/agent-navigation";
+import { authClient } from "@/lib/auth/auth-client";
+import { useAuthConfig } from "@/lib/auth/use-auth-config";
 import type { PublicAgent } from "@/lib/agents/agents.config";
 import type { PublicMission } from "@/lib/missions/public";
 
@@ -101,6 +104,9 @@ function rememberAgent(workspaceId: string, id: string, recentIds: readonly stri
 
 export function ChatShell() {
   const router = useRouter();
+  const { data: session } = authClient.useSession();
+  const { config } = useAuthConfig();
+  const currentUserId = session?.user.id ?? config?.user?.id ?? null;
   const [agents, setAgents] = useState<PublicAgent[]>([]);
   const [hasLoaded, setHasLoaded] = useState(false);
   // The agent list failed to load (network error / non-401 failure) —
@@ -182,9 +188,24 @@ export function ChatShell() {
       // builder's "Save & open in chat"). The param is stripped via
       // replaceState so a refresh or a focus refetch doesn't re-trigger
       // the selection.
-      const requested = new URLSearchParams(window.location.search).get("agent");
+      const params = new URLSearchParams(window.location.search);
+      const requested = params.get("agent");
+      const requestedThread = params.get("thread");
       const linked = requested && availableIds.has(requested) ? requested : "";
+      if (linked && requestedThread) {
+        // Verify the thread belongs to the viewer and agent before replay.
+        // The editor can also return from a fresh chat with no saved thread.
+        const lookup = new URLSearchParams({ agentId: linked, threadId: requestedThread });
+        const response = await fetch(`/api/threads?${lookup}`).catch(() => null);
+        if (response?.ok) {
+          const data = await response.json().catch(() => null);
+          if (Array.isArray(data?.threads) && data.threads.some((thread: { id: string }) => thread.id === requestedThread)) {
+            setActiveThread({ id: requestedThread, restoreHistory: true });
+          }
+        }
+      }
       if (linked) stripQueryParam("agent");
+      if (requestedThread) stripQueryParam("thread");
       const selected = linked || recentIds[0] || list[0]?.id || "";
       if (workspaceId && selected && (linked || recentIds.length === 0)) {
         recentIds = rememberAgent(workspaceId, selected, recentIds);
@@ -399,6 +420,15 @@ export function ChatShell() {
         agents={agents}
         activeAgent={activeAgent}
         activeThreadId={activeThread.id}
+        editHref={(agent) => {
+          if (!canEditOwnBuilderAgent(agent, currentUserId)) return undefined;
+          const params = new URLSearchParams({ edit: agent.id, fromAgent: activeAgent, fromThread: activeThread.id });
+          return `/agents?${params}`;
+        }}
+        onEditNavigate={() => {
+          // Browser Back and the editor's explicit return both restore history.
+          if (activeAgent) window.history.replaceState(null, "", chatHref(activeAgent, activeThread.id));
+        }}
         onSelectAgent={handleSelectAgent}
         onNewChat={handleNewChat}
         onSelectThread={handleSelectThread}

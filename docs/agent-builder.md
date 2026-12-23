@@ -1488,12 +1488,16 @@ The admin UI is the Connectors section on `/agents`
 - **Plan-cap 402:** the create route's `PLAN_AGENT_LIMIT` 402 opens the
   upgrade dialog for admins (checkout is org-admin gated) and shows the
   error + a pointer to their org admin for members.
-- A successful save navigates to `/app?agent={id}` — the agent is
-  immediately runnable in chat (subject to the run gate). Delete stays
-  on the page and refreshes the table.
-- The chat sidebar has one agent entry point: a plus-glyph "Add agent"
-  icon (member-visible) linking to `/agents?add=1` — the add panel open,
-  builder form by default.
+- Creating an agent opens it in chat. In edit mode, **Save changes**
+  stays visible while scrolling and confirms the save in place. **Open
+  in chat** becomes available when the editor has no unsaved changes.
+  Tools and connectors start collapsed and show selection counts.
+- The chat sidebar's **Add agent** menu can open the create form. For
+  builder agents the viewer authored, a pencil opens the edit form
+  directly. The pencil is visible on the active agent and on touch
+  devices, and appears on hover or keyboard focus on other editable rows.
+  **Back to chat** returns to the original conversation. **Open in chat**
+  resumes it when editing that conversation's agent.
 - **`/admin`** (`app/admin/page.tsx`) — the platform admin page, one
   surface with three tabs (`components/admin-nav.tsx`): "Catalog & users"
   (`/admin`), "Models" (`/admin?tab=models`) and "Tools"
@@ -1988,92 +1992,25 @@ half shipped in #235; the builder UI's Knowledge section and the run-gate
   contract — exactly one item rides the run (the first delivery
   survives, matching the model-wins convention above). Without knowledge
   in the snapshot the check is a passthrough.
-- **The builder form's Knowledge section (#236, reworked by #376)** — the
-  section is an ATTACHMENT PICKER plus a live view of the attached KB,
-  inside a capability-gated frame shared by both modes. The picker: a
-  `<select>` listing the org's KBs (`GET /api/kb`, oldest first) plus the
-  "No knowledge base" option, with an explicit action button in edit mode
-  whose label is the verb the (selected, attached) pair implies — attach /
-  switch / detach, ONE publish per click through the attachment route; the
-  selection snaps back to the attached truth on every resolve (a failed
-  action's selection stays so its error is retryable in place). A failed
-  KB-list fetch keeps the picker (none option only) under an error banner
-  with Retry — a failed list fetch must never read as "no knowledge bases
-  exist". The "Create a knowledge base →" link-out points at `/knowledge`:
-  creating, renaming and deleting KBs live ONLY on that page, never in the
-  agent form. Create mode STAGES the choice: no agent id exists, so
-  nothing publishes pre-save — the picker renders with a per-KB note
-  ("… is attached when you save the agent."), and the save flow POSTs the
-  agent and then PUTs the attachment against the CREATED agent's
-  attachment route. A failed staged attach keeps the form open: the agent
-  exists (the submit button disables, so a second click can never create a
-  duplicate) and an amber block offers Retry (re-fires the idempotent PUT)
-  and Skip (abandon the attach, open the created agent unattached in
-  chat). The live view (edit mode, one KB attached) is the KB's OWN
-  curation surface: the three upload rows (files / pasted text with a
-  required name / web page), the Advanced chunk disclosure, and the doc
-  list with delete — all addressed to `/api/kb/[id]/content` by the
-  ATTACHED KB's id, never touching the agent's config (an empty attached
-  KB stays attached; upload-into-empty just works, and switching KBs
-  resets the doc list to the new corpus). The curation surface is
-  gated by the attachment GET's server-derived `canCurate` bit — the
-  same predicate `resolveCuratedKb` enforces on the KB content routes,
-  so the UI and the gate cannot disagree (#384): a curator (the KB's
-  owner or an org admin) gets the upload rows and per-doc delete, while
-  any other member — an agent author who attached a colleague's KB —
-  gets the doc list read-only with a truthful "you can view but not
-  change this knowledge base" note and no affordances that would always
-  403 (the picker stays the author's — attaching is the agent edit, not
-  curation). The doc list's loads are
-  generation-guarded — each load captures a counter that
-  `loadAttachedKb` bumps, and a response resolving after a bump is
-  dropped, so a list fetch left in flight by an attach/switch/detach
-  never writes the previous KB's rows (or its error) under the new
-  attachment — and the picker disables while an upload is in flight:
-  uploads and switches don't interleave, so a multi-file batch can't
-  be redirected to the KB a mid-drain switch would target. Capability
-  gating (#282)
-  governs the whole section per mode — edit mode reads the per-agent
-  proxy `GET /api/agents/[id]/knowledge/config`, create mode the
-  deployment-level `GET /api/knowledge/config` once per mount: `hidden`
-  (either flavor) renders the one-line explanation, `unreachable` renders
-  the error banner with Retry, and a 2xx body that isn't a capability
-  answer is unreachable too (#295/#310 — a transport failure must never
-  read as "knowledge is off"; the loading window renders nothing). The
-  attachment GET is fail-closed the same way: a failed read renders the
-  error banner, NEVER a false "unattached" picker (offering attach while
-  a ref exists is the config-vs-UI mismatch the lifecycle exists to
-  prevent). The banner's Retry re-syncs the section rather than re-reading
-  in isolation (#390): the re-read's landed answer resets the doc-list state
-  in the same commit that re-renders the live view — rows a pre-mutation
-  fetch parked while the section was hidden never flash under the retried
-  attachment — and then reloads the list for the (possibly new) corpus; a
-  re-read that fails again keeps the banner up with the section hidden.
-  Uploads keep their #284 lockstep allowlist (the picker's
-  `accept` mirrors the KB content route's gate), the URL+chunk
-  client-side refusal (#269), and blank-means-platform-default chunk
-  fields. The doc list keeps the status chips over agno's ContentStatus —
-  `processing`, `completed` (rendered "Ready"), `partial` (its own amber
-  chip + agno's classified partial `status_message` rendered the same
-  break-words way as the failed reason), `failed` (the captured failure
-  reason above the inline re-upload guidance: delete + re-upload, there
-  is no resume) — and polls every 5s WHILE any row is processing, plus
-  the one delayed re-fetch after a 202 (the row insert races the
-  response). Delete confirms first, then DELETEs the KB content row and
-  reloads the list — the KB-addressed delete is pure corpus curation with
-  no config half to fail after landing, so the agent-addressed era's
-  landed-but-detach-failed retry machinery is gone: a failure surfaces
-  the route's error, and the reload either way is the truth. The header's
-  key badge (rendered only while a KB is attached — curation needs the
-  embedder, an unattached agent doesn't) dedupes against the model's:
-  connected + docs → the green "runs on" chip; missing →
-  "Needs your <Provider> key" with a connect shortcut — hidden when the
-  MODEL badge already demands the same provider's key (one line, not
-  two). The pure logic (wire types, capability branching, the picker's
-  action mapping, payload
-  shaping, chip mapping, badge dedupe) lives in
-  `components/builder/builder-config.ts` — client-safe, no service
-  imports.
+- **The builder form's Knowledge section** lets an author attach,
+  switch, or detach one org knowledge base using the explicit attachment
+  route. The picker lists the org's bases and confirms edit-mode changes
+  with an action button. Create mode stages the choice until the agent
+  exists. If attachment fails after creation, the form offers Retry or
+  Skip and keeps the create button disabled to prevent duplicates.
+  Capability and attachment read failures show Retry. A failed
+  attachment read leaves the picker unavailable until it can show the
+  current attachment.
+- The editor shows the attached base and its document count. **Manage
+  documents** opens the selected base on `/knowledge` in a new tab,
+  preserving the editor's draft. Members without document curation
+  access see **View documents**. The count refreshes when focus returns
+  to the editor and while documents are processing. Switching bases
+  clears the previous count and rejects any older in-flight response.
+  Document uploads and deletion live on the Knowledge bases page.
+  The builder still shows the embedding key requirement for an attached
+  base, with duplicate provider notices combined when the model uses
+  the same key.
 
 ## Not in Phase 1
 

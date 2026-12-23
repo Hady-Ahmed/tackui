@@ -39,7 +39,7 @@ import AgentsPage from "./page";
  */
 
 const mockPush = vi.hoisted(() => vi.fn());
-const mockGet = vi.hoisted(() => vi.fn(() => null));
+const mockGet = vi.hoisted(() => vi.fn<(name: string) => string | null>(() => null));
 // Stable identities for the session/auth-config payloads: real hooks
 // return referentially stable data between renders. Since #472 the
 // catalog-loader effect keys on value primitives, so identity drift no
@@ -110,7 +110,8 @@ vi.mock("@/lib/billing/use-billing", () => ({
 
 vi.mock("@/components/back-to-chat", () => ({ BackToChat: () => null }));
 vi.mock("@/components/builder/builder-form", () => ({
-  BuilderForm: () => null,
+  BuilderForm: ({ mode, onOpenChat }: { mode: string; onOpenChat: () => void }) =>
+    mode === "edit" ? <button onClick={onOpenChat}>Open in chat</button> : null,
 }));
 vi.mock("@/components/connectors-admin", () => ({
   ConnectorsAdmin: () => null,
@@ -234,6 +235,37 @@ function deleteCallCount(
       (call[1]?.method ?? "GET") === "DELETE",
   ).length;
 }
+
+describe("AgentsPage — editing from chat", () => {
+  afterEach(() => {
+    cleanup();
+    mockGet.mockReset().mockReturnValue(null);
+    mockPush.mockClear();
+    Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+    vi.unstubAllGlobals();
+  });
+
+  it("opens the requested builder editor and returns to its conversation", async () => {
+    Object.defineProperty(Element.prototype, "scrollIntoView", { value: vi.fn(), configurable: true });
+    const params = new URLSearchParams({ edit: "a1", fromAgent: "a1", fromThread: "t1" });
+    mockGet.mockImplementation((name) => params.get(name));
+    stubPageFetch(null, [builderAgent()]);
+    render(<AgentsPage />);
+
+    await screen.findByRole("heading", { name: "Edit Research Agent" });
+    fireEvent.click(screen.getByRole("button", { name: "Open in chat" }));
+    expect(mockPush).toHaveBeenCalledWith("/app?agent=a1&thread=t1");
+  });
+
+  it("refuses the shortcut for a builder agent authored by another member", async () => {
+    mockGet.mockImplementation((name) => name === "edit" ? "a1" : null);
+    stubPageFetch(null, [{ ...builderAgent(), authorUserId: "another-member" }]);
+    render(<AgentsPage />);
+
+    await screen.findByText("This agent is unavailable to edit.");
+    expect(screen.queryByRole("heading", { name: "Edit Research Agent" })).toBeNull();
+  });
+});
 
 /** Opens the dialog from a row: the row's Delete/Remove control, scoped
  *  by the row containing the agent's name cell (RTL context scoping). */

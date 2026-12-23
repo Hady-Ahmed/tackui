@@ -89,6 +89,8 @@ interface AgentSidebarProps {
   agents: PublicAgent[];
   activeAgent: string;
   activeThreadId: string;
+  editHref?: (agent: PublicAgent) => string | undefined;
+  onEditNavigate?: () => void;
   onSelectAgent: (id: string) => void;
   onNewChat: () => void;
   onSelectThread: (threadId: string) => void;
@@ -112,6 +114,8 @@ export function AgentSidebar({
   agents,
   activeAgent,
   activeThreadId,
+  editHref,
+  onEditNavigate,
   onSelectAgent,
   onNewChat,
   onSelectThread,
@@ -241,7 +245,7 @@ export function AgentSidebar({
                   />
                 </div>
                 {matchingAgents.length > 0 ? (
-                  <AgentRows agents={matchingAgents} activeAgent={activeAgent} plan={plan} onSelectAgent={selectAgent} browse />
+                  <AgentRows agents={matchingAgents} activeAgent={activeAgent} plan={plan} onSelectAgent={selectAgent} editHref={editHref} onEditNavigate={onEditNavigate} browse />
                 ) : (
                   <p role="status" className="px-2 py-3 text-sm text-zinc-600 dark:text-zinc-400">No agents match your search.</p>
                 )}
@@ -256,7 +260,7 @@ export function AgentSidebar({
                 <AddAgentMenu />
               </div>
               {agents.length > 0 && (
-                <AgentRows agents={agents} activeAgent={activeAgent} plan={plan} onSelectAgent={selectAgent} listRef={agentList} />
+                <AgentRows agents={agents} activeAgent={activeAgent} plan={plan} onSelectAgent={selectAgent} editHref={editHref} onEditNavigate={onEditNavigate} listRef={agentList} />
               )}
               {canBrowseAgents && (
                 <button
@@ -456,9 +460,11 @@ function SidebarIcon({ name }: { name: "add" | "back" | "close" | "knowledge" | 
   );
 }
 
-function AgentRows({ agents, activeAgent, plan, onSelectAgent, browse = false, listRef }: {
+function AgentRows({ agents, activeAgent, plan, onSelectAgent, editHref, onEditNavigate, browse = false, listRef }: {
   agents: PublicAgent[];
   activeAgent: string;
+  editHref?: AgentSidebarProps["editHref"];
+  onEditNavigate?: AgentSidebarProps["onEditNavigate"];
   plan: string | null;
   onSelectAgent: (id: string) => void;
   browse?: boolean;
@@ -505,15 +511,17 @@ function AgentRows({ agents, activeAgent, plan, onSelectAgent, browse = false, l
           [agent.templateTagline, agent.templateDescription]
             .filter(Boolean)
             .join("\n\n") || agent.description;
+        const href = editHref?.(agent);
+        const selected = activeAgent === agent.id;
         return (
-          <li key={agent.id}>
+          <li key={agent.id} className="group/agent relative">
             <button
               type="button"
               onClick={() => onSelectAgent(agent.id)}
-              aria-current={activeAgent === agent.id ? "true" : undefined}
+              aria-current={selected ? "true" : undefined}
               title={hoverTitle}
-              className={`flex w-full flex-col items-start justify-center rounded-lg px-3 text-left transition-colors ${focusRing} ${browse ? "py-2" : "h-14 py-1.5"} ${
-                activeAgent === agent.id
+              className={`flex w-full flex-col items-start justify-center rounded-lg px-3 text-left transition-colors ${focusRing} ${browse ? "py-2" : "h-14 py-1.5"} ${href ? "pr-12" : ""} ${
+                selected
                   ? "bg-blue-50 text-blue-700 dark:bg-blue-950 dark:text-blue-300"
                   : muted
                     ? "bg-zinc-100/70 text-zinc-700 hover:bg-zinc-200/70 dark:bg-zinc-900/70 dark:text-zinc-300 dark:hover:bg-zinc-800/70"
@@ -585,6 +593,22 @@ function AgentRows({ agents, activeAgent, plan, onSelectAgent, browse = false, l
                       (agent.templateTagline ?? agent.description)}
               </span>
             </button>
+            {href && (
+              <Link
+                href={href}
+                prefetch={false}
+                aria-label={`Edit ${agent.name}`}
+                title={`Edit ${agent.name}`}
+                onNavigate={onEditNavigate}
+                className={`absolute right-1 top-1/2 flex size-10 -translate-y-1/2 items-center justify-center ${sidebarButton} ${
+                  selected ? "" : "pointer-fine:opacity-0 group-hover/agent:opacity-100 group-focus-within/agent:opacity-100"
+                }`}
+              >
+                <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" className="size-4">
+                  <path d="m15 5 4 4M4 20l4-.8L20 7a1.4 1.4 0 0 0 0-2L19 4a1.4 1.4 0 0 0-2 0L5 16l-1 4Z" />
+                </svg>
+              </Link>
+            )}
           </li>
         );
       })}

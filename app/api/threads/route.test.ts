@@ -79,6 +79,27 @@ describe("GET /api/threads", () => {
     expect(await response.json()).toEqual({ threads: [], nextCursor: null });
   });
 
+  it("looks up an exact conversation only within the caller, workspace and requested agent", async () => {
+    const stamp = "2026-10-01T00:00:00.000Z";
+    await insertThread("target", stamp);
+    await insertThread("other", stamp);
+    await insertThread("foreign-user", stamp, { userId: "u2" });
+    await insertThread("foreign-org", stamp, { orgId: "o2" });
+    await insertThread("different-agent", stamp, { agentId: "reader" });
+    useRealRunner();
+
+    expect(await (await GET(request({ agentId: "writer", threadId: "target" }))).json()).toEqual({
+      threads: [{ id: "target", name: "Title target" }],
+      nextCursor: null,
+    });
+    for (const threadId of ["foreign-user", "foreign-org", "different-agent", "missing"]) {
+      expect(await (await GET(request({ agentId: "writer", threadId }))).json()).toEqual({
+        threads: [],
+        nextCursor: null,
+      });
+    }
+  });
+
   it.each(["", "agentId=writer&limit=101", "agentId=writer&cursor=%5B%5D"])(
     "rejects invalid parameters (%s) before reading the runner", async (search) => {
       const response = await GET(new Request(`http://localhost/api/threads?${search}`));

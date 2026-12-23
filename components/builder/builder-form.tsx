@@ -35,7 +35,7 @@
  * the agent can run").
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import type { PublicAgent } from "@/lib/agents/agents.config";
 import type { PublicConnector } from "@/lib/connectors/connector-store";
@@ -44,10 +44,8 @@ import {
   DeleteConfirmDialog,
   type DeleteConfirmTarget,
 } from "@/components/delete-confirm-dialog";
-import { ConfirmDialog } from "@/components/confirm-dialog";
 import { UpgradeDialog } from "@/components/upgrade-dialog";
 import { ToolkitRow, BuilderToolRow } from "./tool-picker";
-import { ExpandableText } from "@/components/expandable-text";
 import { authClient } from "@/lib/auth/auth-client";
 import { useAuthConfig } from "@/lib/auth/use-auth-config";
 import { useCanManageAgents } from "@/lib/auth/use-can-manage-agents";
@@ -55,7 +53,6 @@ import { useBilling } from "@/lib/billing/use-billing";
 import {
   BUILDER_CONNECTORS_MAX,
   buildCreatePayload,
-  buildKnowledgeUploadForm,
   catalogEmptyCopy,
   catalogErrorCopy,
   createBlockedByEmptyModels,
@@ -65,32 +62,17 @@ import {
   findModel,
   groupModelsByProvider,
   groupToolsByToolkit,
-  hasKbEmbeddingKeyMissingCode,
   hasProcessingDocs,
   KNOWLEDGE_ATTACHMENT_ACTION_LABEL,
   KNOWLEDGE_ATTACHMENT_MALFORMED_ERROR,
   KNOWLEDGE_CAPABILITY_MALFORMED_ERROR,
-  KNOWLEDGE_FAILED_HINT,
-  KNOWLEDGE_FILE_ACCEPT,
-  KNOWLEDGE_FILE_TYPE_HINT,
-  KNOWLEDGE_MAX_UPLOAD_BYTES,
   KNOWLEDGE_POLL_MS,
   KNOWLEDGE_STAGED_NOTE,
-  KNOWLEDGE_URL_HINT,
   knowledgeAttachmentAction,
   knowledgeCapabilityState,
-  knowledgeDateLabel,
-  knowledgeFileError,
   knowledgeHiddenCopy,
   knowledgeKeyBadge,
-  knowledgeListEmptyCopy,
-  knowledgeSizeLabel,
-  knowledgeStatusChip,
-  knowledgeTextError,
-  knowledgeUrlChunkError,
-  knowledgeUrlError,
   modelKeyState,
-  parseKnowledgeChunkFields,
   pickDefaultModel,
   prettySlug,
   providerMeta,
@@ -105,10 +87,8 @@ import {
   type KnowledgeBaseSummary,
   type KnowledgeCapability,
   type KnowledgeCapabilityState,
-  type KnowledgeChunkParse,
   type KnowledgeDocRow,
   type KnowledgeKeyBadge,
-  type KnowledgeUploadSource,
   type PlatformModel,
   type ToolkitGroup,
 } from "./builder-config";
@@ -127,6 +107,7 @@ export function BuilderForm({
   connectorsError,
   retryConnectors,
   onSaved,
+  onOpenChat,
   onDeleted,
   publishListing,
   onCancel,
@@ -161,11 +142,9 @@ export function BuilderForm({
   connectorsError: string | null;
   /** Re-fetch connectors — the palette error banner's Retry. */
   retryConnectors: () => Promise<void>;
-  /**
-   * A successful create/save. The panel closes and the parent navigates
-   * to /app?agent=<id> — "save & open in chat".
-   */
+  /** Lets the parent open a created agent or refresh the edited row. */
   onSaved: (agent: PublicAgent) => void;
+  onOpenChat: () => void;
   /** A successful delete (edit mode only). The parent refreshes the table. */
   onDeleted?: () => void;
   /**
@@ -217,6 +196,7 @@ export function BuilderForm({
   const [error, setError] = useState<string | null>(null);
   const [planCap, setPlanCap] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [savedNotice, setSavedNotice] = useState(false);
   // The edit-panel delete's confirm dialog (#501) — the styled ask
   // shared with the /agents row action (#484). The target is captured
   // at ask time (name + blast-radius branch, see requestDelete);
@@ -309,42 +289,7 @@ export function BuilderForm({
   // (the attach failure must be visible and retryable without losing the
   // form state, and the submit button must not re-create the agent).
   const [createdAgent, setCreatedAgent] = useState<PublicAgent | null>(null);
-  // Upload/delete errors render INSIDE the section (the page-level banner
-  // is far from the user's cursor here — same rule as the KeyForm's
-  // inline error).
-  const [knowledgeActionError, setKnowledgeActionErrorState] = useState<string | null>(null);
-  const [knowledgeActionErrorNeedsKeyLink, setKnowledgeActionErrorNeedsKeyLinkState] = useState(false);
-  const [knowledgeUploading, setKnowledgeUploading] = useState(false);
-  const [knowledgeDeletingId, setKnowledgeDeletingId] = useState<string | null>(null);
-  // The styled doc-delete confirm's pending target (#518) — the whole
-  // row captured at ask time (the copy names the document); null = no
-  // ask open.
-  const [pendingDocDelete, setPendingDocDelete] = useState<KnowledgeDocRow | null>(null);
-  // The paste-text row + URL row + Advanced disclosure inputs.
-  const [pasteText, setPasteText] = useState("");
-  const [pasteName, setPasteName] = useState("");
-  const [knowledgeUrl, setKnowledgeUrl] = useState("");
-  // Blank strings = omitted (the platform's own defaults apply — the
-  // agno defaults differ per chunker, so the UI invents no number).
-  const [chunkSizeText, setChunkSizeText] = useState("");
-  const [chunkOverlapText, setChunkOverlapText] = useState("");
-  // The file picker is uncontrolled; clearing `.value` after each round
-  // lets the same file be re-picked after an error.
-  const knowledgeFileInputRef = useRef<HTMLInputElement | null>(null);
-
-  /** Every knowledge-action error flows through here so the "Manage keys
-   *  →" flag can only ride the error that earned it: the upload's
-   *  key-gate 400 (its body carries the route's structured code). Any
-   *  other error — client-side validation, a delete/attach failure, a
-   *  network blip — clears the flag, so the link never renders beside an
-   *  unrelated message. */
-  const setKnowledgeActionError = (
-    message: string | null,
-    needsKeyLink = false,
-  ) => {
-    setKnowledgeActionErrorState(message);
-    setKnowledgeActionErrorNeedsKeyLinkState(needsKeyLink);
-  };
+  const [knowledgeActionError, setKnowledgeActionError] = useState<string | null>(null);
 
   // Opens the connect form and clears any stale inline error — the error
   // belongs to the (provider-keyed) form, not the page. The nonce bump
@@ -714,28 +659,12 @@ export function BuilderForm({
     };
   }, [anyDocProcessing, loadKnowledgeDocs]);
 
-  /**
-   * One delayed re-fetch after a landed upload. The service writes the
-   * contents row in its background task after the 202 — the immediate
-   * load can lose that race and see no new row, and if no other row is
-   * processing the poll never engages, leaving the just-uploaded doc
-   * invisible. The timer is replaced (never stacked) by a rapid second
-   * upload and cleared on unmount.
-   */
-  const knowledgeRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const scheduleKnowledgeRefresh = useCallback(() => {
-    if (knowledgeRefreshTimerRef.current) clearTimeout(knowledgeRefreshTimerRef.current);
-    knowledgeRefreshTimerRef.current = setTimeout(() => {
-      knowledgeRefreshTimerRef.current = null;
-      void loadKnowledgeDocs();
-    }, KNOWLEDGE_POLL_MS);
-  }, [loadKnowledgeDocs]);
-  useEffect(
-    () => () => {
-      if (knowledgeRefreshTimerRef.current) clearTimeout(knowledgeRefreshTimerRef.current);
-    },
-    [],
-  );
+  useEffect(() => {
+    if (attachmentState.kind !== "attached") return;
+    const refresh = () => void loadKnowledgeDocs();
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, [attachmentState, loadKnowledgeDocs]);
 
   /* -------------------------------------------------------------------- */
   /* Derived                                                               */
@@ -849,11 +778,6 @@ export function BuilderForm({
           modelState,
         )
       : null;
-  const knowledgeDocsEmptyCopy = knowledgeListEmptyCopy(
-    knowledgeDocs,
-    knowledgeDocsError,
-  );
-
   // The edit-mode baseline: the agent's stored definition (instructions
   // prefill means the diff is computed against the real current value).
   const original = agent?.requirements
@@ -870,11 +794,6 @@ export function BuilderForm({
       }
     : null;
 
-  // "Save changes" with a zero diff silently navigates to chat (the
-  // parent treats it like a save — close + open in chat). Label the
-  // button honestly when nothing is changed — EXCEPT on a stale snapshot,
-  // where the click genuinely re-publishes the full config and must keep
-  // saying "Save changes" (that's the unworkable-402 remedy's whole point).
   const noChanges =
     mode === "edit" &&
     !staleSnapshot &&
@@ -886,10 +805,12 @@ export function BuilderForm({
   /* -------------------------------------------------------------------- */
 
   const updateForm = (patch: Partial<BuilderFormState>) => {
+    setSavedNotice(false);
     setForm((prev) => ({ ...prev, ...patch }));
   };
 
   const toggleTool = (name: string) => {
+    setSavedNotice(false);
     setForm((prev) => {
       if (prev.tools.includes(name)) return { ...prev, tools: prev.tools.filter((t) => t !== name) };
       return { ...prev, tools: [...prev.tools, name] };
@@ -901,6 +822,7 @@ export function BuilderForm({
    *  individuals. Computed inside the updater so rapid clicks never
    *  act on a stale form.tools. */
   const toggleToolkit = (group: ToolkitGroup) => {
+    setSavedNotice(false);
     const names = group.tools.map((t) => t.name);
     setForm((prev) => {
       if (names.every((n) => prev.tools.includes(n)))
@@ -920,6 +842,7 @@ export function BuilderForm({
   };
 
   const toggleConnector = (name: string) => {
+    setSavedNotice(false);
     setForm((prev) => {
       if (prev.connectors.includes(name))
         return { ...prev, connectors: prev.connectors.filter((c) => c !== name) };
@@ -960,194 +883,6 @@ export function BuilderForm({
   /* -------------------------------------------------------------------- */
 
   /**
-   * One upload (file | text | url) → POST /api/kb/[id]/content on the
-   * ATTACHED KB (curation is KB-addressed; it never touches the agent's
-   * config). Client pre-checks mirror the route's cheap gates (instant
-   * feedback); the route re-validates everything. `withChunk` carries the
-   * parsed Advanced fields. Returns whether the upload was accepted.
-   */
-  const uploadKnowledge = async (
-    source: KnowledgeUploadSource,
-    chunk: KnowledgeChunkParse,
-  ): Promise<boolean> => {
-    const kbId = attachedKbIdRef.current;
-    if (!kbId) return false;
-    setKnowledgeUploading(true);
-    setKnowledgeActionError(null);
-    try {
-      const body = buildKnowledgeUploadForm(
-        source,
-        chunk.ok ? { chunkSize: chunk.chunkSize, chunkOverlap: chunk.chunkOverlap } : undefined,
-      );
-      const res = await fetch(`/api/kb/${kbId}/content`, {
-        method: "POST",
-        body,
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        // The key-gate 400's structured code earns the banner its
-        // "Manage keys →" link; every other status renders plain.
-        setKnowledgeActionError(
-          extractErrorMessage(data, `Upload failed (${res.status})`),
-          hasKbEmbeddingKeyMissingCode(data),
-        );
-        return false;
-      }
-      return true;
-    } catch {
-      setKnowledgeActionError("Couldn't reach the server — please try again.");
-      return false;
-    } finally {
-      setKnowledgeUploading(false);
-    }
-  };
-
-  /** The file picker's change — validate every picked file, then upload
-   *  each one sequentially (the route takes exactly one file per
-   *  request). The list refresh happens once, after the last upload. */
-  const handleKnowledgeFiles = async (files: FileList | null) => {
-    if (!files || files.length === 0) return;
-    const picked = Array.from(files);
-    for (const file of picked) {
-      const problem = knowledgeFileError(file);
-      if (problem) {
-        setKnowledgeActionError(problem);
-        if (knowledgeFileInputRef.current) knowledgeFileInputRef.current.value = "";
-        return;
-      }
-    }
-    const chunk = parseKnowledgeChunkFields(chunkSizeText, chunkOverlapText);
-    if (!chunk.ok) {
-      setKnowledgeActionError(chunk.error);
-      if (knowledgeFileInputRef.current) knowledgeFileInputRef.current.value = "";
-      return;
-    }
-    let anyOk = false;
-    for (const file of picked) {
-      const ok = await uploadKnowledge({ kind: "file", file }, chunk);
-      if (!ok) {
-        break; // the error is on screen; stop the batch there
-      }
-      anyOk = true;
-    }
-    if (knowledgeFileInputRef.current) knowledgeFileInputRef.current.value = "";
-    // Unconditional: a batch that stopped at file 3 of 5 still landed
-    // files 1-2 — their rows must show even though the batch stopped.
-    await loadKnowledgeDocs();
-    // The 202'd doc's contents row is written by the service's background
-    // task AFTER the response — the immediate load above can lose that
-    // race and see no new row (and, if no other row is processing, no
-    // poll engages and nothing would ever refresh). One delayed re-fetch
-    // per landed upload closes the gap.
-    if (anyOk) scheduleKnowledgeRefresh();
-  };
-
-  /** The paste-text row's Add. */
-  const handleKnowledgeText = async () => {
-    const problem = knowledgeTextError(pasteText);
-    if (problem) {
-      setKnowledgeActionError(problem);
-      return;
-    }
-    if (!pasteName.trim()) {
-      setKnowledgeActionError("Name the document so it's findable in the list.");
-      return;
-    }
-    const chunk = parseKnowledgeChunkFields(chunkSizeText, chunkOverlapText);
-    if (!chunk.ok) {
-      setKnowledgeActionError(chunk.error);
-      return;
-    }
-    const ok = await uploadKnowledge(
-      { kind: "text", text: pasteText.trim(), name: pasteName.trim() },
-      chunk,
-    );
-    if (ok) {
-      setPasteText("");
-      setPasteName("");
-      await loadKnowledgeDocs();
-      scheduleKnowledgeRefresh();
-    }
-  };
-
-  /** The URL row's Add. */
-  const handleKnowledgeUrl = async () => {
-    const problem = knowledgeUrlError(knowledgeUrl);
-    if (problem) {
-      setKnowledgeActionError(problem);
-      return;
-    }
-    const chunk = parseKnowledgeChunkFields(chunkSizeText, chunkOverlapText);
-    if (!chunk.ok) {
-      setKnowledgeActionError(chunk.error);
-      return;
-    }
-    // Fail-fast (#269): chunk settings on a URL upload are refused before
-    // any request — the platform's page reader owns chunking, so the
-    // values could never apply.
-    const chunkProblem = knowledgeUrlChunkError(chunk);
-    if (chunkProblem) {
-      setKnowledgeActionError(chunkProblem);
-      return;
-    }
-    const ok = await uploadKnowledge(
-      { kind: "url", url: knowledgeUrl.trim() },
-      chunk,
-    );
-    if (ok) {
-      setKnowledgeUrl("");
-      await loadKnowledgeDocs();
-      scheduleKnowledgeRefresh();
-    }
-  };
-
-  /**
-   * The delete flow (#518), confirm separated from the attempt: the
-   * row's Delete opens the styled confirm with the document captured at
-   * ask time, instead of the native `confirm()`. The KB-addressed
-   * DELETE is pure corpus curation (no config half to fail after
-   * landing — docs/knowledge-bases.md) and the service delete is
-   * idempotent — a failure just surfaces its error, and the list reload
-   * either way is the truth. The dialog stays up and locks while the
-   * round-trip is in flight, and closes on any outcome — an error
-   * surfaces in the section's inline band behind the dismissed dialog.
-   */
-  const requestDocDelete = (doc: KnowledgeDocRow) => {
-    setPendingDocDelete(doc);
-  };
-
-  const confirmDocDelete = async () => {
-    if (!pendingDocDelete || knowledgeDeletingId !== null) return;
-    const doc = pendingDocDelete;
-    const kbId = attachedKbIdRef.current;
-    if (!kbId) {
-      setPendingDocDelete(null);
-      return;
-    }
-    setKnowledgeDeletingId(doc.id);
-    setKnowledgeActionError(null);
-    try {
-      const res = await fetch(`/api/kb/${kbId}/content/${encodeURIComponent(doc.id)}`, {
-        method: "DELETE",
-      });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        setKnowledgeActionError(extractErrorMessage(data, `Delete failed (${res.status})`));
-      }
-    } catch {
-      setKnowledgeActionError("Couldn't reach the server — please try again.");
-    } finally {
-      setKnowledgeDeletingId(null);
-      setPendingDocDelete(null);
-      await loadKnowledgeDocs();
-    }
-  };
-
-  const cancelDocDelete = () => {
-    if (knowledgeDeletingId === null) setPendingDocDelete(null);
-  };
-
-  /**
    * The picker's lifecycle action (edit mode) — one publish per action:
    * attach/switch = PUT (the route switches in one publish when the agent
    * is attached to a different KB), detach = DELETE. The 409 the publish
@@ -1156,7 +891,7 @@ export function BuilderForm({
    * disabled — all surface verbatim through the inline error.
    */
   const applyAttachment = async () => {
-    if (!agentId || !pickerAction) return;
+    if (!agentId || !pickerAction || kbBusy || saving) return;
     setKbBusy(true);
     setKnowledgeActionError(null);
     try {
@@ -1256,7 +991,8 @@ export function BuilderForm({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (notAllowed) return;
+    if (notAllowed || saving || kbBusy || noChanges || builderDisabled || createDisabled || createdAgent) return;
+    setSavedNotice(false);
     if (Object.keys(fieldErrors).length) {
       setErrors(fieldErrors);
       return;
@@ -1267,15 +1003,6 @@ export function BuilderForm({
     try {
       const body =
         mode === "create" ? buildCreatePayload(form) : buildEditPayload(form, original);
-      // Edit mode with no changes → nothing to publish; the parent treats
-      // it like a save (close + open in chat). Never fires for a stale
-      // snapshot — buildEditPayload sends the full config there (see its
-      // docstring), which is the point: "just save it again" must work
-      // even with zero edits.
-      if (mode === "edit" && Object.keys(body).length === 0 && agent) {
-        onSaved(agent);
-        return;
-      }
       const url = mode === "create" ? "/api/agents/builder" : `/api/agents/builder/${agentId}`;
       const res = await fetch(url, {
         method: mode === "create" ? "POST" : "PATCH",
@@ -1312,6 +1039,16 @@ export function BuilderForm({
           setCreatedAgent(saved);
         }
         return;
+      }
+      if (mode === "edit") {
+        // The PATCH returns the saved row. The prompt lives in the builder
+        // service, so keep the submitted value (or the previous prompt).
+        const instructions = body.instructions ?? agent?.instructions ?? "";
+        setAgent({ ...saved, instructions });
+        setForm((previous) => previous === form
+          ? { ...form, name: saved.name, description: saved.description, instructions }
+          : previous);
+        setSavedNotice(true);
       }
       onSaved(saved);
     } catch {
@@ -1434,6 +1171,20 @@ export function BuilderForm({
     );
   }
 
+  const formError = error && (
+    <div
+      role="alert"
+      className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300"
+    >
+      <p>{error}</p>
+      {planCap && !canManage && (
+        <p className="mt-1 text-xs">
+          An org admin needs to upgrade to add more agents.
+        </p>
+      )}
+    </div>
+  );
+
   return (
     <div className="space-y-4">
       {builderDisabled && (
@@ -1470,24 +1221,38 @@ export function BuilderForm({
         </div>
       )}
 
-      {error && (
-        <div
-          role="alert"
-          className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300"
-        >
-          <p>{error}</p>
-          {planCap && !canManage && (
-            <p className="mt-1 text-xs">
-              An org admin needs to upgrade to add more agents.
-            </p>
-          )}
-        </div>
-      )}
+      {mode === "create" && formError}
 
       <form
         onSubmit={handleSubmit}
-        className="space-y-6 rounded-xl border border-zinc-200 bg-white p-6 dark:border-zinc-800 dark:bg-zinc-950"
+        className="space-y-6 rounded-xl border border-zinc-200 bg-white p-4 sm:p-6 dark:border-zinc-800 dark:bg-zinc-950"
       >
+        {mode === "edit" && (
+          <div className="sticky top-0 z-10 -mx-4 -mt-4 space-y-2 border-b border-zinc-200 bg-white px-4 py-3 dark:border-zinc-800 dark:bg-zinc-950 sm:-mx-6 sm:-mt-6 sm:px-6">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="submit"
+                disabled={saving || deleting || kbBusy || builderDisabled || noChanges}
+                className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+              >
+                {saving ? "Saving…" : "Save changes"}
+              </button>
+              <button
+                type="button"
+                onClick={onOpenChat}
+                disabled={saving || deleting || kbBusy || !noChanges}
+                className="rounded-lg border border-zinc-200 px-3 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              >
+                Open in chat
+              </button>
+              <span role="status" className="text-sm text-zinc-600 dark:text-zinc-300">
+                {savedNotice && noChanges ? "Changes saved" : !noChanges && !staleSnapshot && !saving ? "Unsaved changes" : ""}
+              </span>
+            </div>
+            {formError}
+          </div>
+        )}
+
         {/* Identity */}
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <Field label="Name" required error={errors.name}>
@@ -1684,26 +1449,7 @@ export function BuilderForm({
           )}
         </div>
 
-        {/* Tool palette — the platform's tool catalog (GET /api/tools,
-            proxied from the AgentOS /platform/tools), grouped by toolkit —
-            the display-layer view of what the Tools tab already shapes.
-            Adding a tool to the platform's allowlist shows up here with
-            zero code. Search filters both levels (a toolkit matches on its
-            slug/label, a function on label/description); the selection
-            (form.tools) is unaffected — a hidden tool keeps its slot. */}
-        <Field
-          label="Tools"
-          asGroup
-          info="Many tools increase the context sent with every run — slower responses, higher cost."
-          hint={
-            tools && tools.length > 0
-              ? form.tools.length > 0
-                ? `${form.tools.length} of ${tools.length} tools selected — the agent can use them at run time.`
-                : `${tools.length} tools available — select the ones the agent can use at run time.`
-              : "Select tools — the agent can use them at run time."
-          }
-          error={errors.tools}
-        >
+        <BuilderDisclosure title="Tools" selected={form.tools.length} error={errors.tools}>
           <div className="space-y-2">
             {(tools ?? []).length > 0 && (
               <input
@@ -1787,18 +1533,18 @@ export function BuilderForm({
               </p>
             )}
           </div>
-        </Field>
+          {tools && tools.length > 0 && (
+            <p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400">
+              Each selected tool adds context to a run, which can increase response time and cost.
+            </p>
+          )}
+        </BuilderDisclosure>
 
-        {/* Connectors */}
-        <Field
-          label="Connectors"
-          asGroup
-          hint={
-            connectors && connectors.length > 0 && !connectorsError
-              ? `${connectors.length} available — MCP servers the agent can use at run time, managed by org admins.`
-              : "MCP servers the agent can use at run time — managed by org admins."
-          }
+        <BuilderDisclosure
+          title="Connectors"
+          selected={form.connectors.length}
           error={errors.connectors}
+          unavailable={Boolean(connectorsError)}
         >
           <div className="space-y-2">
             {connectorsError ? (
@@ -1886,25 +1632,9 @@ export function BuilderForm({
               </p>
             )}
           </div>
-        </Field>
+        </BuilderDisclosure>
 
-        {/* Knowledge — the attachment picker (both modes) + the attached
-            KB's live view (edit mode). The picker attaches ONE org KB
-            through the explicit attachment lifecycle (attach/switch/detach,
-            one publish per action); curation (upload/delete) addresses the
-            KB's OWN routes (/api/kb/[id]/content) and never touches the
-            agent's config; creating/renaming/deleting KBs lives on the
-            /knowledge page (the link-out) — never in the agent form. The
-            old create-mode inert preview (#259) is retired: the picker is
-            a REAL pre-save affordance — attach an existing org KB now,
-            staged until the save applies it (the attachment route
-            author-gates through a SAVED agent). Capability gating (#282)
-            governs the whole section per mode: hidden → the one-line
-            explanation, unreachable → the error banner with Retry (a
-            failed signal fetch must never read as "knowledge is off"), and
-            edit mode's attachment read is fail-closed the same way — a
-            failed attachment GET is an error banner, never a false
-            "unattached" picker. */}
+        {/* Knowledge attaches a base to this agent. Documents are managed on /knowledge. */}
         {mode === "create" && knowledgeCap && knowledgeCap.kind !== "loading" && (
           <fieldset className="min-w-0 space-y-2 border-0 p-0">
             <div className="flex flex-wrap items-center gap-2">
@@ -1948,21 +1678,6 @@ export function BuilderForm({
                 {knowledgeActionError && (
                   <p role="alert" className="text-xs text-red-600 dark:text-red-400">
                     {knowledgeActionError}
-                    {knowledgeActionErrorNeedsKeyLink && (
-                      // The banner names what's missing; this closes the
-                      // loop with the fix — the same affordance the chat
-                      // 402 banner uses. The leading space rides the flag
-                      // so plain errors render byte-identical to before.
-                      <>
-                        {" "}
-                        <Link
-                          href="/app/credentials"
-                          className="font-medium underline underline-offset-2 hover:opacity-80"
-                        >
-                          Manage keys →
-                        </Link>
-                      </>
-                    )}
                   </p>
                 )}
                 {createdAgent && (
@@ -2068,21 +1783,6 @@ export function BuilderForm({
                 {knowledgeActionError && (
                   <p role="alert" className="text-xs text-red-600 dark:text-red-400">
                     {knowledgeActionError}
-                    {knowledgeActionErrorNeedsKeyLink && (
-                      // The banner names what's missing; this closes the
-                      // loop with the fix — the same affordance the chat
-                      // 402 banner uses. The leading space rides the flag
-                      // so plain errors render byte-identical to before.
-                      <>
-                        {" "}
-                        <Link
-                          href="/app/credentials"
-                          className="font-medium underline underline-offset-2 hover:opacity-80"
-                        >
-                          Manage keys →
-                        </Link>
-                      </>
-                    )}
                   </p>
                 )}
 
@@ -2127,10 +1827,7 @@ export function BuilderForm({
                     kbsError={kbListError}
                     loading={kbList === null && kbListError === null}
                     selectedId={selectedKbId}
-                    // Uploads and switches don't interleave: a switch
-                    // mid-batch would redirect the remaining files (the
-                    // upload helper re-reads the KB id per call).
-                    disabled={kbBusy || knowledgeUploading}
+                    disabled={kbBusy || saving}
                     action={pickerAction}
                     onSelect={setSelectedKbId}
                     onApply={() => void applyAttachment()}
@@ -2139,242 +1836,63 @@ export function BuilderForm({
                   />
                 )}
 
-                {/* The live view — the attached KB's doc list for any
-                    member (reads are member-wide), with the curation
-                    surface (upload + delete) only for a viewer the KB's
-                    own curation gate admits — the server-derived
-                    `canCurate` bit (#384). A non-curating author — an
-                    agent author attaching a colleague's KB — gets the
-                    truthful read-only note instead of upload/delete
-                    affordances that would always 403; the picker above
-                    stays theirs (attach/switch/detach is the author's
-                    agent edit, independent of KB curation). Upload-into-
-                    an-attached-empty-KB just works; the KB stays
-                    attached whether or not it has documents. */}
                 {attachedKb && (
-                  <>
-                    <p className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
-                      Documents in {attachedKb.name}
-                    </p>
-                    {!attachedKbCuratable && (
-                      <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                        You can view this knowledge base but not change it —
-                        only its owner and org admins can add or remove
-                        documents.
-                      </p>
-                    )}
-                    {/* Upload rows — three labeled sources (files / pasted
-                        text / web page). Each is one POST (the route takes
-                        exactly one source). Curators only (#384). */}
-                    {attachedKbCuratable && (
-                      <div className="space-y-4 rounded-lg border border-zinc-200 px-3 py-3 dark:border-zinc-700">
-                        <div className="space-y-1.5">
-                          <p className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
-                            Files
-                          </p>
-                          {/* The native input is sr-only — the dashed row is the
-                              visible picker (a bare file input reads as a text
-                              field and was missed in the first live pass). */}
-                          <label
-                            className={`flex cursor-pointer items-center justify-center rounded-lg border border-dashed border-zinc-300 px-3 py-3 text-xs text-zinc-600 transition-colors hover:border-zinc-400 hover:bg-zinc-50 focus-within:border-blue-500 dark:border-zinc-600 dark:text-zinc-300 dark:hover:border-zinc-500 dark:hover:bg-zinc-800 ${
-                              knowledgeUploading ? "pointer-events-none opacity-50" : ""
-                            }`}
-                          >
-                            <input
-                              ref={knowledgeFileInputRef}
-                              type="file"
-                              multiple
-                              accept={KNOWLEDGE_FILE_ACCEPT}
-                              disabled={knowledgeUploading}
-                              onChange={(e) => void handleKnowledgeFiles(e.target.files)}
-                              aria-label="Upload files"
-                              className="sr-only"
-                            />
-                            <span>Choose files…</span>
-                          </label>
-                          <p className="text-[11px] text-zinc-400">
-                            {KNOWLEDGE_FILE_TYPE_HINT}
-                          </p>
-                        </div>
-
-                        <div className="space-y-1.5">
-                          <p className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
-                            Paste text
-                          </p>
-                          <input
-                            value={pasteName}
-                            onChange={(e) => setPasteName(e.target.value)}
-                            maxLength={200}
-                            placeholder="Document name"
-                            aria-label="Pasted text document name"
-                            className={inputClass()}
-                          />
-                          <textarea
-                            value={pasteText}
-                            onChange={(e) => setPasteText(e.target.value)}
-                            rows={3}
-                            placeholder="Paste the document's text here…"
-                            aria-label="Paste text to add as a document"
-                            maxLength={KNOWLEDGE_MAX_UPLOAD_BYTES}
-                            className={inputClass()}
-                          />
-                          {/* Directly under the textarea it submits — "Add text"
-                              next to the name field read as a second document
-                              flow in the first live pass. */}
-                          <button
-                            type="button"
-                            onClick={() => void handleKnowledgeText()}
-                            disabled={knowledgeUploading}
-                            className="rounded-lg border border-zinc-200 px-3 py-2 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
-                          >
-                            Add text
-                          </button>
-                        </div>
-
-                        <div className="space-y-1.5">
-                          <p className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
-                            Web page
-                          </p>
-                          <div className="flex gap-2">
-                            <input
-                              value={knowledgeUrl}
-                              onChange={(e) => setKnowledgeUrl(e.target.value)}
-                              placeholder="https://example.com/page"
-                              aria-label="Page URL to add as a document"
-                              className={inputClass()}
-                            />
-                            <button
-                              type="button"
-                              onClick={() => void handleKnowledgeUrl()}
-                              disabled={knowledgeUploading}
-                              className="shrink-0 rounded-lg border border-zinc-200 px-3 py-2 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
-                            >
-                              Add URL
-                            </button>
-                          </div>
-                          <p className="text-[11px] text-zinc-400">{KNOWLEDGE_URL_HINT}</p>
-                        </div>
-
-                        {/* Advanced — chunk fields. Blank = the platform's own
-                            defaults (agno's defaults differ per chunker, so the
-                            UI shows blanks rather than inventing a number).
-                            Applies to files and pasted text; a URL upload
-                            carrying chunk params is rejected (#269) — agno's
-                            URL auto-detection owns the reader. */}
-                        <details className="text-xs text-zinc-500 dark:text-zinc-400">
-                          <summary className="cursor-pointer select-none">
-                            Advanced — chunk size and overlap
-                          </summary>
-                          <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                            <Field label="Chunk size" hint="Leave blank for the default">
-                              <input
-                                type="number"
-                                min={1}
-                                value={chunkSizeText}
-                                onChange={(e) => setChunkSizeText(e.target.value)}
-                                aria-label="Chunk size"
-                                className={inputClass()}
-                              />
-                            </Field>
-                            <Field label="Chunk overlap" hint="Leave blank for the default">
-                              <input
-                                type="number"
-                                min={0}
-                                value={chunkOverlapText}
-                                onChange={(e) => setChunkOverlapText(e.target.value)}
-                                aria-label="Chunk overlap"
-                                className={inputClass()}
-                              />
-                            </Field>
-                          </div>
-                          <p className="mt-2">
-                            Applies to files and pasted text — the platform&apos;s
-                            own defaults apply when left blank. URL uploads use the
-                            platform&apos;s page reader, so chunk settings
-                            don&apos;t apply to them.
-                          </p>
-                        </details>
-                      </div>
-                    )}
-
-                    {/* The corpus's doc list — rows with status chips, polling
-                        while any row processes (the effect above), delete with
-                        confirm for a curator (#384 gates the button the same
-                        way). A failed fetch renders the error banner, not
-                        an empty-list claim. */}
-                    {knowledgeDocsError ? (
-                      <div className="flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 dark:border-red-900 dark:bg-red-950">
-                        <span className="text-xs text-red-700 dark:text-red-300">
-                          {knowledgeDocsError}
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200 px-3 py-2 dark:border-zinc-700">
+                    <p className="min-w-0 text-sm text-zinc-700 dark:text-zinc-300">
+                      <strong className="break-words font-medium">{attachedKb.name}</strong>
+                      {knowledgeDocs && !knowledgeDocsError && (
+                        <span className="ml-2 text-xs text-zinc-500 dark:text-zinc-400">
+                          {knowledgeDocs.length} {knowledgeDocs.length === 1 ? "document" : "documents"}
                         </span>
-                        <button
-                          type="button"
-                          onClick={() => void loadKnowledgeDocs()}
-                          className="shrink-0 text-xs font-medium text-red-700 underline underline-offset-2 dark:text-red-300"
-                        >
+                      )}
+                    </p>
+                    <Link
+                      href={`/knowledge?kb=${encodeURIComponent(attachedKb.id)}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="shrink-0 rounded-md py-1.5 text-sm font-medium text-blue-700 hover:underline dark:text-blue-400"
+                    >
+                      {attachedKbCuratable ? "Manage documents" : "View documents"}
+                    </Link>
+                    {knowledgeDocsError && (
+                      <p className="basis-full text-xs text-red-700 dark:text-red-400">
+                        {knowledgeDocsError}{" "}
+                        <button type="button" onClick={() => void loadKnowledgeDocs()} className="underline">
                           Retry
                         </button>
-                      </div>
-                    ) : knowledgeDocsEmptyCopy ? (
-                      <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                        {knowledgeDocsEmptyCopy}
                       </p>
-                    ) : knowledgeDocs ? (
-                      <div className="space-y-1">
-                        {knowledgeDocs.map((doc) => (
-                          <KnowledgeDocRowView
-                            key={doc.id}
-                            doc={doc}
-                            canDelete={attachedKbCuratable}
-                            deleting={knowledgeDeletingId === doc.id}
-                            onDelete={() => requestDocDelete(doc)}
-                          />
-                        ))}
-                      </div>
-                    ) : null}
-                  </>
+                    )}
+                  </div>
                 )}
               </div>
             )}
           </fieldset>
         )}
 
+
         <div className="flex flex-wrap items-center gap-2 pt-2">
-          <button
-            type="submit"
-            disabled={
-              saving ||
-              builderDisabled ||
-              createDisabled ||
-              // The agent exists (its staged attach failed) — the submit
-              // must never re-create it; Retry/Skip own the flow now.
-              (mode === "create" && createdAgent !== null)
-            }
-            className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
-          >
-            {saving
-              ? "Saving…"
-              : mode === "create"
-                ? "Create agent"
-                : noChanges
-                  ? "Open in chat"
-                  : "Save changes"}
-          </button>
+          {mode === "create" && (
+            <button
+              type="submit"
+              disabled={saving || kbBusy || builderDisabled || createDisabled || createdAgent !== null}
+              className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
+            >
+              {saving ? "Saving…" : "Create agent"}
+            </button>
+          )}
           <button
             type="button"
             onClick={onCancel}
-            className="rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+            disabled={saving || deleting}
+            className="rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
           >
-            Cancel
+            {mode === "edit" && noChanges ? "Close editor" : "Cancel"}
           </button>
           {mode === "edit" && (
             <button
               type="button"
               onClick={requestDelete}
-              // A delete firing mid-PATCH would race the save's own
-              // compensations — same mutual exclusion as save/delete on
-              // the credentials page.
-              disabled={saving}
+              disabled={saving || kbBusy}
               className="ml-auto rounded-lg border border-red-200 px-4 py-2 text-sm font-medium text-red-600 transition-colors hover:bg-red-50 disabled:opacity-50 dark:border-red-900 dark:text-red-300 dark:hover:bg-red-950"
             >
               Delete agent
@@ -2418,24 +1936,6 @@ export function BuilderForm({
         />
       )}
 
-      {/* The knowledge doc delete confirm (#518) — the same shared shell
-          for the row-level Delete in the docs list. The copy states what
-          a DOC delete actually does (docs/knowledge-bases.md): pure
-          corpus curation — attached agents keep their config ref and
-          keep working, they just stop seeing this document. The
-          KB-level delete cascade's blast-radius copy is a DIFFERENT
-          operation's ask and is never rendered here. */}
-      {pendingDocDelete && (
-        <ConfirmDialog
-          label={`Delete "${pendingDocDelete.name}" from the knowledge base`}
-          message={`Delete "${pendingDocDelete.name}" from this knowledge base? This cannot be undone. Agents attached to this knowledge base keep working — they just stop seeing this document.`}
-          confirmLabel="Delete"
-          confirmingLabel="Deleting…"
-          busy={knowledgeDeletingId !== null}
-          onConfirm={() => void confirmDocDelete()}
-          onCancel={cancelDocDelete}
-        />
-      )}
     </div>
   );
 }
@@ -2757,165 +2257,45 @@ function KnowledgePickerView({
   );
 }
 
-/**
- * One document row of the corpus — name + status chip (processing /
- * ready / partial / failed; no chip on a row predating a status write),
- * the document's description as a muted truncated second line when the
- * row carries one (absent for pasted text — its name IS what the user
- * typed), size, upload date, and delete-with-confirm for a curator
- * (`canDelete` — the server-derived curation bit; a non-curating viewer's
- * row renders without the control, #384). A failed row
- * carries the captured failure reason when the service stored one (agno's
- * classified ``status_message`` — e.g. an expired key's "authentication
- * (HTTP 401)") plus the re-upload guidance inline (the upload creates a
- * NEW content row — there is no resume, so the copy says so plainly). A
- * partial row carries agno's classified partial reason the same way ("N
- * of M chunks were embedded; Z failed and are not retrievable…") — the
- * bare amber chip never leaves the author guessing how incomplete the
- * row is.
- */
-function KnowledgeDocRowView({
-  doc,
-  canDelete,
-  deleting,
-  onDelete,
-}: {
-  doc: KnowledgeDocRow;
-  canDelete: boolean;
-  deleting: boolean;
-  onDelete: () => void;
+function BuilderDisclosure({ title, selected, error, unavailable, children }: {
+  title: string;
+  selected: number;
+  error?: string;
+  unavailable?: boolean;
+  children: ReactNode;
 }) {
-  const chip = knowledgeStatusChip(doc.status);
-  const size = knowledgeSizeLabel(doc.size);
   return (
-    <div className="rounded-lg border border-zinc-200 px-3 py-2 text-sm dark:border-zinc-700">
-      <div className="flex flex-wrap items-center gap-2">
-        {/* Same mobile full-width name line as /knowledge (#622) — the
-            builder live view duplicates this row. */}
-        <span className="min-w-0 flex-1 basis-full break-words font-medium text-zinc-900 sm:basis-auto dark:text-zinc-50">
-          {doc.name}
+    <details open={error ? true : undefined} className="group rounded-lg border border-zinc-200 dark:border-zinc-800">
+      <summary className="flex cursor-pointer list-none items-center gap-2 rounded-lg px-3 py-2.5 text-sm text-zinc-800 hover:bg-zinc-50 dark:text-zinc-200 dark:hover:bg-zinc-900 [&::-webkit-details-marker]:hidden">
+        <span className="font-medium">{title}</span>
+        <span className="ml-auto text-xs text-zinc-600 dark:text-zinc-400">
+          {unavailable ? "Unavailable" : `${selected} selected`}
         </span>
-        {chip && (
-          <span
-            className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${chip.className}`}
-          >
-            {chip.label}
-          </span>
-        )}
-        {size && <span className="shrink-0 text-xs text-zinc-400">{size}</span>}
-        <span className="shrink-0 text-xs text-zinc-400">
-          {knowledgeDateLabel(doc.createdAt)}
-        </span>
-        {canDelete && (
-          <button
-            type="button"
-            onClick={onDelete}
-            disabled={deleting}
-            className="shrink-0 text-xs font-medium text-red-600 hover:underline disabled:opacity-50 dark:text-red-400"
-          >
-            {deleting ? "Deleting…" : "Delete"}
-          </button>
-        )}
-      </div>
-      {doc.description ? (
-        // Two clamped lines with a Show more/less toggle when the text
-        // overflows (#625) — the old single truncate line cut a long
-        // description off with no way to read the rest.
-        <ExpandableText
-          text={doc.description}
-          lines={2}
-          className="mt-1 text-xs text-zinc-500 dark:text-zinc-400"
-        />
-      ) : null}
-      {doc.status === "failed" && (
-        <div className="mt-1 space-y-1 text-[11px] text-zinc-500 dark:text-zinc-400">
-          {doc.statusMessage ? (
-            <p className="break-words">{doc.statusMessage}</p>
-          ) : null}
-          <p>{KNOWLEDGE_FAILED_HINT}</p>
-        </div>
-      )}
-      {doc.status === "partial" && doc.statusMessage ? (
-        // agno writes a classified reason on PARTIAL rows too ("N of M
-        // chunks were embedded; Z failed and are not retrievable…") —
-        // the same captured-reason paragraph the failed branch renders,
-        // in the same position under the header line, so the bare amber
-        // chip never leaves the author guessing how incomplete the row
-        // is. The failed remedy does NOT ride along (something was kept
-        // — agno's own copy says re-ingest), so the reason rides alone;
-        // absent (the wire allows null) the chip stays bare.
-        <p className="mt-1 break-words text-[11px] text-zinc-500 dark:text-zinc-400">
-          {doc.statusMessage}
-        </p>
-      ) : null}
-    </div>
+        <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" className="size-4 group-open:rotate-180">
+          <path d="m4 6 4 4 4-4" />
+        </svg>
+      </summary>
+      <fieldset className="min-w-0 space-y-2 px-3 pb-3 pt-1">
+        <legend className="sr-only">{title}</legend>
+        {error && <p className="text-xs text-red-700 dark:text-red-400">{error}</p>}
+        {children}
+      </fieldset>
+    </details>
   );
 }
 
-function Field({
-  label,
-  hint,
-  required,
-  error,
-  info,
-  children,
-  asGroup,
-}: {
+function Field({ label, hint, required, error, children }: {
   label: string;
   hint?: string;
   required?: boolean;
   error?: string;
-  /** Optional hover tooltip on the header — a small ⓘ icon (the
-   *  codebase's title-attribute pattern) next to the label. Used for the
-   *  technical context/cost note on the Tools section (no cap). */
-  info?: string;
-  children: React.ReactNode;
-  /** Checkbox-group variant: renders fieldset/legend instead of a label.
-   *  REQUIRED for groups of checkboxes — a <label> wrapping them would
-   *  wire the heading to the FIRST checkbox (clicking the title text
-   *  toggles it; screen readers announce the whole group as that one
-   *  control). */
-  asGroup?: boolean;
+  children: ReactNode;
 }) {
-  const title = (
-    <>
-      {label}
-      {required && <span className="text-red-500"> *</span>}
-      {info && (
-        <span
-          className="ml-1.5 cursor-help align-middle text-zinc-400"
-          title={info}
-        >
-          ⓘ
-        </span>
-      )}
-    </>
-  );
-  if (asGroup) {
-    return (
-      // min-w-0 matters: <fieldset> has a legacy UA rule (min-width:
-      // min-content) that makes it refuse to shrink below its content's
-      // text width — long nowrap-truncated rows (tool descriptions,
-      // connector URLs) would blow the whole section out past the card
-      // edge instead of truncating.
-      <fieldset className="min-w-0 border-0 p-0">
-        <legend className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-          {title}
-        </legend>
-        {children}
-        {error && (
-          <span className="mt-1 block text-[11px] text-red-600 dark:text-red-400">{error}</span>
-        )}
-        {hint && !error && (
-          <span className="mt-1 block text-[11px] text-zinc-400">{hint}</span>
-        )}
-      </fieldset>
-    );
-  }
   return (
     <label className="block">
       <span className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-        {title}
+        {label}
+        {required && <span className="text-red-500"> *</span>}
       </span>
       {children}
       {error && (

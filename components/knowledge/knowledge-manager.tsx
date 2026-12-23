@@ -155,6 +155,7 @@ export function KnowledgeManager({
   const [pendingShareableKb, setPendingShareableKb] = useState<KbRow | null>(null);
   /** The KB whose curation panel is open (null = closed). */
   const [openKbId, setOpenKbId] = useState<string | null>(null);
+  const handledKbLink = useRef(false);
   /** The KB whose delete-confirm dialog is open. */
   const [deletingKb, setDeletingKb] = useState<KbRow | null>(null);
 
@@ -187,7 +188,13 @@ export function KnowledgeManager({
         setListError("Couldn't read the knowledge-base list — try again shortly.");
         return;
       }
-      setKbs(data as KbRow[]);
+      const rows = data as KbRow[];
+      setKbs(rows);
+      if (!handledKbLink.current) {
+        handledKbLink.current = true;
+        const requested = new URLSearchParams(window.location.search).get("kb");
+        if (requested && rows.some((kb) => kb.id === requested)) setOpenKbId(requested);
+      }
       setListError(null);
     } catch {
       setListError("Couldn't reach the server — please try again.");

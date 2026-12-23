@@ -76,14 +76,10 @@ the owner/admins change the KB itself.
 The UI renders the same matrix client-side (`canCurate(kb)` =
 `createdBy === viewer || canManageAgents`) — the /knowledge page hides
 mutation controls for non-curators and renders the curation panel
-read-only; the routes remain the backstop. The builder form's live view
-consumes the predicate server-side instead (#384): the attachment GET
-answers `{kb, canCurate}` with the bit derived by `canCurateKb` — the
-exact function `resolveCuratedKb` gates on, so the two can never
-disagree — and a non-curating viewer (an agent author who attached a
-colleague's KB) gets the document list read-only with a truthful
-"you can view but not change this knowledge base" note and NO
-upload/delete affordances. A stale render (role revoked,
+read-only; the routes remain the backstop. The agent editor uses the
+attachment response's server-derived `canCurate` to offer **Manage
+documents** or **View documents**. Both open the selected base on
+`/knowledge`, where document uploads and deletion take place. A stale render (role revoked,
 row deleted elsewhere) meets a 403/404, which the /knowledge page
 surfaces AND treats as a signal to re-fetch — that page heals instead
 of leaving a dead button.
@@ -247,14 +243,14 @@ for content mutations, `kbMutate` for registry writes).
 | `GET /api/kb/[id]/content` | The corpus's doc list (any org member). |
 | `POST /api/kb/[id]/content` | One multipart upload (exactly one of `file`/`text`/`url` + optional `name` + optional `chunkSize`/`chunkOverlap`). The gates ride verbatim from the agent-addressed era: content-length pre-parse cap, 10 MB post-parse cap, the format allowlist (pinned in lockstep with the service's tuple), URL shape + https-only + `assertSafeUrl` (SSRF), chunk params with `overlap < size`, URL + chunk refused at the first gate (#269). The ACTOR's embedding key resolves server-side from their credentials — the browser's body never carries one; a curator without the capability-named provider's key gets 400 with copy naming the provider, and the body carries the structured `KB_EMBEDDING_KEY_MISSING` code (this route's ONLY coded response) — both upload banners turn it into a "Manage keys →" link to `/app/credentials`, mirroring the chat 402 banner; every other error here stays code-less so the link never rides a validation failure. 202; ingest is async (the contents row lands after the response — the UI re-fetches on a delay). |
 | `DELETE /api/kb/[id]/content/[contentId]` | Remove one doc. Idempotent service-side (`{ok: true}` on unknown ids); pure curation — no config publish, no detach machinery. |
-| `PUT/DELETE/GET /api/agents/[id]/knowledge/attachment` | The explicit attach/switch/detach + the attached-KB resolve, which also answers the viewer's curation bit and the owner's display name (`{kb, canCurate, kbOwnerName}` — `canCurate` server-derived from the same predicate `resolveCuratedKb` gates on (the builder form's live view renders read-only from it, #384); `kbOwnerName` is the KB owner's display name resolved from the Better Auth `"user"` table, #414 — the publish dialog's read-only owner line names them; null covers legacy no-owner rows and unresolvable ids, and the raw id never leaves the server). Author-only (agent-edit semantics); the lifecycle is above. |
+| `PUT/DELETE/GET /api/agents/[id]/knowledge/attachment` | The explicit attach/switch/detach + the attached-KB resolve, which also answers the viewer's curation bit and the owner's display name (`{kb, canCurate, kbOwnerName}` — `canCurate` server-derived from the same predicate `resolveCuratedKb` gates on (the builder form uses it for the document link); `kbOwnerName` is the KB owner's display name resolved from the Better Auth `"user"` table, #414 — the publish dialog's read-only owner line names them; null covers legacy no-owner rows and unresolvable ids, and the raw id never leaves the server). Author-only (agent-edit semantics); the lifecycle is above. |
 | `GET /api/agents/[id]/knowledge/config` + `GET /api/knowledge/config` | The capability signal's two read-only proxies (the deployment-wide embedder answer; member-readable, no author gate). The deployment-level route accepts `?includeKey=1` to report the embedding provider label and whether the viewer has saved its key. It returns no credential values. |
 
 ## The `/knowledge` management page
 
 KBs are resources in their own right — the page manages them SOLO, and
 it is the ONLY surface for create/rename/delete (the agent edit page is
-a picker + live view + link-out; locked decision). Per row: name, the
+an attachment picker with a document count and a link to the base). Per row: name, the
 ownership relation ("Owned by you" / "Owned by another member" / "No
 recorded owner — org admins manage it"; the roster's names aren't
 client-resolvable, the raw id rides the tooltip), doc + used-by counts

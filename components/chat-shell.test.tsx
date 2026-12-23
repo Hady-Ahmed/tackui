@@ -30,6 +30,14 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn() }),
 }));
 
+vi.mock("@/lib/auth/auth-client", () => ({
+  authClient: { useSession: () => ({ data: { user: { id: "author" } } }) },
+}));
+
+vi.mock("@/lib/auth/use-auth-config", () => ({
+  useAuthConfig: () => ({ config: null }),
+}));
+
 const { chatProps, chatConfigurations } = vi.hoisted(() => ({
   chatProps: [] as Array<{
     className?: string;
@@ -73,6 +81,7 @@ vi.mock("./agent-sidebar", () => ({
   AgentSidebar: (props: {
     agents: PublicAgent[];
     activeAgent: string;
+    editHref: (agent: PublicAgent) => string | undefined;
     missionsEnabled: boolean;
     onSelectMission: (id: string) => void;
     onSelectAgent: (id: string) => void;
@@ -86,7 +95,10 @@ vi.mock("./agent-sidebar", () => ({
       <span data-testid="active-agent">{props.activeAgent}</span>
       <span data-testid="agent-order">{props.agents.map((agent) => agent.id).join(",")}</span>
       {props.agents.map((agent) => (
-        <button key={agent.id} type="button" onClick={() => props.onSelectAgent(agent.id)}>{`Choose ${agent.name}`}</button>
+        <div key={agent.id}>
+          <button type="button" onClick={() => props.onSelectAgent(agent.id)}>{`Choose ${agent.name}`}</button>
+          {props.editHref(agent) && <a href={props.editHref(agent)}>{`Edit ${agent.name}`}</a>}
+        </div>
       ))}
       <button
         type="button"
@@ -216,6 +228,7 @@ function stubShellFetch(
     agents?: PublicAgent[];
     missions?: PublicMission[];
     missionsStatus?: number;
+    restoredThreads?: { id: string }[];
   } = {},
 ) {
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -235,9 +248,13 @@ function stubShellFetch(
             hasJwtSecret: false,
             jwtSecretStatus: "none",
             origin: "builder",
+            authorUserId: "author",
           },
         ],
       };
+    }
+    if (url.startsWith("/api/threads?")) {
+      return { ok: true, status: 200, json: async () => ({ threads: options.restoredThreads ?? [] }) };
     }
     if (url === "/api/missions") {
       const status = options.missionsStatus ?? 200;
@@ -358,6 +375,20 @@ describe("ChatShell — mobile viewport contract", () => {
     fireEvent.click(newChat);
     expect(chatConfigurations.at(-1)?.hasExplicitThreadId).toBe(false);
     expect(chatProps.every((props) => props.threadId === undefined)).toBe(true);
+  });
+
+  it.each([true, false])("replays the conversation from the editor only if the exact lookup succeeds (%s)", async (found) => {
+    const fetchMock = stubShellFetch({ restoredThreads: found ? [{ id: "thread-2" }] : [] });
+    window.history.replaceState(null, "", "/app?agent=agent-1&thread=thread-2");
+    render(<ChatShell />);
+    await screen.findByTestId("copilot-chat");
+    expect(fetchMock).toHaveBeenCalledWith("/api/threads?agentId=agent-1&threadId=thread-2");
+    expect(chatConfigurations.at(-1)?.hasExplicitThreadId).toBe(found);
+    if (found) expect(chatConfigurations.at(-1)?.threadId).toBe("thread-2");
+
+    fireEvent.click(screen.getByTestId("select-thread"));
+    expect(screen.getByRole("link", { name: "Edit Test Agent" }).getAttribute("href"))
+      .toBe("/agents?edit=agent-1&fromAgent=agent-1&fromThread=thread-2");
   });
 
   it("places visited agents first and restores the last selection and full order on reload", async () => {
