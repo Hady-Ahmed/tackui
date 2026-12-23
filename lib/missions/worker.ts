@@ -9,7 +9,7 @@
  * `run-cycle.ts` and the store; this file owns only:
  * - boot-time recovery (a crashed worker's expired leases),
  * - the claim loop and its concurrency bound,
- * - periodic recovery while running,
+ * - periodic lease recovery and AgentOS session cleanup while running,
  * - graceful shutdown: abort in-flight runs, wait a bounded window for them
  *   to settle, and never launch a new cycle after the signal.
  *
@@ -31,10 +31,12 @@ import {
 } from "./run-cycle";
 import { releaseMissionLease, transitionMission } from "./store";
 import type { Mission } from "./types";
+import { cleanUpMissionSessions } from "./session-cleanup";
 
 export interface MissionWorkerDeps {
   claim?: (options: ClaimOptions) => Promise<Mission | null>;
   recover?: () => Promise<unknown>;
+  cleanupSessions?: () => Promise<void>;
   run?: (
     mission: Mission,
     options: RunMissionOptions,
@@ -80,7 +82,7 @@ function delay(ms: number): Promise<void> {
 export class MissionWorker {
   private readonly workerId: string;
   private readonly config: MissionWorkerConfig;
-  private readonly deps: Required<Pick<MissionWorkerDeps, "claim" | "recover" | "run" | "sleep">>;
+  private readonly deps: Required<MissionWorkerDeps>;
   private readonly abort = new AbortController();
   private readonly shutdownTimeoutMs: number;
   private readonly onCycleFinished?: (result: RunMissionResult) => void;
@@ -89,6 +91,7 @@ export class MissionWorker {
   private inFlight = 0;
   private recoveryTimer: NodeJS.Timeout | null = null;
   private recovering = false;
+  private cleaningSessions = false;
   private idleWaiters: Array<() => void> = [];
   private startPromise: Promise<void> | null = null;
   private stopPromise: Promise<void> | null = null;
@@ -103,6 +106,7 @@ export class MissionWorker {
     this.deps = {
       claim: options.deps?.claim ?? claimDueMission,
       recover: options.deps?.recover ?? (() => recoverExpiredLeases()),
+      cleanupSessions: options.deps?.cleanupSessions ?? cleanUpMissionSessions,
       run: options.deps?.run ?? runMissionWithRunner,
       sleep: options.deps?.sleep ?? delay,
     };
@@ -187,10 +191,7 @@ export class MissionWorker {
 
   private async loop(): Promise<void> {
     await this.recoverSafely();
-    this.recoveryTimer = setInterval(() => {
-      void this.recoverSafely();
-    }, this.config.recoveryIntervalMs);
-    this.recoveryTimer.unref?.();
+    if (this.running) this.startMaintenance();
 
     while (this.running) {
       const started = await this.runOnce();
@@ -198,6 +199,28 @@ export class MissionWorker {
       if (started === 0) await this.deps.sleep(this.config.pollMs);
     }
     await this.waitForIdle();
+  }
+
+  private startMaintenance(): void {
+    void this.cleanUpSessionsSafely();
+    this.recoveryTimer = setInterval(() => {
+      void this.recoverSafely();
+      void this.cleanUpSessionsSafely();
+    }, this.config.recoveryIntervalMs);
+    this.recoveryTimer.unref?.();
+  }
+
+  private async cleanUpSessionsSafely(): Promise<void> {
+    if (this.cleaningSessions) return;
+    this.cleaningSessions = true;
+    try {
+      await this.deps.cleanupSessions();
+    } catch (err) {
+      logWarn("[missions] could not process the AgentOS session cleanup queue", err);
+    } finally {
+      this.cleaningSessions = false;
+      this.notifyIdle();
+    }
   }
 
   private async recoverSafely(): Promise<void> {
@@ -268,7 +291,7 @@ export class MissionWorker {
   }
 
   private waitForIdle(): Promise<void> {
-    if (this.inFlight === 0) return Promise.resolve();
+    if (this.inFlight === 0 && !this.cleaningSessions) return Promise.resolve();
     const idle = new Promise<void>((resolve) => {
       this.idleWaiters.push(resolve);
     });
@@ -278,7 +301,7 @@ export class MissionWorker {
   }
 
   private notifyIdle(): void {
-    if (this.inFlight > 0) return;
+    if (this.inFlight > 0 || this.cleaningSessions) return;
     const waiters = this.idleWaiters.splice(0);
     for (const resolve of waiters) resolve();
   }
@@ -295,7 +318,7 @@ export function createMissionWorker(
 /* ---------------------------------------------------------------------- */
 
 /** The migration the worker needs before its first claim (plan §8.1). */
-export const MISSION_SCHEMA_MIGRATION_ID = "0039";
+export const MISSION_SCHEMA_MIGRATION_ID = "0040";
 
 export interface WaitForMissionSchemaOptions {
   attempts?: number;
@@ -308,7 +331,7 @@ export interface WaitForMissionSchemaOptions {
 /**
  * Wait for the app's boot migration to land. The worker must never run
  * migrations itself: two processes racing DDL is a duplicate-key hazard, and
- * the app already applies `0039` at boot (`instrumentation.ts`). A bounded
+ * the app already applies the migration at boot (`instrumentation.ts`). A bounded
  * wait turns "the app has not started yet" into a clear operator error instead
  * of a worker that crash-loops on missing tables.
  */
@@ -344,7 +367,7 @@ export async function waitForMissionSchema(
       ? ` Last error: ${lastError.message.slice(0, TEXT_LIMIT)}`
       : "";
   throw new Error(
-    `Migration ${MISSION_SCHEMA_MIGRATION_ID}_mission_setup.sql was not applied after ${attempts} attempt(s). ` +
+    `Migration ${MISSION_SCHEMA_MIGRATION_ID} was not applied after ${attempts} attempt(s). ` +
       "Start the app once so it runs migrations at boot (or run `npm run migrate`), then start the worker." +
       detail,
   );

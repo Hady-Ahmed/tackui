@@ -1281,6 +1281,7 @@ export type DeleteMissionResult =
  * deleted with SQL rather than `runner.deleteThread()` — the runner's owner
  * check reads a process-local cache and misses directly-inserted mission
  * threads. The `deleted_threads` tombstone stops the id from being run again.
+ * The AgentOS cleanup job commits with the deletion so the worker can retry it.
  *
  * Artifact rows cascade with the mission; their object keys are captured in
  * this transaction so the caller can remove the bytes after commit.
@@ -1330,6 +1331,11 @@ export async function deleteMissionForUser(
       `INSERT INTO deleted_threads (thread_id) VALUES ($1)
        ON CONFLICT (thread_id) DO NOTHING`,
       [row.thread_id],
+    );
+    await client.query(
+      `INSERT INTO mission_session_cleanup (mission_id, thread_id)
+       VALUES ($1, $2)`,
+      [id, row.thread_id],
     );
     await client.query(`DELETE FROM missions WHERE id = $1`, [id]);
     return {

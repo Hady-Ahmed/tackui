@@ -90,7 +90,7 @@ full table lives in `lib/missions/state-machine.ts`; every status transition
 carries its expected current status, so a transition that lost a race returns
 "no row" rather than corrupting state.
 
-## Schema (migrations 0022, 0023, 0025, 0027–0037, 0039)
+## Schema (migrations 0022, 0023, 0025, 0027–0037, 0039–0040)
 
 - **`missions`** — goal, success criteria, constraints, model, explicitly
   selected tools with per-function permissions, early-alert opt-in,
@@ -116,6 +116,8 @@ carries its expected current status, so a transition that lost a race returns
 - **`mission_memory`** — dated decisions, results and lessons from settled
   cycles. Each entry references its source cycle. Deleting a mission deletes
   its archive.
+- **`mission_session_cleanup`** — the Mission and thread IDs awaiting AgentOS
+  deletion, with a retry schedule. The job survives deletion of the Mission.
 - **`mission_blockers`** — at most one open blocker per mission, enforced by
   a partial unique index. A pending request stays on its original card.
 - **`mission_commands`** — the durable control plane for a running mission
@@ -304,7 +306,7 @@ the surface instead of showing a list that can never progress.
 | GET | `/api/missions/connectors` | list tools on workspace MCP connectors using the current connector registration | `missionRead` |
 | GET | `/api/missions/:id` | detail + latest cycle/report + open blocker + `leaseStaleAfterMs`; `include=timeline,messages&after=&messagesAfter=&messagesLimit=` | `missionRead` |
 | PATCH | `/api/missions/:id` | title (mirrored to the thread), `emailNotifications`, `schedule`, `constraints`, `model`, `tools`, `ownerAlerts` | `missionMutate` |
-| DELETE | `/api/missions/:id` | delete mission + thread rows + tombstones the thread; removes artifact objects after commit; 409 `MISSION_LIVE` while leased | `missionMutate` |
+| DELETE | `/api/missions/:id` | delete the Mission and thread rows, tombstone the thread, queue AgentOS session and run cleanup, and remove artifact objects after commit. Returns 409 `MISSION_LIVE` while leased | `missionMutate` |
 | POST | `/api/missions/:id/seen` | clear `needs_attention` | `missionMutate` |
 | GET | `/api/missions/:id/messages` | curated chat history (`before`, `limit`) | `missionRead` |
 | GET | `/api/missions/:id/timeline` | journal events (`after`, `order=asc\|desc`) | `missionRead` |
@@ -392,9 +394,17 @@ HTTP guards do not affect it. The conversation list is filtered on the server
 as well, so a mission thread cannot surface as a normal chat while the
 missions list is loading or disabled. Mission deletion uses SQL for the
 thread tables (the runner's owner check is a process-local cache), inserts the
-`deleted_threads` tombstone, and removes the mission row in one transaction. The artifact storage keys are read before
-the cascade and the objects are deleted after commit; a failed object delete
-is logged and never resurrects the mission.
+`deleted_threads` tombstone, queues AgentOS cleanup, and removes the Mission
+row in one transaction. The Mission disappears from TackUI at commit. The
+worker processes the queue at startup and on its recovery interval, even when
+no cycles are due. It deletes the AgentOS session matching the Mission's thread
+and execution agent ID along with the session's runs. Temporary failures leave
+the job queued with increasing delays up to 16 minutes before it becomes due
+again. A missing session counts as success, including when an earlier attempt
+deleted it and lost the response.
+
+The artifact storage keys are read before the cascade and the objects are
+deleted after commit. A failed object delete is logged.
 
 ## Artifacts and storage
 
@@ -746,7 +756,7 @@ carries it out.
   validates the worker's own environment: `DATABASE_URL`, a ≥32-byte
   `MISSION_CALLBACK_SECRET`, an absolute http(s)
   `MISSION_CALLBACK_BASE_URL`, and `DB_ENCRYPTION_KEY` whenever auth is
-  enabled. It waits (bounded, 60 × 2 s) for migration `0039` to appear and
+  enabled. It waits (bounded, 60 × 2 s) for migration `0040` to appear and
   never runs migrations itself — the app applies them at boot. A missing
   migration fails with an operator-facing message instead of a crash loop.
 - **Loop.** Up to `MISSION_WORKER_CONCURRENCY` cycles run at once. The
@@ -990,9 +1000,11 @@ queued deliveries.
 
 ## Running and dogfooding
 
-The web app and worker share a database. The app applies migration 0039 at
-boot. Upgrade the app, worker and AgentOS together with older workers
-stopped and the Mission table empty.
+The web app and worker share a database. The app applies migrations at boot.
+When upgrading from the agent-backed design, stop the old workers and empty
+the Mission table before migration `0039`. Migration `0040` adds the AgentOS
+cleanup queue and can run with existing Missions. Upgrade the app, worker
+and AgentOS together.
 
 ```bash
 # Local: app on :3000 (its boot runs migrations)

@@ -3,9 +3,10 @@ import type { MissionWorkerConfig } from "./lease";
 import type { Mission } from "./types";
 import type { RunMissionOptions, RunMissionResult } from "./run-cycle";
 
-const { runMissionMock, sharedRunnerMock } = vi.hoisted(() => ({
+const { runMissionMock, sharedRunnerMock, cleanupMock } = vi.hoisted(() => ({
   runMissionMock: vi.fn(),
   sharedRunnerMock: { run: vi.fn(), stop: vi.fn() },
+  cleanupMock: vi.fn(async () => undefined),
 }));
 
 vi.mock("./run-cycle", async (importOriginal) => {
@@ -13,6 +14,7 @@ vi.mock("./run-cycle", async (importOriginal) => {
   return { ...actual, runMission: runMissionMock };
 });
 vi.mock("@/lib/agents/runner-instance", () => ({ runner: sharedRunnerMock }));
+vi.mock("./session-cleanup", () => ({ cleanUpMissionSessions: cleanupMock }));
 
 import {
   createMissionWorker,
@@ -43,6 +45,7 @@ function result(missionId: string): RunMissionResult {
 }
 
 afterEach(() => {
+  cleanupMock.mockClear();
   vi.restoreAllMocks();
 });
 
@@ -190,9 +193,34 @@ describe("MissionWorker.start/stop", () => {
 
     await worker.start();
     expect(recover).toHaveBeenCalledTimes(1);
+    expect(cleanupMock).toHaveBeenCalledTimes(1);
     expect(cycles).toBe(1);
     expect(finished).toBe(1);
     expect(worker.stopping).toBe(true);
+  });
+
+  it("retries cleanup on the maintenance interval even with no Missions to run", async () => {
+    vi.useFakeTimers();
+    try {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      cleanupMock.mockRejectedValueOnce(new Error("database is unavailable"));
+      const worker = createMissionWorker({
+        workerId: "worker-a",
+        config: config({ pollMs: 1_000, recoveryIntervalMs: 2_000 }),
+        deps: { claim: async () => null, recover: async () => [] },
+      });
+
+      const started = worker.start();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(cleanupMock).toHaveBeenCalledTimes(2);
+      expect(warn).toHaveBeenCalled();
+      await worker.stop();
+      await vi.advanceTimersByTimeAsync(2_000);
+      await started;
+      expect(cleanupMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("aborts in-flight runs through the signal and waits for them", async () => {

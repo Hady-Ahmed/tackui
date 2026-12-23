@@ -4,7 +4,7 @@
  * does not model faithfully.
  */
 import { randomUUID } from "node:crypto";
-import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from "vitest";
 import { NextResponse } from "next/server";
 import { useRealPostgres } from "@/lib/db/test-postgres";
 import { runMigrations } from "@/lib/db/migrate";
@@ -82,6 +82,7 @@ import { resolveConnectionBlockers } from "@/lib/missions/actions";
 import { upsertConnector } from "@/lib/connectors/connector-store";
 import type { Mission } from "@/lib/missions/types";
 import { deleteObject } from "@/lib/storage/client";
+import { cleanUpMissionSessions } from "@/lib/missions/session-cleanup";
 
 const USER = {
   id: "user-missions",
@@ -133,6 +134,7 @@ beforeEach(async () => {
   if (!pgStarted) return;
   await runMigrations();
   await query("DELETE FROM missions");
+  await query("DELETE FROM mission_session_cleanup");
   await query("DELETE FROM thread_metadata");
   await query("DELETE FROM agent_runs");
   await query("DELETE FROM run_state");
@@ -141,6 +143,11 @@ beforeEach(async () => {
   await query("DELETE FROM credentials");
   await query("DELETE FROM connectors");
   await query("DELETE FROM oauth_connections");
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 function itPg(name: string, fn: () => Promise<void>): void {
@@ -487,9 +494,10 @@ describe("PATCH/DELETE /api/missions/:id", () => {
     );
     expect(res.status).toBe(404);
     expect(await getMission(mission.id)).not.toBeNull();
+    expect((await query("SELECT 1 FROM mission_session_cleanup")).rowCount).toBe(0);
   });
 
-  itPg("deletes the mission, thread rows, and tombstones the thread id", async () => {
+  itPg("deletes the mission and thread rows, tombstones the thread, and queues AgentOS cleanup", async () => {
     const mission = await seedMission();
     await query(
       `INSERT INTO agent_runs (thread_id, run_id)
@@ -512,6 +520,45 @@ describe("PATCH/DELETE /api/missions/:id", () => {
       [mission.threadId],
     );
     expect(tombstone.rowCount).toBe(1);
+    expect((await query("SELECT mission_id, thread_id, attempts FROM mission_session_cleanup")).rows)
+      .toEqual([{ mission_id: mission.id, thread_id: mission.threadId, attempts: 0 }]);
+  });
+
+  itPg("backs off AgentOS failures and retries cleanup after the Mission is gone", async () => {
+    const mission = await seedMission({ threadId: randomUUID() });
+    const fetchMock = vi.fn()
+      .mockRejectedValueOnce(new Error("connection refused"))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(Response.json({ ok: true }));
+    vi.stubGlobal("fetch", fetchMock);
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    const res = await detailDELETE(
+      new Request(`http://localhost/api/missions/${mission.id}`, { method: "DELETE" }),
+      params(mission.id),
+    );
+    expect(res.status).toBe(204);
+    expect(await getMission(mission.id)).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    for (const attempts of [1, 2]) {
+      await cleanUpMissionSessions();
+      expect((await query(
+        "SELECT attempts, next_attempt_at > now() AS deferred FROM mission_session_cleanup",
+      )).rows).toEqual([{ attempts, deferred: true }]);
+      await cleanUpMissionSessions();
+      expect(fetchMock).toHaveBeenCalledTimes(attempts);
+      await query("UPDATE mission_session_cleanup SET next_attempt_at = now() WHERE mission_id = $1", [mission.id]);
+    }
+
+    await Promise.all([cleanUpMissionSessions(), cleanUpMissionSessions()]);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      `http://agentos.test/platform/missions/${mission.id}/sessions/${mission.threadId}`,
+      expect.objectContaining({ method: "DELETE" }),
+    );
+    expect((await query("SELECT 1 FROM mission_session_cleanup")).rowCount).toBe(0);
   });
 
   itPg("removes artifact objects after the mission delete commits", async () => {
@@ -557,6 +604,7 @@ describe("PATCH/DELETE /api/missions/:id", () => {
     expect(res.status).toBe(409);
     await expect(res.json()).resolves.toMatchObject({ code: "MISSION_LIVE" });
     expect(await getMission(mission.id)).not.toBeNull();
+    expect((await query("SELECT 1 FROM mission_session_cleanup")).rowCount).toBe(0);
   });
 });
 

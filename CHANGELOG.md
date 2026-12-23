@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: Deleting a Mission also clears its AgentOS history.** The Mission
+  worker deletes the matching session and its runs. It retries if AgentOS is
+  unavailable. Migration 0040 adds the cleanup queue.
+
 - **Changed: Set up Missions with a model and selected tools.** Missions run
   their own configuration. Choose which functions can run automatically or
   require approval, review access in Plan, and opt into early alerts.
