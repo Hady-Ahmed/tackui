@@ -108,6 +108,7 @@ export async function putObject(
   key: string,
   body: Uint8Array,
   contentType: string,
+  signal?: AbortSignal,
 ): Promise<void> {
   const config = storageConfig();
   await clientFor(config).send(
@@ -117,6 +118,7 @@ export async function putObject(
       Body: body,
       ContentType: contentType,
     }),
+    { abortSignal: signal },
   );
 }
 

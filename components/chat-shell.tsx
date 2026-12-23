@@ -6,7 +6,7 @@ import Link from "next/link";
 import { CopilotChat, CopilotChatConfigurationProvider, useCopilotKit } from "@copilotkit/react-core/v2";
 import { AgentSidebar, type SidebarTab } from "./agent-sidebar";
 import { MobileAwareTextArea } from "./mobile-aware-textarea";
-import { ConversationChatView } from "./conversation-chat-view";
+import { AttachmentConversationView } from "./attachment-conversation-view";
 import { HitlHandlers } from "./hitl/approval-card";
 import { ToolRenders } from "./tools/tool-renders";
 import { useBilling } from "@/lib/billing/use-billing";
@@ -613,7 +613,7 @@ function AgentChat({
       <CopilotChat
         agentId={agentId}
         className="min-h-0 flex-1"
-        chatView={ConversationChatView}
+        chatView={AttachmentConversationView}
         input={CHAT_INPUT_SLOT}
         welcomeScreen={CHAT_WELCOME_SLOT}
         onError={(event) => {

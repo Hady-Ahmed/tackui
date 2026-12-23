@@ -18,6 +18,8 @@ import {
 } from "@ag-ui/client";
 import type { Message } from "@ag-ui/core";
 import { query, withTransaction } from "@/lib/db/pg";
+import { attachmentReferences } from "@/lib/attachments/parts";
+import { expireThreadAttachments, retainChatAttachments } from "@/lib/attachments/store";
 import { withKeyedLock } from "@/lib/db/keyed-lock";
 import { TEXT_LIMIT, logError } from "@/lib/log/error";
 import { getReservedDepKeys, getRunnerUser } from "@/lib/auth/request-context";
@@ -1948,6 +1950,7 @@ export class PostgresAgentRunner extends AgentRunner {
         `DELETE FROM thread_metadata WHERE thread_id = $1`,
         [threadId],
       );
+      await expireThreadAttachments(client, threadId);
       // Tombstone in the SAME transaction: from this commit on, the
       // deleted id is dead at the DB level — startRun refuses it and the
       // persistence window (storeRun + captureThreadData) skips writing —
@@ -2081,7 +2084,7 @@ export class PostgresAgentRunner extends AgentRunner {
     // deleteThread's map read). rowCount 0 = tombstoned: skip the
     // persistence AND the cache merge below (merging would re-seed the
     // sidebar with a thread that no longer exists in PG).
-    const result = await query(
+    const insert = (write: typeof query) => write(
       `INSERT INTO agent_runs (thread_id, run_id, parent_run_id, events, input, version)
        SELECT $1, $2, $3, $4::jsonb, $5::jsonb, $6::int
        WHERE NOT EXISTS (SELECT 1 FROM deleted_threads WHERE thread_id = $1)`,
@@ -2094,6 +2097,15 @@ export class PostgresAgentRunner extends AgentRunner {
         SCHEMA_VERSION,
       ],
     );
+    const owner = getRunnerUser();
+    const refs = attachmentReferences(input.messages ?? []);
+    const result = refs.size && owner && events.some((event) => event.type === EventType.RUN_STARTED)
+      ? await withTransaction(async (db) => {
+          const result = await insert((sql, params) => db.query(sql, params));
+          if (result.rowCount) await retainChatAttachments(db, owner, threadId, refs);
+          return result;
+        })
+      : await insert(query);
     if ((result.rowCount ?? 0) === 0) return;
     // Read-through refresh: the sync readers (CopilotKit's runtime exposes
     // /threads/:id/events and /threads/:id/state backed by the caches) used
@@ -2449,9 +2461,13 @@ export class PostgresAgentRunner extends AgentRunner {
 
   private deriveTitle(messages: Message[]): string | null {
     const firstUser = messages.find((m) => m.role === "user");
-    const content =
-      typeof firstUser?.content === "string" ? firstUser.content : null;
-    if (!content) return null;
+    let content = firstUser?.content;
+    if (Array.isArray(content)) {
+      const text = content.filter((part) => part.type === "text").find((part) => part.text.trim());
+      const file = content.find((part) => part.type === "image" || part.type === "document");
+      content = text?.text || file?.metadata?.filename;
+    }
+    if (typeof content !== "string" || !content) return null;
     return content.length > 50 ? content.slice(0, 50) + "..." : content;
   }
 

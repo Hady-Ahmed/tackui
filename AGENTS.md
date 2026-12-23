@@ -294,6 +294,8 @@ full how-it-works detail this file deliberately omits:
 - **`docs/architecture.md`** — request flow, runtime, conversation history
   contract, thread runner + cache bridge, Streamdown rendering, Sentry,
   extension points
+- **`docs/chat-attachments.md`** — composer upload flow, file limits, private
+  storage, agent delivery, and attachment cleanup
 - **`docs/agent-registry.md`** — agent CRUD + REST API, smoke tests, test connection,
   user identity forwarding, per-agent JWT auth, encryption at rest
 - **`docs/agent-builder.md`** — the agent builder subsystem: AgentOS platform

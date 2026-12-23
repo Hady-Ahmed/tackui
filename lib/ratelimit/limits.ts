@@ -28,6 +28,9 @@ export const LIMITS = {
   copilotkit: { max: 20, windowMs: 60_000 },
   /** Per-user: concurrent in-flight SSE streams. 3 at a time. */
   copilotkitConcurrent: { max: 3 },
+  chatAttachmentUpload: { max: 12, windowMs: 60_000 },
+  chatAttachmentWorkspace: { max: 60, windowMs: 60_000 },
+  chatAttachmentRead: { max: 120, windowMs: 60_000 },
   /** Per-user: reachability probe (outbound fetch). 30/min. */
   reachabilityProbe: { max: 30, windowMs: 60_000 },
   /** Per-user: agent mutations (POST/PATCH/DELETE /api/agents). 10/min,

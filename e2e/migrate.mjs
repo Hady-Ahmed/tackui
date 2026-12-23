@@ -22,6 +22,7 @@ export async function runMigrations(pool) {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS schema_migrations (
       id TEXT PRIMARY KEY,
+      filename TEXT NOT NULL,
       applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
     )
   `);
@@ -47,7 +48,7 @@ export async function runMigrations(pool) {
     try {
       await client.query("BEGIN");
       await client.query(sql);
-      await client.query("INSERT INTO schema_migrations (id) VALUES ($1)", [file.id]);
+      await client.query("INSERT INTO schema_migrations (id, filename) VALUES ($1, $2)", [file.id, file.filename]);
       await client.query("COMMIT");
       applied.push(file.id);
     } catch (err) {

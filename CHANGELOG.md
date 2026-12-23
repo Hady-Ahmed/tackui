@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Added: Attach images, TXT files, and PDFs to chat messages.** The picker
+  queues files locally and uploads on Send. Uploads can be cancelled and
+  failures keep the draft. Private storage preserves sent attachments for
+  chat history and expires files that never make it into a saved message.
+
 - **Changed: Group consecutive tool calls and keep approval decisions in chat.**
   Three or more calls share an expandable summary. Assistant messages split
   the groups, and Approved or Denied stays visible when reopening a conversation.

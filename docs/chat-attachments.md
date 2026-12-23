@@ -1,0 +1,60 @@
+# Chat attachments
+
+The composer opens the file picker directly. Picking, dropping, or pasting a
+file creates a browser-local preview. **Send** starts a single bounded upload
+request for the batch. If it takes 300 ms, the composer shows the file count
+and offers **Cancel**. The draft stays available on upload failure or
+cancellation. After upload the user message carries authenticated attachment
+references and the agent run starts.
+
+## Configuration
+
+Chat attachments use the existing private `STORAGE_*` configuration. The app
+can run without a bucket. The picker reads its effective policy from the
+server for the selected agent.
+
+| Variable | Default |
+| --- | --- |
+| `CHAT_ATTACHMENTS_ALLOWED_TYPES` | `jpeg,png,webp,txt,pdf` |
+| `CHAT_ATTACHMENTS_MAX_FILES` | 3 per message |
+| `CHAT_ATTACHMENTS_MAX_FILE_MB` | 5 MiB |
+| `CHAT_ATTACHMENTS_MAX_TOTAL_MB` | 10 MiB per message |
+| `CHAT_ATTACHMENTS_IMAGE_AGENT_IDS` | No image-capable agents selected |
+
+The allowlist accepts the format names above or their exact MIME types. An
+empty allowlist disables attachments. Set image-capable agent IDs as a
+comma-separated list. Self-hosts can use `*` if all their agents support
+AG-UI image input. The hosted service caps operator settings at 5 files,
+10 MiB per file, and 20 MiB per message. Self-hosts can set up to 10 files,
+25 MiB per file, and 50 MiB per message.
+
+TXT is valid UTF-8 up to 64 KiB. PDFs must be unencrypted, contain selectable
+text, have at most 20 pages, and extract at most 64 KiB of text. The Linux
+runtime uses Poppler with limits on CPU, memory, elapsed time, and output.
+The container includes `pdfinfo`, `pdftotext`, and `prlimit`. Native installs
+need these tools in `/usr/bin` to offer PDFs. Raster images are decoded with a
+pixel cap and re-encoded before storage.
+
+## Storage and access
+
+The upload route checks account, workspace, thread scope, file count, file
+type, total bytes, and processing limits. It limits uploads per user and
+workspace, with a shared concurrency cap. Hosted workspaces have 1 GiB of
+attachment storage. Chat transport accepts this app's attachment references
+and checks ownership, thread, message, agent, and effective file limits
+before forwarding the latest message. TXT and PDF contents reach the agent
+as text. Vision-capable agents receive the latest message's images. Older
+attachments stay visible in chat and are summarized by filename for later
+agent runs.
+
+Private objects live under `chat-attachments/` in the configured bucket.
+History stores file references. An authenticated route proxies image
+thumbnails and serves text files and PDFs as downloads. The application
+checks access on every read.
+
+Every staged file has a 24-hour expiration before the bucket write starts.
+Saving the run commits its attachment references and removes their expiration
+in the same transaction. Successful uploads whose message fails to save keep
+their expiry. Deleting a chat marks its files due for removal. The web server
+sweeps expired objects at startup and every five minutes. It retains failed
+deletion records so a later sweep can retry them.

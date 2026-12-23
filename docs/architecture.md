@@ -446,6 +446,8 @@ ag-ui-langgraph), or custom — at a full URL (e.g. `http://localhost:8000/agent
 
 ## Chat UI
 
+Chat file attachments use the [chat attachment flow](chat-attachments.md).
+
 Settings and management pages share the Back to chat link. It keeps its
 accessible name when the label is visually hidden at phone widths.
 

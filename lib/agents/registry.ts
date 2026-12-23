@@ -1,5 +1,7 @@
 import { HttpAgent } from "@ag-ui/client";
 import type { AbstractAgent, RunAgentInput } from "@ag-ui/client";
+import { defer, map, switchMap } from "rxjs";
+import { hasFileInput, materializeChatAttachments } from "@/lib/attachments/agent-input";
 import jwt from "jsonwebtoken";
 import type { AgentEntry } from "./agents.config";
 import { listAgents, resolveAgentSecret } from "./agent-store";
@@ -321,7 +323,7 @@ function createAgent(entry: AgentEntry, user: RequestUser): AbstractAgent {
         !reservedKeys.has(item.description.toLowerCase()),
     );
 
-    return next.run({
+    const resolved = {
       ...input,
       context: [
         ...clientContext,
@@ -335,7 +337,11 @@ function createAgent(entry: AgentEntry, user: RequestUser): AbstractAgent {
         ...input.forwardedProps,
         user_id: user.id,
       },
-    });
+    };
+    if (!hasFileInput(resolved)) return next.run(resolved);
+    return defer(() => materializeChatAttachments(resolved, user, entry.id)).pipe(
+      switchMap(({ input, restoreClientReferences }) => next.run(input).pipe(map(restoreClientReferences))),
+    );
   });
   return agent;
 }
