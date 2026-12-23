@@ -44,7 +44,7 @@ import { consumePlatformKeyQuota } from "@/lib/ratelimit/platform-quota";
 import { getEnforcementLimits, formatCountdown } from "@/lib/plans/enforcement";
 import { SAAS_MODE } from "@/lib/config/saas";
 import { getAgent } from "./agent-store";
-import type { AgentEntry } from "./agents.config";
+import type { AgentEntry, AgentRequirements } from "./agents.config";
 import type { RunContextItem, RequestUser } from "@/lib/auth/request-context";
 
 /** One named secret the runner must add before the agent can run. Keys are
@@ -178,7 +178,13 @@ export async function checkBuilderRunGate(
       blockers: staleBlockers,
     };
   }
-  const requirements = agent.requirements;
+  return resolveBuilderRequirements(user, agent.requirements);
+}
+
+export async function resolveBuilderRequirements(
+  user: RequestUser,
+  requirements: AgentRequirements,
+): Promise<BuilderRunResolution> {
 
   // The runner's saved credentials: provider → named field map (migration
   // 0014; single-key providers have exactly one field, "api_key").

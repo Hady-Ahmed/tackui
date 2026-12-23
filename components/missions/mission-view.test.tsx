@@ -8,7 +8,6 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import type { PublicAgent } from "@/lib/agents/agents.config";
 import type {
   MissionDetailResponse,
   PublicMission,
@@ -20,16 +19,6 @@ import type { MissionDossier } from "@/lib/missions/types";
 import type { PublicArtifact } from "@/lib/storage/public";
 import { MissionView } from "./mission-view";
 
-const agent: PublicAgent = {
-  id: "agent-1",
-  name: "Etsy Builder",
-  description: "",
-  orgId: "o1",
-  authMode: "none",
-  hasJwtSecret: false,
-  jwtSecretStatus: "none",
-  origin: "builder",
-};
 
 const DOSSIER = {
   state: {},
@@ -42,7 +31,7 @@ const DOSSIER = {
 function mission(overrides: Partial<PublicMission> = {}): PublicMission {
   return {
     id: "m1",
-    agentId: agent.id,
+    model: { provider: "openai", id: "gpt-4o" }, tools: [], ownerAlerts: false,
     threadId: "t1",
     title: "Mission: five drafts",
     goal: "Create five drafts.",
@@ -50,7 +39,6 @@ function mission(overrides: Partial<PublicMission> = {}): PublicMission {
     constraints: null,
     status: "running",
     pausedReason: null,
-    approvalMode: "ask_before_risky",
     maxCycles: 100,
     cyclesUsed: 3,
     consecutiveFailures: 0,
@@ -315,7 +303,7 @@ describe("MissionView — header and chat", () => {
           : state.mission,
       }),
     });
-    render(<MissionView missionId="m1" agents={[agent]} onMissionChanged={vi.fn()} />);
+    render(<MissionView missionId="m1" onMissionChanged={vi.fn()} />);
     expect(await screen.findByText("Mission needs a recovery review")).toBeTruthy();
     expect(screen.getByText(/Waiting for a recovery review/)).toBeTruthy();
     expect(screen.getByText(/update_listing/)).toBeTruthy();
@@ -347,7 +335,7 @@ describe("MissionView — header and chat", () => {
         return { mission: state.mission };
       },
     });
-    render(<MissionView missionId="m1" agents={[agent]} onMissionChanged={vi.fn()} />);
+    render(<MissionView missionId="m1" onMissionChanged={vi.fn()} />);
     fireEvent.click(await screen.findByRole("button", { name: "Take over" }));
     expect(await screen.findByText("Last saved checkpoint")).toBeTruthy();
     expect(screen.getByText("Draft 123 is ready.")).toBeTruthy();
@@ -367,7 +355,7 @@ describe("MissionView — header and chat", () => {
         content: "Inventory is low. [Untrusted link](https://example.test)",
       })],
     });
-    render(<MissionView missionId="m1" agents={[agent]} onMissionChanged={vi.fn()} />);
+    render(<MissionView missionId="m1" onMissionChanged={vi.fn()} />);
     expect(await screen.findByText("Important update")).toBeTruthy();
     expect(screen.getByText("Inventory is low. [Untrusted link](https://example.test)")).toBeTruthy();
     expect(screen.queryByRole("link", { name: "Untrusted link" })).toBeNull();
@@ -390,7 +378,7 @@ describe("MissionView — header and chat", () => {
     render(
       <MissionView
         missionId="m1"
-        agents={[agent]}
+
         onMissionChanged={onMissionChanged}
       />,
     );
@@ -409,7 +397,7 @@ describe("MissionView — header and chat", () => {
     ));
     expect(screen.getByText("Running")).toBeTruthy();
     expect(screen.getAllByText(/Using Etsy/).length).toBeGreaterThan(0);
-    expect(screen.getByText(/Etsy Builder/)).toBeTruthy();
+    expect(screen.getByText(/gpt-4o/)).toBeTruthy();
     expect(screen.getByText("3 / 100")).toBeTruthy();
     // The report lands in the chat thread as the worker's settlement message;
     // the header does not duplicate it.
@@ -444,7 +432,7 @@ describe("MissionView — header and chat", () => {
       messages: history,
     });
     render(
-      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+      <MissionView missionId="m1" onMissionChanged={() => {}} />,
     );
     await screen.findByText("Message 60");
     expect(screen.queryByText("Message 1")).toBeNull();
@@ -474,7 +462,7 @@ describe("MissionView — header and chat", () => {
       ],
     });
     render(
-      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+      <MissionView missionId="m1" onMissionChanged={() => {}} />,
     );
     expect(await screen.findByText("bold")).toBeTruthy();
     const link = screen.getByRole("link", { name: "link" });
@@ -486,7 +474,7 @@ describe("MissionView — header and chat", () => {
       initial: mission({ status: "running" }),
       blocker: blocker({ payload: { ...blocker().payload, taskId: 4 } }),
     });
-    render(<MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />);
+    render(<MissionView missionId="m1" onMissionChanged={() => {}} />);
     expect(await screen.findByText(/Task #4 needs your input. Other work can continue/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Send answers" })).toBeTruthy();
     expect(document.querySelector("textarea:not([disabled])")).toBeTruthy();
@@ -501,7 +489,7 @@ describe("MissionView — header and chat", () => {
     render(
       <MissionView
         missionId="m1"
-        agents={[agent]}
+
         onMissionChanged={onMissionChanged}
       />,
     );
@@ -563,7 +551,7 @@ describe("MissionView — header and chat", () => {
       ],
     });
     render(
-      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+      <MissionView missionId="m1" onMissionChanged={() => {}} />,
     );
 
     const activity = await screen.findByRole("status", {
@@ -601,7 +589,7 @@ describe("MissionView — header and chat", () => {
       }),
     });
     render(
-      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+      <MissionView missionId="m1" onMissionChanged={() => {}} />,
     );
 
     const activity = await screen.findByRole("status", {
@@ -629,7 +617,7 @@ describe("MissionView — header and chat", () => {
           : { mission: state.mission },
     });
     render(
-      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+      <MissionView missionId="m1" onMissionChanged={() => {}} />,
     );
 
     const notice = await screen.findByText("This mission is waiting for you.");
@@ -663,7 +651,7 @@ describe("MissionView — header and chat", () => {
       messages: [first],
     });
     render(
-      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+      <MissionView missionId="m1" onMissionChanged={() => {}} />,
     );
 
     await waitFor(() => expect(screen.getByText("First update.")).toBeTruthy());
@@ -692,7 +680,7 @@ describe("MissionView — header and chat", () => {
     render(
       <MissionView
         missionId="m1"
-        agents={[agent]}
+
         onMissionChanged={onMissionChanged}
       />,
     );
@@ -753,7 +741,7 @@ describe("MissionView — header and chat", () => {
       },
     });
     render(
-      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+      <MissionView missionId="m1" onMissionChanged={() => {}} />,
     );
     await waitFor(() => expect(screen.getByText("Needs the tool.")).toBeTruthy());
 
@@ -804,7 +792,7 @@ describe("MissionView — header and chat", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
     render(
-      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+      <MissionView missionId="m1" onMissionChanged={() => {}} />,
     );
     await screen.findByText("Mission: five drafts");
     expect(screen.getByText("Running")).toBeTruthy();
@@ -827,7 +815,7 @@ describe("MissionView — header and chat", () => {
       messages: [message({ content: "All done." })],
     });
     render(
-      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+      <MissionView missionId="m1" onMissionChanged={() => {}} />,
     );
     await waitFor(() => expect(screen.getByText("All done.")).toBeTruthy());
     const calls = fetchMock.mock.calls.length;
@@ -840,7 +828,7 @@ describe("MissionView — header and chat", () => {
       initial: mission({ status: "running" }),
     });
     render(
-      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+      <MissionView missionId="m1" onMissionChanged={() => {}} />,
     );
     await screen.findByText("Mission: five drafts");
 
@@ -872,7 +860,7 @@ describe("MissionView — header and chat", () => {
       initial: mission({ status: "completed" }),
     });
     render(
-      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+      <MissionView missionId="m1" onMissionChanged={() => {}} />,
     );
     await screen.findByText("Mission: five drafts");
     expect(screen.getByText(/Finished/)).toBeTruthy();
@@ -905,7 +893,7 @@ describe("MissionView — header and chat", () => {
           : { mission: mission({ status: "queued" }) },
     });
     render(
-      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+      <MissionView missionId="m1" onMissionChanged={() => {}} />,
     );
     await screen.findByText("Mission: five drafts");
 
@@ -935,7 +923,7 @@ describe("MissionView — header and chat", () => {
           : { mission: mission({ status: "queued" }) },
     });
     render(
-      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+      <MissionView missionId="m1" onMissionChanged={() => {}} />,
     );
     await screen.findByText("Mission: five drafts");
 
@@ -981,7 +969,7 @@ describe("MissionView — header and chat", () => {
     );
     vi.stubGlobal("fetch", fetchMock);
     render(
-      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+      <MissionView missionId="m1" onMissionChanged={() => {}} />,
     );
     await screen.findByText("Mission: five drafts");
     expect(
@@ -1001,7 +989,7 @@ describe("MissionView — header and chat", () => {
       initial: mission({ status: "failed" }),
     });
     render(
-      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+      <MissionView missionId="m1" onMissionChanged={() => {}} />,
     );
     await screen.findByText("Mission: five drafts");
     expect(
@@ -1019,19 +1007,16 @@ describe("MissionView — header and chat", () => {
     );
   });
 
-  it("explains a deleted agent instead of offering a dead-end Retry", async () => {
+  it("offers retry after a Mission fails", async () => {
     stubMissionFetch({
       initial: mission({ status: "failed" }),
     });
     render(
-      <MissionView missionId="m1" agents={[]} onMissionChanged={() => {}} />,
+      <MissionView missionId="m1" onMissionChanged={() => {}} />,
     );
     await screen.findByText("Mission: five drafts");
-    expect(screen.getByText(/agent was deleted/)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-    expect(
-      screen.getAllByText(/Start a new mission with an available agent/).length,
-    ).toBeGreaterThan(0);
+    expect(screen.getByText(/stopped after an error/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
   });
 
   it("leaves Enter to the browser on a coarse pointer and sends on a fine pointer", async () => {
@@ -1049,7 +1034,7 @@ describe("MissionView — header and chat", () => {
       initial: mission({ status: "running" }),
     });
     render(
-      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+      <MissionView missionId="m1" onMissionChanged={() => {}} />,
     );
     await screen.findByText("Mission: five drafts");
     const textarea = screen.getByLabelText("Message the mission");
@@ -1079,7 +1064,7 @@ describe("MissionView — header and chat", () => {
       ),
     );
     render(
-      <MissionView missionId="missing" agents={[agent]} onMissionChanged={() => {}} />,
+      <MissionView missionId="missing" onMissionChanged={() => {}} />,
     );
     expect(await screen.findByText("Mission not found")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
@@ -1093,7 +1078,7 @@ describe("MissionView — header and chat", () => {
     render(
       <MissionView
         missionId="m1"
-        agents={[agent]}
+
         onMissionChanged={onMissionChanged}
       />,
     );
@@ -1139,7 +1124,7 @@ describe("MissionView — supervision tabs", () => {
       },
     });
     render(
-      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+      <MissionView missionId="m1" onMissionChanged={() => {}} />,
     );
     await screen.findByText("Mission: five drafts");
 
@@ -1165,7 +1150,7 @@ describe("MissionView — supervision tabs", () => {
       initial: mission({ status: "blocked", needsAttention: true }),
     });
     render(
-      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+      <MissionView missionId="m1" onMissionChanged={() => {}} />,
     );
     await screen.findByText("Mission: five drafts");
     expect(screen.getByText(/waiting on you/)).toBeTruthy();
@@ -1191,7 +1176,7 @@ describe("MissionView — supervision tabs", () => {
       ],
     });
     render(
-      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+      <MissionView missionId="m1" onMissionChanged={() => {}} />,
     );
     await screen.findByText("Mission: five drafts");
 
@@ -1225,7 +1210,7 @@ describe("MissionView — supervision tabs", () => {
       ],
     });
     render(
-      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+      <MissionView missionId="m1" onMissionChanged={() => {}} />,
     );
     await screen.findByText("Mission: five drafts");
 
@@ -1253,7 +1238,7 @@ describe("MissionView — supervision tabs", () => {
       events: [created, tool],
     });
     render(
-      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+      <MissionView missionId="m1" onMissionChanged={() => {}} />,
     );
     await screen.findByText("Mission: five drafts");
 
@@ -1308,7 +1293,7 @@ describe("MissionView — supervision tabs", () => {
       events,
     });
     render(
-      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+      <MissionView missionId="m1" onMissionChanged={() => {}} />,
     );
     await screen.findByText("Mission: five drafts");
     fireEvent.click(screen.getByRole("tab", { name: "Timeline" }));
@@ -1348,7 +1333,7 @@ describe("MissionView — supervision tabs", () => {
       }),
     );
     render(
-      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+      <MissionView missionId="m1" onMissionChanged={() => {}} />,
     );
     await screen.findByText("Mission: five drafts");
 
@@ -1369,7 +1354,7 @@ describe("MissionView — supervision tabs", () => {
       }),
     });
     render(
-      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+      <MissionView missionId="m1" onMissionChanged={() => {}} />,
     );
     await screen.findByText("Mission: five drafts");
     expect(screen.getByText(/cycle budget is exhausted/)).toBeTruthy();
@@ -1401,7 +1386,7 @@ describe("MissionView — supervision tabs", () => {
       initial: mission({ status: "paused" }),
     });
     render(
-      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+      <MissionView missionId="m1" onMissionChanged={() => {}} />,
     );
     await screen.findByText("Mission: five drafts");
     fireEvent.click(
@@ -1428,7 +1413,7 @@ describe("MissionView — supervision tabs", () => {
     render(
       <MissionView
         missionId="m1"
-        agents={[agent]}
+
         onMissionChanged={() => {}}
         onMissionDeleted={onMissionDeleted}
       />,
@@ -1458,7 +1443,7 @@ describe("MissionView — supervision tabs", () => {
     render(
       <MissionView
         missionId="m1"
-        agents={[agent]}
+
         onMissionChanged={() => {}}
         onMissionDeleted={onMissionDeleted}
       />,
@@ -1484,7 +1469,7 @@ describe("MissionView — supervision tabs", () => {
       leaseStaleAfterMs: 300_000,
     });
     render(
-      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+      <MissionView missionId="m1" onMissionChanged={() => {}} />,
     );
     await screen.findByText("Mission: five drafts");
     expect(screen.queryByText(/temporarily unavailable/)).toBeNull();
@@ -1496,7 +1481,7 @@ describe("MissionView — supervision tabs", () => {
       heartbeatAt: new Date(Date.now() - 120_000).toISOString(),
     });
     render(
-      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+      <MissionView missionId="m1" onMissionChanged={() => {}} />,
     );
     await screen.findByText("Mission: five drafts");
     expect(screen.getByText(/worker is temporarily unavailable/)).toBeTruthy();
@@ -1508,7 +1493,7 @@ describe("MissionView — supervision tabs", () => {
       heartbeatAt: new Date().toISOString(),
     });
     render(
-      <MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />,
+      <MissionView missionId="m1" onMissionChanged={() => {}} />,
     );
     await screen.findByText("Mission: five drafts");
     expect(screen.queryByText(/temporarily unavailable/)).toBeNull();
@@ -1519,7 +1504,7 @@ it("changes a sleeping mission to weekly without starting a run", async () => {
   const { state } = stubMissionFetch({ initial: mission({
     status: "waiting", schedule: { frequency: "daily", time: "10:00", tz: "UTC" },
   }) });
-  render(<MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />);
+  render(<MissionView missionId="m1" onMissionChanged={() => {}} />);
   await screen.findByText("Daily at 10:00 (UTC)");
   fireEvent.click(screen.getByRole("tab", { name: "Plan" }));
   fireEvent.click(screen.getByRole("button", { name: "Edit schedule" }));
@@ -1546,7 +1531,7 @@ it("distinguishes a planned work session from the owner's scheduled report", asy
     }),
     messages: [message({ kind: "check_in", content: "Four drafts this week" })],
   });
-  render(<MissionView missionId="m1" agents={[agent]} onMissionChanged={() => {}} />);
+  render(<MissionView missionId="m1" onMissionChanged={() => {}} />);
   await screen.findByText(/Agent plans to work in/);
   expect(screen.getByText(/Your update is due in/)).toBeTruthy();
   expect(screen.getByText(/Scheduled check-in/)).toBeTruthy();

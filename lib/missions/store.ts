@@ -22,7 +22,6 @@
 import { randomUUID } from "node:crypto";
 import { getPoolOrTestClient, query, withTransaction, type PgQueryable } from "@/lib/db/pg";
 import type {
-  ApprovalMode,
   BlockerKind,
   Mission,
   MissionBlocker,
@@ -44,7 +43,6 @@ import type {
 import {
   MAX_EVENT_PAYLOAD_BYTES,
   MAX_MESSAGE_CHARS,
-  approvalModeSchema,
   blockerKindSchema,
   blockerResolutionSchema,
   blockerStatusSchema,
@@ -69,10 +67,7 @@ import { missionRecoveryReviewSchema, recoveryToolsSchema } from "./recovery-pol
 import { claimTriggerEventsTx, releaseTriggerEvents, type MissionTriggerEvent } from "./trigger-events";
 import { checkInDue, nextCheckIn } from "./wake";
 import { parseDossier } from "./dossier";
-import {
-  missionSpendingSchema, operationAmount, spendingRequestSchema, type MissionSpendingPolicy,
-} from "./spending-policy";
-import { missionToolPolicySchema, type MissionToolPolicy } from "./tool-policy";
+import { missionModelSchema, missionToolsSchema, type MissionModel, type MissionTool } from "./setup";
 import { assertMissionTransition } from "./state-machine";
 
 /* ---------------------------------------------------------------------- */
@@ -142,7 +137,9 @@ export interface MissionRow {
   user_name: string;
   user_email: string | null;
   user_role: string;
-  agent_id: string;
+  model: unknown;
+  tools: unknown;
+  owner_alerts: boolean;
   thread_id: string;
   title: string;
   goal: string;
@@ -150,11 +147,6 @@ export interface MissionRow {
   constraints: string | null;
   status: string;
   paused_reason: string | null;
-  approval_mode: string;
-  tool_policy: unknown;
-  spending_policy: unknown;
-  spending_used: number;
-  spending_request: unknown;
   max_cycles: number;
   cycles_used: number;
   consecutive_failures: number;
@@ -302,7 +294,6 @@ export function rowToMission(row: MissionRow): Mission {
   const pausedReason = row.paused_reason
     ? pausedReasonSchema.safeParse(row.paused_reason)
     : null;
-  const approvalMode = approvalModeSchema.safeParse(row.approval_mode);
   return {
     id: row.id,
     orgId: row.org_id,
@@ -310,7 +301,9 @@ export function rowToMission(row: MissionRow): Mission {
     userName: row.user_name,
     userEmail: row.user_email,
     userRole: row.user_role,
-    agentId: row.agent_id,
+    model: missionModelSchema.parse(asJsonValue(row.model)),
+    tools: missionToolsSchema.parse(asJsonValue(row.tools)),
+    ownerAlerts: row.owner_alerts,
     threadId: row.thread_id,
     title: row.title,
     goal: row.goal,
@@ -318,15 +311,6 @@ export function rowToMission(row: MissionRow): Mission {
     constraints: row.constraints,
     status: missionStatusSchema.parse(row.status),
     pausedReason: pausedReason?.success ? pausedReason.data : null,
-    approvalMode: approvalMode.success ? approvalMode.data : "ask_before_risky",
-    toolPolicy: row.tool_policy == null ? null : (
-      missionToolPolicySchema.safeParse(asJsonValue(row.tool_policy)).data ?? { default: "deny", rules: [] }
-    ),
-    spendingPolicy: row.spending_policy == null ? null : (
-      missionSpendingSchema.safeParse(asJsonValue(row.spending_policy)).data ?? { limit: 0, modelRequest: 1, tools: [] }
-    ),
-    spendingUsed: Number(row.spending_used ?? 0),
-    spendingRequest: spendingRequestSchema.safeParse(asJsonValue(row.spending_request)).data ?? null,
     maxCycles: Number(row.max_cycles),
     cyclesUsed: Number(row.cycles_used),
     consecutiveFailures: Number(row.consecutive_failures),
@@ -448,9 +432,9 @@ function rowToCommand(row: CommandRow): MissionCommand {
 }
 
 const MISSION_COLUMNS = `
-  id, org_id, user_id, user_name, user_email, user_role, agent_id, thread_id,
+  id, org_id, user_id, user_name, user_email, user_role, model, tools, owner_alerts, thread_id,
   title, goal, success_criteria, constraints, status, paused_reason,
-  approval_mode, tool_policy, spending_policy, spending_used, spending_request, max_cycles, cycles_used, consecutive_failures, stall_count,
+  max_cycles, cycles_used, consecutive_failures, stall_count,
   next_wake_at, wake_reason, schedule, next_check_in_at, work_wake_at, last_check_in_at,
   quiet_hours, min_wake_minutes,
   cycle_timeout_minutes, email_notifications, needs_attention, has_unread_alert,
@@ -470,15 +454,14 @@ export interface CreateMissionInput {
   userName: string;
   userEmail: string | null;
   userRole: string;
-  agentId: string;
+  model: MissionModel;
+  tools: MissionTool[];
+  ownerAlerts: boolean;
   threadId: string;
   title: string;
   goal: string;
   successCriteria?: string | null;
   constraints?: string | null;
-  approvalMode: ApprovalMode;
-  toolPolicy?: MissionToolPolicy;
-  spendingPolicy?: MissionSpendingPolicy;
   maxCycles: number;
   cycleTimeoutMinutes: number;
   schedule?: MissionSchedule | null;
@@ -522,17 +505,17 @@ export async function createMissionTx(
   const status = firstWake > now ? "waiting" : "queued";
   const inserted = await client.query<MissionRow>(
       `INSERT INTO missions (
-         id, org_id, user_id, user_name, user_email, user_role, agent_id,
+         id, org_id, user_id, user_name, user_email, user_role, model,
          thread_id, title, goal, success_criteria, constraints, status,
-         paused_reason, approval_mode, max_cycles, cycles_used,
+         paused_reason, owner_alerts, max_cycles, cycles_used,
          consecutive_failures, stall_count, next_wake_at, wake_reason,
          quiet_hours, min_wake_minutes, cycle_timeout_minutes,
          email_notifications, needs_attention, dossier, plan, created_at,
-         updated_at, schedule, next_check_in_at, tool_policy, spending_policy
+         updated_at, schedule, next_check_in_at, tools
        ) VALUES (
-         $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$21,NULL,$13,$14,0,
+         $1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$12,$21,NULL,$13,$14,0,
          0,0,$15,'create',$16,$17,$18,$19,FALSE,'{}'::jsonb,'[]'::jsonb,now(),
-         now(),$20::jsonb,$22,$23::jsonb,$24::jsonb
+         now(),$20::jsonb,$22,$23::jsonb
        )
        RETURNING ${MISSION_COLUMNS}`,
       [
@@ -542,13 +525,13 @@ export async function createMissionTx(
         input.userName,
         input.userEmail,
         input.userRole,
-        input.agentId,
+        JSON.stringify(missionModelSchema.parse(input.model)),
         input.threadId,
         input.title,
         input.goal,
         input.successCriteria || null,
         input.constraints || null,
-        input.approvalMode,
+        input.ownerAlerts,
         input.maxCycles,
         firstWake,
         input.quietHours ? JSON.stringify(input.quietHours) : null,
@@ -558,8 +541,7 @@ export async function createMissionTx(
         input.schedule ? JSON.stringify(input.schedule) : null,
         status,
         checkIn,
-        input.toolPolicy ? JSON.stringify(missionToolPolicySchema.parse(input.toolPolicy)) : null,
-        input.spendingPolicy ? JSON.stringify(missionSpendingSchema.parse(input.spendingPolicy)) : null,
+        JSON.stringify(missionToolsSchema.parse(input.tools)),
       ],
     );
     const missionRow = inserted.rows[0];
@@ -567,7 +549,7 @@ export async function createMissionTx(
     await client.query(
       `INSERT INTO thread_metadata (thread_id, agent_id, title, updated_at, user_id, org_id)
        VALUES ($1, $2, $3, now(), $4, $5)`,
-      [input.threadId, input.agentId, input.title, input.userId, input.orgId],
+      [input.threadId, `mission-${id}`, input.title, input.userId, input.orgId],
     );
 
     await client.query(
@@ -580,8 +562,7 @@ export async function createMissionTx(
     await appendMissionEventTx(client, id, null, "mission_created", {
       status,
       schedule: input.schedule ?? null,
-      agentId: input.agentId,
-      approvalMode: input.approvalMode,
+      model: input.model,
       maxCycles: input.maxCycles,
     });
 
@@ -1141,8 +1122,9 @@ export async function setMissionTitle(
 }
 
 export interface MissionSettingsPatch {
-  toolPolicy?: MissionToolPolicy;
-  spendingPolicy?: MissionSpendingPolicy;
+  tools?: MissionTool[];
+  model?: MissionModel;
+  ownerAlerts?: boolean;
   constraints?: string | null;
   schedule?: MissionSchedule | null;
   title?: string;
@@ -1163,33 +1145,23 @@ export async function updateMissionSettings(
       setClauses.push(`title = $${param++}`);
       values.push(patch.title.trim().slice(0, 120));
     }
-    let resumeSpending = false;
-    if (patch.schedule !== undefined || patch.constraints !== undefined || patch.toolPolicy !== undefined ||
-        patch.spendingPolicy !== undefined) {
+      if (patch.schedule !== undefined || patch.constraints !== undefined || patch.tools !== undefined ||
+        patch.model !== undefined || patch.ownerAlerts !== undefined) {
       const mission = await getMission(id, {}, client);
       if (!mission || mission.status === "running") return null;
       if ((patch.schedule !== undefined || patch.constraints !== undefined) &&
           !["waiting", "paused", "blocked"].includes(mission.status)) return null;
-      if (patch.spendingPolicy !== undefined) {
-        const policy = missionSpendingSchema.parse(patch.spendingPolicy);
-        const used = mission.spendingUsed ?? 0;
-        if (policy.limit < used) throw new MissionSpendingBelowUsedError();
-        setClauses.push(`spending_policy = $${param++}::jsonb`);
-        values.push(JSON.stringify(policy));
-        const pending = mission.spendingRequest;
-        if (pending) {
-          const price = operationAmount(policy, pending);
-          const covered = price === undefined || used + price <= policy.limit;
-          setClauses.push(`spending_request = $${param++}::jsonb`);
-          values.push(covered ? null : JSON.stringify({ ...pending, amount: price }));
-          resumeSpending = covered && mission.pausedReason === "spending" && hasBudgetHeadroom(mission);
-        }
-        await appendMissionEventTx(client, id, null, "spending_policy_changed", { limit: policy.limit });
+      if (patch.model !== undefined) {
+        setClauses.push(`model = $${param++}::jsonb`);
+        values.push(JSON.stringify(missionModelSchema.parse(patch.model)));
       }
-      if (patch.toolPolicy !== undefined) {
-        setClauses.push(`tool_policy = $${param++}::jsonb`);
-        values.push(JSON.stringify(missionToolPolicySchema.parse(patch.toolPolicy)));
-        await appendMissionEventTx(client, id, null, "tool_policy_changed", {});
+      if (patch.tools !== undefined) {
+        setClauses.push(`tools = $${param++}::jsonb`);
+        values.push(JSON.stringify(missionToolsSchema.parse(patch.tools)));
+      }
+      if (patch.ownerAlerts !== undefined) {
+        setClauses.push(`owner_alerts = $${param++}`);
+        values.push(patch.ownerAlerts);
       }
       if (patch.constraints !== undefined) {
         // A confirmation resume continues the original tool call and prompt.
@@ -1242,18 +1214,8 @@ export async function updateMissionSettings(
         [row.thread_id, patch.title.trim().slice(0, 120)],
       );
     }
-    if (resumeSpending) {
-      return transitionMissionTx(client, {
-        id, expected: "paused", to: "queued",
-        patch: { currentActivity: "Queued after spending limit review", needsAttention: false },
-      });
-    }
     return rowToMission(row);
   });
-}
-
-export class MissionSpendingBelowUsedError extends Error {
-  readonly code = "MISSION_SPENDING_BELOW_USED";
 }
 
 /** Clear the needs-attention badge for the launcher. */

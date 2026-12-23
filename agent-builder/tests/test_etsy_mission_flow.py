@@ -8,12 +8,7 @@ the plan allows: Etsy HTTP is a ``MockTransport``, and the callback service
 is the same transport under a different origin (it stands in for tackui's
 internal routes).
 
-The test also arms the real toolkit the way the dispatcher does, pinning
-that a mission in ``ask_before_risky`` pauses ``update_listing`` while the
-draft-create path (the phase-1 write this mission is allowed to do without
-confirmation) stays unguarded.
 """
-from types import SimpleNamespace
 from urllib.parse import parse_qs
 
 import httpx
@@ -61,8 +56,6 @@ def _mission_deps():
         mission_tools.MISSION_CONTEXT_KEY: {
             "mission_id": MISSION_ID,
             "cycle_id": CYCLE_ID,
-            "approval_mode": "ask_before_risky",
-            "risk_tools": ["update_listing"],
         },
         mission_tools.MISSION_CALLBACK_TOKEN_KEY: MISSION_TOKEN,
     }
@@ -203,14 +196,3 @@ async def test_five_drafts_and_images_then_one_done_report(monkeypatch):
     assert response == {"ok": True, "cycle_id": CYCLE_ID}
     assert len(boundary.reports) == 1
     assert boundary.reports[0].headers["authorization"] == f"Bearer {MISSION_TOKEN}"
-
-    # The dispatcher's arming pass sees the real Toolkit: the risky update is
-    # confirmation-gated, the safe draft-create path is not.
-    armed = mission_tools.arm_mission_risk_tools(
-        SimpleNamespace(tools=[tools]), _mission_deps()
-    )
-    assert armed == 1
-    functions = tools.get_functions()
-    assert functions["update_listing"].requires_confirmation is True
-    assert functions["create_draft_listing"].requires_confirmation in (None, False)
-    assert functions["upload_listing_image"].requires_confirmation in (None, False)

@@ -69,7 +69,7 @@ describe("resolveToolGap", () => {
     expect(gap.attached).toBe(true);
     expect(gap.resolution).toBe("add_to_agent");
     expect(gap.actor.kind).toBe("author");
-    expect(gap.reason).toContain("already attached");
+    expect(gap.reason).toContain("selected in this Mission");
   });
 
   it("maps an enabled but unattached toolkit to add_to_agent", () => {
@@ -452,7 +452,7 @@ describe("resolveToolGap", () => {
     expect(missing.resolution).toBe("add_to_agent");
     expect(missing.reason).toContain("Dalle");
     expect(missing.reason).not.toContain("Several toolkits");
-    expect(missing.reason).not.toContain("already attached");
+    expect(missing.reason).not.toContain("selected in this Mission");
 
     // Once create_image is attached, the exact function match wins over the
     // fuzzy "image" word that also matches upload_listing_image.
@@ -466,7 +466,7 @@ describe("resolveToolGap", () => {
     expect(attached.attached).toBe(true);
     expect(attached.resolution).toBe("add_to_agent");
     expect(attached.reason).toContain("Create image");
-    expect(attached.reason).toContain("already attached");
+    expect(attached.reason).toContain("selected in this Mission");
     expect(attached.reason).not.toContain("Several toolkits");
   });
 

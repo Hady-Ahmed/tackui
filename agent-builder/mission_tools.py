@@ -1,10 +1,10 @@
 """Mission-only server tools injected by the dispatcher.
 
-A mission cycle is a normal AG-UI run against a builder agent, plus two
+A Mission cycle is a Mission-scoped AG-UI run with two
 reserved dependency items:
 
 - ``mission_context`` — a non-secret JSON object/string
-  ``{mission_id, cycle_id, approval_mode, risk_tools}``,
+  ``{mission_id, cycle_id, tools, owner_alerts}``,
 - ``mission_callback_token`` — a short-lived, mission-scoped bearer token.
 
 Neither item belongs in the prompt. Instead, the dispatcher appends the
@@ -46,11 +46,8 @@ from urllib.parse import quote, urlsplit
 import httpx
 
 from agno.run.base import RunContext
-from agno.tools import Toolkit
 from agno.tools.function import Function
-from mission_permissions import parse_tool_policy
 from mission_recovery import RecoveryGuard
-from mission_spending import SpendingMeter
 
 from local_assets import is_local_asset_url, resolve_local_asset
 
@@ -89,21 +86,6 @@ SAVE_ARTIFACT_TOOL_NAME = "save_artifact"
 RECALL_MISSION_MEMORY_TOOL_NAME = "recall_mission_memory"
 NOTIFY_MISSION_OWNER_TOOL_NAME = "notify_mission_owner"
 
-# Mirrors MISSION_RISK_TOOLS in lib/missions/run-cycle.ts. The worker always
-# sends its code-owned list in mission_context.risk_tools; this fallback only
-# covers a context produced by an older worker, and it fails SAFE (arms the
-# known write tools) rather than silently running them unguarded.
-DEFAULT_RISK_TOOLS = (
-    "publish_listing",
-    "delete_listing",
-    "update_inventory",
-    "update_listing",
-)
-MAX_RISK_TOOLS = 50
-MAX_RISK_TOOL_NAME_CHARS = 100
-APPROVAL_MODE_ASK = "ask_before_risky"
-APPROVAL_MODES = ("auto", APPROVAL_MODE_ASK)
-
 # A report callback is a small internal JSON write. 15s total / 5s connect is
 # generous for a same-deployment service while still bounded: a hung callback
 # must fail the tool call so the model can retry/correct within the cycle, not
@@ -141,7 +123,7 @@ MISSION RULES
 - If you must wait for an external job, report "wait" with an ISO 8601 wake_at (including a timezone offset) or a next_step explaining the wait.
 - If the goal is achieved, report "done" with a result summary and any artifact IDs.
 - For ongoing missions choose priorities and schedule useful follow-up work with wake_at. The owner's check-in schedule is independent. When CHECK-IN DUE, include the owner's update in result even if more work remains. Use done when caught up. Include handoff and only record a new decision.
-- Never publish, spend, delete, or send anything without approval when the mission's approval mode requires it.
+- Respect the selected tools and their approval requirements.
 
 REPORT RULES
 - status, summary, plan, and state are required on every report.
@@ -468,125 +450,12 @@ def parse_mission_context(raw: Any) -> Dict[str, Any]:
         value = raw.get(field)
         if not isinstance(value, str) or not value.strip():
             raise MissionConfigError(f"{MISSION_CONTEXT_ERROR} (missing or blank '{field}')")
-    # Approval fields are optional on the wire (an older worker may omit
-    # them) but a present value must be well-formed. The risk list is
-    # code-owned, so a malformed list is a server bug — refuse the run
-    # rather than silently skipping the confirmation arming below.
-    mode = raw.get("approval_mode")
-    if mode is not None and mode not in APPROVAL_MODES:
-        raise MissionConfigError(f"{MISSION_CONTEXT_ERROR} (invalid 'approval_mode')")
-    risk_tools = raw.get("risk_tools")
-    if risk_tools is not None:
-        if not isinstance(risk_tools, list) or len(risk_tools) > MAX_RISK_TOOLS:
-            raise MissionConfigError(f"{MISSION_CONTEXT_ERROR} (invalid 'risk_tools')")
-        for name in risk_tools:
-            if (
-                not isinstance(name, str)
-                or not name.strip()
-                or len(name) > MAX_RISK_TOOL_NAME_CHARS
-            ):
-                raise MissionConfigError(
-                    f"{MISSION_CONTEXT_ERROR} (invalid 'risk_tools' entry)"
-                )
     if "recovery_mode" in raw and raw["recovery_mode"] not in ("normal", "report_only"):
         raise MissionConfigError(f"{MISSION_CONTEXT_ERROR} (invalid recovery mode)")
-    if "spending_enabled" in raw:
-        names = raw.get("spending_tool_names")
-        if raw["spending_enabled"] is not True or not isinstance(names, list) or len(names) > 100 or not all(
-            isinstance(name, str) for name in names
-        ):
-            raise MissionConfigError(f"{MISSION_CONTEXT_ERROR} (invalid spending setting)")
-    if "tool_policy" in raw:
-        try:
-            parse_tool_policy(raw["tool_policy"])
-        except ValueError as exc:
-            raise MissionConfigError(f"{MISSION_CONTEXT_ERROR} (invalid tool permissions)") from exc
     keys = raw.get("memory_secret_keys", [])
     if not isinstance(keys, list) or not all(isinstance(key, str) for key in keys):
         raise MissionConfigError(f"{MISSION_CONTEXT_ERROR} (invalid 'memory_secret_keys')")
     return raw
-
-
-def mission_risk_tools(context: Mapping[str, Any]) -> List[str]:
-    """The risk-tool names to arm for this mission run.
-
-    The worker's list wins; a context without one (older worker, or a test)
-    falls back to the code-owned default. Duplicates are collapsed and the
-    order is preserved for deterministic tests.
-    """
-    raw = context.get("risk_tools")
-    if raw is None:
-        return list(DEFAULT_RISK_TOOLS)
-    seen: Dict[str, None] = {}
-    for name in raw:
-        cleaned = name.strip()
-        if cleaned:
-            seen.setdefault(cleaned, None)
-    return list(seen)
-
-
-def arm_mission_risk_tools(agent: Any, deps: Optional[Mapping[str, Any]]) -> int:
-    """Arm risky tools or withhold them during independent mission work.
-
-    Agno reads ``Function.requires_confirmation`` at tool-execution time, so
-    setting it on the per-run Function objects (after keyed toolkits and the
-    mission tools are attached) is honored. Construction is per run, so this
-    cannot leak into interactive chat.
-
-    Arming is applied to plain Functions and to Functions inside Toolkit
-    objects. Returns the number of functions armed.
-
-    Args:
-        agent: The freshly built Agent for this run.
-        deps: The run's dependency dict (empty/None for normal chat).
-
-    Returns:
-        The number of risky functions marked for confirmation.
-
-    Raises:
-        MissionConfigError: The deps signal a mission run from a newer worker
-            whose approval fields are malformed.
-    """
-    if not isinstance(deps, Mapping):
-        return 0
-    context = deps.get(MISSION_CONTEXT_KEY)
-    if context is None:
-        return 0
-    parsed = parse_mission_context(context)
-    if parsed.get("independent_work") is True:
-        # One open owner request per mission. Do not start another paused
-        # write or retry the original while its confirmation is outstanding.
-        wanted = set(mission_risk_tools(parsed))
-        available = []
-        for tool in getattr(agent, "tools", None) or []:
-            if isinstance(tool, Toolkit):
-                for functions in (tool.functions, tool.async_functions):
-                    for name in list(functions):
-                        if functions[name].name in wanted:
-                            del functions[name]
-            elif isinstance(tool, Function) and tool.name in wanted:
-                continue
-            available.append(tool)
-        agent.tools = available
-        return 0
-    if parsed.get("approval_mode", APPROVAL_MODE_ASK) != APPROVAL_MODE_ASK:
-        return 0
-
-    wanted = set(mission_risk_tools(parsed))
-    if not wanted:
-        return 0
-
-    armed = 0
-    for tool in getattr(agent, "tools", None) or []:
-        if isinstance(tool, Toolkit):
-            candidates = [*tool.functions.values(), *tool.async_functions.values()]
-        else:
-            candidates = [tool]
-        for function in candidates:
-            if isinstance(function, Function) and function.name in wanted:
-                function.requires_confirmation = True
-                armed += 1
-    return armed
 
 
 def _mission_callback_token(deps: Mapping[str, Any]) -> str:
@@ -706,7 +575,7 @@ def build_mission_tools(deps: Optional[Mapping[str, Any]]) -> List[Function]:
     """
     if not validate_mission_run(deps):
         return []
-    return [
+    tools = [
         _mission_report_function(), _save_artifact_function(),
         Function(
             name=NOTIFY_MISSION_OWNER_TOOL_NAME,
@@ -751,6 +620,9 @@ def build_mission_tools(deps: Optional[Mapping[str, Any]]) -> List[Function]:
             strict=False,
         ),
     ]
+    if not parse_mission_context(deps[MISSION_CONTEXT_KEY]).get("owner_alerts"):
+        tools = [tool for tool in tools if tool.name != NOTIFY_MISSION_OWNER_TOOL_NAME]
+    return tools
 
 
 def _mission_report_function() -> Function:
@@ -841,15 +713,6 @@ def mission_recovery_guard(deps: Mapping[str, Any]) -> RecoveryGuard:
     return RecoveryGuard(
         base_url=_callback_base_url(), mission_id=context["mission_id"].strip(),
         token=_mission_callback_token(deps), mode=context["recovery_mode"], post_json=_post_json,
-    )
-
-
-def mission_spending_meter(deps: Mapping[str, Any], run_id: str) -> SpendingMeter:
-    context = parse_mission_context(deps.get(MISSION_CONTEXT_KEY))
-    return SpendingMeter(
-        base_url=_callback_base_url(), mission_id=context["mission_id"].strip(),
-        token=_mission_callback_token(deps), run_id=run_id, post_json=_post_json,
-        tool_names=context["spending_tool_names"],
     )
 
 

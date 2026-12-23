@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { missionToolName } from "./tool-policy";
+import { missionToolNameSchema } from "./setup";
 import type { MissionRecoveryReview } from "./types";
 
 export const MAX_RECOVERY_TOOLS = 16;
 export const RECOVERY_FAILURE_LIMIT = 3;
-export const recoveryToolsSchema = z.array(missionToolName).max(MAX_RECOVERY_TOOLS);
+export const recoveryToolsSchema = z.array(missionToolNameSchema).max(MAX_RECOVERY_TOOLS);
 export const missionRecoveryReviewSchema = z.object({
   id: z.string().uuid(),
   cycleId: z.string().min(1).max(160),

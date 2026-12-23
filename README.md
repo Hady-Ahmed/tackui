@@ -23,7 +23,7 @@ A unified frontend for custom agents speaking the [AG-UI protocol](https://docs.
 - **Tool-call visualization** — inline activity rows: rendered markdown, result tables, key-value arguments, copy button, error detection, escaped-result decoding
 - **Conversation persistence** — Postgres-backed threads with inline rename and delete
 - **Dynamic agent registry** — add, edit, and remove agents via the admin UI with no restart
-- **Missions** — long-lived background work on a builder agent with cycles, budgets, blockers, approvals, artifacts, and optional email updates
+- **Missions** — background work with a Mission-owned model, schedule, selected tools, approvals, artifacts, and optional email updates
 - **Test connection** — server-side reachability probe with sidebar status indicators
 - **Collapsible sidebar** — icon-only mode with smooth transition, persists across reloads
 - **Authentication** — email/password, Google, GitHub, and OIDC SSO (Keycloak, Authentik, Okta, Entra, etc.)

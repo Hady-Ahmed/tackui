@@ -6,7 +6,6 @@
 import { randomUUID } from "node:crypto";
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import { NextResponse } from "next/server";
-import type { AgentEntry } from "@/lib/agents/agents.config";
 import { useRealPostgres } from "@/lib/db/test-postgres";
 import { runMigrations } from "@/lib/db/migrate";
 import { query } from "@/lib/db/pg";
@@ -19,15 +18,12 @@ vi.hoisted(() => {
 vi.mock("@/lib/auth/context", () => ({
   getCurrentUser: vi.fn(),
 }));
-vi.mock("@/lib/agents/agent-store", () => ({
-  getAgent: vi.fn(),
-}));
 vi.mock("@/lib/ratelimit/middleware", () => ({
   checkUserLimit: vi.fn().mockReturnValue(null),
 }));
 vi.mock("@/lib/agents/builder", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/agents/builder")>();
-  return { ...actual, fetchPlatformCatalog: vi.fn() };
+  return { ...actual, fetchPlatformCatalog: vi.fn(), fetchAgentosModels: vi.fn(), fetchBuilderTools: vi.fn() };
 });
 vi.mock("@/lib/storage/client", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/storage/client")>();
@@ -63,8 +59,7 @@ import { DELETE as triggersDELETE, PATCH as triggersPATCH } from "./[id]/trigger
 import { enqueueTriggerEvent, findIncomingTrigger, verifyTriggerDelivery } from "@/lib/missions/trigger-store";
 import { saveConnectionApp, storeConnectionTokens } from "@/lib/integrations/connections";
 import { getCurrentUser } from "@/lib/auth/context";
-import { getAgent } from "@/lib/agents/agent-store";
-import { fetchPlatformCatalog } from "@/lib/agents/builder";
+import { fetchAgentosModels, fetchBuilderTools, fetchPlatformCatalog } from "@/lib/agents/builder";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import {
   addMissionMessage,
@@ -102,36 +97,6 @@ const OTHER = {
   email: "bob@example.com",
   orgId: "org-missions",
 };
-const BUILDER_AGENT = {
-  id: "agent-builder",
-  name: "Draft agent",
-  description: "",
-  endpoint: "http://agent.test",
-  orgId: USER.orgId,
-  authMode: "none",
-  origin: "builder",
-  remoteAgentId: "remote-1",
-} as AgentEntry;
-
-function builderAgentWithConnectors(
-  connectors: Array<{ id: string; name: string }>,
-): AgentEntry {
-  return {
-    ...BUILDER_AGENT,
-    requirements: {
-      model: {
-        provider: "openai",
-        id: "gpt-4o",
-        platformTier: false,
-        depKey: "openai_api_key",
-        name: "OpenAIResponses",
-      },
-      tools: [],
-      connectors,
-    },
-  };
-}
-
 let restorePg: (() => void) | null = null;
 let pgStarted = false;
 
@@ -148,8 +113,17 @@ afterAll(() => {
 });
 
 beforeEach(async () => {
+  vi.mocked(fetchAgentosModels).mockResolvedValue([{
+    ...{ provider: "openai", id: "gpt-4o" }, name: "OpenAIChat", requires_key: true, dep_key: "openai_api_key", platform_tier: false,
+  }]);
+  vi.mocked(fetchBuilderTools).mockResolvedValue([{
+    toolkit: "example", name: "find_orders", label: "Find orders", requires_key: null,
+    platform_fallback: false, fallback_env: null, credentials: [],
+  }, {
+    toolkit: "etsy", name: "etsy_create_draft", label: "Etsy draft", requires_key: null,
+    platform_fallback: false, fallback_env: null, credentials: [],
+  }]);
   vi.mocked(getCurrentUser).mockResolvedValue(USER);
-  vi.mocked(getAgent).mockResolvedValue(BUILDER_AGENT);
   vi.mocked(checkUserLimit).mockReturnValue(null);
   vi.mocked(fetchPlatformCatalog).mockResolvedValue({
     providers: [],
@@ -188,13 +162,12 @@ function missionInput(
     userName: USER.name,
     userEmail: USER.email,
     userRole: USER.role,
-    agentId: BUILDER_AGENT.id,
+    model: { provider: "openai", id: "gpt-4o" }, tools: [], ownerAlerts: false,
     threadId: `thread-${randomUUID()}-${threadSeq}`,
     title: "Mission: five drafts",
     goal: "Create five draft listings.",
     successCriteria: "Five drafts exist.",
     constraints: "Never publish.",
-    approvalMode: "ask_before_risky",
     maxCycles: 100,
     cycleTimeoutMinutes: 60,
     quietHours: null,
@@ -254,8 +227,9 @@ async function seedBlockedMission(options: {
   payload: Record<string, unknown>;
   title?: string;
   detail?: string;
+  tools?: CreateMissionInput["tools"];
 }): Promise<{ mission: Mission; blockerId: string }> {
-  const mission = await seedMission();
+  const mission = await seedMission({ tools: options.tools ?? [] });
   await query(
     `UPDATE missions SET status='blocked', needs_attention=true WHERE id=$1`,
     [mission.id],
@@ -311,10 +285,10 @@ describe("GET /api/missions", () => {
 });
 
 describe("POST /api/missions", () => {
-  itPg("creates a queued mission on a builder agent", async () => {
+  itPg("creates a queued model-only mission without a saved agent", async () => {
     const res = await createPOST(
       post("/api/missions", {
-        agentId: BUILDER_AGENT.id,
+        model: { provider: "openai", id: "gpt-4o" }, tools: [], ownerAlerts: false,
         goal: "Create five draft listings.",
         successCriteria: "Five drafts exist.",
       }),
@@ -332,44 +306,7 @@ describe("POST /api/missions", () => {
     );
     expect(meta.rows[0]).toMatchObject({
       title: "Mission: Create five draft listings.",
-      agent_id: BUILDER_AGENT.id,
-    });
-  });
-
-  itPg("rejects a non-builder agent", async () => {
-    vi.mocked(getAgent).mockResolvedValueOnce({
-      ...BUILDER_AGENT,
-      origin: "manual",
-      remoteAgentId: undefined,
-    });
-    const res = await createPOST(
-      post("/api/missions", { agentId: "manual-agent", goal: "Do work" }),
-    );
-    expect(res.status).toBe(400);
-    await expect(res.json()).resolves.toMatchObject({
-      code: "MISSION_AGENT_INVALID",
-    });
-  });
-
-  itPg("rejects a missing agent", async () => {
-    vi.mocked(getAgent).mockResolvedValueOnce(null);
-    const res = await createPOST(
-      post("/api/missions", { agentId: "missing", goal: "Do work" }),
-    );
-    expect(res.status).toBe(400);
-  });
-
-  itPg("returns 503 when the AgentOS endpoint cannot be resolved", async () => {
-    vi.mocked(getAgent).mockResolvedValueOnce({
-      ...BUILDER_AGENT,
-      remoteAgentId: undefined,
-    });
-    const res = await createPOST(
-      post("/api/missions", { agentId: BUILDER_AGENT.id, goal: "Do work" }),
-    );
-    expect(res.status).toBe(503);
-    await expect(res.json()).resolves.toMatchObject({
-      code: "MISSION_AGENT_UNAVAILABLE",
+      agent_id: `mission-${body.mission.id}`,
     });
   });
 
@@ -380,7 +317,7 @@ describe("POST /api/missions", () => {
       await seedMission();
       const res = await createPOST(
         post("/api/missions", {
-          agentId: BUILDER_AGENT.id,
+          model: { provider: "openai", id: "gpt-4o" }, tools: [], ownerAlerts: false,
           goal: "Create five draft listings.",
         }),
       );
@@ -1177,10 +1114,8 @@ describe("mission blocker routes", () => {
   });
 
   itPg("keeps a tool blocker open until the connector is fixed", async () => {
-    vi.mocked(getAgent).mockResolvedValue(
-      builderAgentWithConnectors([{ id: "conn-1", name: "shop" }]),
-    );
     const { mission, blockerId } = await seedBlockedMission({
+      tools: [{ kind: "connector", source: "conn-1", name: "orders", permission: "ask" }],
       kind: "tool",
       payload: {
         connectors: [{ id: "conn-1", name: "shop" }],
@@ -1216,13 +1151,11 @@ describe("mission blocker routes", () => {
     expect(await getOpenMissionBlocker(mission.id)).toBeNull();
   });
 
-  itPg("re-checks the live agent requirements after a connector is recreated", async () => {
+  itPg("re-checks the selected connector after it is recreated", async () => {
     // The blocker froze the deleted connector's id. Re-adding under a new id
-    // and re-saving the agent must be able to clear the card.
-    vi.mocked(getAgent).mockResolvedValue(
-      builderAgentWithConnectors([{ id: "conn-old", name: "shop" }]),
-    );
+    // and selecting its tools in Plan clears the stale reference.
     const { mission, blockerId } = await seedBlockedMission({
+      tools: [{ kind: "connector", source: "conn-old", name: "orders", permission: "ask" }],
       kind: "tool",
       payload: {
         connectors: [{ id: "conn-old", name: "shop" }],
@@ -1237,16 +1170,16 @@ describe("mission blocker routes", () => {
       token: "token",
     });
 
-    const staleAgent = await resolvePOST(
+    const staleSetup = await resolvePOST(
       resolveRequest(mission.id, blockerId, { resolution: {} }),
       blockerParams(mission.id, blockerId),
     );
-    expect(staleAgent.status).toBe(409);
+    expect(staleSetup.status).toBe(409);
     expect((await getMission(mission.id))?.status).toBe("blocked");
 
-    vi.mocked(getAgent).mockResolvedValue(
-      builderAgentWithConnectors([{ id: "conn-new", name: "shop" }]),
-    );
+    await detailPATCH(patch(`/api/missions/${mission.id}`, {
+      tools: [{ kind: "connector", source: "conn-new", name: "orders", permission: "ask" }],
+    }), params(mission.id));
     const resaved = await resolvePOST(
       resolveRequest(mission.id, blockerId, { resolution: {} }),
       blockerParams(mission.id, blockerId),
@@ -1278,30 +1211,10 @@ describe("mission blocker routes", () => {
     expect((await getMission(mission.id))?.status).toBe("blocked");
   });
 
-  itPg("resolves a tool gap once the toolkit is attached to the agent", async () => {
-    vi.mocked(getAgent).mockResolvedValue({
-      ...BUILDER_AGENT,
-      requirements: {
-        model: {
-          provider: "openai",
-          id: "gpt-4o",
-          platformTier: false,
-          depKey: "openai_api_key",
-          name: "OpenAIResponses",
-        },
-        tools: [
-          {
-            name: "etsy_create_draft",
-            label: "Etsy draft",
-            provider: "etsy",
-            platformFallback: false,
-          },
-        ],
-        connectors: [],
-      },
-    });
+  itPg("resolves a tool gap once the function is selected in Plan", async () => {
     const { mission, blockerId } = await seedBlockedMission({
       kind: "tool",
+      tools: [{ kind: "toolkit", source: "etsy", name: "etsy_create_draft", permission: "ask" }],
       payload: {
         request: { service: "Etsy API", capability: "create a draft listing" },
       },
@@ -1909,7 +1822,7 @@ describe("calendar settings", () => {
   itPg("defers the first run and recalculates the wake on an idle edit", async () => {
     const schedule = { frequency: "daily", time: "10:00", tz: "UTC" };
     const res = await createPOST(post("/api/missions", {
-      agentId: BUILDER_AGENT.id, goal: "Review my shop", schedule, startOnSchedule: true,
+      model: { provider: "openai", id: "gpt-4o" }, tools: [], ownerAlerts: false, goal: "Review my shop", schedule, startOnSchedule: true,
     }));
     expect(res.status).toBe(201);
     const { mission } = await res.json();
@@ -1957,25 +1870,25 @@ describe("calendar settings", () => {
 
 describe("mission tool permission settings", () => {
   itPg("persists owner permissions and prevents edits while the worker has the mission", async () => {
-    const toolPolicy = { default: "deny", rules: [{ tool: "mcp_find_orders", decision: "allow" }] };
+    const tools = [{ kind: "toolkit", source: "example", name: "find_orders", permission: "allow" }];
     const created = await createPOST(post("/api/missions", {
-      agentId: BUILDER_AGENT.id, goal: "Review open orders", toolPolicy,
+      model: { provider: "openai", id: "gpt-4o" }, goal: "Review open orders", tools,
     }));
     expect(created.status).toBe(201);
     const { mission } = await created.json();
-    expect(mission.toolPolicy).toEqual(toolPolicy);
-    const nextPolicy = { ...toolPolicy, default: "approval" };
+    expect(mission.tools).toEqual(tools);
+    const nextTools = [{ ...tools[0], permission: "ask" }];
     const edited = await detailPATCH(
-      patch(`/api/missions/${mission.id}`, { toolPolicy: nextPolicy }), params(mission.id),
+      patch(`/api/missions/${mission.id}`, { tools: nextTools }), params(mission.id),
     );
     expect(edited.status).toBe(200);
-    expect((await edited.json()).mission.toolPolicy).toEqual(nextPolicy);
+    expect((await edited.json()).mission.tools).toEqual(nextTools);
     await query("UPDATE missions SET status = 'running' WHERE id = $1", [mission.id]);
     const refused = await detailPATCH(
-      patch(`/api/missions/${mission.id}`, { toolPolicy }), params(mission.id),
+      patch(`/api/missions/${mission.id}`, { tools }), params(mission.id),
     );
     expect(refused.status).toBe(409);
-    expect((await getMission(mission.id))?.toolPolicy).toEqual(nextPolicy);
+    expect((await getMission(mission.id))?.tools).toEqual(nextTools);
   });
 });
 

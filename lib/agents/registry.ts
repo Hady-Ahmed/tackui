@@ -70,14 +70,12 @@ export async function getAgents(request?: Request): Promise<AgentsMap> {
 /**
  * Build the registry for a caller whose identity is already resolved.
  *
- * Exists for the mission worker (and any other server-side caller): it has
- * a mission's user snapshot but no browser session, so it must not read
+ * A server-side caller supplies the user explicitly. This does not read
  * the request ALS. Keep this function free of `getRequestUser` /
  * `getRunnerUser` — identity arrives only through the `user` parameter.
  */
 export async function getAgentsForUser(
   user: RequestUser,
-  options: { requireMissionToolPolicy?: boolean; requireMissionSpending?: boolean; requireMissionRecovery?: boolean } = {},
 ): Promise<AgentsMap> {
   const entries = await listAgents(user.orgId);
 
@@ -140,9 +138,7 @@ export async function getAgentsForUser(
       map[entry.id] = createAgent(
         {
           ...resolved,
-          endpoint: options.requireMissionRecovery ? `${builderUrl}/mission-recovery`
-            : options.requireMissionSpending ? `${builderUrl}/mission-spending`
-            : options.requireMissionToolPolicy ? `${builderUrl}/mission-policy` : builderUrl,
+          endpoint: builderUrl,
           authMode: "jwt",
           jwtSecret: AGENTOS_JWT_SECRET,
           jwtScopes: [AGENTOS_USER_SCOPE],

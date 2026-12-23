@@ -15,6 +15,24 @@ top-up, and liveness banners). Where this doc says "the worker does X", the
 primitive exists in `lib/missions/` and `scripts/mission-worker.ts` is its
 caller. Connections have their own doc: [connections.md](./connections.md).
 
+## Setting up a Mission
+
+Open **New mission**, describe the goal, and pick a model from the Builder
+catalog. A text-only Mission can start with an empty tool selection.
+TackUI uses the credentials saved for your account. Your model provider
+bills model requests through that account. TackUI limits cycles and runtime.
+
+Select a toolkit or workspace connector to add all of its current tools.
+Expand the group to pick individual functions. New selections start at
+**Ask first**. Use the permission menu beside a selected tool to change just
+that tool. The group menu applies to selected tools in that group and the
+**All selected tools** menu applies across the Mission. Both bulk controls
+leave unselected tools unchecked. Review and edit the saved model and tools
+under **Plan → Model and tools → Edit setup** between runs.
+
+Enable early owner alerts if the Mission should share verified, important
+updates before the next check-in. Email updates have their own opt-in.
+
 ## Choosing a schedule
 
 **Until done** is the default for existing missions and new finite goals. Use
@@ -38,19 +56,10 @@ The check-in time is when a run becomes due. The update arrives when the
 run reports. Worker delays, quiet hours, failures, blocked or paused missions
 and exhausted budgets can delay delivery.
 
-For example, choose an Etsy-connected builder agent, **Weekly**, and
-**Use Etsy review template**. The first review establishes a dated baseline
-from listing counts and IDs. Later reviews compare changes and recommend an
-improvement. The template instructs the model to read only. Tool permissions
-still come from the agent and connected account. The built-in Etsy tools
-do not supply order history, and inventory changes cannot establish sales.
-Approval mode covers the specific functions listed under Tool approvals.
-Only attach tools you are comfortable letting the mission use.
-
 Check-ins and work sessions share the cycle budget (default 100). Steers,
 resolving a blocker, approval resumes, retries, resuming and topping up an
 exhausted budget can also trigger work. A single cycle can make multiple
-tool calls. A cycle cap does not bound spending in dollars.
+tool calls.
 
 In **Plan**, edit the schedule while waiting, paused or blocked. Changing
 a waiting mission to a new calendar recomputes its next wake. Switching to
@@ -67,9 +76,9 @@ asks for immediate work on a sleeping mission.
 | `running` | A worker holds the lease and a cycle is in flight. |
 | `waiting` | A future check-in or agent wake is scheduled. |
 | `blocked` | The mission needs an answer before it can do more work. |
-| `paused` | Stopped by the user, budget, repeated failures, quota, or an owner/agent configuration problem. |
+| `paused` | Stopped by the user, budget, repeated failures, quota, or an owner or Mission configuration problem. |
 | `completed` | A finite mission reported `done`. Only a reopen (`completed → queued`) revives it. |
-| `failed` | Terminal failure: the mission's agent was deleted before a cycle could run. Retry is `failed → queued` (it fails again while the agent is gone). |
+| `failed` | Terminal failure. Retry queues another cycle when the owner is ready. |
 | `cancelled` | Terminal. A cancelled mission cannot be reopened. |
 
 Only `queued` and `waiting` are claimable. A blocked or paused mission is
@@ -81,9 +90,10 @@ full table lives in `lib/missions/state-machine.ts`; every status transition
 carries its expected current status, so a transition that lost a race returns
 "no row" rather than corrupting state.
 
-## Schema (migrations 0022, 0023, 0025, 0027–0037)
+## Schema (migrations 0022, 0023, 0025, 0027–0037, 0039)
 
-- **`missions`** — the mission row: goal, success criteria, constraints,
+- **`missions`** — goal, success criteria, constraints, model, explicitly
+  selected tools with per-function permissions, early-alert opt-in,
   status, budget (`max_cycles` / `cycles_used`), schedule (nullable `schedule` JSONB, `next_wake_at`,
   `wake_reason`, quiet hours, minimum wake interval, cycle timeout), the
   dossier/plan JSONB, and the lease. `user_*` is a snapshot of the launcher
@@ -103,8 +113,6 @@ carries its expected current status, so a transition that lost a race returns
   thread tables. `consumed_at` marks a queued user message as included in a
   cycle prompt; consumption is an atomic claim, so a steer is delivered to
   exactly one prompt.
-- **`mission_spending`** — paid reservations keyed by mission and operation.
-  Each reservation carries its cycle, run, amount and operation name.
 - **`mission_memory`** — dated decisions, results and lessons from settled
   cycles. Each entry references its source cycle. Deleting a mission deletes
   its archive.
@@ -292,9 +300,10 @@ the surface instead of showing a list that can never progress.
 | Method | Path | Purpose | Limit |
 | --- | --- | --- | --- |
 | GET | `/api/missions` | launcher's missions, newest first | `missionRead` |
-| POST | `/api/missions` | create on a builder agent (active cap, default 5) | `missionCreate` |
+| POST | `/api/missions` | create from goal, model and explicit tools (active cap, default 5) | `missionCreate` |
+| GET | `/api/missions/connectors` | list tools on workspace MCP connectors using the current connector registration | `missionRead` |
 | GET | `/api/missions/:id` | detail + latest cycle/report + open blocker + `leaseStaleAfterMs`; `include=timeline,messages&after=&messagesAfter=&messagesLimit=` | `missionRead` |
-| PATCH | `/api/missions/:id` | title (mirrored to the thread), `emailNotifications`, `schedule`, `constraints` | `missionMutate` |
+| PATCH | `/api/missions/:id` | title (mirrored to the thread), `emailNotifications`, `schedule`, `constraints`, `model`, `tools`, `ownerAlerts` | `missionMutate` |
 | DELETE | `/api/missions/:id` | delete mission + thread rows + tombstones the thread; removes artifact objects after commit; 409 `MISSION_LIVE` while leased | `missionMutate` |
 | POST | `/api/missions/:id/seen` | clear `needs_attention` | `missionMutate` |
 | GET | `/api/missions/:id/messages` | curated chat history (`before`, `limit`) | `missionRead` |
@@ -361,8 +370,11 @@ the mission row. If a message arrived after prompt creation, a successful
 report queues a follow-up immediately, even after `done`. Pauses, budget
 limits, failures and open blockers still take precedence.
 
-Creation validates that the agent is a builder agent in the caller's org with
-a resolvable AgentOS endpoint. `MISSION_ACTIVE_LIMIT` (default 5) caps the
+Creation validates the model against the live catalog, selected toolkit
+functions against their catalog entries, and connector IDs against the
+caller's workspace. Each selected tool has `kind` (`toolkit` or
+`connector`), `source` (toolkit slug or connector ID), `name`, and
+`permission` (`allow` or `ask`). Tool choices replace the selection on update. `MISSION_ACTIVE_LIMIT` (default 5) caps the
 owner's `queued`/`running`/`waiting`/`blocked`/`paused` missions; terminal
 missions do not count. The active-cap read happens at request time, like the
 rate-limit env overrides (`MISSION_READ_RATE_MAX`/`MISSION_MUTATE_RATE_MAX`/
@@ -516,119 +528,43 @@ mission queues immediately. When a cycle is running, it finishes with its
 original task restrictions and the next cycle receives the answer. A user
 pause stays in effect when an answer arrives.
 
-`lib/missions/resolver.ts` answers "who can actually fix this?" in order: the
-agent snapshot's attached tools (already attached → `add_to_agent` with
-`attached: true`), the platform catalog (enabled, available, and
-deliverable but unattached → `add_to_agent`; installed but disabled →
-`enable_toolkit`; enabled but unavailable/undeliverable →
-`build_integration`), the org's MCP connectors (exists but unattached →
-`add_connector`, fixed by the agent author), a small code-owned alias table,
-and finally `build_integration`. Matching normalizes the service name and strips
-trailing qualifiers ("Etsy API v3" is "etsy"), and treats every function of one
-toolkit as a single attachment — the builder's default "take the whole
-toolkit" stores one entry per function. Product words may match a callable or
-a connector when the candidate also names the same known vendor (a "Sheet
-Sync" connector whose URL is on googleapis.com); generic qualifiers ("admin",
-"sync", "integration") never count as products, and a bare vendor word never
-decides the product, so neither an attached Google Calendar toolkit nor an
-Excel sheet tool satisfies a Google Sheets gap. A very short key ("git") must
-match a whole word, not a substring of "digitalocean", and a bare vendor gap
-that matches several toolkits stays ambiguous instead of claiming a match.
-When the capability text names a function verbatim (e.g. `"create_image (square
-PNG product image)"`), that exact function name decides the match for both the
-agent snapshot and the catalog — generic product words can collide across
-unrelated toolkits (`"image"` matches both `create_image` and
-`upload_listing_image`), so they never override an explicit function name.
-The actor follows the resolution — agent author,
-org admin, platform admin (self-host names the operator), or developer — and
-an unknown capability never escalates to a generic "contact an admin". The
-gate's missing/unreadable MCP connector blockers resolve through the same
-card; the re-check reads the agent's CURRENT requirements (what the run gate
-actually checks), so deleting and recreating a connector under a new id works
-once the agent is re-saved. When more than one healthy toolkit matches, the
-card lists them and asks the author to attach one. Actor names stay
-role-based: the agent snapshot carries no owner identity, so the card names
-the role that can act rather than guessing a person.
-
-## Spending limits
-
-Set a USD limit when creating a mission or in **Plan → Spending limit**.
-Enter the maximum amount to reserve per model request and for each tool
-the mission may call. Tool names are exact, including names discovered
-through MCP. Enter zero for a tool that is free. Unpriced tools stay
-unavailable. Mission reporting and recall of the mission's own archive
-remain available. Tool permissions and action approvals still apply.
-
-Before dispatching a model request or a priced tool call, AgentOS asks
-TackUI to reserve its configured amount. All concurrent calls draw from
-the same mission limit. Failed attempts remain reserved because the service
-may still have charged. The balance carries across wakes and restarts.
-The worker stops before authorizing an operation that would exceed the
-limit. Plan shows the amount needed and offers a higher limit for the owner
-to approve. You can also edit the amounts between runs, leave the mission
-paused, or stop it. Raising the spending limit leaves a user pause in
-effect and does not bypass the cycle budget or a tool approval.
-
-These amounts are owner-configured estimates, not prices fetched from a
-provider. Use upper bounds that cover side effects, internal retries, and
-any additional requests made by a tool. Reservations and provider invoices
-can differ. The spending limit applies to supported platform model
-requests and locally dispatched tools. Provider-hosted tools and additional
-model pipelines that cannot be metered are unavailable in spending-limited
-runs. Missions without a spending limit keep their current behavior.
-
-## Tool permissions
-
-Enable **Set custom tool permissions** when launching a mission, or open
-**Plan** and choose **Edit tool permissions** between runs. Set the default
-for unlisted tools and add rules by exact name. Use **Deny** for unlisted
-tools and allow individual names to create an allowlist. Plan suggests
-attached function names and names discovered during a run, including MCP
-tools. New tools follow the unlisted rule. Missions without a custom policy
-use their existing approval mode.
-
-Each rule applies to the named function wherever it is attached. Allow lets
-the function run automatically. Require approval pauses before it executes.
-Deny makes the function unavailable and overrides a previously recorded
-approval if the worker has yet to execute it. The dispatcher applies the
-policy to the final list of functions after MCP discovery. It excludes
-ambiguous duplicate names and provider-hosted tools that cannot be gated
-locally. The mission reporting function stays available.
-
-A batch of guarded calls appears as one request covering the listed calls
-and their arguments. Approve authorizes that batch once. Deny rejects the
-batch. While a request is open, independent cycles keep tools permitted to
-run automatically and defer tools that need another approval. Permissions
-govern function calls. A broad tool can still perform actions permitted by
-its own service credentials, so use narrow tool grants for an allowlist.
+The tool resolver checks the Mission’s current selection, the platform
+catalog and workspace MCP connectors. A blocked owner can select available
+functions in Plan and then choose **Check again** on the card. Admins
+manage toolkit enablement and workspace connector configuration. A
+recreated connector gets a new ID. Select functions from its new group
+before checking again.
 
 ## Tool approvals
 
-Without custom permissions, a mission in `ask_before_risky` mode pauses before a risky write. The worker
-sends its code-owned `MISSION_RISK_TOOLS` list (`publish_listing`,
-`delete_listing`, `update_inventory`, `update_listing`) in `mission_context`;
-the dispatcher arms only those Functions with Agno's
-`requires_confirmation` after every per-run Function is attached. Construction
-is per run, so interactive chat is never armed. Phase-1 Etsy draft creation
-(`create_draft_listing`) and image upload (`upload_listing_image`) are
-deliberately safe and stay unguarded.
+AgentOS builds a fresh execution agent for each cycle and binds tool
+functions to their current toolkit or connector identity. A tool must be
+explicitly selected and present after discovery. Newly discovered functions
+are available to select in Plan. Removed functions are shown as unavailable
+and withheld at runtime. Tools requiring external execution or user-input
+modes that cannot be gated by Mission approval are withheld with a reason.
+The dispatcher keeps `mission_report`, `recall_mission_memory`, and
+`save_artifact` available for ordinary cycles. Early alerts are opt-in.
 
-- **Tool-level (Agno pause).** A run that finishes with a risk tool call and
-  no `TOOL_CALL_RESULT` for it is a confirmation pause. The worker marks the
-  cycle `waiting_approval` and opens an approval card in the same transaction.
-  A dispatcher-emitted `mission.approval_required` event takes precedence.
+- **Tool-level (Agno pause).** **Ask first** pauses before dispatch. The
+  dispatcher emits `mission.approval_required`, and the worker parks the
+  cycle and opens an approval card in the same transaction. A request can
+  cover several calls and their arguments.
   With a saved backlog the worker identifies the focus task before the cycle.
   It uses the single task in progress or the first ready task. If the focus
   is ambiguous or the backlog is unavailable, the whole mission waits.
   During independent cycles AgentOS withholds the guarded tools.
 - **Resume.** The approval route records `{accepted, note?}` on the blocker.
   The next claim reads the resolved decision and
-  re-runs the full run gate (credentials, connection readiness, owner/agent
+  re-runs the full run gate (credentials, connection readiness and owner
   revalidation); a blocked gate surfaces a fresh blocker instead of resuming
   a run that cannot proceed. The resume is a new AG-UI run on the same
-  thread with one trailing `role:"tool"` message — `{"accepted":true}` or
+  thread with a trailing `role:"tool"` message for each paused call — `{"accepted":true}` or
   `{"accepted":false,"note":"…"}` — which the dispatcher routes to
-  `resume_paused_run`. Accept continues the paused call; denial returns a
+  `resume_paused_run`. AgentOS resolves each call against the current
+  selection and discovery. Removing or deselecting a tool prevents an
+  accepted call from executing, even if another connector exposes a function
+  with the same name. Accept continues eligible calls. Denial returns a
   tool result the model can react to, so it can propose a safe alternative
   rather than retrying the write. The resume charges budget once. If other
   cycles ran in the meantime, the continuation is linked to the original
@@ -676,24 +612,13 @@ existing sidebar and a view in the main pane, not a new route tree.
   loading or disabled; the client-side `missionThreadIds` filter is a second
   layer. The runtime's thread APIs still work for replay, while the
   server-side guards above remain the authority.
-- **New mission dialog.** Agent picker (builder agents only), schedule, goal,
-  success criteria, constraints, approval mode, optional quiet hours with a
-  browser-timezone default, and per-mission email opt-in. The cycle budget
-  (25/50/100/200/custom) and cycle timeout (15–120 min) live under a
-  collapsed **Advanced settings** disclosure; defaults are 100 cycles and
-  60 minutes. The minimum wake interval is an internal anti-loop guard
-  (5 minutes) and is not user-configurable. `POST /api/missions` starts the
-  mission and selects it. With no builder agent the dialog explains why and
-  links to the builder, with a Cancel control to close the empty picker.
-  Creation requests time out after 15 s.
-  For Until done with an Etsy-connected tool, a "Use Etsy drafts
-  template" action prefills the goal, criteria, and constraints for the
-  first Etsy mission (five drafted, illustrated listings; drafts only,
-  never publish). The template is editable and is not applied
-  automatically — switching agents never silently rewrites a goal the user
-  already typed.
+- **New mission dialog.** Set the goal, schedule, model, optional tools,
+  quiet hours and notifications. **Advanced settings** keeps the default
+  limits of 100 cycles and 60 minutes per cycle editable. The minimum
+  interval between work sessions is five minutes. Creating a Mission
+  selects it in the workspace.
 - **Mission view.** The sticky header shows the title with Rename/Delete
-  actions, status pill, agent, current activity, budget, next wake, last
+  actions, status pill, model, current activity, budget, next wake, last
   update, and email toggle, with Pause/Resume/Reopen/Retry/Stop controls. The
   title can be edited in place (PATCH mirrors it to the mission thread), and
   Delete asks for confirmation through the shared `ConfirmDialog`; deleting
@@ -702,7 +627,7 @@ existing sidebar and a view in the main pane, not a new route tree.
   disabled pending label until the worker settles the command or a poll
   shows the mission left `running`, preventing duplicate queued commands.
   Reopen/Retry stay available only when they can succeed: a failed mission
-  whose agent was deleted hides Retry and points to starting a new mission.
+  offers Retry after a terminal error.
   A top-up button appears when the remaining budget is close (within 10%, at
   least 2 cycles) or exhausted — including terminal missions at 0 remaining
   so Reopen/Retry can work — except at the 2,000-cycle lifetime cap, where no
@@ -821,7 +746,7 @@ carries it out.
   validates the worker's own environment: `DATABASE_URL`, a ≥32-byte
   `MISSION_CALLBACK_SECRET`, an absolute http(s)
   `MISSION_CALLBACK_BASE_URL`, and `DB_ENCRYPTION_KEY` whenever auth is
-  enabled. It waits (bounded, 60 × 2 s) for migration `0037` to appear and
+  enabled. It waits (bounded, 60 × 2 s) for migration `0039` to appear and
   never runs migrations itself — the app applies them at boot. A missing
   migration fails with an operator-facing message instead of a crash loop.
 - **Loop.** Up to `MISSION_WORKER_CONCURRENCY` cycles run at once. The
@@ -839,23 +764,19 @@ carries it out.
   handed), and without the copy every cycle would reach the backend on a
   fresh thread with an empty conversation. `lib/missions/run-cycle.test.ts`
   pins the dispatched thread and prompt.
-- **Per-cycle revalidation.** Before spending budget the executor re-checks
-  that the launcher is still a member of the mission's org (solo: still the
-  synthetic user) and that the agent still exists as a builder agent. A stale
-  owner pauses `owner_unavailable`; a missing or converted agent pauses
-  `agent_config`. An unexpected exception anywhere in preflight (owner/agent
-  lookup, gate, quota) is caught by the `runMission` wrapper, which pauses the
-  mission with reason `error` and releases its lease instead of leaving the
-  claim stranded until TTL recovery.
-- **Prompt and context.** The cycle sends one user message: the rendered
-  dossier (goal, criteria, constraints, plan, and messages received while
-  asleep) plus the wake reason and timing. Server-side dependencies — the
-  builder gate's credentials plus `mission_context`
-  (`{mission_id, cycle_id, approval_mode, risk_tools}`) and
-  `mission_callback_token` — travel as run context, never in the persisted
-  input. The dispatcher turns those deps into the `mission_report` and
-  `save_artifact` tools; both read the live deps at call time. The callback
-  token expires at cycle timeout + 15 minutes.
+- **Per-cycle revalidation.** The executor checks the owner's current
+  workspace membership, selected model, credentials and connection
+  readiness before starting a cycle. It reuses the Builder's requirement
+  resolver and resolves current credentials for the launcher. A disabled
+  model pauses for configuration. An unexpected preflight exception
+  pauses with reason `error` and releases the lease.
+- **Prompt and context.** The worker sends the goal, dossier and timing,
+  plus run-scoped dependencies and a callback token. It calls
+  `POST /mission-runs/:id` with a Mission-scope bearer bound to the Mission
+  and its thread. AgentOS constructs the execution configuration in
+  memory and stores session history for continuation. TackUI creates no
+  saved agent or AgentOS component. Credentials are delivered as run
+  dependencies and stay out of persisted input and model prompts.
 - **Commands.** `pause` applies at the cycle boundary; `stop` stops the
   in-flight run and cancels the mission, while `interrupt` stops it and
   requeues the mission (`wake_reason='steer'`); `steer` only marks the
@@ -870,15 +791,6 @@ carries it out.
   command is marked applied, so a stale stop/pause cannot fire after a later
   resume or reopen. The boundary sweep still honors a command that lands just
   after the final poll.
-- **Approval pauses (plan §7.5).** A run that ends with a tool call from the
-  risk list unanswered by `TOOL_CALL_RESULT` is a confirmation pause: the
-  cycle becomes `waiting_approval` (it does not consume another budget unit),
-  the active task waits for approval, and an `approval` blocker carries
-  `{action, args?, toolCallId, pauseType: "confirmation"}`. The dispatcher's
-  `mission.approval_required` custom event wins when present. The risk list is
-  code-owned in `lib/missions/run-cycle.ts` and mirrored in the dispatcher's
-  `DEFAULT_RISK_TOOLS` fallback; the worker always sends its list in the
-  mission context. See "Tool approvals" above for the resume contract.
 - **Settlement.** A report is read from the cycle row, never from model text,
   and processed once — the `report_processed` journal row is the
   idempotency marker, looked up by type/cycle rather than scanning the
@@ -942,11 +854,9 @@ for a decision still use the existing blocker or approval card in Chat, with
 their own immediate notifications.
 
 An alert appears in Chat as an **Important update**, flags the sidebar on its
-next refresh, and records a Timeline entry. Important updates can arrive
-during quiet hours while a cycle is already running. For a mission with a custom tool policy,
-set **notify_mission_owner** to **Allow** in Plan to enable automatic alerts.
-The normal approval and deny decisions apply. The internal alert tool has no
-charge against the mission's spending limit.
+next refresh, and records a Timeline entry. Enable **Allow early alerts
+for important updates** in **Notifications** to grant this tool. An alert
+can arrive during quiet hours while a cycle is already running.
 
 The agent supplies a stable key for each update. A retry with the same key
 reuses the existing Chat message. The limit is three new alerts per mission
@@ -956,7 +866,7 @@ and rescheduling until the owner views the mission.
 
 In-app attention is independent of email. `needs_attention` is set on
 scheduled check-ins, new requests, `completed`, `failed`, and system pauses (budget, quota,
-failures, stalled, agent/owner configuration, worker error), and cleared when
+failures, stalled, Mission or owner configuration, worker error), and cleared when
 the mission view opens through `POST /api/missions/:id/seen` (immediately,
 when a poll brings in attention-worthy state while open, and when a hidden
 tab becomes visible). Clearing only flips `needs_attention` and does not bump
@@ -978,8 +888,8 @@ If the same run exhausts the budget, the pause or open-request email takes prece
 Dedupe is a unique
 `notification_sent` mission event claimed with `ON CONFLICT DO NOTHING`:
 `blocked:<blocker id>` for a card (a mission can block again after a
-resolve), `alert:<message id>`, `completed:<cycle id>`, `failed:<cycle id|preflight>` for the
-pre-cycle agent-deletion case, and `paused:<reason>:<cycle id|last cycle
+resolve), `alert:<message id>`, `completed:<cycle id>`, `failed:<cycle id|preflight>` for a
+pre-cycle failure, and `paused:<reason>:<cycle id|last cycle
 start|gate>`. The unique index makes two concurrent workers settling the same
 transition race safely. The email is link-only: mission title, the human pause
 reason, and an `/app?mission=<id>` link built from
@@ -992,9 +902,8 @@ new key will send again).
 
 ## Failure recovery
 
-If AgentOS no longer has the Mission's builder agent, the Mission pauses
-with a configuration error. Restore the agent before resuming or launch
-another Mission with an available agent.
+If the selected model becomes unavailable, the Mission pauses. Choose an
+available model in Plan and resume.
 
 The dispatcher records an attempt before calling a tool that may have
 external effects. A tool exception ends the run before the next model request,
@@ -1002,14 +911,12 @@ including when the run is continuing from an approval. If a
 cycle fails or its lease expires after an attempt,
 the mission asks for a recovery review in Chat. It lists up to sixteen
 tool names from the cycle. Tool arguments and responses stay out of that
-record. The built-in Etsy readers do not create recovery receipts. Other
-attached tools, including MCP tools, are treated conservatively because TackUI
-cannot verify how their services handle repeated requests.
+record. Selected external tools, including MCP tools, create recovery receipts.
 
 Check the connected service for the outcome and write down what completed,
 what remains, and which actions are safe to try again. **Confirm recovery
 review** passes those notes, the pending messages and events, and the last
-settled checkpoint to a fresh cycle. Spending limits, open requests, and
+settled checkpoint to a fresh cycle. Cycle limits, open requests, and
 owner control can keep the mission on hold. A tool confirmation parked
 before recovery is retired so a fresh cycle can review its arguments.
 
@@ -1070,7 +977,7 @@ returns HTTP 429 with `Retry-After`. The worker takes up to eight events per
 cycle from a queue of 50 per mission. Events can advance the next work wake
 while leaving the owner check-in on its schedule. They wait through quiet
 hours, the minimum wake interval, retry backoff, and mission pauses or
-blockers. The normal cycle budget, spending limits, and tool permissions
+blockers. The normal cycle budget and tool permissions
 still apply. Pending events that arrive during a run can schedule a follow-up.
 
 The cycle prompt presents event payloads as external data. Timeline records
@@ -1083,15 +990,9 @@ queued deliveries.
 
 ## Running and dogfooding
 
-The web app and worker are separate processes with the same database.
-Upgrade the app, worker and AgentOS together. Restart the worker on the
-updated code before using takeover. Update AgentOS alongside the worker for the recovery-enabled run endpoint. Stop older workers before
-using hybrid schedules because older workers can overwrite work wakes.
-The app applies migration 0033 at boot to store spending limits and
-reservations. Deploy the app, worker and AgentOS together and stop older
-workers before enabling spending limits or custom permissions. The worker
-uses separate AgentOS routes for protected runs. An older dispatcher that
-lacks the required route cannot execute those runs.
+The web app and worker share a database. The app applies migration 0039 at
+boot. Upgrade the app, worker and AgentOS together with older workers
+stopped and the Mission table empty.
 
 ```bash
 # Local: app on :3000 (its boot runs migrations)
@@ -1113,8 +1014,7 @@ service. Compose waits for the app and AgentOS to be
 healthy. With an empty `MISSION_CALLBACK_SECRET`, the worker container logs
 that Missions are disabled and stays idle. Set the secret in the Compose
 `.env` file and run `docker compose up -d` to recreate the services with
-Missions enabled. A mission is only launchable on a builder
-agent (AgentOS must be running). Smoke checks: `GET /api/health?deep=true`
+Missions enabled. AgentOS must be running with an enabled model. Smoke checks: `GET /api/health?deep=true`
 returns `{ok:true,db:true}`, `GET /api/missions` returns `[]` (not 503), and
 the worker logs `schema ready; claiming due missions`.
 
@@ -1128,9 +1028,9 @@ One-week dogfood checklist:
   pause/resume/steer/stop/reopen, and that its thread is not in Conversations.
 - Resolve an input blocker and a missing BYOK credential; verify the answer
   reaches the next cycle and the mission resumes without a manual retry.
-- Connect an Etsy shop and run the Etsy drafts template: five drafts, one
+- Connect an Etsy shop, select draft creation and image tools, and request five drafts, one
   image each, artifact previews, and a done report. Confirm no publish call.
-- Trigger a risky write, approve once and deny once; verify the same cycle
+- Select a tool with Ask first, approve once and deny once; verify the same cycle
   resumes, denial lets the model choose another path, and budget is charged
   once per resume.
 - Exhaust the budget and top it up; kill the worker mid-cycle and verify

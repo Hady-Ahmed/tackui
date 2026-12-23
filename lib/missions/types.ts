@@ -1,5 +1,4 @@
-import type { MissionSpendingPolicy, SpendingRequest } from "./spending-policy";
-import type { MissionToolPolicy } from "./tool-policy";
+import type { MissionModel, MissionTool } from "./setup";
 /**
  * Mission domain types — the vocabulary shared by the store, the state
  * machine, the worker, and the API routes.
@@ -28,11 +27,10 @@ export type MissionStatus = (typeof MISSION_STATUSES)[number];
 export const PAUSED_REASONS = [
   "user",
   "budget",
-  "spending",
   "failures",
   "stalled",
   "quota",
-  "agent_config",
+  "mission_config",
   "owner_unavailable",
   "error",
 ] as const;
@@ -129,8 +127,6 @@ export const MISSION_COMMAND_STATUSES = [
 ] as const;
 export type MissionCommandStatus = (typeof MISSION_COMMAND_STATUSES)[number];
 
-export const APPROVAL_MODES = ["auto", "ask_before_risky"] as const;
-export type ApprovalMode = (typeof APPROVAL_MODES)[number];
 
 export interface QuietHours {
   /** Local wall-clock "HH:MM" (24h). */
@@ -200,7 +196,9 @@ export interface Mission {
   userName: string;
   userEmail: string | null;
   userRole: string;
-  agentId: string;
+  model: MissionModel;
+  tools: MissionTool[];
+  ownerAlerts: boolean;
   threadId: string;
   title: string;
   goal: string;
@@ -208,11 +206,6 @@ export interface Mission {
   constraints: string | null;
   status: MissionStatus;
   pausedReason: PausedReason | null;
-  approvalMode: ApprovalMode;
-  toolPolicy?: MissionToolPolicy | null;
-  spendingPolicy?: MissionSpendingPolicy | null;
-  spendingUsed?: number;
-  spendingRequest?: SpendingRequest | null;
   maxCycles: number;
   cyclesUsed: number;
   consecutiveFailures: number;

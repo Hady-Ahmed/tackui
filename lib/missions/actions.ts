@@ -18,7 +18,6 @@ import {
   enqueueMissionCommand,
   getMissionForUser,
   getOpenMissionBlocker,
-  MissionSpendingBelowUsedError,
   hasBudgetHeadroom,
   markMissionCommandSuperseded,
   markMissionSeen,
@@ -47,7 +46,6 @@ import {
   listCredentials,
   setCredential,
 } from "@/lib/credentials/credential-store";
-import { getAgent } from "@/lib/agents/agent-store";
 import { withKeyedLock, KeyedLockUnavailableError } from "@/lib/db/keyed-lock";
 import { query, withTransaction, type PgQueryable } from "@/lib/db/pg";
 import { logWarn } from "@/lib/log/error";
@@ -64,7 +62,8 @@ import {
   normalizeMissionBlocker,
   readToolBlockerRequest,
 } from "./blockers";
-import { approvalCallsSchema, missionToolDecision } from "./tool-policy";
+import { AgentosError, BuilderValidationError } from "@/lib/agents/builder";
+import { validateMissionSetup } from "./execution";
 import { evaluateToolBlocker } from "./resolver";
 
 export type MissionActionErrorCode =
@@ -81,7 +80,7 @@ export type MissionActionErrorCode =
   | "MISSION_RESOLVER_UNAVAILABLE"
   | "MISSION_RETRY_LATER"
   | "MISSION_TOOL_DENIED"
-  | "MISSION_SPENDING_LIMIT";
+  | "MISSION_SETUP_INVALID";
 
 export class MissionActionError extends Error {
   readonly code: MissionActionErrorCode;
@@ -258,9 +257,6 @@ function checkRecoveryReview(mission: Mission) {
 }
 
 function checkResumeBudget(mission: Mission) {
-  if (mission.spendingRequest) {
-    throw new MissionActionError(409, "MISSION_SPENDING_LIMIT", "Review the spending limit before resuming.");
-  }
   if (!hasBudgetHeadroom(mission)) {
     throw new MissionActionError(409, "MISSION_BUDGET_EXHAUSTED", "The mission's cycle budget is exhausted. Top up the budget first.");
   }
@@ -361,7 +357,7 @@ export async function reviewMissionFailure(
     );
     await client.query("UPDATE missions SET recovery_review = NULL WHERE id = $1", [id]);
 
-    const pausedReason = mission.takeover ? "user" : mission.spendingRequest ? "spending"
+    const pausedReason = mission.takeover ? "user"
       : hasBudgetHeadroom(mission) ? null : "budget";
     return (await transitionMissionTx(client, {
       id, expected: "paused", to: pausedReason ? "paused" : "queued",
@@ -616,18 +612,20 @@ export async function updateMission(
   id: string,
   patch: MissionSettingsPatch,
 ): Promise<Mission> {
-  await loadMission(actor, id);
-  const updated = await updateMissionSettings(id, patch).catch((err: unknown) => {
-    if (err instanceof MissionSpendingBelowUsedError) {
-      throw new MissionActionError(400, "MISSION_SPENDING_LIMIT", "The limit must cover the amount already reserved.");
+  const mission = await loadMission(actor, id);
+  if (patch.model !== undefined || patch.tools !== undefined) {
+    try {
+      await validateMissionSetup(actor.orgId, patch.model ?? mission.model, patch.tools ?? mission.tools, mission.tools);
+    } catch (error) {
+      if (error instanceof BuilderValidationError || error instanceof AgentosError) {
+        throw new MissionActionError(error instanceof AgentosError ? error.status : 400, "MISSION_SETUP_INVALID", error.message);
+      }
+      throw error;
     }
-    throw err;
-  });
-  if (!updated && patch.spendingPolicy !== undefined) {
-    invalidState(await reload(actor, id), "change the spending limit for");
   }
-  if (!updated && patch.toolPolicy !== undefined) {
-    invalidState(await reload(actor, id), "change tool permissions for");
+  const updated = await updateMissionSettings(id, patch);
+  if (!updated && (patch.tools !== undefined || patch.model !== undefined || patch.ownerAlerts !== undefined)) {
+    invalidState(await reload(actor, id), "change the setup for");
   }
   if (!updated && (patch.schedule !== undefined || patch.constraints !== undefined)) {
     invalidState(await reload(actor, id), "change the instructions or schedule for");
@@ -727,15 +725,6 @@ function resolveTransition(
     if (approval?.accepted && blocker.payload.argumentsOmitted === true) {
       throw new MissionActionError(409, "MISSION_TOOL_DENIED",
         "The full arguments could not be displayed. Deny this request and ask for a smaller call.");
-    }
-    if (approval?.toolLevel && approval.accepted && current.toolPolicy) {
-      const policy = current.toolPolicy;
-      const calls = approvalCallsSchema.safeParse(blocker.payload.toolCalls);
-      const actions = calls.success ? calls.data.map((call) => call.action) : [approval.action];
-      if (actions.some((action) => missionToolDecision(policy, action) === "deny")) {
-        throw new MissionActionError(409, "MISSION_TOOL_DENIED",
-          "Current tool permissions deny this request. Deny it to continue.");
-      }
     }
     if (approval && !hasBudgetHeadroom(current)) {
       throw new MissionActionError(409, "MISSION_BUDGET_EXHAUSTED",
@@ -1113,18 +1102,7 @@ export async function saveBlockerSecret(
   const existing = (await listCredentials(actor.userId)).find(
     (credential) => credential.provider === provider,
   );
-  const agent = await getAgent(mission.agentId, mission.orgId);
-  // The kind only groups the credentials UI. Prefer the saved row, then the
-  // agent snapshot's model provider (the gate's `MODEL_KEY_*` blocker), and
-  // fall back to the code heuristic — never guess when the snapshot knows.
-  const kind =
-    existing?.kind ??
-    (agent?.requirements?.model.provider === provider
-      ? "llm"
-      : normalized.code?.includes("MODEL_KEY") ||
-          normalized.code?.includes("KNOWLEDGE_KEY")
-        ? "llm"
-        : "tool");
+  const kind = existing?.kind ?? (normalized.code?.includes("MODEL_KEY") ? "llm" : "tool");
 
   let mergeResult: { ok: true } | { ok: false; missing: string[] };
   try {

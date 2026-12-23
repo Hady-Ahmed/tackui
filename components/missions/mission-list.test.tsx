@@ -1,14 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import type { PublicAgent } from "@/lib/agents/agents.config";
 import type { PublicMission } from "@/lib/missions/public";
 import { MissionList } from "./mission-list";
 
 function mission(overrides: Partial<PublicMission> = {}): PublicMission {
   return {
     id: "m1",
-    agentId: "a1",
+    model: { provider: "openai", id: "gpt-4o" }, tools: [], ownerAlerts: false,
     threadId: "t1",
     title: "Mission: five drafts",
     goal: "Create five drafts.",
@@ -16,7 +15,6 @@ function mission(overrides: Partial<PublicMission> = {}): PublicMission {
     constraints: null,
     status: "queued",
     pausedReason: null,
-    approvalMode: "auto",
     maxCycles: 100,
     cyclesUsed: 3,
     consecutiveFailures: 0,
@@ -39,16 +37,6 @@ function mission(overrides: Partial<PublicMission> = {}): PublicMission {
   };
 }
 
-const agent: PublicAgent = {
-  id: "a1",
-  name: "Etsy Builder",
-  description: "",
-  orgId: "o1",
-  authMode: "none",
-  hasJwtSecret: false,
-  jwtSecretStatus: "none",
-  origin: "builder",
-};
 
 function renderList(
   overrides: Partial<Parameters<typeof MissionList>[0]> = {},
@@ -56,7 +44,7 @@ function renderList(
   return render(
     <MissionList
       missions={[mission()]}
-      agents={[agent]}
+
       activeMissionId={null}
       onSelectMission={() => {}}
       onNewMission={() => {}}
@@ -90,7 +78,6 @@ describe("MissionList", () => {
       expect.stringContaining("Mission: paused"),
     ]);
     const blocked = rows[0]!;
-    expect(blocked.textContent).toContain("Etsy Builder");
     expect(blocked.textContent).toContain("Needs you");
     expect(blocked.textContent).toContain("7/100");
   });

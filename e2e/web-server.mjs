@@ -34,6 +34,7 @@
  * Nothing here can touch prod or a real deployment.
  */
 import { execFile, execSync, spawn } from "node:child_process";
+import { cp } from "node:fs/promises";
 import net from "node:net";
 import { Pool } from "pg";
 import { startMockAgent } from "./mock-agent.mjs";
@@ -478,7 +479,10 @@ async function main() {
     });
   } else {
     log("starting built app...");
-    await run("cp", ["-r", ".next/static", ".next/standalone/.next/static"]);
+    await Promise.all([
+      cp(".next/static", ".next/standalone/.next/static", { recursive: true }),
+      cp("lib/db/migrations", ".next/standalone/lib/db/migrations", { recursive: true }),
+    ]);
     const app = spawn("node", ["server.js"], {
       cwd: ".next/standalone",
       env: { ...process.env, ...appEnv },

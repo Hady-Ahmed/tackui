@@ -21,6 +21,7 @@ PLATFORM_ADMIN_REQUESTS = [
     ("PUT", "/platform/catalog/tools", {"tools": []}),
     ("POST", "/platform/test/model", {"entry": "openai-chat:gpt-4o-mini"}),
     ("GET", "/platform/connectors", None),
+    ("POST", "/platform/connectors/{connector_id}/tools", {"token": "test-token"}),
     ("PUT", "/platform/connectors/{connector_id}", {"url": "https://mcp.example.test/mcp"}),
     ("DELETE", "/platform/connectors/{connector_id}", None),
     ("GET", "/platform/models", None),

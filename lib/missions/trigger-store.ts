@@ -207,7 +207,7 @@ export async function enqueueTriggerEvent(
     await client.query("UPDATE mission_triggers SET last_received_at = $2 WHERE id = $1", [trigger.id, now]);
     await appendMissionEventTx(client, mission.id, null, "trigger_received", { source: trigger.source, eventType: type });
     if ((mission.status === "waiting" || mission.status === "queued") &&
-        hasBudgetHeadroom(mission) && !mission.spendingRequest && mission.consecutiveFailures === 0) {
+        hasBudgetHeadroom(mission) && mission.consecutiveFailures === 0) {
       const wake = eventWake(mission, now);
       if (wake < mission.nextWakeAt) {
         await transitionMissionTx(client, {

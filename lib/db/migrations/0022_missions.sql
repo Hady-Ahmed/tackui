@@ -64,7 +64,7 @@ CREATE TABLE IF NOT EXISTS missions (
       ('user','budget','failures','stalled','quota','agent_config',
        'owner_unavailable','error')),
   approval_mode         TEXT NOT NULL DEFAULT 'ask_before_risky'
-    CHECK (approval_mode IN ('auto','ask_before_risky')),
+    CONSTRAINT missions_approval_mode_check CHECK (approval_mode IN ('auto','ask_before_risky')),
   max_cycles            INTEGER NOT NULL DEFAULT 100,
   cycles_used           INTEGER NOT NULL DEFAULT 0,
   consecutive_failures  INTEGER NOT NULL DEFAULT 0,

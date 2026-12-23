@@ -13,7 +13,7 @@
  * unreadable MCP connectors).
  */
 
-import { getAgent } from "@/lib/agents/agent-store";
+import { resolveMissionSetup, selectedConnectorIds } from "./execution";
 import type { AgentEntry } from "@/lib/agents/agents.config";
 import {
   fetchPlatformCatalog,
@@ -210,7 +210,7 @@ const TOOL_ALIASES: Record<string, ToolAlias> = {
 export interface ResolveToolGapInput {
   service: string | null;
   capability: string | null;
-  /** The mission's agent, or null when it no longer exists. */
+  /** Requirements for the Mission’s current selection, when available. */
   agent: Pick<AgentEntry, "requirements"> | null;
   connectors: Array<Pick<PublicConnector, "id" | "name" | "url">>;
   /** null = the platform catalog could not be read. */
@@ -387,7 +387,7 @@ export function resolveToolGap(input: ResolveToolGapInput): ToolBlockerOutcome {
       authorActor(),
       `${attachedToolLabel(attached)} ${
         attached.tools.length === 1 ? "is" : "are"
-      } already attached to the agent — retry the mission and it can use it.`,
+      } selected in this Mission. Retry to continue.`,
       { attached: true, catalogAvailable: input.catalog !== null },
     );
   }
@@ -462,8 +462,8 @@ export function resolveToolGap(input: ResolveToolGapInput): ToolBlockerOutcome {
       "add_to_agent",
       authorActor(),
       healthyHits.length > 1
-        ? `Several toolkits can provide this (${healthyHits.map((tool) => tool.label).join(", ")}) — attach one to the agent.`
-        : `The ${healthyHit.label} toolkit is available on this platform but is not attached to the agent.`,
+        ? `Several toolkits can provide this (${healthyHits.map((tool) => tool.label).join(", ")}) Choose its functions in Plan.`
+        : `The ${healthyHit.label} toolkit is available. Select its functions in Plan.`,
       { candidates, catalogAvailable: true },
     );
   }
@@ -487,7 +487,7 @@ export function resolveToolGap(input: ResolveToolGapInput): ToolBlockerOutcome {
     return outcome(
       "add_connector",
       authorActor(),
-      `The ${unattachedConnector.name} connector exists in this org — attach it to the agent.`,
+      `The ${unattachedConnector.name} connector is available. Select its functions in Plan.`,
       { candidates, catalogAvailable: true },
     );
   }
@@ -495,7 +495,7 @@ export function resolveToolGap(input: ResolveToolGapInput): ToolBlockerOutcome {
     return outcome(
       "add_connector",
       authorActor(),
-      `The ${attachedConnector.name} connector is already attached to the agent — retry the mission.`,
+      `The ${attachedConnector.name} connector is selected. Retry to continue.`,
       { attached: true, candidates, catalogAvailable: true },
     );
   }
@@ -554,19 +554,9 @@ export async function evaluateToolBlocker(
   request: ToolBlockerRequest,
 ): Promise<ToolBlockerOutcome> {
   if (request.connectors.length > 0) {
-    // The gate checks the agent's CURRENT requirements snapshot, so the
-    // blocker's frozen ids are evidence only, not the thing to re-check: a
-    // deleted-and-recreated connector gets a new id, and the documented fix
-    // (re-add, re-save the agent) would otherwise 409 forever.
-    const agent = await getAgent(mission.agentId, mission.orgId);
-    if (!agent) {
-      return outcome(
-        "add_to_agent",
-        authorActor(),
-        "The mission's agent no longer exists.",
-      );
-    }
-    const required = agent.requirements?.connectors ?? [];
+    // A recreated connector has a new ID. Recheck the current Mission selection.
+    const ids = selectedConnectorIds(mission.tools);
+    const required = ids.map((id) => request.connectors.find((connector) => connector.id === id) ?? { id, name: id });
     const candidates =
       required.length > 0
         ? required.map((connector) => ({
@@ -581,7 +571,7 @@ export async function evaluateToolBlocker(
       return outcome(
         "add_connector",
         orgAdminActor(),
-        "The agent no longer requires any connectors — retry the mission.",
+        "This Mission has no selected connector tools.",
         { attached: true, candidates },
       );
     }
@@ -599,30 +589,22 @@ export async function evaluateToolBlocker(
         orgAdminActor(),
         `${missing.map((connector) => connector.name).join(", ")} ${
           missing.length === 1 ? "still needs" : "still need"
-        } to be added (with a readable token) by an org admin, then the agent re-saved.`,
+        } to be configured with a readable token by a workspace admin.`,
         { candidates },
       );
     }
     return outcome(
       "add_connector",
       orgAdminActor(),
-      "The agent's connectors are configured — retry the mission.",
+      "The Mission connectors are configured. Retry the Mission.",
       { attached: true, candidates },
     );
   }
 
-  const agent = await getAgent(mission.agentId, mission.orgId);
-  if (!agent) {
-    return outcome(
-      "add_to_agent",
-      authorActor(),
-      "The mission's agent no longer exists.",
-      { catalogAvailable: true },
-    );
-  }
+  const setup = await resolveMissionSetup(mission.orgId, mission.model, mission.tools).catch(() => null);
+  const agent = setup ? { requirements: setup.requirements } : null;
 
-  // Fast path: the agent snapshot proves the tool is attached, no network
-  // call needed. Several functions of one toolkit count as one attachment;
+  // Several selected functions of one toolkit count as one group;
   // matches spanning distinct toolkits (a bare "google") stay ambiguous and
   // fall through to the full resolver.
   const serviceKey = matchKey(request.service);

@@ -21,10 +21,13 @@ Use `npm run test:e2e:missions:local` to reuse those builds.
 
 The Mission harness boots the production standalone app, the production
 worker bundle, and AgentOS against one disposable PostgreSQL container
-with separate app and AgentOS databases. It registers a builder agent
-through the AgentOS component API and seeds the test user's model
-credential and Etsy connection using the app's stores. The test uses real
-browser sign-in and Mission controls. The model and Etsy use loopback
+with separate app and AgentOS databases. It enables a model and toolkit
+in AgentOS and seeds model credentials, an Etsy connection and a workspace
+MCP connector using the app's stores. The test uses real
+browser sign-in and Mission controls. The setup journey checks phone-width
+creation, verifies model-only completion with an unchanged agent inventory,
+and tests approval resume with selected, deselected and upstream-removed
+connector functions. The model, Etsy and MCP connector use loopback
 HTTP fixtures. The fixture implements the listing write before returning
 an error so the test can count external effects independently of Mission
 state.

@@ -35,7 +35,9 @@ export type { PublicMissionBlocker } from "./blockers";
 
 export interface PublicMission {
   id: string;
-  agentId: string;
+  model: Mission["model"];
+  tools: Mission["tools"];
+  ownerAlerts: boolean;
   threadId: string;
   title: string;
   goal: string;
@@ -43,11 +45,6 @@ export interface PublicMission {
   constraints: string | null;
   status: MissionStatus;
   pausedReason: PausedReason | null;
-  approvalMode: Mission["approvalMode"];
-  toolPolicy?: Mission["toolPolicy"];
-  spendingPolicy?: Mission["spendingPolicy"];
-  spendingUsed?: number;
-  spendingRequest?: Mission["spendingRequest"];
   maxCycles: number;
   cyclesUsed: number;
   consecutiveFailures: number;
@@ -92,7 +89,9 @@ export function toPublicMission(mission: Mission): PublicMission {
   const plan = missionPlanSchema.safeParse(mission.plan);
   return {
     id: mission.id,
-    agentId: mission.agentId,
+    model: mission.model,
+    tools: mission.tools,
+    ownerAlerts: mission.ownerAlerts,
     threadId: mission.threadId,
     title: mission.title,
     goal: mission.goal,
@@ -100,13 +99,6 @@ export function toPublicMission(mission: Mission): PublicMission {
     constraints: mission.constraints,
     status: mission.status,
     pausedReason: mission.pausedReason,
-    approvalMode: mission.approvalMode,
-    ...(mission.toolPolicy ? { toolPolicy: mission.toolPolicy } : {}),
-    ...(mission.spendingPolicy ? {
-      spendingPolicy: mission.spendingPolicy,
-      spendingUsed: mission.spendingUsed ?? 0,
-      spendingRequest: mission.spendingRequest ?? null,
-    } : {}),
     maxCycles: mission.maxCycles,
     cyclesUsed: mission.cyclesUsed,
     consecutiveFailures: mission.consecutiveFailures,
@@ -262,7 +254,7 @@ export interface MissionDetailResponse {
   latestReport: PublicMissionCycle | null;
   /** The single open blocker, when the mission is blocked. */
   blocker?: PublicMissionBlocker | null;
-  availableToolNames?: string[];
+  unavailableTools?: string[];
   timeline?: PublicMissionEvent[];
   messages?: PublicMissionMessage[];
   messagesCursor?: number;

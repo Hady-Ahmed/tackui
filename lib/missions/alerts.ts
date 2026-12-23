@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { withTransaction } from "@/lib/db/pg";
 import { addMissionMessageTx, appendMissionEventTx, getMission } from "./store";
-import { missionToolDecision } from "./tool-policy";
 import type { MissionCallbackClaims } from "./token";
 
 export const missionAlertSchema = z.object({
@@ -39,8 +38,8 @@ export async function recordMissionAlert(claims: MissionCallbackClaims, input: z
     if (mission.status !== "running" || cycle.status !== "running" || !cycle.lease_live) {
       throw new MissionAlertError(409, "This mission run is no longer active.");
     }
-    if (mission.toolPolicy && missionToolDecision(mission.toolPolicy, "notify_mission_owner") === "deny") {
-      throw new MissionAlertError(403, "This mission cannot post alerts under its tool permissions.");
+    if (!mission.ownerAlerts) {
+      throw new MissionAlertError(403, "Early owner alerts are disabled for this mission.");
     }
     const prior = await client.query<{ id: string }>(
       `SELECT id FROM mission_messages

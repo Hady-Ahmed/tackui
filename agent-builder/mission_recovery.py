@@ -16,7 +16,7 @@ class RecoveryGuard:
         self.post_json = post_json
         self.uncertain = False
 
-    def guard_tool(self, function) -> None:
+    def guard_tool(self, function, *, display_name=None) -> None:
         previous = function.pre_hook
 
         async def track_before_tool(fc, agent, team, run_context):
@@ -24,7 +24,7 @@ class RecoveryGuard:
                 raise StopAgentRun(UNCERTAIN_TOOL_OUTCOME)
             try:
                 response = await self.post_json(
-                    self.url, token=self.token, payload={"tool": function.name},
+                    self.url, token=self.token, payload={"tool": display_name or function.name},
                 )
                 if not response.is_success or response.json().get("authorized") is not True:
                     raise StopAgentRun("The mission could not safely authorize this tool attempt.")

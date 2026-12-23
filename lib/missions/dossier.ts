@@ -321,7 +321,6 @@ export interface RenderDossierContext {
     | "plan"
     | "dossier"
     | "status"
-    | "approvalMode"
   >;
   openBlocker?: {
     kind: BlockerKind;
@@ -379,7 +378,7 @@ export function renderDossier(
   lines.push(
     section(
       "GOAL",
-      `${mission.goal}\n(approval mode: ${mission.approvalMode}; status: ${mission.status})`,
+      `${mission.goal}\n(status: ${mission.status})`,
       SECTION_BUDGETS.goal,
     ),
   );

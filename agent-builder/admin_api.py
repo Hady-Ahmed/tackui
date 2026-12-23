@@ -55,6 +55,10 @@ class ModelTestRequest(BaseModel):
     entry: str
 
 
+class ConnectorDiscovery(BaseModel):
+    token: str = ""
+
+
 class ConnectorUpsert(BaseModel):
     """One MCP connector endpoint registration. The URL is validated for
     SHAPE here (absolute http(s)); the SSRF decision belongs to the run
@@ -457,6 +461,29 @@ def attach_admin_routes(app: FastAPI) -> None:
                 for cid, (url, label) in sorted(state.connector_index.items())
             ]
         }
+
+    @app.post("/platform/connectors/{connector_id}/tools", name="platform_connector_tools")
+    async def connector_tools(connector_id: str, body: ConnectorDiscovery, request: Request):
+        import anyio
+        from connector_network import create_connector_toolkit
+        from mission_permissions import TOOL_NAME
+
+        state = await anyio.to_thread.run_sync(_state, request)
+        registered = state.connector_index.get(connector_id)
+        if registered is None:
+            raise HTTPException(status_code=404, detail="Connector is unavailable")
+        headers = {"Authorization": f"Bearer {body.token}"} if body.token else None
+        try:
+            with anyio.fail_after(8):
+                async with create_connector_toolkit(registered[0], headers) as toolkit:
+                    return {"tools": [
+                        {"name": fn.name, "description": (fn.description or "")[:2000]}
+                        for fn in toolkit.get_async_functions().values()
+                        if TOOL_NAME.fullmatch(fn.name)
+                        and fn.entrypoint is not None and not fn.external_execution and not fn.requires_user_input
+                    ]}
+        except Exception:
+            raise HTTPException(status_code=502, detail="Could not list connector tools") from None
 
     @app.put("/platform/connectors/{connector_id}", name="platform_connector_put")
     def put_connector(connector_id: str, body: ConnectorUpsert, request: Request):

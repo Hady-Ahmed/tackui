@@ -73,7 +73,7 @@ def platform_scope_mappings() -> Dict[str, List[str]]:
         # The dispatcher serves every stored component under /agui/{agent_id}.
         # Pattern overrides are inserted before the ``POST /*`` admin
         # catch-all (first pattern match wins in Agno's scope lookup).
-        pattern_overrides={"POST /agui/*": [USER_SCOPE]},
+        pattern_overrides={"POST /agui/*": [USER_SCOPE], "POST /mission-runs/*": ["app:mission"]},
     )
     return mappings
 

@@ -19,6 +19,7 @@ import {
 import { runMigrations } from "@/lib/db/migrate";
 import { useRealPostgres } from "@/lib/db/test-postgres";
 import { TEXT_LIMIT } from "@/lib/log/error";
+import { createMission } from "@/lib/missions/store";
 import {
   AGENT_CREDENTIAL_UNDECRYPTABLE_MESSAGE,
   AGENT_ENDPOINT_UNREACHABLE_MESSAGE,
@@ -4721,36 +4722,43 @@ describe("PostgresAgentRunner — refreshCacheFromDB swap (#66 item 4)", () => {
     ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
     const normalThread = "t-normal-thread";
     const missionThread = "t-mission-thread";
-    for (const [threadId, title] of [
-      [normalThread, "Normal chat"],
-      [missionThread, "Mission: five drafts"],
-    ] as const) {
-      await query(
-        `INSERT INTO thread_metadata (thread_id, agent_id, title, user_id, org_id)
-         VALUES ($1, 'agent-a', $2, $3, 'org-1')`,
-        [threadId, title, user1.id],
-      );
-      await query(
-        `INSERT INTO agent_runs (thread_id, run_id, parent_run_id, events, input, version)
-         VALUES ($1, $2, NULL, $3::jsonb, $4::jsonb, 1)`,
-        [threadId, `run-${threadId}`, JSON.stringify([]), JSON.stringify({})],
-      );
-    }
     await query(
-      `INSERT INTO missions
-         (id, org_id, user_id, user_name, agent_id, thread_id, title, goal)
-       VALUES ('m-thread-filter', 'org-1', $1, 'Alice', 'agent-a', $2,
-               'Mission: five drafts', 'Draft five listings')`,
-      [user1.id, missionThread],
+      `INSERT INTO thread_metadata (thread_id, agent_id, title, user_id, org_id)
+       VALUES ($1, 'agent-a', 'Normal chat', $2, $3)`,
+      [normalThread, user1.id, user1.orgId],
     );
+    const mission = await createMission({
+      orgId: user1.orgId,
+      userId: user1.id,
+      userName: user1.name,
+      userEmail: user1.email,
+      userRole: user1.role,
+      model: { provider: "openai", id: "gpt-4o" },
+      tools: [],
+      ownerAlerts: false,
+      threadId: missionThread,
+      title: "Mission: five drafts",
+      goal: "Draft five listings",
+      maxCycles: 100,
+      cycleTimeoutMinutes: 60,
+      minWakeMinutes: 5,
+      emailNotifications: false,
+    });
 
     try {
+      for (const threadId of [normalThread, missionThread]) {
+        await query(
+          `INSERT INTO agent_runs (thread_id, run_id, parent_run_id, events, input, version)
+           VALUES ($1, $2, NULL, $3::jsonb, $4::jsonb, 1)`,
+          [threadId, `run-${threadId}`, JSON.stringify([]), JSON.stringify({})],
+        );
+      }
       await callRefresh();
       expect(runner.listThreads().map((thread) => thread.id)).toEqual([
         normalThread,
       ]);
     } finally {
-      await query("DELETE FROM missions WHERE id = 'm-thread-filter'");
+      await query("DELETE FROM missions WHERE id = $1", [mission.id]);
     }
   });
 

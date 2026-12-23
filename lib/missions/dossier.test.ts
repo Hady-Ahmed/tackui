@@ -24,7 +24,6 @@ function missionWith(dossier: MissionDossier): Pick<
   | "plan"
   | "dossier"
   | "status"
-  | "approvalMode"
 > {
   return {
     title: "Mission: five drafts",
@@ -37,7 +36,6 @@ function missionWith(dossier: MissionDossier): Pick<
     ],
     dossier,
     status: "running",
-    approvalMode: "ask_before_risky",
   };
 }
 

@@ -1,11 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import type { PublicAgent } from "@/lib/agents/agents.config";
 import type { PublicMission } from "@/lib/missions/public";
 import { TERMINAL_MISSION_STATUSES } from "@/lib/missions/types";
 import {
-  missionAgent,
   missionInitial,
   missionNeedsYou,
   missionStatusDotClass,
@@ -35,14 +33,12 @@ function isPastMission(mission: PublicMission): boolean {
  */
 export function MissionList({
   missions,
-  agents,
   activeMissionId,
   onSelectMission,
   onNewMission,
   collapsed = false,
 }: {
   missions: PublicMission[];
-  agents: PublicAgent[];
   activeMissionId: string | null;
   onSelectMission: (id: string) => void;
   onNewMission: () => void;
@@ -176,7 +172,6 @@ export function MissionList({
           {visible.map((mission) => {
             const active = activeMissionId === mission.id;
             const needsYou = missionNeedsYou(mission);
-            const agent = missionAgent(agents, mission.agentId);
             return (
               <li key={mission.id}>
                 <button
@@ -194,18 +189,9 @@ export function MissionList({
                   }`}
                 >
                   <span className="relative mt-0.5 shrink-0">
-                    {agent?.templateIcon ? (
-                      <span
-                        className="flex h-6 w-6 items-center justify-center text-lg leading-none"
-                        aria-hidden="true"
-                      >
-                        {agent.templateIcon}
-                      </span>
-                    ) : (
                       <span className="flex h-6 w-6 items-center justify-center rounded-full bg-blue-100 text-[11px] font-medium text-blue-700 dark:bg-blue-950 dark:text-blue-300">
-                        {(agent?.name ?? mission.title).charAt(0).toUpperCase()}
+                        {mission.title.charAt(0).toUpperCase()}
                       </span>
-                    )}
                     <span
                       role="img"
                       aria-label={missionStatusLabel(mission.status)}
@@ -229,7 +215,7 @@ export function MissionList({
                           : "text-zinc-400"
                       }`}
                     >
-                      {agent ? `${agent.name} · ` : ""}
+
                       {missionSubtitle(mission)}
                     </span>
                   </span>

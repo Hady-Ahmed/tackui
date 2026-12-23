@@ -60,8 +60,7 @@ def _mission_context(**overrides):
     context = {
         "mission_id": MISSION_ID,
         "cycle_id": CYCLE_ID,
-        "approval_mode": "ask_before_risky",
-        "risk_tools": [],
+        "owner_alerts": True,
     }
     context.update(overrides)
     return context
@@ -656,107 +655,6 @@ async def test_artifact_refuses_to_run_without_mission_deps(monkeypatch):
     assert "only available on mission runs" in str(excinfo.value)
 
 
-# -- risky-tool arming -------------------------------------------------------
-
-
-def _risk_function(name: str) -> Function:
-    """A minimal Function the arming helper can inspect.
-
-    Args:
-        name: The tool name.
-
-    Returns:
-        A fresh Function with no entrypoint behavior.
-    """
-    return Function(name=name, entrypoint=lambda: None)
-
-
-def test_arm_marks_only_the_workers_risk_tools():
-    """The worker's list wins; safe tools stay unguarded."""
-    risky = _risk_function("update_listing")
-    safe = _risk_function("create_draft_listing")
-    agent = SimpleNamespace(tools=[risky, safe])
-    deps = _mission_deps(
-        **{
-            mission_tools.MISSION_CONTEXT_KEY: _mission_context(
-                risk_tools=["update_listing", "publish_listing"]
-            )
-        }
-    )
-
-    assert mission_tools.arm_mission_risk_tools(agent, deps) == 1
-    assert risky.requires_confirmation is True
-    assert safe.requires_confirmation in (None, False)
-
-
-def test_arm_walks_into_toolkit_children():
-    """A keyed toolkit holds its Functions; the helper must reach them."""
-    from agno.tools import Toolkit
-
-    risky = _risk_function("publish_listing")
-    safe = _risk_function("get_shop")
-    toolkit = Toolkit(name="etsy", tools=[risky, safe])
-    agent = SimpleNamespace(tools=[toolkit])
-    deps = _mission_deps(
-        **{
-            mission_tools.MISSION_CONTEXT_KEY: _mission_context(
-                risk_tools=["publish_listing"]
-            )
-        }
-    )
-
-    assert mission_tools.arm_mission_risk_tools(agent, deps) == 1
-    assert toolkit.get_functions()["publish_listing"].requires_confirmation is True
-    assert toolkit.get_functions()["get_shop"].requires_confirmation in (None, False)
-
-
-def test_arm_is_a_noop_for_auto_mode_and_normal_runs():
-    """Only ask_before_risky mission runs are armed."""
-    risky = _risk_function("update_listing")
-    agent = SimpleNamespace(tools=[risky])
-
-    auto = _mission_deps(
-        **{
-            mission_tools.MISSION_CONTEXT_KEY: _mission_context(
-                approval_mode="auto", risk_tools=["update_listing"]
-            )
-        }
-    )
-    assert mission_tools.arm_mission_risk_tools(agent, auto) == 0
-    assert risky.requires_confirmation in (None, False)
-    assert mission_tools.arm_mission_risk_tools(agent, {"openai_api_key": "sk"}) == 0
-
-
-def test_arm_falls_back_to_the_code_owned_risk_list(monkeypatch):
-    """An older worker's context without risk_tools still arms the writes."""
-    monkeypatch.setenv(mission_tools.MISSION_CALLBACK_BASE_URL_ENV, BASE_URL)
-    risky = _risk_function("update_listing")
-    agent = SimpleNamespace(tools=[risky])
-    context = _mission_context()
-    context.pop("risk_tools")
-    deps = _mission_deps(**{mission_tools.MISSION_CONTEXT_KEY: context})
-
-    assert mission_tools.arm_mission_risk_tools(agent, deps) == 1
-    assert risky.requires_confirmation is True
-
-
-@pytest.mark.parametrize("risk_tools", [["ok", 7], ["ok", "  "], "update_listing", ["x" * 101]])
-def test_malformed_risk_tools_fail_closed(monkeypatch, risk_tools):
-    """A malformed code-owned list refuses the run instead of skipping arming."""
-    monkeypatch.setenv(mission_tools.MISSION_CALLBACK_BASE_URL_ENV, BASE_URL)
-    deps = _mission_deps(
-        **{mission_tools.MISSION_CONTEXT_KEY: _mission_context(risk_tools=risk_tools)}
-    )
-
-    with pytest.raises(mission_tools.MissionConfigError) as excinfo:
-        mission_tools.build_mission_tools(deps)
-
-    assert "risk_tools" in str(excinfo.value)
-
-
-# -- the dispatcher: refusal and injection -----------------------------------
-
-
 async def test_resume_path_hands_the_mission_tool_to_resume_paused_run(monkeypatch):
     """The approval-resume branch receives the same agent, mission tool included.
 
@@ -832,7 +730,7 @@ def _capture_stream(monkeypatch):
     """
     captured = []
 
-    async def fake_stream(agent, run_input, user_id, deps):
+    async def fake_stream(agent, run_input, user_id, deps, **kwargs):
         """Record what the dispatcher attached, then stream nothing."""
         captured.append(
             [getattr(tool, "name", type(tool).__name__) for tool in (agent.tools or [])]
@@ -863,131 +761,41 @@ def _mission_wire_context():
 
 
 def test_wire_mission_run_injects_the_tool_and_normal_run_does_not(client, monkeypatch):
-    """Dispatcher attach: mission deps add the tool; normal deps do not."""
+    """Only the authenticated Mission route accepts Mission dependencies."""
     monkeypatch.setenv(mission_tools.MISSION_CALLBACK_BASE_URL_ENV, BASE_URL)
     component_id = "mission-inject-agent"
     _create_component(client, component_id)
     captured = _capture_stream(monkeypatch)
 
-    mission_res = client.post(
-        f"/agui/{component_id}",
-        headers=user_headers(),
-        json=agui_body(
-            thread_id="thread-mission-inject",
-            context=_mission_wire_context(),
-        ),
-    )
+    from platform_test_helpers import mint_token
+
+    thread_id = "thread-mission-inject"
+    context = _mission_wire_context()
+    context[0]["value"] = json.dumps(_mission_context(
+        recovery_mode="normal", tools=[],
+        component={"model": {"id": "gpt-4o-mini", "name": "OpenAIChat"}},
+    ))
+    context.append({"description": "openai_api_key", "value": "runner-test-key"})
+    mission_id = _mission_context()["mission_id"]
+    body = agui_body(thread_id=thread_id, context=context)
+    denied = client.post(f"/mission-runs/{mission_id}", headers=user_headers(), json=body)
+    assert denied.status_code == 403
+    token = mint_token(["app:mission"], sub="mission-owner", claims={"mission_id": mission_id, "thread_id": thread_id})
+    headers = {"Authorization": f"Bearer {token}"}
+    mismatched = client.post(f"/mission-runs/{mission_id}", headers=headers, json={**body, "thread_id": "other"})
+    assert mismatched.status_code == 403
+    mission_res = client.post(f"/mission-runs/{mission_id}", headers=headers, json=body)
     assert mission_res.status_code == 200, mission_res.text
     assert captured and "mission_report" in captured[-1]
     assert "save_artifact" in captured[-1]
     assert TOKEN not in mission_res.text
 
     normal_res = client.post(
-        f"/agui/{component_id}",
-        headers=user_headers(),
-        json=agui_body(thread_id="thread-normal-inject"),
+        f"/agui/{component_id}", headers=user_headers(),
+        json=agui_body(thread_id="thread-normal-inject", context=context),
     )
-    assert normal_res.status_code == 200, normal_res.text
-    assert captured and "mission_report" not in captured[-1]
-    assert "save_artifact" not in captured[-1]
-
-
-def test_recovery_route_reports_a_missing_builder_agent_to_the_worker(client, monkeypatch):
-    monkeypatch.setenv(mission_tools.MISSION_CALLBACK_BASE_URL_ENV, BASE_URL)
-    context = _mission_wire_context()
-    context[0]["value"] = json.dumps(_mission_context(recovery_mode="normal"))
-    response = client.post(
-        "/agui/missing-mission-agent/mission-recovery",
-        headers=user_headers(),
-        json=agui_body(thread_id="missing-mission-component", context=context),
-    )
-
-    assert response.status_code == 200
-    assert "RUN_ERROR" in response.text
-    assert "MISSION_AGENT_UNAVAILABLE" in response.text
-
-
-def test_wire_mission_run_without_callback_url_is_refused_before_streaming(
-    client, monkeypatch, caplog
-):
-    """No base URL: the run ends with the constant RUN_ERROR, stream never starts."""
-    component_id = "mission-refused-agent"
-    _create_component(client, component_id)
-    captured = _capture_stream(monkeypatch)
-    built = []
-
-    def build_spy(*args, **kwargs):
-        """Record any agent construction (the run must refuse before it)."""
-        built.append(True)
-        return dispatcher.build_agent_for_run(*args, **kwargs)
-
-    monkeypatch.setattr(dispatcher, "build_agent_for_run", build_spy)
-
-    with caplog.at_level(logging.ERROR):
-        res = client.post(
-            f"/agui/{component_id}",
-            headers=user_headers(),
-            json=agui_body(
-                thread_id="thread-mission-refused",
-                context=_mission_wire_context(),
-            ),
-        )
-
-    assert res.status_code == 200, res.text
-    assert "RUN_ERROR" in res.text
-    assert mission_tools.MISSION_CALLBACK_URL_ERROR in res.text
-    assert captured == [], "the stream must not start without a callback URL"
-    assert built == [], "the refusal must happen before agent construction"
-    assert TOKEN not in res.text
-    assert TOKEN not in caplog.text
-
-
-def test_wire_malformed_mission_context_is_refused_before_streaming(client, monkeypatch):
-    """A malformed context is refused before the agent/stream is built."""
-    monkeypatch.setenv(mission_tools.MISSION_CALLBACK_BASE_URL_ENV, BASE_URL)
-    component_id = "mission-malformed-agent"
-    _create_component(client, component_id)
-    captured = _capture_stream(monkeypatch)
-    context = [
-        {
-            "description": mission_tools.MISSION_CONTEXT_KEY,
-            "value": json.dumps({"cycle_id": CYCLE_ID}),  # no mission_id
-        },
-        {
-            "description": mission_tools.MISSION_CALLBACK_TOKEN_KEY,
-            "value": TOKEN,
-        },
-    ]
-
-    res = client.post(
-        f"/agui/{component_id}",
-        headers=user_headers(),
-        json=agui_body(thread_id="thread-mission-malformed", context=context),
-    )
-
-    assert res.status_code == 200, res.text
-    assert "RUN_ERROR" in res.text
-    assert mission_tools.MISSION_CONTEXT_ERROR in res.text
-    assert captured == []
-    assert TOKEN not in res.text
-
-
-def test_independent_work_omits_guarded_writes_and_keeps_safe_tools():
-    from agno.tools import Toolkit
-
-    toolkit = Toolkit(name="etsy", tools=[_risk_function("publish_listing"), _risk_function("get_shop")])
-    toolkit.async_functions["publish_listing"] = _risk_function("publish_listing")
-    agent = SimpleNamespace(tools=[toolkit, _risk_function("update_listing"), _risk_function("mission_report")])
-    deps = _mission_deps(
-        **{mission_tools.MISSION_CONTEXT_KEY: _mission_context(
-            independent_work=True, risk_tools=["publish_listing", "update_listing"]
-        )}
-    )
-    assert mission_tools.arm_mission_risk_tools(agent, deps) == 0
-    assert list(toolkit.get_async_functions()) == ["get_shop"]
-    assert [fn.name for fn in agent.tools] == ["etsy", "mission_report"]
-    blocker = mission_tools.MISSION_REPORT_PARAMETERS["properties"]["blocker"]
-    assert blocker["properties"]["task_id"]["type"] == "integer"
+    assert normal_res.status_code == 200
+    assert "mission_report" not in captured[-1]
 
 
 async def test_recall_posts_to_mission_bound_callback(monkeypatch):
@@ -1036,21 +844,6 @@ async def test_report_scrubs_archive_fields_before_the_mailbox(monkeypatch):
     )
 
 
-def test_policy_endpoint_requires_mission_permissions(client, monkeypatch):
-    monkeypatch.setenv(mission_tools.MISSION_CALLBACK_BASE_URL_ENV, BASE_URL)
-    component_id = "mission-policy-agent"
-    _create_component(client, component_id)
-    captured = _capture_stream(monkeypatch)
-    response = client.post(
-        f"/agui/{component_id}/mission-policy",
-        headers=user_headers(),
-        json=agui_body(thread_id="policy-thread", context=_mission_wire_context()),
-    )
-    assert response.status_code == 200
-    assert "requires explicit mission tool permissions" in response.text
-    assert captured == []
-
-
 async def test_dispatcher_reports_every_call_in_agno_confirmation_pause():
     from agno.models.response import ToolExecution
     from agno.run.agent import RunPausedEvent
@@ -1070,7 +863,7 @@ async def test_dispatcher_reports_every_call_in_agno_confirmation_pause():
         thread_id="policy-group", context=_mission_wire_context(),
     ))
     events = [event async for event in dispatcher._stream_component_run(
-        agent, run_input, user_id="user-1", deps=_mission_deps(), tool_inventory=["mcp_publish"],
+        agent, run_input, user_id="user-1", deps=_mission_deps(), mission_tool_names={"mcp_publish": "mcp_publish"},
     )]
     request = next(event for event in events if getattr(event, "name", None) == "mission.approval_required")
     assert request.value == {"calls": [
@@ -1080,22 +873,6 @@ async def test_dispatcher_reports_every_call_in_agno_confirmation_pause():
     assert events[-1].type == EventType.RUN_FINISHED
 
 
-def test_spending_endpoint_requires_a_budgeted_run(client, monkeypatch):
-    monkeypatch.setenv(mission_tools.MISSION_CALLBACK_BASE_URL_ENV, BASE_URL)
-    component_id = "mission-spending-agent"
-    _create_component(client, component_id)
-    captured = _capture_stream(monkeypatch)
-    response = client.post(
-        f"/agui/{component_id}/mission-spending",
-        headers=user_headers(),
-        json=agui_body(thread_id="spending-thread", context=_mission_wire_context()),
-    )
-    assert response.status_code == 200
-    assert "requires a mission spending limit" in response.text
-    assert captured == []
-
-
-@pytest.mark.asyncio
 async def test_notify_mission_owner_uses_live_dependencies_and_redacts(monkeypatch):
     monkeypatch.setenv(mission_tools.MISSION_CALLBACK_BASE_URL_ENV, BASE_URL)
     secret = "account-secret-value"

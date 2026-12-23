@@ -38,8 +38,6 @@ def _mission_context():
     return {
         "mission_id": MISSION_ID,
         "cycle_id": CYCLE_ID,
-        "approval_mode": "ask_before_risky",
-        "risk_tools": [],
     }
 
 

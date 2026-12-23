@@ -6,9 +6,16 @@ from agno.exceptions import StopAgentRun
 from agno.models.openai import OpenAIChat
 from agno.tools.function import Function, FunctionCall
 
-from mission_permissions import enforce_tool_policy
+from mission_permissions import enforce_mission_tools
 from mission_recovery import RecoveryGuard
-from toolkits.etsy import EtsyTools
+
+
+def configure(tool, recovery, internal=None):
+    agent = SimpleNamespace(tools=[tool])
+    selected = {("toolkit", "example", tool.name): "allow"}
+    index = {tool.name: SimpleNamespace(module="example")}
+    enforce_mission_tools(agent, selected, index, {}, internal or [], False, recovery)
+    return agent
 
 
 def guard(callback, mode="normal"):
@@ -35,11 +42,7 @@ async def test_mcp_entrypoint_requires_a_committed_recovery_receipt(authorizatio
         seen.append("tool call")
         return "ok"
 
-    async def get_tools(**kwargs):
-        return [Function(name="mcp_write", entrypoint=write, skip_entrypoint_processing=True)]
-
-    agent = SimpleNamespace(aget_tools=get_tools)
-    enforce_tool_policy(agent, {"default": "allow", "rules": []}, [], independent=False, recovery=guard(callback))
+    agent = configure(Function(name="mcp_write", entrypoint=write, skip_entrypoint_processing=True), guard(callback))
     functions = await agent.aget_tools()
     model = OpenAIChat(id="test", api_key="dummy")
     async for _ in model.arun_function_calls([FunctionCall(function=functions[0], arguments={}, call_id="call-1")], []):
@@ -56,45 +59,9 @@ async def test_corrective_report_attempt_cannot_execute_tools_even_with_allow_po
 
     report = Function(name="mission_report", entrypoint=handler, skip_entrypoint_processing=True)
 
-    async def get_tools(**kwargs):
-        return [report, Function(name="mcp_write", entrypoint=handler, skip_entrypoint_processing=True)]
-
-    agent = SimpleNamespace(aget_tools=get_tools)
-    enforce_tool_policy(agent, {"default": "allow", "rules": []}, [report], independent=False,
-                        recovery=guard(callback, "report_only"))
+    write = Function(name="mcp_write", entrypoint=handler, skip_entrypoint_processing=True)
+    agent = configure(write, guard(callback, "report_only"), [report])
     assert [fn.name for fn in await agent.aget_tools()] == ["mission_report"]
-
-
-@pytest.mark.parametrize("real_etsy_reader", [True, False])
-async def test_only_builtin_etsy_readers_skip_recovery_receipts(real_etsy_reader):
-    recorded = []
-
-    async def callback(*args, **kwargs):
-        recorded.append(kwargs["payload"]["tool"])
-        return httpx.Response(409)
-
-    def third_party_get_shop():
-        pytest.fail("an unreceipted third-party tool must never run")
-
-    async def get_tools(**kwargs):
-        return [EtsyTools()] if real_etsy_reader else [
-            Function(name="get_shop", entrypoint=third_party_get_shop, skip_entrypoint_processing=True)
-        ]
-
-    agent = SimpleNamespace(aget_tools=get_tools)
-    enforce_tool_policy(agent, {"default": "allow", "rules": []}, [], independent=False, recovery=guard(callback))
-    functions = {function.name: function for function in await agent.aget_tools()}
-    if real_etsy_reader:
-        assert functions["get_shop"].pre_hook is None
-        call = FunctionCall(function=functions["update_listing"], arguments={}, call_id="call-write")
-        with pytest.raises(StopAgentRun, match="safely authorize"):
-            await call.aexecute()
-        assert recorded == ["update_listing"]
-    else:
-        call = FunctionCall(function=functions["get_shop"], arguments={}, call_id="call-mcp")
-        with pytest.raises(StopAgentRun, match="safely authorize"):
-            await call.aexecute()
-        assert recorded == ["get_shop"]
 
 
 async def test_a_tool_error_stops_the_run_instead_of_inviting_the_model_to_repeat_it():
@@ -107,12 +74,8 @@ async def test_a_tool_error_stops_the_run_instead_of_inviting_the_model_to_repea
     def effectful_tool():
         raise httpx.ReadTimeout("the remote outcome is unknown")
 
-    async def get_tools(**kwargs):
-        return [Function(name="mcp_write", entrypoint=effectful_tool, skip_entrypoint_processing=True)]
-
-    agent = SimpleNamespace(aget_tools=get_tools)
     recovery = guard(callback)
-    enforce_tool_policy(agent, {"default": "allow", "rules": []}, [], independent=False, recovery=recovery)
+    agent = configure(Function(name="mcp_write", entrypoint=effectful_tool, skip_entrypoint_processing=True), recovery)
     functions = await agent.aget_tools()
     call = FunctionCall(function=functions[0], arguments={}, call_id="call-1")
     with pytest.raises(StopAgentRun, match="uncertain outcome"):

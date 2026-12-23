@@ -13,7 +13,7 @@ import { BudgetTopUpDialog } from "./budget-top-up-dialog";
 function mission(overrides: Partial<PublicMission> = {}): PublicMission {
   return {
     id: "m1",
-    agentId: "a1",
+    model: { provider: "openai", id: "gpt-4o" }, tools: [], ownerAlerts: false,
     threadId: "t1",
     title: "Mission: five drafts",
     goal: "Create five drafts.",
@@ -21,7 +21,6 @@ function mission(overrides: Partial<PublicMission> = {}): PublicMission {
     constraints: null,
     status: "paused",
     pausedReason: "budget",
-    approvalMode: "ask_before_risky",
     maxCycles: 100,
     cyclesUsed: 100,
     consecutiveFailures: 0,
