@@ -553,6 +553,7 @@ Enter is never intercepted.
 run resumes, the runner matches the user's choice to the preceding interrupt
 and emits an **Approved** or **Denied** activity before the next reply. This
 records the user's choice separately from the result of the resumed tool.
+Denied decisions use a red circle with a slash and a visible **Denied** label.
 The activity plays back with the conversation. For older runs the runner
 reconstructs the same row from the recorded interrupt and resume input.
 

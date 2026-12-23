@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file. The format 
 - **Changed: Group consecutive tool calls and keep approval decisions in chat.**
   Three or more calls share an expandable summary. Assistant messages split
   the groups, and Approved or Denied stays visible when reopening a conversation.
+  Denied decisions use a red circle with a slash.
 
 - **Changed: Make tool activity easier to scan in chat.** Tool calls have a
   visible disclosure row, long results and arguments can expand in full,

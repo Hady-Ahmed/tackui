@@ -33,10 +33,26 @@ export function HitlHandlers({ agentId }: HitlHandlersProps) {
 function ApprovalDecisionRow({ content }: { content: z.infer<typeof approvalDecisionSchema> }) {
   return (
     <div className="my-2 flex items-start gap-2 rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm dark:border-zinc-800 dark:bg-zinc-900">
-      <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" className={`mt-0.5 size-4 shrink-0 ${content.approved ? "text-green-700 dark:text-green-400" : "text-zinc-600 dark:text-zinc-400"}`}>
-        <path d={content.approved ? "m3.5 8 3 3 6-6" : "m5 5 6 6m0-6-6 6"} stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+      <svg
+        aria-hidden="true"
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        className={`mt-0.5 size-4 shrink-0 ${content.approved ? "text-green-700 dark:text-green-400" : "text-red-700 dark:text-red-400"}`}
+      >
+        {content.approved ? (
+          <path d="m3.5 8 3 3 6-6" />
+        ) : (
+          <>
+            <circle cx="8" cy="8" r="5.75" />
+            <path d="m4 4 8 8" />
+          </>
+        )}
       </svg>
-      <span className={`shrink-0 font-medium ${content.approved ? "text-green-800 dark:text-green-300" : "text-zinc-800 dark:text-zinc-100"}`}>
+      <span className={`shrink-0 font-medium ${content.approved ? "text-green-800 dark:text-green-300" : "text-red-800 dark:text-red-300"}`}>
         {content.approved ? "Approved" : "Denied"}
       </span>
       <span className="min-w-0 wrap-anywhere text-zinc-600 dark:text-zinc-300">{content.title}</span>
