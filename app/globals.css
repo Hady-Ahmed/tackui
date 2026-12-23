@@ -77,6 +77,14 @@ body {
   unicode-bidi: plaintext;
 }
 
+.tackui-chat-textarea::placeholder {
+  color: var(--color-zinc-600);
+}
+
+.dark .tackui-chat-textarea::placeholder {
+  color: var(--color-zinc-300);
+}
+
 /* Compact mobile composer (#620).
 
    CopilotKit's ChatInput has a one-row "compact" layout (add, textarea,

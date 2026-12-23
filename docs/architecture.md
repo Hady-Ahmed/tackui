@@ -449,6 +449,10 @@ ag-ui-langgraph), or custom — at a full URL (e.g. `http://localhost:8000/agent
 Settings and management pages share the Back to chat link. It keeps its
 accessible name when the label is visually hidden at phone widths.
 
+A fresh chat shows which agent will reply and previews its catalog tagline
+or description when available. The composer has the accessible name
+**Message** in fresh and saved conversations.
+
 The chat sidebar uses a thin scrollbar with a transparent track on desktop
 and in the mobile drawer. Browsers in forced-colors mode use their native
 scrollbar styling.

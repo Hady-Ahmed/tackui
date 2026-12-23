@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: Make it clearer who will reply in a fresh chat.** The welcome
+  shows the selected agent and its tagline or description. The composer
+  prompt has higher contrast in light mode.
+
 - **Changed: Use a quieter loading state for saved conversations.** Opening
   a conversation shows a text status after 200 ms. The streaming cursor
   appears during live replies. Assistant message actions wait for history

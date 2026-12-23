@@ -22,11 +22,13 @@ type TextAreaProps = ComponentProps<typeof CopilotChatInput.TextArea>;
  * send button is untouched. Everything else delegates unchanged.
  */
 export const MobileAwareTextArea = forwardRef<HTMLTextAreaElement, TextAreaProps>(
-  function MobileAwareTextArea({ onKeyDown, ...props }, ref) {
+  function MobileAwareTextArea({ className, onKeyDown, ...props }, ref) {
     return (
       <CopilotChatInput.TextArea
         {...props}
         ref={ref}
+        aria-label={props["aria-label"] ?? "Message"}
+        className={className ? `tackui-chat-textarea ${className}` : "tackui-chat-textarea"}
         onKeyDown={(event) => {
           if (isMobileNewlineEnter(event, hasCoarsePointer())) {
             return;

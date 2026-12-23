@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { CopilotChat, CopilotChatConfigurationProvider, useCopilotKit } from "@copilotkit/react-core/v2";
@@ -20,6 +20,28 @@ import type { PublicMission } from "@/lib/missions/public";
 /** Stable slot identity so CopilotChat's memoized input slot doesn't churn
  *  on every ChatShell render. */
 const CHAT_INPUT_SLOT = { textArea: MobileAwareTextArea };
+
+const ChatAgentContext = createContext<PublicAgent | undefined>(undefined);
+
+function AgentWelcomeMessage() {
+  const agent = useContext(ChatAgentContext);
+  const description = agent?.templateTagline?.trim() || agent?.description.trim();
+
+  return (
+    <div className="w-full max-w-lg wrap-anywhere text-center">
+      <h1 className="text-xl font-medium text-balance sm:text-2xl">
+        {agent ? `Chat with ${agent.name}` : "New chat"}
+      </h1>
+      {description && (
+        <p className="mt-2 line-clamp-2 text-sm leading-relaxed text-zinc-600 dark:text-zinc-300">
+          {description}
+        </p>
+      )}
+    </div>
+  );
+}
+
+const CHAT_WELCOME_SLOT = { welcomeMessage: AgentWelcomeMessage };
 
 type ChatThread = { id: string; restoreHistory: boolean };
 
@@ -345,8 +367,8 @@ export function ChatShell() {
     setMissionQueryParam(tab === "missions" ? activeMissionId : null);
   };
 
-  const activeAgentName =
-    agents.find((a) => a.id === activeAgent)?.name ?? "Chat";
+  const currentAgent = agents.find((agent) => agent.id === activeAgent);
+  const activeAgentName = currentAgent?.name ?? "Chat";
   const activeMission = missions.find(
     (mission) => mission.id === activeMissionId,
   );
@@ -498,13 +520,15 @@ export function ChatShell() {
             )}
             <HitlHandlers agentId={activeAgent} />
             <ToolRenders agentId={activeAgent} />
-            <AgentChat
-              agentId={activeAgent}
-              thread={activeThread}
-              onRunError={(msg, code) =>
-                setRunError(msg ? { msg, code: code ?? null } : null)
-              }
-            />
+            <ChatAgentContext.Provider value={currentAgent}>
+              <AgentChat
+                agentId={activeAgent}
+                thread={activeThread}
+                onRunError={(msg, code) =>
+                  setRunError(msg ? { msg, code: code ?? null } : null)
+                }
+              />
+            </ChatAgentContext.Provider>
           </>
         ) : hasLoaded && loadError ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 text-center">
@@ -591,6 +615,7 @@ function AgentChat({
         className="min-h-0 flex-1"
         chatView={ConversationChatView}
         input={CHAT_INPUT_SLOT}
+        welcomeScreen={CHAT_WELCOME_SLOT}
         onError={(event) => {
           // CopilotChat's onError is a union: either the AG-UI error event
           // ({ error, code, context }) or a passthrough React SyntheticEvent.

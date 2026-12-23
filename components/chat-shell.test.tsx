@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ReactNode } from "react";
+import type { ComponentType, ReactNode } from "react";
 import {
   act,
   cleanup,
@@ -44,9 +44,15 @@ vi.mock("@copilotkit/react-core/v2", () => ({
     className?: string;
     input?: { textArea?: unknown };
     threadId?: string;
+    welcomeScreen?: { welcomeMessage: ComponentType };
   }) => {
     chatProps.push(props);
-    return <div data-testid="copilot-chat" className={props.className} />;
+    const WelcomeMessage = props.welcomeScreen?.welcomeMessage;
+    return (
+      <div data-testid="copilot-chat" className={props.className}>
+        {WelcomeMessage && <WelcomeMessage />}
+      </div>
+    );
   },
   CopilotChatConfigurationProvider: ({ children, ...configuration }: {
     children: ReactNode;
@@ -261,6 +267,38 @@ describe("ChatShell — mobile viewport contract", () => {
     chatProps.length = 0;
     chatConfigurations.length = 0;
     window.history.replaceState(null, "", "/app");
+  });
+
+  it("introduces the selected agent and prefers its catalog tagline", async () => {
+    const agent: PublicAgent = {
+      id: "agent-1",
+      name: "Briefing Desk",
+      description: "Summarize the day's updates",
+      orgId: "org-1",
+      authMode: "none",
+      hasJwtSecret: false,
+      jwtSecretStatus: "none",
+    };
+    stubShellFetch({ agents: [
+      agent,
+      {
+        ...agent,
+        id: "agent-2",
+        name: "Research Desk",
+        description: "Explore unfamiliar topics",
+        templateTagline: "Find and compare sources",
+      },
+    ] });
+    render(<ChatShell />);
+
+    expect(await screen.findByRole("heading", { name: "Chat with Briefing Desk" })).toBeTruthy();
+    expect(screen.getByText("Summarize the day's updates")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Choose Research Desk" }));
+
+    expect(await screen.findByRole("heading", { name: "Chat with Research Desk" })).toBeTruthy();
+    expect(screen.getByText("Find and compare sources")).toBeTruthy();
+    expect(screen.queryByText("Explore unfamiliar topics")).toBeNull();
   });
 
   it("locks the shell to the dynamic viewport and keeps the chat root shrinkable", async () => {
