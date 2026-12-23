@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { useRenderTool } from "@copilotkit/react-core/v2";
@@ -12,7 +12,6 @@ import {
   normalizeResultString,
   prettyJson,
   toKeyValueRows,
-  truncateRaw,
 } from "@/lib/tools/format";
 
 interface ToolRendersProps {
@@ -81,6 +80,7 @@ function ToolCallRow({
 }) {
   const [expanded, setExpanded] = useState(false);
   const [copied, setCopied] = useState(false);
+  const detailsId = useId();
 
   // Memoized so the memoized ResultBody (and arg rows) never re-parse on
   // expand/copy re-renders — big results parse once on mount.
@@ -105,6 +105,7 @@ function ToolCallRow({
   }, [paramsObj]);
   const hasResult = rawResult != null && rawResult !== "";
   const hasDetails = hasArgs || hasResult;
+  const toolName = humanizeToolName(name);
 
   const handleCopy = async () => {
     if (!rawResult) return;
@@ -118,56 +119,53 @@ function ToolCallRow({
   };
 
   return (
-    <div className="my-2">
+    <div className="my-1.5 min-w-0 rounded-lg border border-zinc-200 bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900">
       <button
         type="button"
         disabled={!hasDetails}
         onClick={() => setExpanded((e) => !e)}
         aria-expanded={hasDetails ? expanded : undefined}
-        className={`group flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors ${
-          hasDetails
-            ? "cursor-pointer hover:bg-zinc-100 dark:hover:bg-zinc-800/60"
-            : "cursor-default"
-        }`}
+        aria-controls={expanded && hasDetails ? detailsId : undefined}
+        className={`flex min-h-10 w-full items-center gap-2 rounded-lg px-3 py-1.5 text-start focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-600 enabled:cursor-pointer enabled:hover:bg-zinc-100 sm:min-h-9 dark:focus-visible:outline-blue-400 dark:enabled:hover:bg-zinc-800 ${expanded ? "rounded-b-none" : ""}`}
       >
         <StatusIcon running={running} error={error} />
-        <span
-          className={`shrink-0 text-xs font-medium ${
-            error
-              ? "text-red-600 dark:text-red-400"
-              : "text-zinc-600 dark:text-zinc-300"
-          }`}
-        >
-          {humanizeToolName(name)}
-        </span>
-        {preview ? (
-          <span className="min-w-0 flex-1 truncate text-xs text-zinc-400 dark:text-zinc-500">
-            {preview}
+        <span className="flex min-w-0 flex-1 items-baseline gap-2">
+          <span
+            title={toolName}
+            className={`min-w-0 text-sm font-medium ${expanded ? "wrap-anywhere" : "truncate"} ${
+              error ? "text-red-700 dark:text-red-300" : "text-zinc-800 dark:text-zinc-100"
+            }`}
+          >
+            {toolName}
           </span>
-        ) : (
-          <span className="flex-1" />
-        )}
+          {preview && !expanded && (
+            <span dir="auto" className="hidden min-w-0 flex-1 truncate text-xs text-zinc-600 sm:block dark:text-zinc-400">
+              {preview}
+            </span>
+          )}
+        </span>
         {running && (
-          <span className="shrink-0 text-[10px] font-medium uppercase tracking-wider text-blue-500">
+          <span className="shrink-0 text-xs font-medium text-blue-700 dark:text-blue-300">
             Running
           </span>
         )}
         {error && (
-          <span className="shrink-0 text-[10px] font-medium uppercase tracking-wider text-red-500">
+          <span className="shrink-0 text-xs font-medium text-red-700 dark:text-red-300">
             Failed
           </span>
         )}
+        {!running && !error && hasResult && <span className="sr-only">Completed</span>}
         {hasDetails && <ChevronIcon open={expanded} />}
       </button>
 
       {expanded && hasDetails && (
-        <div className="ml-2 mt-1 rounded-lg bg-zinc-50 p-3 dark:bg-zinc-800/40">
-          <div className="space-y-2.5">
-            {hasArgs && (
-              <div>
-                <p className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
-                  Arguments
-                </p>
+        <div id={detailsId} className="space-y-3 border-t border-zinc-200 px-3 pt-2 pb-3 dark:border-zinc-800">
+          {hasArgs && (
+            <div>
+              <p className="mb-1 text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                Arguments
+              </p>
+              <ToolDetailsPreview label="arguments">
                 {argRows && argRows.length > 0 ? (
                   <dl className="space-y-1">
                     {argRows.map(([key, value]) => (
@@ -175,10 +173,10 @@ function ToolCallRow({
                         key={key}
                         className="grid grid-cols-[minmax(80px,auto)_1fr] gap-x-3 text-xs"
                       >
-                        <dt className="truncate font-medium text-zinc-500 dark:text-zinc-400">
+                        <dt className="min-w-0 wrap-anywhere font-medium text-zinc-600 dark:text-zinc-400">
                           {key}
                         </dt>
-                        <dd className="min-w-0 break-words whitespace-pre-wrap font-mono text-zinc-600 dark:text-zinc-300">
+                        <dd className="min-w-0 wrap-anywhere whitespace-pre-wrap font-mono text-zinc-600 dark:text-zinc-300">
                           {value}
                         </dd>
                       </div>
@@ -189,40 +187,38 @@ function ToolCallRow({
                     {argsJson}
                   </pre>
                 )}
-              </div>
-            )}
+              </ToolDetailsPreview>
+            </div>
+          )}
 
-            {hasResult && (
-              <div>
-                <div className="mb-1 flex items-center justify-between">
-                  <p className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
-                    Result
-                  </p>
-                  <button
-                    type="button"
-                    onClick={handleCopy}
-                    className="text-zinc-400 transition-colors hover:text-zinc-700 dark:hover:text-zinc-200"
-                    title="Copy result"
-                    aria-label="Copy result"
-                  >
-                    {copied ? <CopiedIcon /> : <CopyIcon />}
-                  </button>
-                </div>
-                <MemoizedResultBody
-                  rawResult={rawResult}
-                  parsedResult={parsedResult}
-                  error={error}
-                />
+          {hasResult && (
+            <div>
+              <div className="mb-1 flex items-center justify-between">
+                <p className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                  Result
+                </p>
+                <button
+                  type="button"
+                  onClick={handleCopy}
+                  className="rounded p-1 text-zinc-600 hover:bg-zinc-200 focus-visible:outline-2 focus-visible:outline-blue-600 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:focus-visible:outline-blue-400"
+                  title={copied ? "Copied result" : "Copy result"}
+                  aria-label={copied ? "Copied result" : "Copy result"}
+                >
+                  {copied ? <CopiedIcon /> : <CopyIcon />}
+                </button>
               </div>
-            )}
-          </div>
+              <MemoizedResultBody
+                rawResult={rawResult}
+                parsedResult={parsedResult}
+                error={error}
+              />
+            </div>
+          )}
         </div>
       )}
     </div>
   );
 }
-
-const TABLE_CELL_MAX_CHARS = 200;
 
 type ResultRender =
   | { kind: "error"; text: string }
@@ -263,41 +259,57 @@ function ResultBody({
   rawResult: string;
   parsedResult: unknown;
   error: boolean;
-}) {  const [showAll, setShowAll] = useState(false);
-  const [overflowing, setOverflowing] = useState(false);
-  const contentRef = useRef<HTMLDivElement>(null);
+}) {
+  const render = decideResultRender(rawResult, parsedResult, error);
+  return <ToolDetailsPreview label="result">{renderResultContent(render)}</ToolDetailsPreview>;
+}
 
-  const render = useMemo(
-    () => decideResultRender(rawResult, parsedResult, error),
-    [rawResult, parsedResult, error],
-  );
+function ToolDetailsPreview({ label, children }: { label: "arguments" | "result"; children: ReactNode }) {
+  const [showAll, setShowAll] = useState(false);
+  const [overflowing, setOverflowing] = useState(false);
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const contentsRef = useRef<HTMLDivElement>(null);
+  const contentId = useId();
 
   useLayoutEffect(() => {
-    const el = contentRef.current;
-    if (!el || showAll) return;
-    setOverflowing(el.scrollHeight > el.clientHeight + 4);
-  }, [showAll, render]);
+    const viewport = viewportRef.current;
+    const contents = contentsRef.current;
+    if (!viewport || !contents || showAll) return;
+
+    const measure = () => setOverflowing(viewport.scrollHeight > viewport.clientHeight + 1);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(viewport);
+    observer.observe(contents);
+    return () => observer.disconnect();
+  }, [showAll]);
 
   return (
     <>
       <div
-        ref={contentRef}
-        className={
-          showAll ? undefined : "relative max-h-96 overflow-hidden"
-        }
+        id={contentId}
+        ref={viewportRef}
+        className={showAll ? undefined : "relative max-h-60 overflow-clip"}
+        onFocus={(event) => {
+          if (overflowing && event.target.getBoundingClientRect().bottom > event.currentTarget.getBoundingClientRect().bottom) {
+            setShowAll(true);
+          }
+        }}
       >
-        {renderResultContent(render)}
+        <div ref={contentsRef} className="flow-root">{children}</div>
         {!showAll && overflowing && (
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-zinc-50 to-transparent dark:from-zinc-800/40" />
+          <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 h-9 bg-linear-to-t from-zinc-50 dark:from-zinc-900" />
         )}
       </div>
       {overflowing && (
         <button
           type="button"
+          aria-controls={contentId}
+          aria-expanded={showAll}
           onClick={() => setShowAll((s) => !s)}
-          className="mt-1 text-xs font-medium text-blue-600 hover:underline dark:text-blue-400"
+          className="mt-1 rounded px-1 py-1.5 text-xs font-medium text-blue-700 hover:underline focus-visible:outline-2 focus-visible:outline-blue-600 dark:text-blue-300 dark:focus-visible:outline-blue-400"
         >
-          {showAll ? "Show less" : "Show all"}
+          {showAll ? "Show less" : `Show full ${label}`}
         </button>
       )}
     </>
@@ -326,7 +338,7 @@ function renderResultContent(render: ResultRender) {
       return <ResultTable keys={render.keys} rows={render.rows} />;
     case "markdown":
       return (
-        <div className="text-sm leading-relaxed text-zinc-700 dark:text-zinc-300 [&_a]:text-blue-600 [&_a]:underline dark:[&_a]:text-blue-400 [&_code]:rounded [&_code]:bg-zinc-200/70 [&_code]:px-1 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-[0.8em] dark:[&_code]:bg-zinc-700/60 [&_h1]:mb-1 [&_h1]:mt-2 [&_h1]:text-base [&_h1]:font-semibold [&_h2]:mb-1 [&_h2]:mt-2 [&_h2]:text-sm [&_h2]:font-semibold [&_h3]:mb-1 [&_h3]:mt-1.5 [&_h3]:text-sm [&_h3]:font-medium [&_li]:my-0.5 [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:my-1 [&_pre]:overflow-x-auto [&_pre]:rounded [&_pre]:bg-white [&_pre]:p-2 [&_pre]:font-mono [&_pre]:text-xs [&_pre]:ring-1 [&_pre]:ring-zinc-200/60 dark:[&_pre]:bg-zinc-900 dark:[&_pre]:ring-zinc-700/60 [&_table]:w-full [&_table]:border-collapse [&_table]:text-left [&_table]:text-xs [&_td]:border-b [&_td]:border-zinc-100 [&_td]:px-2 [&_td]:py-1 [&_td]:align-top dark:[&_td]:border-zinc-800 [&_th]:border-b [&_th]:border-zinc-200 [&_th]:px-2 [&_th]:py-1 [&_th]:text-left [&_th]:font-semibold dark:[&_th]:border-zinc-700 [&_ul]:list-disc [&_ul]:pl-5">
+        <div className="min-w-0 overflow-x-auto wrap-anywhere text-sm leading-relaxed text-zinc-700 dark:text-zinc-300 [&_a]:text-blue-600 [&_a]:underline dark:[&_a]:text-blue-400 [&_code]:rounded [&_code]:bg-zinc-200/70 [&_code]:px-1 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-[0.8em] dark:[&_code]:bg-zinc-700/60 [&_h1]:mb-1 [&_h1]:mt-2 [&_h1]:text-base [&_h1]:font-semibold [&_h2]:mb-1 [&_h2]:mt-2 [&_h2]:text-sm [&_h2]:font-semibold [&_h3]:mb-1 [&_h3]:mt-1.5 [&_h3]:text-sm [&_h3]:font-medium [&_li]:my-0.5 [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:my-1 [&_pre]:overflow-x-auto [&_pre]:rounded [&_pre]:bg-white [&_pre]:p-2 [&_pre]:font-mono [&_pre]:text-xs [&_pre]:ring-1 [&_pre]:ring-zinc-200/60 dark:[&_pre]:bg-zinc-900 dark:[&_pre]:ring-zinc-700/60 [&_table]:w-full [&_table]:border-collapse [&_table]:text-left [&_table]:text-xs [&_td]:border-b [&_td]:border-zinc-100 [&_td]:px-2 [&_td]:py-1 [&_td]:align-top dark:[&_td]:border-zinc-800 [&_th]:border-b [&_th]:border-zinc-200 [&_th]:px-2 [&_th]:py-1 [&_th]:text-left [&_th]:font-semibold dark:[&_th]:border-zinc-700 [&_ul]:list-disc [&_ul]:pl-5">
           <ReactMarkdown remarkPlugins={[remarkGfm]}>
             {render.text}
           </ReactMarkdown>
@@ -340,7 +352,7 @@ function renderResultContent(render: ResultRender) {
       );
     case "text":
       return (
-        <div className="whitespace-pre-wrap break-words font-mono text-xs text-zinc-600 dark:text-zinc-300">
+        <div className="wrap-anywhere whitespace-pre-wrap font-mono text-xs text-zinc-600 dark:text-zinc-300">
           {render.text}
         </div>
       );
@@ -362,7 +374,7 @@ function ResultTable({
             {keys.map((key) => (
               <th
                 key={key}
-                className="px-2.5 py-1.5 font-semibold text-zinc-500 dark:text-zinc-400"
+                className="max-w-64 wrap-anywhere px-2.5 py-1.5 font-semibold text-zinc-600 dark:text-zinc-400"
               >
                 {key}
               </th>
@@ -378,7 +390,7 @@ function ResultTable({
               {keys.map((key) => (
                 <td
                   key={key}
-                  className="max-w-64 px-2.5 py-1.5 align-top text-zinc-600 dark:text-zinc-300"
+                  className="min-w-16 max-w-64 wrap-anywhere px-2.5 py-1.5 align-top whitespace-pre-wrap text-zinc-600 sm:min-w-24 dark:text-zinc-300"
                 >
                   {formatCell(row[key])}
                 </td>
@@ -393,20 +405,14 @@ function ResultTable({
 
 function formatCell(value: unknown): string {
   if (value == null) return "—";
-  if (typeof value === "string") {
-    return truncateRaw(value, TABLE_CELL_MAX_CHARS);
-  }
-  if (typeof value === "number" || typeof value === "boolean") {
-    return String(value);
-  }
-  return truncateRaw(prettyJson(value) ?? String(value), TABLE_CELL_MAX_CHARS);
+  return prettyJson(value) ?? String(value);
 }
 
 function StatusIcon({ running, error }: { running: boolean; error: boolean }) {
   if (running) {
     return (
       <svg
-        className="h-3.5 w-3.5 shrink-0 animate-spin text-blue-500"
+        className="size-3.5 shrink-0 text-blue-700 motion-safe:animate-spin dark:text-blue-300"
         viewBox="0 0 16 16"
         fill="none"
         aria-hidden="true"
@@ -431,7 +437,7 @@ function StatusIcon({ running, error }: { running: boolean; error: boolean }) {
   if (error) {
     return (
       <svg
-        className="h-3.5 w-3.5 shrink-0 text-red-500"
+        className="size-3.5 shrink-0 text-red-700 dark:text-red-300"
         viewBox="0 0 16 16"
         fill="currentColor"
         aria-hidden="true"
@@ -446,7 +452,7 @@ function StatusIcon({ running, error }: { running: boolean; error: boolean }) {
   }
   return (
     <svg
-      className="h-3.5 w-3.5 shrink-0 text-green-500"
+      className="size-3.5 shrink-0 text-green-700 dark:text-green-400"
       viewBox="0 0 16 16"
       fill="currentColor"
       aria-hidden="true"
@@ -466,7 +472,7 @@ function ChevronIcon({ open }: { open: boolean }) {
       xmlns="http://www.w3.org/2000/svg"
       viewBox="0 0 16 16"
       fill="currentColor"
-      className={`h-3.5 w-3.5 shrink-0 text-zinc-400 transition-transform group-hover:text-zinc-600 dark:group-hover:text-zinc-300 ${
+      className={`size-3.5 shrink-0 text-zinc-600 motion-safe:transition-transform dark:text-zinc-400 ${
         open ? "rotate-180" : ""
       }`}
       aria-hidden="true"

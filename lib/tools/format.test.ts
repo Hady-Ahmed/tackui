@@ -8,9 +8,7 @@ import {
   looksLikeMarkdown,
   normalizeResultString,
   truncateFlat,
-  truncateRaw,
   PREVIEW_MAX_CHARS,
-  ROW_VALUE_MAX_CHARS,
 } from "./format";
 
 describe("humanizeToolName", () => {
@@ -113,10 +111,12 @@ describe("toKeyValueRows", () => {
     expect(toKeyValueRows({})).toEqual([]);
   });
 
-  it("truncates oversized values", () => {
-    const rows = toKeyValueRows({ text: "a".repeat(1000) })!;
-    expect(rows[0][1].length).toBeLessThanOrEqual(ROW_VALUE_MAX_CHARS);
-    expect(rows[0][1].endsWith("…")).toBe(true);
+  it("preserves the full text and nested JSON in expanded arguments", () => {
+    const text = `${"a".repeat(1000)}\nLast line`;
+    expect(toKeyValueRows({ text, data: [text] })).toEqual([
+      ["text", text],
+      ["data", JSON.stringify([text], null, 2)],
+    ]);
   });
 
   it("parses JSON-string input", () => {
@@ -226,7 +226,7 @@ describe("normalizeResultString", () => {
   });
 });
 
-describe("truncate helpers", () => {
+describe("truncateFlat", () => {
   it("truncateFlat collapses whitespace and caps length", () => {
     expect(truncateFlat("a\n\n  b", 10)).toBe("a b");
     expect(truncateFlat("a".repeat(20), 10)).toBe("aaaaaaaaa…");
@@ -234,10 +234,5 @@ describe("truncate helpers", () => {
 
   it("truncateFlat keeps short strings intact", () => {
     expect(truncateFlat("short", 10)).toBe("short");
-  });
-
-  it("truncateRaw preserves whitespace but caps length", () => {
-    expect(truncateRaw("a\nb", 10)).toBe("a\nb");
-    expect(truncateRaw("a".repeat(20), 5).length).toBe(5);
   });
 });

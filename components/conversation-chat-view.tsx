@@ -1,13 +1,46 @@
 "use client";
 
 import { useEffect, useState, type ComponentProps } from "react";
-import { CopilotChat } from "@copilotkit/react-core/v2";
+import { CopilotChat, type CopilotChatReasoningMessage } from "@copilotkit/react-core/v2";
 
 const OPENING_DELAY_MS = 200;
+const reasoningMessage = { header: ReasoningHeader, toggle: ReasoningDetails };
+const chatMessageView = { reasoningMessage };
 const replayMessageView = {
+  reasoningMessage: { ...reasoningMessage, isRunning: false },
   cursor: () => <></>,
   assistantMessage: { toolbarVisible: false },
 };
+
+function ReasoningHeader({
+  hasContent, isOpen, isStreaming, onClick,
+}: ComponentProps<typeof CopilotChatReasoningMessage.Header>) {
+  if (!isStreaming && !hasContent) return null;
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={!hasContent}
+      aria-expanded={hasContent ? isOpen : undefined}
+      className="inline-flex min-h-9 items-center gap-2 rounded-lg bg-violet-50 px-2.5 text-sm font-medium text-violet-800 focus-visible:outline-2 focus-visible:outline-violet-600 enabled:cursor-pointer enabled:hover:bg-violet-100 dark:bg-violet-950/50 dark:text-violet-200 dark:focus-visible:outline-violet-400 dark:enabled:hover:bg-violet-950"
+    >
+      <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" className="size-4 shrink-0">
+        <path d="M7 2.5 8.2 6l3.5 1.2L8.2 8.5 7 12 5.8 8.5 2.3 7.2 5.8 6 7 2.5ZM12.5 2v3m-1.5-1.5h3m-2 7v3m-1.5-1.5h3" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+      {isStreaming ? "Thinking…" : "Reasoning"}
+      {hasContent && (
+        <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" className={`size-3.5 shrink-0 motion-safe:transition-transform ${isOpen ? "rotate-180" : ""}`}>
+          <path d="m4.5 6.5 3.5 3 3.5-3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      )}
+    </button>
+  );
+}
+
+function ReasoningDetails({ isOpen, children }: ComponentProps<typeof CopilotChatReasoningMessage.Toggle>) {
+  return <div hidden={!isOpen}>{children}</div>;
+}
 
 function OpeningConversation() {
   const [visible, setVisible] = useState(false);
@@ -29,7 +62,7 @@ export function ConversationChatView(props: ComponentProps<typeof CopilotChat.Vi
     <CopilotChat.View
       {...props}
       connectingIndicator={OpeningConversation}
-      messageView={props.isConnecting ? replayMessageView : props.messageView}
+      messageView={props.isConnecting ? replayMessageView : props.messageView ?? chatMessageView}
     />
   );
 }

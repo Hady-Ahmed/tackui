@@ -9,9 +9,6 @@
 /** Max chars shown in the collapsed inline arg preview. */
 export const PREVIEW_MAX_CHARS = 60;
 
-/** Max chars of a value shown in an expanded key-value row. */
-export const ROW_VALUE_MAX_CHARS = 400;
-
 /** How much of the text the markdown heuristic scans. */
 const MD_SCAN_CHARS = 2_000;
 
@@ -71,7 +68,7 @@ export function toKeyValueRows(value: unknown): [string, string][] | null {
   const obj = unwrapJson(value);
   if (obj == null || typeof obj !== "object" || Array.isArray(obj)) return null;
   const entries = Object.entries(obj as Record<string, unknown>);
-  return entries.map(([k, v]) => [k, formatRowValue(v)]);
+  return entries.map(([key, entry]) => [key, prettyJson(entry) ?? String(entry)]);
 }
 
 /**
@@ -128,12 +125,6 @@ export function truncateFlat(text: string, max: number): string {
   return `${flat.slice(0, Math.max(1, max - 1))}…`;
 }
 
-/** Cap length without touching internal whitespace (JSON, logs). */
-export function truncateRaw(text: string, max: number): string {
-  if (text.length <= max) return text;
-  return `${text.slice(0, Math.max(1, max - 1))}…`;
-}
-
 const HAS_ESCAPE_ARTIFACTS = /\\n|\\t|\\r|\\"|\\u[0-9a-fA-F]{4}/;
 
 /** Alternation ordered so `\\n` (escaped backslash + n) decodes to `\` + `n`,
@@ -173,15 +164,6 @@ export function normalizeResultString(text: string): string {
       }
     },
   );
-}
-
-function formatRowValue(value: unknown): string {
-  if (value == null) return "null";
-  if (typeof value === "string") return truncateRaw(value, ROW_VALUE_MAX_CHARS);
-  if (typeof value === "number" || typeof value === "boolean") {
-    return String(value);
-  }
-  return truncateRaw(prettyJson(value) ?? String(value), ROW_VALUE_MAX_CHARS);
 }
 
 function stringifyScalar(value: unknown): string {

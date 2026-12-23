@@ -6,18 +6,32 @@ import { ConversationChatView } from "./conversation-chat-view";
 
 vi.mock("@copilotkit/react-core/v2", () => ({
   CopilotChat: {
-    View: ({ connectingIndicator: Indicator, isConnecting, isRunning, messageView }: {
+    View: ({ connectingIndicator: Indicator, isConnecting, isRunning, messageView, messages }: {
       connectingIndicator: ComponentType;
       isConnecting?: boolean;
       isRunning?: boolean;
-      messageView?: { cursor?: ComponentType; assistantMessage?: { toolbarVisible?: boolean } };
+      messageView?: {
+        cursor?: ComponentType;
+        assistantMessage?: { toolbarVisible?: boolean };
+        reasoningMessage?: {
+          header: ComponentType<{ hasContent: boolean; isStreaming: boolean; isOpen: boolean }>;
+          isRunning?: boolean;
+        };
+      };
+      messages?: Array<{ role: string; content: string }>;
     }) => {
       const Cursor = messageView?.cursor ?? (() => <span data-testid="live-cursor" />);
+      const ReasoningHeader = messageView?.reasoningMessage?.header;
+      const reasoning = messages?.find((message) => message.role === "reasoning");
+      const reasoningStreaming = messageView?.reasoningMessage?.isRunning ?? Boolean(isRunning);
       return (
         <>
           {isConnecting && <Indicator />}
           {isRunning && <Cursor />}
           {messageView?.assistantMessage?.toolbarVisible !== false && <button type="button">Copy</button>}
+          {ReasoningHeader && reasoning && (
+            <ReasoningHeader hasContent={Boolean(reasoning.content)} isOpen={reasoningStreaming} isStreaming={reasoningStreaming} />
+          )}
           <textarea aria-label="Message" />
         </>
       );
@@ -65,5 +79,14 @@ describe("ConversationChatView", () => {
 
     view.rerender(<ConversationChatView />);
     expect(screen.getByRole("button", { name: "Copy" })).toBeTruthy();
+  });
+
+  it("shows reasoning as settled during replay and as thinking during a live run", () => {
+    const messages = [{ id: "reasoning-1", role: "reasoning" as const, content: "Release readiness summary" }];
+    const view = render(<ConversationChatView isConnecting isRunning messages={messages} />);
+    expect(screen.getByRole("button", { name: "Reasoning" }).getAttribute("aria-expanded")).toBe("false");
+
+    view.rerender(<ConversationChatView isRunning messages={messages} />);
+    expect(screen.getByRole("button", { name: "Thinking…" }).getAttribute("aria-expanded")).toBe("true");
   });
 });

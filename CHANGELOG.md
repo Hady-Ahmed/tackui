@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: Make tool activity easier to scan in chat.** Tool calls have a
+  visible disclosure row, long results and arguments can expand in full,
+  and AG-UI reasoning has its own violet disclosure.
+
 - **Changed: Make it clearer who will reply in a fresh chat.** The welcome
   shows the selected agent and its tagline or description. The composer
   prompt has higher contrast in light mode.

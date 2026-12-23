@@ -474,17 +474,24 @@ has its own tab and appears when missions are configured.
 ### Tool-result rendering
 
 Tool-call rendering uses the `useRenderTool` wildcard in
-`components/tools/tool-renders.tsx` → inline ChatGPT/Claude-style activity
-rows: status icon (spinner → ✓/✗), humanized tool name, inline arg preview;
-the expanded panel renders args as key-value rows and results as rendered
+`components/tools/tool-renders.tsx` displays collapsible activity rows with a
+status icon, readable tool name, and a short argument preview on wider screens.
+The expanded panel renders arguments as key-value rows and results as rendered
 markdown (`react-markdown` + `remark-gfm` — no raw HTML, safe by default
 against backend-supplied content), HTML tables (array-of-objects), pretty
 JSON, or plain text. String results that arrive JSON-escaped (literal `\n` /
 `\"` / `\uXXXX` — e.g. Agno/Tavily) are decoded first via
 `normalizeResultString` (conservative gate: zero real newlines + escape
-artifacts present). No size caps anywhere — only a visual height clip with
-Show all/Show less; `useMemo` + `React.memo` keep big results parsing once.
-Pure helpers live in `lib/tools/format.ts` (tested).
+artifacts present). Expanded arguments and results retain their full text,
+including table cells. Long sections show a height-limited preview with
+controls to show the full section or collapse it again. **Copy result** uses
+the original payload. Memoization keeps result parsing out of disclosure and
+copy interactions. Pure helpers live in `lib/tools/format.ts`.
+
+CopilotKit renders AG-UI reasoning messages separately from tool calls.
+When the agent supplies reasoning text, the violet **Reasoning** control
+expands it. Live reasoning shows **Thinking…**. History replay uses the
+settled state.
 
 ### Multi-agent switching
 
