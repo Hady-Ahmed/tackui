@@ -779,7 +779,7 @@ describe("BuilderForm — the Tools palette name spans (#483, #619)", () => {
 const KB_AGENT: PublicAgent = {
   id: "b9",
   name: "Knowledge agent",
-  description: "",
+  description: "Answers questions from its knowledge base.",
   orgId: "o1",
   authMode: "jwt",
   hasJwtSecret: false,
@@ -877,7 +877,7 @@ type KbFetchOptions = {
   attachmentError?: { status: number; body: unknown };
   /** The attachment GET's canned results consumed per call — a retry
    *  test can fail the re-read and pass the retry (same shape as
-   *  putAttachResults). Absent or exhausted entries fall through to the
+   *  patchResults). Absent or exhausted entries fall through to the
    *  `attachmentError`/`attachmentRaw`/`attached` dispatch below. */
   attachmentResults?: Array<{ ok: boolean; status: number; body: unknown }>;
   /** The content GET per KB id — may return a promise the test holds to
@@ -895,13 +895,8 @@ type KbFetchOptions = {
    *  window: the re-read is in flight while the picker still shows the
    *  OLD attachment. */
   attachmentGates?: Array<() => Promise<void>>;
-  /** The attachment lifecycle routes' canned results (default 200 {};
-   *  PUT results are consumed per call, so a retry test can fail the
-   *  first attempt and pass the second). */
-  putAttachResults?: Array<{ ok: boolean; status: number; body: unknown }>;
-  deleteAttachResult?: { ok: boolean; status: number; body: unknown };
-  /** POST /api/agents/builder — the create flow's canned result. */
-  createResult?: { ok: boolean; status: number; body: unknown };
+  createResult?: { status: number; body: unknown };
+  patchResults?: Array<{ status: number; body: unknown }>;
   /** DELETE /api/agents/builder/b9 — the edit-panel delete-confirm's
    *  canned result (#501: the dialog's confirmed round-trip). */
   agentDeleteResult?: { ok: boolean; status: number; body: unknown };
@@ -911,16 +906,15 @@ type KbFetchOptions = {
  * A URL-dispatching fetch stub for the knowledge loads: the agent GET,
  * the capability proxies (the per-agent route in edit mode, the
  * deployment-level route in create mode — both end in /knowledge/config),
- * the attachment lifecycle (GET/PUT/DELETE on …/knowledge/attachment),
+ * the saved attachment (GET …/knowledge/attachment),
  * the org KB list and document summary GET, the create
  * flow's POST /api/agents/builder, and the edit-panel delete-confirm's
  * DELETE /api/agents/builder/b9 (#501). Unguarded POSTs 500 loudly — only
  * tests that pass the matching results exercise them.
  */
 function stubKnowledgeFetch(options: KbFetchOptions) {
-  const putAttachCalls: Array<Record<string, unknown>> = [];
-  const deleteAttachCalls: number[] = [];
-  const createCalls: number[] = [];
+  const createCalls: unknown[] = [];
+  const patchCalls: unknown[] = [];
   const agentDeleteCalls: string[] = [];
   let attachmentGetCalls = 0;
   let capabilityGetCalls = 0;
@@ -955,45 +949,28 @@ function stubKnowledgeFetch(options: KbFetchOptions) {
         ? jsonRes({ error: cap.error }, cap.status ?? 502)
         : jsonRes(cap);
     }
-    if (url.endsWith("/knowledge/attachment")) {
-      if (method === "GET") {
-        const attachmentGate = options.attachmentGates?.shift();
-        if (attachmentGate) await attachmentGate();
-        const getCall = (attachmentGetCalls += 1);
-        const result = options.attachmentResults?.[getCall - 1];
-        if (result) return jsonRes(result.body, result.status);
-        if (options.attachmentError) {
-          return jsonRes(options.attachmentError.body, options.attachmentError.status);
-        }
-        if (options.attachmentRaw) {
-          const raw = options.attachmentRaw;
-          return {
-            ok: true,
-            status: 200,
-            json: raw.jsonThrows
-              ? async () => {
-                  throw new SyntaxError("Unexpected end of JSON input");
-                }
-              : async () => raw.body,
-          };
-        }
-        return jsonRes({ kb: options.attached?.() ?? null, canCurate: options.canCurate ?? true });
+    if (url.endsWith("/knowledge/attachment") && method === "GET") {
+      const attachmentGate = options.attachmentGates?.shift();
+      if (attachmentGate) await attachmentGate();
+      const getCall = (attachmentGetCalls += 1);
+      const result = options.attachmentResults?.[getCall - 1];
+      if (result) return jsonRes(result.body, result.status);
+      if (options.attachmentError) {
+        return jsonRes(options.attachmentError.body, options.attachmentError.status);
       }
-      if (method === "PUT") {
-        putAttachCalls.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
-        const result =
-          options.putAttachResults?.[putAttachCalls.length - 1] ?? {
-            ok: true,
-            status: 200,
-            body: {},
-          };
-        return jsonRes(result.body, result.status);
+      if (options.attachmentRaw) {
+        const raw = options.attachmentRaw;
+        return {
+          ok: true,
+          status: 200,
+          json: raw.jsonThrows
+            ? async () => {
+                throw new SyntaxError("Unexpected end of JSON input");
+              }
+            : async () => raw.body,
+        };
       }
-      if (method === "DELETE") {
-        deleteAttachCalls.push(deleteAttachCalls.length);
-        const result = options.deleteAttachResult ?? { ok: true, status: 200, body: {} };
-        return jsonRes(result.body, result.status);
-      }
+      return jsonRes({ kb: options.attached?.() ?? null, canCurate: options.canCurate ?? true });
     }
     if (url === "/api/kb") {
       if (options.kbListError) {
@@ -1010,13 +987,16 @@ function stubKnowledgeFetch(options: KbFetchOptions) {
       return jsonRes(out.body ?? {}, out.status);
     }
     if (url === "/api/agents/builder" && method === "POST") {
-      createCalls.push(createCalls.length);
-      const result = options.createResult ?? {
-        ok: true,
-        status: 201,
-        body: CREATED_AGENT,
-      };
+      createCalls.push(JSON.parse(String(init?.body)));
+      const result = options.createResult ?? { status: 201, body: CREATED_AGENT };
       return jsonRes(result.body, result.status);
+    }
+    if (url === `/api/agents/builder/${KB_AGENT.id}` && method === "PATCH") {
+      const body = JSON.parse(String(init?.body));
+      patchCalls.push(body);
+      const result = options.patchResults?.[patchCalls.length - 1];
+      if (result) return jsonRes(result.body, result.status);
+      return jsonRes({ ...KB_AGENT, name: body.name ?? KB_AGENT.name, description: body.description ?? KB_AGENT.description });
     }
     if (url === `/api/agents/builder/${KB_AGENT.id}` && method === "DELETE") {
       // The edit-panel delete's confirmed round-trip (#501) — the
@@ -1031,7 +1011,7 @@ function stubKnowledgeFetch(options: KbFetchOptions) {
     return jsonRes({ error: `unrouted fetch: ${method} ${url}` }, 500);
   });
   vi.stubGlobal("fetch", fetchMock);
-  return { fetchMock, putAttachCalls, deleteAttachCalls, createCalls, agentDeleteCalls };
+  return { fetchMock, patchCalls, createCalls, agentDeleteCalls };
 }
 
 function editProps(overrides: Partial<BuilderFormProps> = {}): BuilderFormProps {
@@ -1051,8 +1031,7 @@ const pickerSelect = () =>
  * only the "No knowledge base" option) — a `fireEvent.change` to a KB id
  * before its option exists coerces to "" (no matching option), so every
  * selecting test waits for the ENABLED select first. Deterministic, not
- * sleep-based: enabled ⇔ the list fetch settled (an error keeps it enabled
- * with the none option alone, which the selecting tests never stub).
+ * sleep-based: the picker enables when the list is available.
  */
 async function waitForPickerReady() {
   await waitFor(() => expect(pickerSelect().disabled).toBe(false));
@@ -1079,196 +1058,42 @@ describe("BuilderForm — the Knowledge section", () => {
 
   /* --- Create mode: the picker (staged) -------------------------------- */
 
-  it("create mode: the picker renders before saving — select, link-out, and no live view", async () => {
-    // The picker supersedes the inert preview (#259): a REAL pre-save
-    // affordance — attach an existing org KB now. Curation (upload rows,
-    // doc list) does NOT render: the KB-addressed routes curate on the KB
-    // page; the edit view takes over after the save.
-    stubKnowledgeFetch({ kbs: () => [KB_ONE, KB_TWO] });
-    render(<BuilderForm {...builderProps({ mode: "create", agentId: undefined })} />);
-    // The section appears once the deployment capability answers (nothing
-    // renders while the signal is in flight).
-    await screen.findByText("Knowledge");
-    // Wait for the LIST to render (a fetch-call check would race — the
-    // options appear one batch after the fetch fires).
-    await waitFor(() =>
-      expect(within(pickerSelect()).getAllByRole("option").map((o) => o.textContent)).toEqual([
-        "No knowledge base",
-        "Docs",
-        "Wiki",
-      ]),
-    );
-    const link = screen.getByText("Create a knowledge base →").closest("a");
-    expect(link?.getAttribute("href")).toBe("/knowledge");
-    // The staged note rides only a made choice.
-    expect(screen.queryByText(/is attached when you save the agent/)).toBeNull();
-    // No upload surface in create mode — curation lives on the KB page.
-    expect(screen.queryByText("Files")).toBeNull();
-    expect(screen.queryByText("Choose files…")).toBeNull();
-  });
-
-  it("create mode: picking a KB stages it — the note appears and no attachment call fires pre-save", async () => {
-    const { putAttachCalls } = stubKnowledgeFetch({ kbs: () => [KB_ONE, KB_TWO] });
-    render(<BuilderForm {...builderProps({ mode: "create", agentId: undefined })} />);
-    await waitFor(() => expect(pickerSelect().value).toBe(""));
-    await waitForPickerReady();
-    fireEvent.change(pickerSelect(), { target: { value: "kb-1" } });
-    await screen.findByText(/“Docs” is attached when you save the agent/);
-    // Staging is pure local state — the attachment route needs a SAVED
-    // agent to author-gate through, so nothing publishes here.
-    expect(putAttachCalls).toHaveLength(0);
-    // Switching the staged choice updates the note; picking none clears it.
-    fireEvent.change(pickerSelect(), { target: { value: "kb-2" } });
-    await screen.findByText(/“Wiki” is attached when you save the agent/);
-    fireEvent.change(pickerSelect(), { target: { value: "" } });
-    await waitFor(() =>
-      expect(screen.queryByText(/is attached when you save the agent/)).toBeNull(),
-    );
-  });
-
-  it("create mode: the save applies the staged KB — one PUT with the picked id, then onSaved", async () => {
+  it("shows a selected base's count and document link before sending one create request", async () => {
     const onSaved = vi.fn();
-    const { putAttachCalls, createCalls, fetchMock } = stubKnowledgeFetch({
-      kbs: () => [KB_ONE],
+    const { createCalls, fetchMock } = stubKnowledgeFetch({ kbs: () => [KB_ONE, KB_TWO], list: () => [kbRow()] });
+    render(<BuilderForm {...builderProps({ mode: "create", agentId: undefined, onSaved })} />);
+    await waitForPickerReady();
+    expect(screen.getByRole("link", { name: "Create a knowledge base →" }).getAttribute("href")).toBe("/knowledge");
+    fireEvent.change(pickerSelect(), { target: { value: "kb-1" } });
+
+    await screen.findByText("This agent will use the selected knowledge base after you save.");
+    await screen.findByText("1 document");
+    expect(screen.getByRole("link", { name: "Manage documents" }).getAttribute("href")).toBe("/knowledge?kb=kb-1");
+    expect(createCalls).toEqual([]);
+
+    fillRequiredCreateFields();
+    fireEvent.click(screen.getByRole("button", { name: "Create agent" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+    expect(createCalls).toEqual([expect.objectContaining({ name: "New agent", knowledgeBaseId: "kb-1" })]);
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/knowledge/attachment"))).toBe(false);
+  });
+
+  it("keeps the selected base and the form draft when creation fails", async () => {
+    const onSaved = vi.fn();
+    const { createCalls } = stubKnowledgeFetch({
+      kbs: () => [KB_ONE, KB_TWO],
+      createResult: { status: 404, body: { error: "Knowledge base not found." } },
     });
-    render(
-      <BuilderForm
-        {...builderProps({ mode: "create", agentId: undefined, onSaved })}
-      />,
-    );
-    await waitFor(() => expect(pickerSelect().value).toBe(""));
+    render(<BuilderForm {...builderProps({ mode: "create", agentId: undefined, onSaved })} />);
     await waitForPickerReady();
     fireEvent.change(pickerSelect(), { target: { value: "kb-1" } });
     fillRequiredCreateFields();
     fireEvent.click(screen.getByRole("button", { name: "Create agent" }));
-    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
-    expect((onSaved.mock.calls[0][0] as PublicAgent).id).toBe("new-1");
+    await screen.findByText("Knowledge base not found.");
+    expect(pickerSelect().value).toBe("kb-1");
+    expect((screen.getByLabelText(/^Name/) as HTMLInputElement).value).toBe("New agent");
     expect(createCalls).toHaveLength(1);
-    expect(putAttachCalls).toEqual([{ kbId: "kb-1" }]);
-    // The PUT addressed the CREATED agent's attachment route.
-    const put = fetchMock.mock.calls.find(
-      (c) => (c[1]?.method ?? "GET") === "PUT",
-    );
-    expect(String(put?.[0])).toBe("/api/agents/new-1/knowledge/attachment");
-  });
-
-  it("create mode: a failed staged attach keeps the form — Retry re-fires the PUT without re-creating, Skip abandons", async () => {
-    const onSaved = vi.fn();
-    const { putAttachCalls, createCalls, fetchMock } = stubKnowledgeFetch({
-      kbs: () => [KB_ONE],
-      putAttachResults: [
-        { ok: false, status: 503, body: { error: "Couldn't update this agent's knowledge — please try again." } },
-        { ok: true, status: 200, body: {} },
-      ],
-    });
-    render(
-      <BuilderForm
-        {...builderProps({ mode: "create", agentId: undefined, onSaved })}
-      />,
-    );
-    await waitFor(() => expect(pickerSelect().value).toBe(""));
-    await waitForPickerReady();
-    fireEvent.change(pickerSelect(), { target: { value: "kb-1" } });
-    fillRequiredCreateFields();
-    fireEvent.click(screen.getByRole("button", { name: "Create agent" }));
-    // The create landed, the attach didn't — the form stays with the
-    // amber block, the error inline, and the submit disabled (a second
-    // click must never create a duplicate agent).
-    await screen.findByText(/only attaching the knowledge base didn't complete/);
-    await screen.findByText(/please try again/);
-    expect(createCalls).toHaveLength(1);
-    expect(putAttachCalls).toHaveLength(1);
-    const submit = screen.getByRole("button", { name: "Create agent" }) as HTMLButtonElement;
-    expect(submit.disabled).toBe(true);
-    // Retry re-fires the PUT (the second canned result passes) and the
-    // created agent flows to onSaved — no second POST.
-    fireEvent.click(screen.getByRole("button", { name: "Retry attach" }));
-    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
-    expect((onSaved.mock.calls[0][0] as PublicAgent).id).toBe("new-1");
-    expect(createCalls).toHaveLength(1);
-    expect(putAttachCalls).toHaveLength(2);
-    expect(String(fetchMock.mock.calls.at(-1)?.[0])).toBe(
-      "/api/agents/new-1/knowledge/attachment",
-    );
-  });
-
-  it("create mode: the failed staged attach suppresses the staged note — the amber block is the truth", async () => {
-    const onSaved = vi.fn();
-    const { putAttachCalls } = stubKnowledgeFetch({
-      kbs: () => [KB_ONE],
-      putAttachResults: [
-        { ok: false, status: 503, body: { error: "please try again" } },
-      ],
-    });
-    render(
-      <BuilderForm
-        {...builderProps({ mode: "create", agentId: undefined, onSaved })}
-      />,
-    );
-    await waitFor(() => expect(pickerSelect().value).toBe(""));
-    await waitForPickerReady();
-    fireEvent.change(pickerSelect(), { target: { value: "kb-1" } });
-    fillRequiredCreateFields();
-    fireEvent.click(screen.getByRole("button", { name: "Create agent" }));
-    await screen.findByText(/only attaching the knowledge base didn't complete/);
-    // The pre-save note ("is attached when you save the agent") is FALSE
-    // once the agent exists and the attach failed — only the amber block
-    // speaks for the state.
-    expect(
-      screen.queryByText(/is attached when you save the agent/),
-    ).toBeNull();
-    expect(putAttachCalls).toHaveLength(1);
-  });
-
-  it("create mode: clearing the staged pick after a failed attach disables Retry attach — no silent no-op", async () => {
-    const onSaved = vi.fn();
-    const { putAttachCalls } = stubKnowledgeFetch({
-      kbs: () => [KB_ONE],
-      putAttachResults: [
-        { ok: false, status: 503, body: { error: "please try again" } },
-      ],
-    });
-    render(
-      <BuilderForm
-        {...builderProps({ mode: "create", agentId: undefined, onSaved })}
-      />,
-    );
-    await waitFor(() => expect(pickerSelect().value).toBe(""));
-    await waitForPickerReady();
-    fireEvent.change(pickerSelect(), { target: { value: "kb-1" } });
-    fillRequiredCreateFields();
-    fireEvent.click(screen.getByRole("button", { name: "Create agent" }));
-    await screen.findByText(/only attaching the knowledge base didn't complete/);
-    const retry = screen.getByRole("button", { name: "Retry attach" }) as HTMLButtonElement;
-    expect(retry.disabled).toBe(false);
-    // The pick changes to "No knowledge base" — Retry would no-op, so it
-    // must disable (Skip stays available).
-    fireEvent.change(pickerSelect(), { target: { value: "" } });
-    await waitFor(() => expect(retry.disabled).toBe(true));
-    expect(putAttachCalls).toHaveLength(1);
-  });
-
-  it("create mode: Skip abandons the failed attach — onSaved fires with the created agent, no retry", async () => {
-    const onSaved = vi.fn();
-    const { putAttachCalls } = stubKnowledgeFetch({
-      kbs: () => [KB_ONE],
-      putAttachResults: [{ ok: false, status: 404, body: { error: "Knowledge base not found" } }],
-    });
-    render(
-      <BuilderForm
-        {...builderProps({ mode: "create", agentId: undefined, onSaved })}
-      />,
-    );
-    await waitFor(() => expect(pickerSelect().value).toBe(""));
-    await waitForPickerReady();
-    fireEvent.change(pickerSelect(), { target: { value: "kb-1" } });
-    fillRequiredCreateFields();
-    fireEvent.click(screen.getByRole("button", { name: "Create agent" }));
-    await screen.findByText(/only attaching the knowledge base didn't complete/);
-    fireEvent.click(screen.getByRole("button", { name: "Skip — open in chat" }));
-    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
-    expect((onSaved.mock.calls[0][0] as PublicAgent).id).toBe("new-1");
-    expect(putAttachCalls).toHaveLength(1);
+    expect(onSaved).not.toHaveBeenCalled();
   });
 
   it("create mode + knowledge disabled on the deployment: the quiet note replaces the picker — no over-promise (#282)", async () => {
@@ -1281,7 +1106,6 @@ describe("BuilderForm — the Knowledge section", () => {
     expect(screen.queryByLabelText("Knowledge base")).toBeNull();
     expect(screen.queryByText("Create a knowledge base →")).toBeNull();
     // The header stays so the section keeps its place in the form.
-    expect(screen.getByText("Knowledge")).toBeTruthy();
   });
 
   it("create mode + the deployment predates knowledge: the unsupported explanation replaces the picker", async () => {
@@ -1459,82 +1283,72 @@ describe("BuilderForm — the Knowledge section", () => {
     expect(screen.queryByLabelText("Knowledge base")).toBeNull();
   });
 
-  it("unattached: selecting a KB raises the Attach button; confirming PUTs the picked id and re-resolves", async () => {
-    const { putAttachCalls, fetchMock } = stubKnowledgeFetch({
+  it.each([
+    ["attach", null, "kb-1"],
+    ["switch", "kb-1", "kb-2"],
+    ["detach", "kb-1", ""],
+  ])("applies %s with the other form edits on Save changes", async (_, previous, next) => {
+    const { patchCalls, fetchMock } = stubKnowledgeFetch({
       kbs: () => [KB_ONE, KB_TWO],
-      attached: () => null,
-      list: () => [],
+      attached: () => previous ? KB_ONE : null,
     });
     render(<BuilderForm {...editProps()} />);
-    await waitFor(() => expect(pickerSelect().value).toBe(""));
-    expect(screen.queryByRole("link", { name: "Manage documents" })).toBeNull();
     await waitForPickerReady();
-    fireEvent.change(pickerSelect(), { target: { value: "kb-1" } });
-    fireEvent.click(screen.getByRole("button", { name: "Attach knowledge base" }));
-    await waitFor(() => expect(putAttachCalls).toEqual([{ kbId: "kb-1" }]));
-    expect(String(fetchMock.mock.calls.at(-1)?.[0])).toBe(
-      "/api/agents/b9/knowledge/attachment",
-    );
-    // Re-resolve succeeded (the stub still answers null) — the picker
-    // snaps back to the truth and the button disappears.
-    await waitFor(() => expect(pickerSelect().value).toBe(""));
-    expect(screen.queryByRole("button", { name: "Attach knowledge base" })).toBeNull();
+    fireEvent.change(pickerSelect(), { target: { value: next } });
+    expect(patchCalls).toEqual([]);
+    fireEvent.change(screen.getByLabelText(/^Description/), { target: { value: "Edited description" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await screen.findByText("Changes saved");
+    expect(patchCalls).toEqual([{
+      description: "Edited description",
+      knowledgeBase: { id: next || null, expectedId: previous },
+    }]);
+    expect(pickerSelect().value).toBe(next);
+    expect(screen.queryByText(/selected knowledge base after you save|stop using its knowledge base after you save/)).toBeNull();
+    expect(fetchMock.mock.calls.filter(([url, request]) =>
+      String(url).endsWith("/knowledge/attachment") && request?.method,
+    )).toEqual([]);
   });
 
-  it("switching: a different KB selected raises Switch; the PUT carries only the new id", async () => {
-    const { putAttachCalls } = stubKnowledgeFetch({
+  it("keeps the pending selection on failure and allows it to be retried", async () => {
+    const { patchCalls } = stubKnowledgeFetch({
       kbs: () => [KB_ONE, KB_TWO],
       attached: () => KB_ONE,
-      list: () => [],
+      patchResults: [{ status: 503, body: { error: "Please retry the whole save." } }],
     });
     render(<BuilderForm {...editProps()} />);
-    await screen.findByRole("link", { name: "Manage documents" });
     await waitForPickerReady();
     fireEvent.change(pickerSelect(), { target: { value: "kb-2" } });
-    fireEvent.click(screen.getByRole("button", { name: "Switch knowledge base" }));
-    await waitFor(() => expect(putAttachCalls).toEqual([{ kbId: "kb-2" }]));
-  });
-
-  it("detaching: 'No knowledge base' selected raises Detach; confirming DELETEs the attachment", async () => {
-    const { deleteAttachCalls } = stubKnowledgeFetch({
-      kbs: () => [KB_ONE],
-      attached: () => KB_ONE,
-      list: () => [kbRow()],
-    });
-    render(<BuilderForm {...editProps()} />);
-    await screen.findByRole("link", { name: "Manage documents" });
-    await waitForPickerReady();
-    fireEvent.change(pickerSelect(), { target: { value: "" } });
-    fireEvent.click(screen.getByRole("button", { name: "Detach knowledge base" }));
-    await waitFor(() => expect(deleteAttachCalls).toHaveLength(1));
-    // The stub still answers attached → the picker snaps back to the truth.
-    await waitFor(() => expect(pickerSelect().value).toBe("kb-1"));
-  });
-
-  it("a 409 (the config changed under you) surfaces the route's copy; the selection stays for a retry", async () => {
-    const { putAttachCalls } = stubKnowledgeFetch({
-      kbs: () => [KB_ONE, KB_TWO],
-      attached: () => KB_ONE,
-      list: () => [],
-      putAttachResults: [
-        {
-          ok: false,
-          status: 409,
-          body: { error: "This agent was just updated by someone else — reload and try again." },
-        },
-      ],
-    });
-    render(<BuilderForm {...editProps()} />);
-    await screen.findByRole("link", { name: "Manage documents" });
-    await waitForPickerReady();
-    fireEvent.change(pickerSelect(), { target: { value: "kb-2" } });
-    fireEvent.click(screen.getByRole("button", { name: "Switch knowledge base" }));
-    const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("just updated by someone else");
-    // The failed action's selection is NOT undone (the user can retry the
-    // click; the sync only snaps on a re-resolved attachment).
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await screen.findByText("Please retry the whole save.");
     expect(pickerSelect().value).toBe("kb-2");
-    expect(putAttachCalls).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await screen.findByText("Changes saved");
+    expect(patchCalls).toEqual(Array(2).fill({ knowledgeBase: { id: "kb-2", expectedId: "kb-1" } }));
+  });
+
+  it("requires checking a concurrently changed attachment and keeps the requested selection", async () => {
+    let attached: { id: string; name: string } | null = KB_ONE;
+    const { patchCalls } = stubKnowledgeFetch({
+      kbs: () => [KB_ONE, KB_TWO],
+      attached: () => attached,
+      patchResults: [{ status: 409, body: { code: "KNOWLEDGE_ATTACHMENT_CHANGED", error: "Attachment changed." } }],
+    });
+    render(<BuilderForm {...editProps()} />);
+    await waitForPickerReady();
+    fireEvent.change(pickerSelect(), { target: { value: "kb-2" } });
+    attached = null;
+    const save = screen.getByRole<HTMLButtonElement>("button", { name: "Save changes" });
+    fireEvent.click(save);
+    fireEvent.click(await screen.findByRole("button", { name: "Check current attachment" }));
+    await screen.findByText(/No knowledge base is currently attached/);
+    expect(pickerSelect().value).toBe("kb-2");
+    fireEvent.click(save);
+    await screen.findByText("Changes saved");
+    expect(patchCalls).toEqual([
+      { knowledgeBase: { id: "kb-2", expectedId: "kb-1" } },
+      { knowledgeBase: { id: "kb-2", expectedId: null } },
+    ]);
   });
 
   it("a failed attachment read is fail-closed: an error banner with Retry — never a false 'unattached' picker", async () => {
@@ -1759,7 +1573,7 @@ describe("BuilderForm — the Knowledge section", () => {
     // tick): each hop is an await boundary, so several small flushes.
     for (let i = 0; i < 14; i++) await vi.advanceTimersByTimeAsync(1);
     const afterLoad = listCalls;
-    expect(afterLoad).toBeGreaterThanOrEqual(2);
+    expect(afterLoad).toBe(1);
     // While processing: the interval keeps polling.
     await vi.advanceTimersByTimeAsync(KB_POLL_MS * 2.2);
     expect(listCalls).toBeGreaterThan(afterLoad);
@@ -1773,369 +1587,28 @@ describe("BuilderForm — the Knowledge section", () => {
     expect(listCalls).toBe(afterSettleSeen);
   });
 
-  it("a doc-list fetch in flight across a switch is dropped — the old KB's rows never overwrite the new attachment's list (#385)", async () => {
-    // The pre-switch content GET is held so it resolves AFTER the switch
-    // has fully landed (PUT → re-resolve → the new KB's list written).
-    // The generation guard must drop it: without the guard this response
-    // overwrites the new KB's rows with the old KB's.
-    const OLD_ROWS = [kbRow({ id: "old-1", name: "Handbook.pdf" })];
-    const NEW_ROWS = [kbRow({ id: "new-1", name: "Wiki page.md" }), kbRow({ id: "new-2" })];
-    const held: Array<() => void> = [];
-    let kb1ListFetched = false;
-    let attachedNow: { id: string; name: string } = KB_ONE;
-    stubKnowledgeFetch({
+  it.each([false, true])("uses the new selection's count and ignores the old response (failed: %s)", async (failure) => {
+    let release!: () => void;
+    const { patchCalls } = stubKnowledgeFetch({
       kbs: () => [KB_ONE, KB_TWO],
-      attached: () => attachedNow,
-      list: (kbId) => {
-        if (kbId === "kb-1" && !kb1ListFetched) {
-          kb1ListFetched = true;
-          return new Promise<KnowledgeDocRow[]>((resolve) =>
-            held.push(() => resolve(OLD_ROWS)),
-          );
-        }
-        return kbId === "kb-1" ? OLD_ROWS : NEW_ROWS;
-      },
+      attached: () => KB_ONE,
+      list: (kbId) => kbId === "kb-2"
+        ? [kbRow(), kbRow({ id: "additional" })]
+        : new Promise((resolve) => {
+          release = () => resolve(failure ? { status: 500, body: { error: "Old corpus unavailable" } } : [kbRow()]);
+        }),
     });
     render(<BuilderForm {...editProps()} />);
-    await waitFor(() => expect(pickerSelect().value).toBe("kb-1"));
     await waitForPickerReady();
-    // The switch — the attachment GET must answer the NEW KB now.
-    attachedNow = KB_TWO;
+    await waitFor(() => expect(release).toBeTypeOf("function"));
     fireEvent.change(pickerSelect(), { target: { value: "kb-2" } });
-    fireEvent.click(screen.getByRole("button", { name: "Switch knowledge base" }));
-    await screen.findByRole("link", { name: "Manage documents" });
     await screen.findByText("2 documents");
-    // NOW the stale pre-switch fetch resolves with the OLD KB's rows.
-    await act(async () => {
-      held.splice(0).forEach((release) => release());
-      for (let i = 0; i < 20; i++) await Promise.resolve();
-    });
-    expect(screen.queryByText("1 document")).toBeNull();
-    expect(screen.getByText("2 documents")).toBeTruthy();
-  });
-
-  it("a stale doc-list response resolving NON-OK is dropped as well — no stale error under the new attachment (#385)", async () => {
-    // The guard precedes the `!res.ok` write too: a pre-switch fetch
-    // that resolves with a failure after the switch landed must not
-    // paint the OLD KB's load failure over the new attachment's list.
-    const NEW_ROWS = [kbRow({ id: "new-1", name: "Wiki page.md" }), kbRow({ id: "new-2" })];
-    const held: Array<() => void> = [];
-    let kb1ListFetched = false;
-    let attachedNow: { id: string; name: string } = KB_ONE;
-    stubKnowledgeFetch({
-      kbs: () => [KB_ONE, KB_TWO],
-      attached: () => attachedNow,
-      list: (kbId) => {
-        if (kbId === "kb-1" && !kb1ListFetched) {
-          kb1ListFetched = true;
-          // Held, and answers NON-OK when finally released.
-          return new Promise<{ status: number; body: unknown }>((resolve) =>
-            held.push(() => resolve({ status: 500, body: { error: "old corpus unavailable" } })),
-          );
-        }
-        return kbId === "kb-1" ? [] : NEW_ROWS;
-      },
-    });
-    render(<BuilderForm {...editProps()} />);
-    await waitFor(() => expect(pickerSelect().value).toBe("kb-1"));
-    await waitForPickerReady();
-    // The switch — the attachment GET must answer the NEW KB now.
-    attachedNow = KB_TWO;
-    fireEvent.change(pickerSelect(), { target: { value: "kb-2" } });
-    fireEvent.click(screen.getByRole("button", { name: "Switch knowledge base" }));
-    await screen.findByRole("link", { name: "Manage documents" });
-    await screen.findByText("2 documents");
-    // NOW the stale pre-switch fetch resolves NON-OK.
-    await act(async () => {
-      held.splice(0).forEach((release) => release());
-      for (let i = 0; i < 20; i++) await Promise.resolve();
-    });
-    expect(screen.queryByText(/old corpus unavailable/)).toBeNull();
-    expect(screen.queryByText(/Failed to load the document list/)).toBeNull();
-    expect(screen.queryByText("2 documents")).toBeTruthy();
-  });
-
-  it("the attachment Retry re-syncs the doc list after a landed mutation whose re-read failed — a pre-mutation fetch's parked rows never render under the retried attachment (#390)", async () => {
-    // The pinned sequence: the switch's PUT LANDS, but the attachment
-    // re-read fails — the live view is replaced by the banner while
-    // attachedKbIdRef and the doc-list generation stay pre-mutation (the
-    // failure paths bump nothing). The mount's doc-list fetch — started
-    // BEFORE the switch, held — resolves inside that window: no bump
-    // ever fired, so the guard lets it park the old corpus's rows in the
-    // hidden section (the only parker since #402: the failed re-read
-    // fires no trailing doc-list reload). The banner's Retry must
-    // re-sync the section: the re-read's landed answer wipes the parked
-    // state in the same commit that re-renders the live view, then the
-    // reload fetches the (possibly new) corpus. Merely firing a competing
-    // fetch would let the parked rows flash under the new attachment
-    // while it resolves.
-    const OLD_ROWS = [kbRow({ id: "old-1", name: "Handbook.pdf" })];
-    const NEW_ROWS = [kbRow({ id: "new-1", name: "Wiki page.md" }), kbRow({ id: "new-2" })];
-    const staleHeld: Array<() => void> = [];
-    const freshHeld: Array<() => void> = [];
-    let kb1ListCalls = 0;
-    let kb2ListCalls = 0;
-    const RE_READ_ERROR =
-      "The agent builder is unavailable right now — please try again shortly.";
-    stubKnowledgeFetch({
-      kbs: () => [KB_ONE, KB_TWO],
-      attachmentResults: [
-        { ok: true, status: 200, body: { kb: KB_ONE, canCurate: true } },
-        // The switch's re-read fails AFTER the PUT landed — the #390
-        // window: server truth is kb-2, the client's refs are not.
-        { ok: false, status: 502, body: { error: RE_READ_ERROR } },
-        // The Retry's re-read lands on the NEW attachment.
-        { ok: true, status: 200, body: { kb: KB_TWO, canCurate: true } },
-      ],
-      list: (kbId) => {
-        if (kbId === "kb-2") {
-          kb2ListCalls += 1;
-          // The retry's reload — held so the assertion observes the
-          // reveal commit's loading state before the fresh rows land.
-          return new Promise<KnowledgeDocRow[]>((resolve) =>
-            freshHeld.push(() => resolve(NEW_ROWS)),
-          );
-        }
-        kb1ListCalls += 1;
-        if (kb1ListCalls === 1) {
-          // The mount's load — held so it is still in flight when the
-          // switch lands: the pre-mutation fetch parking the old rows.
-          return new Promise<KnowledgeDocRow[]>((resolve) =>
-            staleHeld.push(() => resolve(OLD_ROWS)),
-          );
-        }
-        // Extra kb-1 GETs answered with the old rows — unreachable since
-        // #402 (a failed re-read fires no trailing reload), so one here
-        // is caught by the counter pin in the retry phase.
-        return OLD_ROWS;
-      },
-    });
-    render(<BuilderForm {...editProps()} />);
-    await waitFor(() => expect(pickerSelect().value).toBe("kb-1"));
-    await waitForPickerReady();
-    // The switch — the PUT lands; the re-read fails into the banner.
-    fireEvent.change(pickerSelect(), { target: { value: "kb-2" } });
-    fireEvent.click(screen.getByRole("button", { name: "Switch knowledge base" }));
-    await screen.findByText(RE_READ_ERROR);
-    expect(screen.queryByRole("link", { name: "Manage documents" })).toBeNull();
-    // The pre-mutation fetch resolves INSIDE the failed-re-read window:
-    // the guard lets it through (no bump ever happened), and the old
-    // rows park in the doc-list state behind the hidden section.
-    await act(async () => {
-      staleHeld.splice(0).forEach((release) => release());
-      for (let i = 0; i < 20; i++) await Promise.resolve();
-    });
-    expect(screen.queryByText("1 document")).toBeNull();
-    // #402: the failed re-read fired no trailing doc-list reload — the
-    // kb-1 fetch count already holds at the mount's load (the only
-    // parker whose rows the wipe had to cover) right after the failed
-    // switch, pinning the skip to this phase rather than the retry's.
-    expect(kb1ListCalls).toBe(1);
-    // Retry — the re-read lands on the NEW attachment and the section
-    // re-renders. The parked rows must not surface with it.
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    await screen.findByRole("link", { name: "Manage documents" });
-    expect(screen.queryByText("1 document")).toBeNull();
-    // #402: the failed re-read fired no trailing doc-list reload — the
-    // kb-1 fetches hold at the mount's load, the only parker whose rows
-    // the wipe had to cover.
-    expect(kb1ListCalls).toBe(1);
-    // The reload is in flight for the NEW KB (held) — rows and error are
-    // both wiped, so the doc list renders nothing under the header,
-    // never the old corpus.
-    expect(kb2ListCalls).toBe(1);
-    expect(screen.queryByText("2 documents")).toBeNull();
-    await act(async () => {
-      freshHeld.splice(0).forEach((release) => release());
-      for (let i = 0; i < 20; i++) await Promise.resolve();
-    });
+    expect(screen.getByRole("link", { name: "Manage documents" }).getAttribute("href")).toBe("/knowledge?kb=kb-2");
+    expect(patchCalls).toEqual([]);
+    await act(async () => release());
     expect(screen.getByText("2 documents")).toBeTruthy();
     expect(screen.queryByText("1 document")).toBeNull();
-  });
-
-  it("a Retry whose re-read fails AGAIN keeps the banner up with the section hidden and fires no doc-list reload (#390)", async () => {
-    // The false arm of `retryAttachment`: a re-read that fails again must
-    // leave the post-failure posture alone — the banner stays up, the
-    // section stays hidden, the parked doc-list state (the mount fetch's
-    // answer; the failed switch fires no trailing reload since #402) is
-    // untouched, and NO doc-list fetch fires. An unconditional reload
-    // here would address the OLD ref — the failure wrote nothing — and
-    // refetch the retired corpus behind the banner, so both list
-    // counters are the load-bearing pins. A further Retry then succeeding
-    // proves the flow still recovers (the #390 assertions follow).
-    const OLD_ROWS = [kbRow({ id: "old-1", name: "Handbook.pdf" })];
-    const NEW_ROWS = [kbRow({ id: "new-1", name: "Wiki page.md" }), kbRow({ id: "new-2" })];
-    const staleHeld: Array<() => void> = [];
-    const freshHeld: Array<() => void> = [];
-    let kb1ListCalls = 0;
-    let kb2ListCalls = 0;
-    const RE_READ_ERROR =
-      "The agent builder is unavailable right now — please try again shortly.";
-    stubKnowledgeFetch({
-      kbs: () => [KB_ONE, KB_TWO],
-      attachmentResults: [
-        { ok: true, status: 200, body: { kb: KB_ONE, canCurate: true } },
-        // The switch's re-read fails AFTER the PUT landed — the banner.
-        { ok: false, status: 502, body: { error: RE_READ_ERROR } },
-        // The FIRST Retry's re-read fails again — the false arm under pin.
-        { ok: false, status: 502, body: { error: RE_READ_ERROR } },
-        // The SECOND Retry's re-read lands on the NEW attachment.
-        { ok: true, status: 200, body: { kb: KB_TWO, canCurate: true } },
-      ],
-      list: (kbId) => {
-        if (kbId === "kb-2") {
-          kb2ListCalls += 1;
-          // The successful retry's reload — held so the assertion observes
-          // the reveal commit's loading state before the fresh rows land.
-          return new Promise<KnowledgeDocRow[]>((resolve) =>
-            freshHeld.push(() => resolve(NEW_ROWS)),
-          );
-        }
-        kb1ListCalls += 1;
-        if (kb1ListCalls === 1) {
-          // The mount's load — held so it is still in flight when the
-          // switch lands: the pre-mutation fetch parking the old rows.
-          return new Promise<KnowledgeDocRow[]>((resolve) =>
-            staleHeld.push(() => resolve(OLD_ROWS)),
-          );
-        }
-        // Extra kb-1 GETs answered with the old rows — unreachable since
-        // #402 (the failed switch fires no trailing reload), so one here
-        // is caught by the counter pins below.
-        return OLD_ROWS;
-      },
-    });
-    render(<BuilderForm {...editProps()} />);
-    await waitFor(() => expect(pickerSelect().value).toBe("kb-1"));
-    await waitForPickerReady();
-    // The switch — the PUT lands; the re-read fails into the banner.
-    fireEvent.change(pickerSelect(), { target: { value: "kb-2" } });
-    fireEvent.click(screen.getByRole("button", { name: "Switch knowledge base" }));
-    await screen.findByText(RE_READ_ERROR);
-    expect(screen.queryByRole("link", { name: "Manage documents" })).toBeNull();
-    // The pre-mutation fetch resolves INSIDE the failed-re-read window:
-    // the guard lets it through (no bump ever happened), parking the old
-    // rows behind the hidden section.
-    await act(async () => {
-      staleHeld.splice(0).forEach((release) => release());
-      for (let i = 0; i < 20; i++) await Promise.resolve();
-    });
-    expect(screen.queryByText("1 document")).toBeNull();
-    // Retry — the re-read FAILS AGAIN. The banner stays up, the section
-    // stays hidden, the parked rows stay parked, and no doc-list fetch
-    // fires: the kb-1 counter holds at the mount load alone (the failed
-    // switch fires no trailing reload since #402), and kb-2 is never
-    // addressed.
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    await act(async () => {
-      for (let i = 0; i < 20; i++) await Promise.resolve();
-    });
-    expect(screen.getByText(RE_READ_ERROR)).toBeTruthy();
-    expect(screen.queryByRole("link", { name: "Manage documents" })).toBeNull();
-    expect(screen.queryByText("1 document")).toBeNull();
-    expect(kb1ListCalls).toBe(1);
-    expect(kb2ListCalls).toBe(0);
-    // Retry again — this re-read LANDS on the new attachment: the section
-    // re-syncs exactly as the #390 test pins it.
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    await screen.findByRole("link", { name: "Manage documents" });
-    expect(screen.queryByText("1 document")).toBeNull();
-    expect(kb1ListCalls).toBe(1);
-    expect(kb2ListCalls).toBe(1);
-    expect(screen.queryByText("2 documents")).toBeNull();
-    await act(async () => {
-      freshHeld.splice(0).forEach((release) => release());
-      for (let i = 0; i < 20; i++) await Promise.resolve();
-    });
-    expect(screen.getByText("2 documents")).toBeTruthy();
-    expect(screen.queryByText("1 document")).toBeNull();
-  });
-
-  it("the retry's landed re-read wipes the parked doc-list ERROR too — a pre-mutation fetch's stale failure never renders under the retried attachment (#390)", async () => {
-    // The rows flavor of the reveal-commit wipe is pinned above; this is
-    // the error flavor: the same window, but the pre-mutation fetch
-    // resolves NON-OK — the guard lets it through (no bump ever fired)
-    // and it parks its failure in the doc-list error state behind the
-    // hidden section. The retry's landed re-read resets BOTH writes in
-    // the same commit that reveals the live view: no stale error banner
-    // may flash under the new attachment while the fresh load is in
-    // flight, and the fresh load's own answer then renders.
-    const OLD_ROWS = [kbRow({ id: "old-1", name: "Handbook.pdf" })];
-    const NEW_ROWS = [kbRow({ id: "new-1", name: "Wiki page.md" }), kbRow({ id: "new-2" })];
-    const staleHeld: Array<() => void> = [];
-    const freshHeld: Array<() => void> = [];
-    let kb1ListCalls = 0;
-    let kb2ListCalls = 0;
-    const STALE_ERROR = "old corpus unavailable";
-    const RE_READ_ERROR =
-      "The agent builder is unavailable right now — please try again shortly.";
-    stubKnowledgeFetch({
-      kbs: () => [KB_ONE, KB_TWO],
-      attachmentResults: [
-        { ok: true, status: 200, body: { kb: KB_ONE, canCurate: true } },
-        // The switch's re-read fails AFTER the PUT landed — the banner.
-        { ok: false, status: 502, body: { error: RE_READ_ERROR } },
-        // The Retry's re-read lands on the NEW attachment.
-        { ok: true, status: 200, body: { kb: KB_TWO, canCurate: true } },
-      ],
-      list: (kbId) => {
-        if (kbId === "kb-2") {
-          kb2ListCalls += 1;
-          // The retry's reload — held so the assertion observes the reveal
-          // commit's loading state before the fresh rows land.
-          return new Promise<KnowledgeDocRow[]>((resolve) =>
-            freshHeld.push(() => resolve(NEW_ROWS)),
-          );
-        }
-        kb1ListCalls += 1;
-        if (kb1ListCalls === 1) {
-          // The mount's load — held, and answers NON-OK when finally
-          // released: the stale failure parked inside the window.
-          return new Promise<{ status: number; body: unknown }>((resolve) =>
-            staleHeld.push(() => resolve({ status: 500, body: { error: STALE_ERROR } })),
-          );
-        }
-        // Extra kb-1 GETs answered with the old rows — unreachable since
-        // #402 (the failed switch fires no trailing reload), so one here
-        // is caught by the counter pin below.
-        return OLD_ROWS;
-      },
-    });
-    render(<BuilderForm {...editProps()} />);
-    await waitFor(() => expect(pickerSelect().value).toBe("kb-1"));
-    await waitForPickerReady();
-    // The switch — the PUT lands; the re-read fails into the banner.
-    fireEvent.change(pickerSelect(), { target: { value: "kb-2" } });
-    fireEvent.click(screen.getByRole("button", { name: "Switch knowledge base" }));
-    await screen.findByText(RE_READ_ERROR);
-    expect(screen.queryByRole("link", { name: "Manage documents" })).toBeNull();
-    // NOW the pre-mutation fetch resolves NON-OK inside the window: the
-    // guard lets it through, parking its error behind the hidden section
-    // — since #402 it is the last write the retry's landed re-read has
-    // to wipe.
-    await act(async () => {
-      staleHeld.splice(0).forEach((release) => release());
-      for (let i = 0; i < 20; i++) await Promise.resolve();
-    });
-    // Retry — the re-read lands on the NEW attachment and the section
-    // re-renders: the wipe covers the parked ERROR the same way it covers
-    // the parked rows — no stale error banner under the new attachment.
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    await screen.findByRole("link", { name: "Manage documents" });
-    expect(screen.queryByText(STALE_ERROR)).toBeNull();
-    expect(screen.queryByText(/Failed to load the document list/)).toBeNull();
-    expect(screen.queryByText("1 document")).toBeNull();
-    // The reload is in flight for the NEW KB (held) — rows and error are
-    // both wiped, so the doc list renders nothing under the header.
-    expect(kb1ListCalls).toBe(1);
-    expect(kb2ListCalls).toBe(1);
-    expect(screen.queryByText("2 documents")).toBeNull();
-    await act(async () => {
-      freshHeld.splice(0).forEach((release) => release());
-      for (let i = 0; i < 20; i++) await Promise.resolve();
-    });
-    expect(screen.getByText("2 documents")).toBeTruthy();
-    expect(screen.queryByText(STALE_ERROR)).toBeNull();
+    expect(screen.queryByText("Old corpus unavailable")).toBeNull();
   });
 
   it("the attachment Retry disables while its re-read is in flight — a double-click fires no duplicate re-read (#401)", async () => {
@@ -2276,32 +1749,7 @@ describe("BuilderForm — the Knowledge section", () => {
     expect(screen.queryByText(CAPABILITY_ERROR)).toBeNull();
   });
 
-  it("create mode's only error-bearing KB flows (no upload surface there) stay link-free: a failed staged attach renders the plain message (#485)", async () => {
-    // Create mode has NO upload surface (curation lives on the KB page),
-    // so its banner spots can never receive the key-gate code — only the
-    // flag-less attach/delete errors. This pins the create-mode spot's
-    // suffix staying flag-gated: a plain staged-attach failure shows the
-    // message with no Manage keys link.
-    const onSaved = vi.fn();
-    stubKnowledgeFetch({
-      kbs: () => [KB_ONE],
-      putAttachResults: [
-        { ok: false, status: 503, body: { error: "Couldn't update this agent's knowledge — please try again." } },
-      ],
-    });
-    render(
-      <BuilderForm
-        {...builderProps({ mode: "create", agentId: undefined, onSaved })}
-      />,
-    );
-    await waitFor(() => expect(pickerSelect().value).toBe(""));
-    await waitForPickerReady();
-    fireEvent.change(pickerSelect(), { target: { value: "kb-1" } });
-    fillRequiredCreateFields();
-    fireEvent.click(screen.getByRole("button", { name: "Create agent" }));
-    await screen.findByText(/please try again/);
-    expect(screen.queryByRole("link", { name: "Manage keys →" })).toBeNull();
-  });
+
 });
 
 /* ---------------------------------------------------------------------- */

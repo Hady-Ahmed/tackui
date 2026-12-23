@@ -17,8 +17,6 @@ import {
   groupModelsByProvider,
   groupToolsByToolkit,
   hasProcessingDocs,
-  knowledgeAttachmentAction,
-  KNOWLEDGE_ATTACHMENT_ACTION_LABEL,
   knowledgeCapabilityState,
   knowledgeDateLabel,
   knowledgeFileError,
@@ -1484,30 +1482,5 @@ describe("URL combo 400 copy lockstep (#251)", () => {
     const service = readFileSync(join(process.cwd(), "agent-builder", "knowledge_api.py"), "utf8");
     expect(proxy).toMatch(/URL ingest uses the platform's page reader/);
     expect(service).toMatch(/URL ingest uses the platform's page reader/);
-  });
-});
-
-describe("knowledgeAttachmentAction — the picker's verb per (selected, attached)", () => {
-  it("nothing attached + a KB selected → attach", () => {
-    expect(knowledgeAttachmentAction(null, "kb-1")).toBe("attach");
-  });
-
-  it("a different KB attached + another selected → switch (one publish)", () => {
-    expect(knowledgeAttachmentAction("kb-1", "kb-2")).toBe("switch");
-  });
-
-  it("a KB attached + nothing selected → detach", () => {
-    expect(knowledgeAttachmentAction("kb-1", null)).toBe("detach");
-  });
-
-  it("the selection matching the attachment → null (no button)", () => {
-    expect(knowledgeAttachmentAction("kb-1", "kb-1")).toBeNull();
-    expect(knowledgeAttachmentAction(null, null)).toBeNull();
-  });
-
-  it("every action carries a button label", () => {
-    for (const action of ["attach", "switch", "detach"] as const) {
-      expect(KNOWLEDGE_ATTACHMENT_ACTION_LABEL[action]).toBeTruthy();
-    }
   });
 });

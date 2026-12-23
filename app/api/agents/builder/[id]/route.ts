@@ -21,6 +21,7 @@ import {
 } from "@/lib/agents/agent-store";
 import {
   builderUpdateBodySchema,
+  type BuilderUpdateInput,
   buildComponentConfig,
   buildRequirements,
   type AgentosModel,
@@ -38,7 +39,7 @@ import {
   AgentosError,
   BuilderValidationError,
 } from "@/lib/agents/builder";
-import type { AgentRequirements } from "@/lib/agents/agents.config";
+import type { AgentEntry, AgentRequirements } from "@/lib/agents/agents.config";
 import { getCurrentUser } from "@/lib/auth/context";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import {
@@ -52,6 +53,8 @@ import { agentosErrorResponse } from "@/lib/agents/builder";
 import { logError } from "@/lib/log/error";
 import { validationFailedResponse } from "@/lib/api/validation";
 import { unpublishListingForDeletedSourceAgent } from "@/lib/catalog/template-store";
+import { getKnowledgeBaseByStorageKey } from "@/lib/agents/kb-store";
+import { withBuilderKnowledgeBase, withoutKnowledge, type BuilderKnowledgeTarget } from "@/lib/agents/kb-attachment";
 
 export async function PATCH(
   request: Request,
@@ -108,6 +111,32 @@ export async function PATCH(
   }
   const patch = parsed.data;
 
+  const remoteAgentId = existing.remoteAgentId;
+  const targetId = patch.knowledgeBase?.id;
+  if (targetId) {
+    try {
+      return await withBuilderKnowledgeBase(user.orgId, targetId, async (target) => {
+        // The agent may have been edited while this request waited for the corpus.
+        const fresh = await getAgent(id, user.orgId);
+        if (!fresh || fresh.remoteAgentId !== remoteAgentId) {
+          return NextResponse.json({ error: "Agent not found" }, { status: 404 });
+        }
+        return saveBuilderAgent(fresh, remoteAgentId, patch, target);
+      });
+    } catch (err) {
+      return agentosErrorResponse(err);
+    }
+  }
+  return saveBuilderAgent(existing, remoteAgentId, patch);
+}
+
+async function saveBuilderAgent(
+  existing: AgentEntry,
+  remoteAgentId: string,
+  patch: BuilderUpdateInput,
+  target?: BuilderKnowledgeTarget,
+) {
+  const { id, orgId } = existing;
   // Guard source for both AgentOS writes — one GET before any writes.
   // SAFE to reuse one version across both writes: agno's component meta
   // PATCH (name/description) does NOT bump the version — only config
@@ -117,7 +146,7 @@ export async function PATCH(
   // case. (Verified against agno's components router at the spike.)
   let component;
   try {
-    component = await getAgentosComponent(existing.remoteAgentId);
+    component = await getAgentosComponent(remoteAgentId);
   } catch (err) {
     return agentosErrorResponse(err);
   }
@@ -129,11 +158,12 @@ export async function PATCH(
   }
 
   const metaChanged = patch.name !== undefined || patch.description !== undefined;
-  const configChanged =
+  const definitionChanged =
     patch.instructions !== undefined ||
     patch.model !== undefined ||
     patch.tools !== undefined ||
     patch.connectors !== undefined;
+  const configChanged = definitionChanged || patch.knowledgeBase !== undefined;
 
   // Resolve the next local-row values (the compensating revert needs the
   // existing ones regardless).
@@ -148,23 +178,42 @@ export async function PATCH(
   // patch changed the config.
   let referencedConnectors: Array<{ id: string; url: string; name: string }> = [];
 
+  let currentConfig: Record<string, unknown> | undefined;
+  let knowledgeRef: ReturnType<typeof knowledgeRefOf> = null;
   if (configChanged) {
-    // The current config is read on EVERY config-publishing PATCH: the
-    // knowledge ref lives ONLY in the stored config (run truth — the
-    // local snapshot carries the embedding contract, never the corpus
-    // name) and must be carried through VERBATIM, or every unrelated
-    // edit would silently detach the corpus — or, worse since explicit
-    // attachment, re-point the agent at a corpus its KB row doesn't name
-    // (a derivation from the component id is wrong for KB-scoped storage
-    // keys). The instructions fallback below reuses this same read.
-    let currentConfig: Record<string, unknown> | undefined;
     try {
-      currentConfig = await getAgentosCurrentConfig(existing.remoteAgentId);
+      currentConfig = await getAgentosCurrentConfig(remoteAgentId);
+      knowledgeRef = knowledgeRefOf(currentConfig ?? {});
+      if (patch.knowledgeBase) {
+        if (!currentConfig) {
+          return NextResponse.json({ error: "Couldn't read the current agent configuration. Reload and try again." }, { status: 409 });
+        }
+        const attached = knowledgeRef && await getKnowledgeBaseByStorageKey(knowledgeRef.name, orgId);
+        const currentId = attached?.id ?? null;
+        if (currentId !== patch.knowledgeBase.expectedId && currentId !== patch.knowledgeBase.id) {
+          return NextResponse.json({
+            error: "This agent's knowledge base changed. Check its current attachment and try again.",
+            code: "KNOWLEDGE_ATTACHMENT_CHANGED",
+          }, { status: 409 });
+        }
+        knowledgeRef = target?.ref ?? null;
+      }
     } catch (err) {
       return agentosErrorResponse(err);
     }
-    const knowledgeRef = knowledgeRefOf(currentConfig ?? {});
+  }
 
+  if (patch.knowledgeBase && !definitionChanged && currentConfig && existing.requirements) {
+    // An attachment-only edit preserves the rest of the config, including
+    // older model and tool definitions that may have left the live catalog.
+    nextConfig = { ...currentConfig };
+    if (patch.name !== undefined) nextConfig.name = patch.name;
+    if (target) nextConfig.knowledge = target.ref;
+    else delete nextConfig.knowledge;
+    nextRequirements = target
+      ? { ...existing.requirements, knowledge: target.contract }
+      : withoutKnowledge(existing.requirements);
+  } else if (configChanged) {
     // Config changes re-derive platformTier from the catalog + tool
     // parameters from the registry (same trust posture as create).
     let models, platformTools;
@@ -261,7 +310,7 @@ export async function PATCH(
     // explicit.
     let connectorRefs: Array<{ id: string; name: string }> = [];
     if (patch.connectors !== undefined) {
-      const orgConnectors = await getConnectorsByNames(user.orgId, patch.connectors);
+      const orgConnectors = await getConnectorsByNames(orgId, patch.connectors);
       const missing = patch.connectors.filter((name) => !orgConnectors.has(name));
       if (missing.length) {
         return NextResponse.json(
@@ -280,7 +329,7 @@ export async function PATCH(
     } else {
       const preserved = existing.requirements?.connectors ?? [];
       const orgConnectors = await getConnectorsByIds(
-        user.orgId,
+        orgId,
         preserved.map((c) => c.id),
       );
       const missing = preserved.filter((c) => !orgConnectors.has(c.id));
@@ -316,7 +365,9 @@ export async function PATCH(
     // the contract from the capability signal, so the run gate regains its
     // key demand; the read fails the PATCH the same way the config read
     // above it does (the publish it precedes needs the same service).
-    let knowledge = knowledgeRef ? existing.requirements?.knowledge : undefined;
+    let knowledge = patch.knowledgeBase
+      ? target?.contract
+      : knowledgeRef ? existing.requirements?.knowledge : undefined;
     if (knowledgeRef && !knowledge) {
       let signal;
       try {
@@ -330,7 +381,7 @@ export async function PATCH(
     }
     try {
       nextConfig = buildComponentConfig(
-        existing.remoteAgentId,
+        remoteAgentId,
         { ...spec, connectorIds, ...(knowledgeRef ? { knowledgeRef } : {}) },
         model,
         platformTools,
@@ -361,14 +412,14 @@ export async function PATCH(
         description: nextLocal.description,
         ...(nextRequirements ? { requirements: nextRequirements } : {}),
       },
-      user.orgId,
+      orgId,
     );
   } catch (err) {
     // Same guard as the create route — a zod failure on a merged legacy
     // row or a transient DB error must not escape as a raw stack-trace 500.
     logError("[builder] local update failed", err, {
       agentId: id,
-      orgId: user.orgId,
+      orgId,
     });
     return NextResponse.json(
       { error: "Couldn't update the agent — please try again." },
@@ -383,7 +434,7 @@ export async function PATCH(
   try {
     if (metaChanged) {
       await updateAgentosComponentMeta(
-        existing.remoteAgentId,
+        remoteAgentId,
         {
           ...(patch.name !== undefined ? { name: patch.name } : {}),
           ...(patch.description !== undefined ? { description: patch.description } : {}),
@@ -402,7 +453,7 @@ export async function PATCH(
         await ensurePlatformConnectors(referencedConnectors);
       }
       await updateAgentosConfig(
-        existing.remoteAgentId,
+        remoteAgentId,
         nextConfig,
         component.current_version ?? 0,
       );
@@ -437,18 +488,22 @@ export async function PATCH(
       // snapshot from it; on any failure fall back to the pre-patch
       // snapshot below.
       let rederived: AgentRequirements | null = null;
-      if (existing.remoteAgentId) {
+      if (remoteAgentId) {
         try {
           // Catalogs are re-fetched here (the main flow's copies are
           // block-scoped): on a 409 the concurrent editor may have also
           // changed what models/tools exist, and this is a failure path —
           // one extra round trip is the right price for a correct revert.
           const [currentConfig, models, tools, connectors] = await Promise.all([
-            getAgentosCurrentConfig(existing.remoteAgentId),
+            getAgentosCurrentConfig(remoteAgentId),
             fetchAgentosModels(),
             fetchBuilderTools(),
-            listConnectors(user.orgId),
+            listConnectors(orgId),
           ]);
+          const servedRef = knowledgeRefOf(currentConfig ?? {});
+          const servedContract = servedRef?.name === target?.ref.name
+            ? target?.contract ?? existing.requirements?.knowledge
+            : existing.requirements?.knowledge;
           rederived = deriveRequirementsFromConfig(
             currentConfig,
             models,
@@ -460,7 +515,7 @@ export async function PATCH(
             // ref without it refuses the derivation — the fallback
             // below then preserves the pre-patch snapshot, which is
             // exactly the "pre-patch shape intact" contract).
-            existing.requirements?.knowledge,
+            servedContract,
           );
         } catch (err) {
           logError(
@@ -472,10 +527,10 @@ export async function PATCH(
       revert.requirements = rederived ?? existing.requirements ?? null;
     }
     if (Object.keys(revert).length > 0) {
-      await updateAgent(id, revert, user.orgId).catch((revertErr) => {
+      await updateAgent(id, revert, orgId).catch((revertErr) => {
         logError("[builder] compensating local revert failed", revertErr, {
           agentId: id,
-          orgId: user.orgId,
+          orgId,
         });
       });
     }
@@ -490,9 +545,9 @@ export async function PATCH(
       // meta edit in this window diverges either way (same tradeoff the
       // local revert makes); log-and-continue like the delete path.
       try {
-        const fresh = await getAgentosComponent(existing.remoteAgentId);
+        const fresh = await getAgentosComponent(remoteAgentId);
         await updateAgentosComponentMeta(
-          existing.remoteAgentId,
+          remoteAgentId,
           {
             ...(patch.name !== undefined ? { name: existing.name } : {}),
             ...(patch.description !== undefined ? { description: existing.description } : {}),
@@ -502,7 +557,7 @@ export async function PATCH(
       } catch (metaRevertErr) {
         logError("[builder] compensating component-meta revert failed", metaRevertErr, {
           agentId: id,
-          remoteAgentId: existing.remoteAgentId,
+          remoteAgentId: remoteAgentId,
         });
       }
     }
@@ -527,19 +582,19 @@ export async function PATCH(
   // try: reverting a landed publish over a stamp hiccup would be wrong).
   if (configChanged && nextConfig) {
     try {
-      const published = await getAgentosComponent(existing.remoteAgentId);
+      const published = await getAgentosComponent(remoteAgentId);
       if (published.current_version !== null) {
         await stampAgentComponentVersion(
           id,
-          user.orgId,
+          orgId,
           published.current_version,
         );
       }
     } catch (stampErr) {
       logError("[builder] component-version stamp failed", stampErr, {
         agentId: id,
-        orgId: user.orgId,
-        remoteAgentId: existing.remoteAgentId,
+        orgId,
+        remoteAgentId: remoteAgentId,
       });
     }
   }

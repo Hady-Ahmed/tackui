@@ -696,6 +696,7 @@ export const builderCreateBodySchema = z.object({
   // the update schema below must keep them plain-optional.
   tools: builderCreateFields.tools.default([]),
   connectors: builderCreateFields.connectors.default([]),
+  knowledgeBaseId: z.string().min(1).max(200).optional(),
 });
 export type BuilderCreateInput = z.infer<typeof builderCreateBodySchema>;
 
@@ -717,6 +718,10 @@ export const builderUpdateBodySchema = z
     model: builderCreateFields.model.optional(),
     tools: builderCreateFields.tools.optional(),
     connectors: builderCreateFields.connectors.optional(),
+    knowledgeBase: z.object({
+      id: z.string().min(1).max(200).nullable(),
+      expectedId: z.string().min(1).max(200).nullable(),
+    }).optional(),
   })
   .refine(
     (v) => Object.keys(v).length > 0,

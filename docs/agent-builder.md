@@ -493,9 +493,10 @@ all (404, not 403 — no existence oracle for foreign rows).
 - **Publishing is presence-based, not value-based.** `configChanged` —
   the trigger for a config publish — is decided from which config
   fields the body *carries*: `instructions`, `model`, `tools`,
-  `connectors` (any one present republishes the full config, unpatched
+  `connectors` and `knowledgeBase`. Recipe fields republish the config, unpatched
   fields preserved from the stored config/snapshot — a row that predates
-  the snapshot contract 409s instead). Carried values are
+  the snapshot contract 409s instead. A knowledge-only change can apply
+  directly to the current config when the snapshot exists. Carried values are
   never compared against the stored config, and the `current_version`
   CAS guard serializes concurrent edits — it does not dedupe same-value
   patches. A non-form caller (a script, a second API client) that
@@ -1992,25 +1993,26 @@ half shipped in #235; the builder UI's Knowledge section and the run-gate
   contract — exactly one item rides the run (the first delivery
   survives, matching the model-wins convention above). Without knowledge
   in the snapshot the check is a passthrough.
-- **The builder form's Knowledge section** lets an author attach,
-  switch, or detach one org knowledge base using the explicit attachment
-  route. The picker lists the org's bases and confirms edit-mode changes
-  with an action button. Create mode stages the choice until the agent
-  exists. If attachment fails after creation, the form offers Retry or
-  Skip and keeps the create button disabled to prevent duplicates.
-  Capability and attachment read failures show Retry. A failed
-  attachment read leaves the picker unavailable until it can show the
-  current attachment.
-- The editor shows the attached base and its document count. **Manage
-  documents** opens the selected base on `/knowledge` in a new tab,
-  preserving the editor's draft. Members without document curation
-  access see **View documents**. The count refreshes when focus returns
-  to the editor and while documents are processing. Switching bases
-  clears the previous count and rejects any older in-flight response.
-  Document uploads and deletion live on the Knowledge bases page.
-  The builder still shows the embedding key requirement for an attached
-  base, with duplicate provider notices combined when the model uses
-  the same key.
+- **The builder form's Knowledge base picker** stages attachments with
+  the rest of the settings. Creating an agent includes the selected KB
+  in the initial config. In edit mode, **Save changes** applies attach,
+  switch, or detach in the same guarded config publish as other edits.
+  The builder PATCH accepts `knowledgeBase: {id, expectedId}`. A null
+  `id` detaches, a null `expectedId` means the viewer reviewed an
+  unattached agent, and an omitted field preserves the saved attachment.
+  The route holds the target corpus lock through save and rejects a
+  concurrently changed attachment with `KNOWLEDGE_ATTACHMENT_CHANGED`.
+  **Check current attachment** refreshes the saved reference while
+  keeping the unsaved selection and the rest of the draft. When only
+  the attachment changes, the builder preserves untouched model and
+  tool definitions in the stored config.
+- The document count and **Manage documents** link follow the picker's
+  selection before save. The link opens that base on `/knowledge` in a
+  separate tab. Members without curation access see **View documents**.
+  The count refreshes when focus returns to the editor and while
+  documents are processing. Changing the selection cancels the old
+  summary request. The editor also shows the embedding key requirement
+  without repeating the same missing-key notice from the model field.
 
 ## Not in Phase 1
 

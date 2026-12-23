@@ -87,6 +87,7 @@ import type { AgentEntry } from "@/lib/agents/agents.config";
 import { getSyntheticAdmin } from "@/lib/auth/context";
 import { runMigrations } from "@/lib/db/migrate";
 import { query } from "@/lib/db/pg";
+import { createKnowledgeBase } from "@/lib/agents/kb-store";
 
 
 const MODELS = [
@@ -214,6 +215,7 @@ beforeEach(async () => {
     }
   }
   await query(`DELETE FROM agent_templates`);
+  await query(`DELETE FROM knowledge_bases`);
   agent = await createFixture();
 });
 
@@ -503,6 +505,98 @@ describe("PATCH /api/agents/builder/[id]", () => {
     mockGetComponent.mockRejectedValue(new AgentosError(503, "agentos offline"));
     const res = await patchAgent(agent.id, { name: "Renamed" });
     expect(res.status).toBe(503);
+  });
+
+  describe("saving knowledge with the agent definition", () => {
+    const embedder = { provider: "openai", model: "text-embedding-3-small" };
+
+    it.each(["attach", "switch", "detach"] as const)("publishes %s with the other edits in one config version", async (action) => {
+      const previous = await createKnowledgeBase({ name: "Current", createdBy: authorId }, testOrg);
+      const next = await createKnowledgeBase({ name: "Next", createdBy: authorId }, testOrg);
+      if (action !== "attach") {
+        mockGetCurrentConfig.mockResolvedValue({
+          instructions: ["base prompt"],
+          knowledge: { name: previous.storageKey },
+        });
+      }
+      const response = await patchAgent(agent.id, {
+        description: "Updated description",
+        instructions: "Updated instructions",
+        knowledgeBase: { id: action === "detach" ? null : next.id, expectedId: action === "attach" ? null : previous.id },
+      });
+
+      expect(response.status).toBe(200);
+      expect(mockUpdateConfig).toHaveBeenCalledTimes(1);
+      const [, config, version] = mockUpdateConfig.mock.calls[0];
+      expect(version).toBe(3);
+      expect(config.instructions).toEqual(["Updated instructions"]);
+      expect(config.knowledge).toEqual(action === "detach" ? undefined : { name: next.storageKey });
+      const saved = await getAgent(agent.id, testOrg);
+      expect(saved?.description).toBe("Updated description");
+      expect(saved?.requirements?.knowledge).toEqual(action === "detach" ? undefined : embedder);
+    });
+
+    it("preserves unmodified configuration when saving only a knowledge change", async () => {
+      const kb = await createKnowledgeBase({ name: "Guide", createdBy: authorId }, testOrg);
+      const current = { model: { id: "retired-model" }, tools: [{ name: "retired-tool" }], instructions: ["Original"] };
+      mockGetCurrentConfig.mockResolvedValue(current);
+
+      const response = await patchAgent(agent.id, { knowledgeBase: { id: kb.id, expectedId: null } });
+
+      expect(response.status).toBe(200);
+      expect(mockFetchModels).not.toHaveBeenCalled();
+      expect(mockUpdateConfig).toHaveBeenCalledWith(agent.remoteAgentId, {
+        ...current, knowledge: { name: kb.storageKey },
+      }, 3);
+    });
+
+    it("rejects a stale attachment before saving any of the requested edits", async () => {
+      const current = await createKnowledgeBase({ name: "Current", createdBy: authorId }, testOrg);
+      const next = await createKnowledgeBase({ name: "Next", createdBy: authorId }, testOrg);
+      mockGetCurrentConfig.mockResolvedValue({ instructions: ["Original"], knowledge: { name: current.storageKey } });
+
+      const response = await patchAgent(agent.id, { name: "Renamed", knowledgeBase: { id: next.id, expectedId: null } });
+
+      expect(response.status).toBe(409);
+      expect((await response.json()).code).toBe("KNOWLEDGE_ATTACHMENT_CHANGED");
+      expect(mockUpdateMeta).not.toHaveBeenCalled();
+      expect(mockUpdateConfig).not.toHaveBeenCalled();
+      expect((await getAgent(agent.id, testOrg))?.name).toBe(agent.name);
+    });
+
+    it("rejects a knowledge base outside the agent's workspace", async () => {
+      const foreign = await createKnowledgeBase({ name: "Other workspace", createdBy: AUTHOR }, AUTHOR_ORG);
+      const response = await patchAgent(agent.id, { name: "Renamed", knowledgeBase: { id: foreign.id, expectedId: null } });
+      expect(response.status).toBe(404);
+      expect(mockFetchKnowledgeConfig).not.toHaveBeenCalled();
+      expect(mockUpdateConfig).not.toHaveBeenCalled();
+      expect((await getAgent(agent.id, testOrg))?.name).toBe(agent.name);
+    });
+
+    it("restores the old metadata and knowledge contract when the combined publish fails", async () => {
+      const previous = await createKnowledgeBase({ name: "Previous", createdBy: authorId }, testOrg);
+      const kb = await createKnowledgeBase({ name: "Selected", createdBy: authorId }, testOrg);
+      const original = await createFixture({
+        requirements: { ...agent.requirements!, knowledge: embedder },
+      });
+      mockGetCurrentConfig.mockResolvedValue({
+        instructions: ["Old prompt"], knowledge: { name: previous.storageKey },
+      });
+      mockUpdateConfig.mockRejectedValueOnce(new AgentosError(502, "Publish failed"));
+
+      const response = await patchAgent(original.id, {
+        name: "Renamed",
+        instructions: "New prompt",
+        knowledgeBase: { id: kb.id, expectedId: previous.id },
+      });
+
+      expect(response.status).toBe(502);
+      expect(mockUpdateConfig).toHaveBeenCalledTimes(1);
+      expect(mockUpdateMeta).toHaveBeenLastCalledWith(original.remoteAgentId, { name: original.name }, 3);
+      const saved = await getAgent(original.id, testOrg);
+      expect(saved?.name).toBe(original.name);
+      expect(saved?.requirements).toEqual(original.requirements);
+    });
   });
 
   describe("knowledge ref preservation on config-publishing PATCHes (#235, #375)", () => {

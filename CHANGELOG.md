@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: Save knowledge base changes with the agent.** The builder has
+  one picker with the selected base's document count and management link.
+  Attaching, switching, or detaching saves with the rest of the agent's settings.
+
 - **Changed: Edit your builder agents from chat.** The sidebar pencil opens
   the editor with a return link to the current conversation. Save changes
   in place, open chat separately, and manage documents in Knowledge bases.

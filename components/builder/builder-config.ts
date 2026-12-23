@@ -679,7 +679,6 @@ export const KNOWLEDGE_POLL_MS = 5000;
  *  Create mode has no agent id yet (the attachment route is author-gated
  *  on a SAVED agent), so a picked KB is applied by the save flow's attach
  *  call, right after the agent exists. */
-export const KNOWLEDGE_STAGED_NOTE = "is attached when you save the agent.";
 
 /** The Files row's helper line — the live upload rows' single source of
  *  copy. */
@@ -1071,6 +1070,7 @@ export interface KnowledgeBaseSummary {
   id: string;
   /** Display name — renamable on the KB page; never used for resolution. */
   name: string;
+  createdBy?: string;
 }
 
 /**
@@ -1083,12 +1083,10 @@ export interface KnowledgeBaseSummary {
  *               ref exists.
  * - none      — the config carries no ref (or a dangling ref with no KB
  *               row — the picker's attach converges it).
- * - attached  — the resolved KB row; the live view renders against it.
+ * - attached  — the resolved KB row is the saved selection.
  *               `canCurate` is the viewer's curation bit, server-derived
  *               from the same predicate the KB content routes gate on —
- *               the live view renders its upload/delete controls or its
- *               read-only note from it (#384), never from a client-side
- *               re-derivation of the membership rule.
+ *               the picker uses it for the document management link.
  */
 export type KnowledgeAttachmentState =
   | { kind: "loading" }
@@ -1102,33 +1100,3 @@ export type KnowledgeAttachmentState =
  *  different endpoint, and the error must not claim to know why. */
 export const KNOWLEDGE_ATTACHMENT_MALFORMED_ERROR =
   "Couldn't read the attached knowledge base — try again shortly.";
-
-/**
- * The picker's action for the (selected, attached) pair — the explicit
- * label under the select, and the verb the form wires:
- * - "attach"  — nothing attached, a KB selected → PUT.
- * - "switch"  — a different KB attached, another selected → PUT (the
- *   route does one publish carrying the new ref).
- * - "detach"  — a KB attached, "none" selected → DELETE.
- * - null      — the selection matches the attachment: nothing to do.
- */
-export type KnowledgeAttachmentAction = "attach" | "switch" | "detach";
-
-export function knowledgeAttachmentAction(
-  attachedId: string | null,
-  selectedId: string | null,
-): KnowledgeAttachmentAction | null {
-  if (selectedId === attachedId) return null;
-  if (selectedId === null) return attachedId === null ? null : "detach";
-  return attachedId === null ? "attach" : "switch";
-}
-
-export const KNOWLEDGE_ATTACHMENT_ACTION_LABEL: Record<
-  KnowledgeAttachmentAction,
-  string
-> = {
-  attach: "Attach knowledge base",
-  switch: "Switch knowledge base",
-  detach: "Detach knowledge base",
-};
-

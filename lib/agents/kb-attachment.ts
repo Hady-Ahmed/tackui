@@ -40,6 +40,7 @@ import {
   deriveRequirementsFromConfig,
   fetchAgentosModels,
   fetchBuilderTools,
+  fetchKnowledgeConfig,
   getAgentosComponent,
   getAgentosCurrentConfig,
   knowledgeRefOf,
@@ -48,6 +49,7 @@ import {
 import { getAgent, stampAgentComponentVersion, updateAgent } from "@/lib/agents/agent-store";
 import {
   deleteKnowledgeBase,
+  getKnowledgeBase,
   type KbEntry,
 } from "@/lib/agents/kb-store";
 import { listConnectors } from "@/lib/connectors/connector-store";
@@ -83,11 +85,46 @@ export function kbAttachmentLockKey(orgId: string, storageKey: string): string {
   return `knowledge_base:${orgId}:${storageKey}`;
 }
 
+export type BuilderKnowledgeTarget = {
+  ref: KnowledgeRef;
+  contract: NonNullable<AgentRequirements["knowledge"]>;
+};
+
+/** Keep the target corpus alive through the builder's full create or save. */
+export async function withBuilderKnowledgeBase<T>(
+  orgId: string,
+  kbId: string,
+  save: (target: BuilderKnowledgeTarget) => Promise<T>,
+): Promise<T> {
+  const kb = await getKnowledgeBase(kbId, orgId);
+  if (!kb) throw new AgentosError(404, "Knowledge base not found.");
+
+  try {
+    return await withKeyedLock(kbAttachmentLockKey(orgId, kb.storageKey), async () => {
+      const current = await getKnowledgeBase(kbId, orgId);
+      if (!current) throw new AgentosError(404, "Knowledge base not found.");
+      const capability = await fetchKnowledgeConfig();
+      if (!capability.enabled) {
+        throw new AgentosError(400, "Knowledge isn't enabled on this deployment.");
+      }
+      return save({
+        ref: { name: current.storageKey },
+        contract: { provider: capability.provider, model: capability.model },
+      });
+    });
+  } catch (error) {
+    if (error instanceof KeyedLockUnavailableError) {
+      throw new AgentosError(503, "Couldn't save this agent's knowledge base — please try again.");
+    }
+    throw error;
+  }
+}
+
 /** The snapshot minus its knowledge field (the detach diff — exact, since
  *  attach/detach change nothing else in the config). Rest, not a hand-listed
  *  shape: a future AgentRequirements field must survive the fallback, not
  *  be silently dropped with knowledge. */
-function withoutKnowledge(requirements: AgentRequirements): AgentRequirements {
+export function withoutKnowledge(requirements: AgentRequirements): AgentRequirements {
   const rest: AgentRequirements = { ...requirements };
   delete rest.knowledge;
   return rest;

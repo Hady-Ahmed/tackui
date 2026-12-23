@@ -27,6 +27,7 @@ import {
 import {
   agentosErrorResponse,
   builderCreateBodySchema,
+  type BuilderCreateInput,
   buildComponentConfig,
   buildRequirements,
   createAgentosComponent,
@@ -39,10 +40,11 @@ import {
   BuilderValidationError,
   AGENTOS_USER_SCOPE,
 } from "@/lib/agents/builder";
+import { withBuilderKnowledgeBase, type BuilderKnowledgeTarget } from "@/lib/agents/kb-attachment";
 import { builderEndpoint } from "@/lib/config/agentos";
 import { getConnectorsByNames } from "@/lib/connectors/connector-store";
 import { ensurePlatformConnectors } from "@/lib/connectors/platform-sync";
-import { getCurrentUser } from "@/lib/auth/context";
+import { getCurrentUser, type RequestUser } from "@/lib/auth/context";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import { logError } from "@/lib/log/error";
 import { checkAgentCountLimit } from "@/lib/plans/enforcement";
@@ -74,6 +76,23 @@ export async function POST(request: Request) {
   const planLimited = await checkAgentCountLimit(user.orgId);
   if (planLimited) return planLimited;
 
+  if (spec.knowledgeBaseId) {
+    try {
+      return await withBuilderKnowledgeBase(user.orgId, spec.knowledgeBaseId, (target) =>
+        createBuilderAgent(user, spec, target),
+      );
+    } catch (err) {
+      return agentosErrorResponse(err);
+    }
+  }
+  return createBuilderAgent(user, spec);
+}
+
+async function createBuilderAgent(
+  user: RequestUser,
+  spec: BuilderCreateInput,
+  knowledge?: BuilderKnowledgeTarget,
+) {
   // AgentOS round trips first — models catalog (tiering) + tools catalog
   // (palette + parameters). Failures here are 502/503 before anything is
   // written.
@@ -126,7 +145,12 @@ export async function POST(request: Request) {
   let config: Record<string, unknown>;
   let requirements;
   try {
-    config = buildComponentConfig(remoteAgentId, { ...spec, connectorIds }, model, platformTools);
+    config = buildComponentConfig(
+      remoteAgentId,
+      { ...spec, connectorIds, knowledgeRef: knowledge?.ref },
+      model,
+      platformTools,
+    );
     // Same tool validation as buildComponentConfig — guarded too so a
     // stale tool name can never escape as a raw 500. buildRequirements
     // carries the connector refs as {id, name}: the id is the stable
@@ -137,6 +161,7 @@ export async function POST(request: Request) {
       {
         ...spec,
         connectors: referencedConnectors.map((row) => ({ id: row.id, name: row.name })),
+        knowledge: knowledge?.contract,
       },
       model,
       platformTools,

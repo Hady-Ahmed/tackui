@@ -325,10 +325,15 @@ row's right edge.
 - **Attached agents** lists agents that use the base. **Attach to agent**
   offers builder agents the viewer owns. If the agent already uses a
   different base, the picker names it before the viewer confirms the
-  switch. The attach request sends `expectedKbId` with the reviewed
+  switch. This page's attach request sends `expectedKbId` with the reviewed
   base ID, or `null` for an unattached agent. The route returns 409
   if the attachment changed to a different base in the meantime.
   **Try in chat** opens chat with the corresponding agent selected.
+- In the **agent builder**, the picker shows the selected base's
+  document count and links directly to its management panel.
+  Attachment changes apply with the rest of the agent's settings on
+  **Save changes**. The Knowledge bases page can still attach an agent
+  directly from that base.
 - **Sidebar**: the **Knowledge bases** link above the account controls opens
   `/knowledge`. The collapsed rail shows the same link as an icon.
 
