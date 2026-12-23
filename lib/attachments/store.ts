@@ -126,7 +126,8 @@ export async function retainChatAttachments(
 
 export async function expireThreadAttachments(db: PgQueryable, threadId: string): Promise<void> {
   await db.query(
-    "UPDATE chat_attachments SET expires_at = COALESCE(LEAST(expires_at, now()), now()) WHERE thread_id = $1 AND ready",
+    `UPDATE chat_attachments SET expires_at = now()
+     WHERE thread_id = $1 AND ready AND (expires_at IS NULL OR expires_at > now())`,
     [threadId],
   );
 }

@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
+  AGENT_ATTACHMENT_TOO_LARGE_MESSAGE,
   AGENT_CREDENTIAL_UNDECRYPTABLE_MESSAGE,
   AGENT_ENDPOINT_UNREACHABLE_MESSAGE,
   GENERIC_RUN_FAILURE_MESSAGE,
@@ -34,6 +35,10 @@ describe("authorActionableRunFailureMessage", () => {
 });
 
 describe("classifyRunFailure", () => {
+  it("keeps the agent size rejection message", () => {
+    expect(classifyRunFailure({ errorMessage: AGENT_ATTACHMENT_TOO_LARGE_MESSAGE }))
+      .toEqual({ message: AGENT_ATTACHMENT_TOO_LARGE_MESSAGE });
+  });
   it("returns the endpoint-unreachable copy as-is (exact constant match)", () => {
     expect(
       classifyRunFailure({ errorMessage: AGENT_ENDPOINT_UNREACHABLE_MESSAGE }),

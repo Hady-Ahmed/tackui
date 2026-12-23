@@ -5,10 +5,11 @@ file creates a browser-local preview. **Send** starts a single bounded upload
 request for the batch. If it takes 300 ms, the composer shows the file count
 and offers **Cancel**. The draft stays available on upload failure or
 cancellation. After upload the user message carries authenticated attachment
-references and the agent run starts. A file can be sent on its own. A message
-with only files shows the attachments directly, and Copy is available for a
-message that includes text. On a phone, swipe the attachment row to see the
-rest of the queued files.
+references. If the agent rejects the send before its run starts, the app keeps
+the draft and skips saving that message to chat history. A file can be sent on
+its own. File-only messages show the attachments directly. Copy is available
+for a message that includes text. On a phone, swipe the attachment row to see
+the rest of the queued files.
 
 ## Configuration
 

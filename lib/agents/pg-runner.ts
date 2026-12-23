@@ -18,12 +18,12 @@ import {
 } from "@ag-ui/client";
 import type { Message } from "@ag-ui/core";
 import { query, withTransaction } from "@/lib/db/pg";
-import { attachmentReferences } from "@/lib/attachments/parts";
+import { attachmentId, attachmentReferences } from "@/lib/attachments/parts";
 import { expireThreadAttachments, retainChatAttachments } from "@/lib/attachments/store";
 import { withKeyedLock } from "@/lib/db/keyed-lock";
 import { TEXT_LIMIT, logError } from "@/lib/log/error";
 import { getReservedDepKeys, getRunnerUser } from "@/lib/auth/request-context";
-import { authorActionableRunFailureMessage } from "./run-failure-copy";
+import { AGENT_ATTACHMENT_TOO_LARGE_MESSAGE, authorActionableRunFailureMessage } from "./run-failure-copy";
 import { approvalDecisionEvents, isApprovalDecisionEvent, stripAgentApprovalEvents, withoutApprovalMessages } from "./chat-approval";
 
 interface AgentRunRecord {
@@ -1170,9 +1170,10 @@ export class PostgresAgentRunner extends AgentRunner {
     // the first message of every new chat, for every signed-in user.
     // Seed only when absent: a cached thread keeps its real title and
     // createdAt (captureThreadData reconciles the row at run end).
+    let provisionalThread: LocalThreadEndpointRecord | undefined;
     if (!this.threadCache.has(request.threadId)) {
       const nowIso = new Date().toISOString();
-      this.threadCache.set(request.threadId, {
+      provisionalThread = {
         id: request.threadId,
         name: this.deriveTitle(request.input.messages ?? []),
         agentId: request.agent.agentId ?? "default",
@@ -1181,8 +1182,14 @@ export class PostgresAgentRunner extends AgentRunner {
         archived: false,
         createdAt: nowIso,
         updatedAt: nowIso,
-      });
+      };
+      this.threadCache.set(request.threadId, provisionalThread);
     }
+
+    const latestUser = request.input.messages?.findLast((message) => message.role === "user");
+    const attachmentDraft = Array.isArray(latestUser?.content) && latestUser.content.some(attachmentId);
+    const unstartedAttachmentDraft = () => attachmentDraft &&
+      !currentRunEvents.some((event) => event.type === EventType.RUN_STARTED);
 
     const runAgent = async () => {
       // The live stream is redacted with the SAME rule as persistence
@@ -1205,6 +1212,28 @@ export class PostgresAgentRunner extends AgentRunner {
       // the partial run with the correct parent linkage.
       let parentRunId: string | null = null;
       let input = request.input;
+      const discardProvisionalThread = () => {
+        if (unstartedAttachmentDraft() && provisionalThread &&
+            ACTIVE_CONNECTIONS.get(request.threadId) === myConnection &&
+            this.threadCache.get(request.threadId) === provisionalThread) {
+          this.threadCache.delete(request.threadId);
+        }
+      };
+      const persistRun = async () => {
+        // The composer keeps an unstarted attachment send as a draft.
+        // Saving its run or snapshot would create a history entry that
+        // the agent never accepted and history replay cannot display.
+        if (unstartedAttachmentDraft()) {
+          discardProvisionalThread();
+          return;
+        }
+        if (currentRunEvents.length > 0) {
+          await this.storeRun(request.threadId, request.input.runId, currentRunEvents, input, parentRunId);
+        }
+        // Finish the snapshot before releasing the lock so a retry can't
+        // interleave with this run's history writes.
+        await this.captureThreadData(request);
+      };
       try {
         if (input.messages) input = { ...input, messages: withoutApprovalMessages(input.messages) };
         const historicRuns = await this.getHistoricRuns(request.threadId);
@@ -1287,19 +1316,7 @@ export class PostgresAgentRunner extends AgentRunner {
           nextSubject.next(event);
         }
 
-        await this.storeRun(
-          request.threadId,
-          request.input.runId,
-          currentRunEvents,
-          input,
-          parentRunId,
-        );
-
-        // Snapshot capture BEFORE releasing the lock: a replacement run
-        // can only start once the lock is gone, so this ordering
-        // guarantees the thread_messages/metadata write this run performs
-        // can't clobber — or be clobbered by — the next run's snapshot.
-        await this.captureThreadData(request);
+        await persistRun();
 
         await this.teardownRun(request.threadId, myConnection, request.input.runId);
 
@@ -1314,6 +1331,7 @@ export class PostgresAgentRunner extends AgentRunner {
           // a connect() that bridged to it during the acquire→read window
           // (is_running was already true) would otherwise never receive a
           // terminal event and hang forever.
+          discardProvisionalThread();
           await this.teardownRun(request.threadId, myConnection, request.input.runId);
           nextSubject.error(err);
           throw err;
@@ -1336,16 +1354,18 @@ export class PostgresAgentRunner extends AgentRunner {
         try {
           const stopRequested = myConnection.stopRequested ?? false;
           // A user stop keeps its own terminal (RUN_FINISHED), never the
-          // failure copy; otherwise only the two server-minted constants
+          // failure copy; otherwise only server-minted messages
           // replace finalizeRunEvents' generic abrupt-end message — an
           // arbitrary thrown message would leak internals to the browser.
-          const authorActionableMessage = stopRequested
-            ? undefined
+          const upstreamRejectedSize = unstartedAttachmentDraft() && err instanceof Error &&
+            "status" in err && err.status === 413;
+          const failureMessage = upstreamRejectedSize
+            ? AGENT_ATTACHMENT_TOO_LARGE_MESSAGE
             : authorActionableRunFailureMessage(err);
           const appendedEvents = finalizeRunEvents(currentRunEvents, {
             stopRequested,
-            ...(authorActionableMessage !== undefined
-              ? { interruptionMessage: authorActionableMessage }
+            ...(!stopRequested && failureMessage !== undefined
+              ? { interruptionMessage: failureMessage }
               : {}),
           });
           for (const event of appendedEvents) {
@@ -1353,21 +1373,7 @@ export class PostgresAgentRunner extends AgentRunner {
             nextSubject.next(event);
           }
 
-          if (currentRunEvents.length > 0) {
-            await this.storeRun(
-              request.threadId,
-              request.input.runId,
-              currentRunEvents,
-              input,
-              parentRunId,
-            );
-          }
-          // Even on failure, capture the thread snapshot so the
-          // conversation is still readable on reconnect (the connect()
-          // smart replay filters out RUN_ERROR events before replaying).
-          // BEFORE the lock release — same clobber argument as the
-          // success path.
-          await this.captureThreadData(request);
+          await persistRun();
         } catch (persistErr) {
           logError("[runner] run-failure persistence failed", persistErr, {
             threadId: request.threadId.slice(0, TEXT_LIMIT),

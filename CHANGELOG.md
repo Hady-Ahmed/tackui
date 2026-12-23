@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: Keep rejected attachment sends out of conversation history.**
+  The draft stays available if the agent rejects the message before its run starts.
+
 - **Added: Download images from their chat preview.** Open a saved image to
   download it with its filename.
 
