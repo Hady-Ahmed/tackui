@@ -41,7 +41,7 @@
     "@sentry/nextjs": "^10.68.0",
     "@types/jsonwebtoken": "^9.0.10",
     "better-auth": "^1.7.18",
-    "hono": "^4.13.17",
+    "hono": "^4.13.28",
     "jsonwebtoken": "^9.0.3",
     "moment-timezone": "^0.6.6",
     "next": "16.4.5",
