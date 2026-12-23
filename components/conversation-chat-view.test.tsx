@@ -1,10 +1,24 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen } from "@testing-library/react";
-import type { ComponentType } from "react";
+import type { UserMessage } from "@ag-ui/core";
+import type { ComponentType, PropsWithChildren } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConversationChatView } from "./conversation-chat-view";
 
 vi.mock("@copilotkit/react-core/v2", () => ({
+  CopilotChatUserMessage: ({ messageRenderer: Bubble, copyButton: Copy, toolbar: Toolbar }: {
+    messageRenderer?: ComponentType;
+    copyButton?: ComponentType;
+    toolbar?: ComponentType<PropsWithChildren>;
+  }) => {
+    const actions = Copy ? <Copy /> : <button type="button">Copy user message</button>;
+    return (
+      <div>
+        {Bubble ? <Bubble /> : <p data-testid="user-text-bubble" />}
+        {Toolbar ? <Toolbar>{actions}</Toolbar> : <div data-testid="user-toolbar">{actions}</div>}
+      </div>
+    );
+  },
   CopilotChat: {
     View: ({ connectingIndicator: Indicator, isConnecting, isRunning, messageView, messages }: {
       connectingIndicator: ComponentType;
@@ -12,16 +26,19 @@ vi.mock("@copilotkit/react-core/v2", () => ({
       isRunning?: boolean;
       messageView?: {
         cursor?: ComponentType;
+        userMessage?: ComponentType<{ message: UserMessage }>;
         assistantMessage?: { toolbarVisible?: boolean };
         reasoningMessage?: {
           header: ComponentType<{ hasContent: boolean; isStreaming: boolean; isOpen: boolean }>;
           isRunning?: boolean;
         };
       };
-      messages?: Array<{ role: string; content: string }>;
+      messages?: Array<UserMessage | { role: "reasoning"; content: string }>;
     }) => {
       const Cursor = messageView?.cursor ?? (() => <span data-testid="live-cursor" />);
       const ReasoningHeader = messageView?.reasoningMessage?.header;
+      const UserMessageView = messageView?.userMessage;
+      const user = messages?.find((message) => message.role === "user");
       const reasoning = messages?.find((message) => message.role === "reasoning");
       const reasoningStreaming = messageView?.reasoningMessage?.isRunning ?? Boolean(isRunning);
       return (
@@ -29,6 +46,7 @@ vi.mock("@copilotkit/react-core/v2", () => ({
           {isConnecting && <Indicator />}
           {isRunning && <Cursor />}
           {messageView?.assistantMessage?.toolbarVisible !== false && <button type="button">Copy</button>}
+          {UserMessageView && user && <UserMessageView message={user} />}
           {ReasoningHeader && reasoning && (
             <ReasoningHeader hasContent={Boolean(reasoning.content)} isOpen={reasoningStreaming} isStreaming={reasoningStreaming} />
           )}
@@ -79,6 +97,24 @@ describe("ConversationChatView", () => {
 
     view.rerender(<ConversationChatView />);
     expect(screen.getByRole("button", { name: "Copy" })).toBeTruthy();
+  });
+
+  it("omits the text bubble and copy action for a file-only message during replay and live chat", () => {
+    const file = { type: "document", source: { type: "url", value: "/api/chat-attachments/file" } } as const;
+    const message: UserMessage = { id: "file-only", role: "user", content: [file] };
+    const view = render(<ConversationChatView messages={[message]} isConnecting />);
+    expect(screen.queryByTestId("user-text-bubble")).toBeNull();
+    expect(screen.queryByTestId("user-toolbar")).toBeNull();
+
+    view.rerender(<ConversationChatView messages={[message]} />);
+    expect(screen.queryByTestId("user-text-bubble")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Copy user message" })).toBeNull();
+
+    view.rerender(<ConversationChatView messages={[
+      { ...message, content: [file, { type: "text", text: "Review this document" }] },
+    ]} />);
+    expect(screen.getByTestId("user-text-bubble")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Copy user message" })).toBeTruthy();
   });
 
   it("shows reasoning as settled during replay and as thinking during a live run", () => {

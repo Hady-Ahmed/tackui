@@ -1,18 +1,44 @@
 "use client";
 
 import { useEffect, useState, type ComponentProps } from "react";
-import { CopilotChat, type CopilotChatReasoningMessage } from "@copilotkit/react-core/v2";
+import { CopilotChat, CopilotChatUserMessage, type CopilotChatReasoningMessage } from "@copilotkit/react-core/v2";
 import { ChatToolCallsView } from "./tools/tool-renders";
 
 const OPENING_DELAY_MS = 200;
 const reasoningMessage = { header: ReasoningHeader, toggle: ReasoningDetails };
 const assistantMessage = { toolCallsView: ChatToolCallsView };
-const chatMessageView = { reasoningMessage, assistantMessage };
+const userMessage = Object.assign(ChatUserMessage, CopilotChatUserMessage);
+const chatMessageView = { reasoningMessage, assistantMessage, userMessage };
 const replayMessageView = {
+  ...chatMessageView,
   reasoningMessage: { ...reasoningMessage, isRunning: false },
   cursor: () => <></>,
   assistantMessage: { ...assistantMessage, toolbarVisible: false },
 };
+
+function EmptyMessageSlot() {
+  return null;
+}
+
+function ChatUserMessage(props: ComponentProps<typeof CopilotChatUserMessage>) {
+  const { content } = props.message;
+  const hasText = typeof content === "string"
+    ? Boolean(content.trim())
+    : content?.some((part) => part.type === "text" && part.text.trim());
+  if (hasText) return <CopilotChatUserMessage {...props} />;
+
+  const hasOtherActions = props.onEditMessage || props.additionalToolbarItems ||
+    (props.onSwitchToBranch && (props.numberOfBranches ?? 0) > 1);
+
+  return (
+    <CopilotChatUserMessage
+      {...props}
+      messageRenderer={EmptyMessageSlot}
+      copyButton={EmptyMessageSlot}
+      toolbar={hasOtherActions ? props.toolbar : EmptyMessageSlot}
+    />
+  );
+}
 
 function ReasoningHeader({
   hasContent, isOpen, isStreaming, onClick,

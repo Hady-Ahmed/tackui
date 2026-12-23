@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: Show file-only messages without a blank text bubble.** Copy is
+  available when a message includes text.
+
 - **Added: Attach images, TXT files, and PDFs to chat messages.** The picker
   queues files locally and uploads on Send. Uploads can be cancelled and
   failures keep the draft. Private storage preserves sent attachments for

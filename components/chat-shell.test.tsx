@@ -40,6 +40,7 @@ const { chatProps, chatConfigurations } = vi.hoisted(() => ({
 }));
 
 vi.mock("@copilotkit/react-core/v2", () => ({
+  CopilotChatUserMessage: () => null,
   CopilotChat: (props: {
     className?: string;
     input?: { textArea?: unknown };
