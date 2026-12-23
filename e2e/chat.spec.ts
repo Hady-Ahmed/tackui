@@ -24,7 +24,7 @@
  * (and in later Tier 2 files), never into smoke.spec.ts.
  */
 import { test, expect, type Page } from "@playwright/test";
-import { TOOL_TRIGGER } from "./mock-agent.mjs";
+import { CHAT_ACTIVITY_TRIGGER, TOOL_TRIGGER } from "./mock-agent.mjs";
 import { login, watchConsoleErrors } from "./helpers";
 
 /** The mock agent's fixed reply text (e2e/mock-agent.mjs). */
@@ -54,6 +54,51 @@ async function expectRunSettled(page: Page, firstUserMessage: string) {
     sidebar.getByText(firstUserMessage, { exact: true }),
   ).toBeVisible({ timeout: 30_000 });
 }
+
+test.describe("chat — tool activity and approval decisions", () => {
+  for (const [action, decision] of [["Approve", "Approved"], ["Deny", "Denied"]]) {
+    test(`${decision.toLowerCase()} stays between tool activity and the resumed reply after a reload`, async ({ page }) => {
+      const errors = watchConsoleErrors(page);
+      await login(page);
+      await page.getByText("E2E Mock Agent").first().click();
+      const title = `${CHAT_ACTIVITY_TRIGGER} (${action.toLowerCase()})`;
+      await send(page, title);
+
+      const thread = page.getByRole("button", { name: title, exact: true }).first();
+      await expect(thread).toBeVisible();
+      const activity = page.locator("main").getByText(/^3 tool calls$/, { exact: true });
+      const narration = page.getByText(/^The readiness checks are complete\./);
+      const receipt = page.getByText(decision, { exact: true });
+      const followUp = page.getByText("The simulated workflow has resumed.", { exact: true });
+
+      await expect(activity).toHaveCount(2);
+      await expect(page.getByRole("button", { name: /^Read release notes/ })).toHaveCount(0);
+      await activity.first().click();
+      await expect(page.getByRole("button", { name: /^Read release notes/ })).toBeVisible();
+      await expect(page.getByRole("button", { name: /^Draft announcement/ })).toHaveCount(0);
+      await activity.last().click();
+      await expect(page.getByRole("button", { name: /^Draft announcement/ })).toBeVisible();
+
+      const resumed = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith("/run"));
+      await page.getByRole("button", { name: action, exact: true }).click();
+      await expect(receipt).toBeVisible();
+      await expect(followUp).toBeVisible();
+      await (await resumed).finished();
+
+      await page.reload();
+      await thread.click();
+      await expect(receipt).toBeVisible();
+      await expect(followUp).toBeVisible();
+      await expect(activity).toHaveCount(2);
+      const transcript = page.locator("main").getByText(/^(3 tool calls|The readiness checks are complete\.|Approved$|Denied$|The simulated workflow has resumed\.)/);
+      await expect(transcript).toHaveText([
+        "3 tool calls", await narration.textContent() ?? "", "3 tool calls", decision, await followUp.textContent() ?? "",
+      ]);
+      await expect(page.getByRole("button", { name: action, exact: true })).toHaveCount(0);
+      expect(errors).toEqual([]);
+    });
+  }
+});
 
 test.describe("chat — thread persistence", () => {
   test("a conversation survives a reload and reopens from the sidebar", async ({

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, beforeAll, afterAll, vi } from "vitest";
-import { EventType, type BaseEvent, type Message } from "@ag-ui/core";
+import { EventType, type BaseEvent, type Message, type RunFinishedEvent, type RunStartedEvent } from "@ag-ui/core";
 import { verifyEvents, type AbstractAgent } from "@ag-ui/client";
 import { from, ReplaySubject, Subject } from "rxjs";
 import {
@@ -20,6 +20,7 @@ import { runMigrations } from "@/lib/db/migrate";
 import { useRealPostgres } from "@/lib/db/test-postgres";
 import { TEXT_LIMIT } from "@/lib/log/error";
 import { createMission } from "@/lib/missions/store";
+import { CHAT_APPROVAL_ACTIVITY } from "./chat-approval";
 import {
   AGENT_CREDENTIAL_UNDECRYPTABLE_MESSAGE,
   AGENT_ENDPOINT_UNREACHABLE_MESSAGE,
@@ -629,13 +630,37 @@ describe("PostgresAgentRunner — connect() smart replay", () => {
     runId: string,
     events: BaseEvent[],
     parentRunId: string | null = null,
+    input: object = {},
   ): Promise<unknown> {
     return query(
       `INSERT INTO agent_runs (thread_id, run_id, parent_run_id, events, input, version)
        VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, 1)`,
-      [threadId, runId, parentRunId, JSON.stringify(events), JSON.stringify({})],
+      [threadId, runId, parentRunId, JSON.stringify(events), JSON.stringify(input)],
     );
   }
+
+  it("replays a saved approval decision from before receipt events were stored", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const threadId = "t-approval";
+    const start = (runId: string): RunStartedEvent => ({ type: EventType.RUN_STARTED, threadId, runId });
+    const finish = (runId: string): RunFinishedEvent => ({ type: EventType.RUN_FINISHED, threadId, runId });
+    const pending: RunFinishedEvent = {
+      ...finish("pending"),
+      outcome: { type: "interrupt", interrupts: [{ id: "announcement", reason: "Send the announcement?" }] },
+    };
+    await insertRun(threadId, "pending", [start("pending"), pending]);
+    await insertRun(threadId, "continued", [start("continued"), finish("continued")], "pending", {
+      threadId, runId: "continued", resume: [{ interruptId: "announcement", status: "resolved", payload: { approved: true } }],
+    });
+
+    const replay = await collectReplay(threadId);
+    expect(replay.map((event) => event.type)).toEqual([
+      EventType.RUN_STARTED, EventType.RUN_FINISHED, EventType.RUN_STARTED, EventType.ACTIVITY_SNAPSHOT, EventType.RUN_FINISHED,
+    ]);
+    expect(replay[3]).toMatchObject({
+      activityType: CHAT_APPROVAL_ACTIVITY, content: { title: "Send the announcement?", approved: true },
+    });
+  });
 
   it("replay drops stray events recorded after a run's terminal event", async (ctx) => {
     ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");

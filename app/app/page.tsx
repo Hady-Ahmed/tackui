@@ -4,6 +4,7 @@ import { CopilotKitProvider } from "@copilotkit/react-core/v2";
 import { ChatShell } from "@/components/chat-shell";
 import { UpgradedBanner } from "@/components/upgraded-banner";
 import { CheckoutCancelledBanner } from "@/components/checkout-cancelled-banner";
+import { approvalActivityRenderers } from "@/components/hitl/approval-card";
 
 export default function Home() {
   return (
@@ -14,7 +15,7 @@ export default function Home() {
           #482) and ?upgrade_cancelled= (cancel, #519). */}
       <UpgradedBanner />
       <CheckoutCancelledBanner />
-      <CopilotKitProvider runtimeUrl="/api/copilotkit">
+      <CopilotKitProvider runtimeUrl="/api/copilotkit" renderActivityMessages={approvalActivityRenderers}>
         <ChatShell />
       </CopilotKitProvider>
     </>

@@ -2,14 +2,16 @@
 
 import { useEffect, useState, type ComponentProps } from "react";
 import { CopilotChat, type CopilotChatReasoningMessage } from "@copilotkit/react-core/v2";
+import { ChatToolCallsView } from "./tools/tool-renders";
 
 const OPENING_DELAY_MS = 200;
 const reasoningMessage = { header: ReasoningHeader, toggle: ReasoningDetails };
-const chatMessageView = { reasoningMessage };
+const assistantMessage = { toolCallsView: ChatToolCallsView };
+const chatMessageView = { reasoningMessage, assistantMessage };
 const replayMessageView = {
   reasoningMessage: { ...reasoningMessage, isRunning: false },
   cursor: () => <></>,
-  assistantMessage: { toolbarVisible: false },
+  assistantMessage: { ...assistantMessage, toolbarVisible: false },
 };
 
 function ReasoningHeader({

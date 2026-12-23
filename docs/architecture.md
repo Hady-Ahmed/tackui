@@ -473,9 +473,11 @@ has its own tab and appears when missions are configured.
 
 ### Tool-result rendering
 
-Tool-call rendering uses the `useRenderTool` wildcard in
-`components/tools/tool-renders.tsx` displays collapsible activity rows with a
+The `useRenderTool` wildcard in `components/tools/tool-renders.tsx` displays collapsible activity rows with a
 status icon, readable tool name, and a short argument preview on wider screens.
+Three or more consecutive calls share one collapsed summary with their count
+and any failures. Assistant text, reasoning, user messages, and approval
+decisions end a group. The disclosure opens the individual calls in order.
 The expanded panel renders arguments as key-value rows and results as rendered
 markdown (`react-markdown` + `remark-gfm` — no raw HTML, safe by default
 against backend-supplied content), HTML tables (array-of-objects), pretty
@@ -546,9 +548,13 @@ Enter is never intercepted.
 
 ### Human-in-the-loop interrupts
 
-`useInterrupt` (CopilotKit v2) with the handlers in
-`components/hitl/approval-card.tsx` render agent interrupts as approval
-cards in the chat.
+`useInterrupt` (CopilotKit v2) and the handlers in
+`components/hitl/approval-card.tsx` render pending approval cards. When the
+run resumes, the runner matches the user's choice to the preceding interrupt
+and emits an **Approved** or **Denied** activity before the next reply. This
+records the user's choice separately from the result of the resumed tool.
+The activity plays back with the conversation. For older runs the runner
+reconstructs the same row from the recorded interrupt and resume input.
 
 ### Chat markdown tables + the Streamdown attribute bug
 

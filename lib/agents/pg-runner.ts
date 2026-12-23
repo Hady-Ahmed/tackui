@@ -22,6 +22,7 @@ import { withKeyedLock } from "@/lib/db/keyed-lock";
 import { TEXT_LIMIT, logError } from "@/lib/log/error";
 import { getReservedDepKeys, getRunnerUser } from "@/lib/auth/request-context";
 import { authorActionableRunFailureMessage } from "./run-failure-copy";
+import { approvalDecisionEvents, isApprovalDecisionEvent, stripAgentApprovalEvents, withoutApprovalMessages } from "./chat-approval";
 
 interface AgentRunRecord {
   id: number;
@@ -1201,7 +1202,9 @@ export class PostgresAgentRunner extends AgentRunner {
       // Declared outside the try so the mid-run failure path can persist
       // the partial run with the correct parent linkage.
       let parentRunId: string | null = null;
+      let input = request.input;
       try {
+        if (input.messages) input = { ...input, messages: withoutApprovalMessages(input.messages) };
         const historicRuns = await this.getHistoricRuns(request.threadId);
         const historicMessageIds = new Set<string>();
         for (const run of historicRuns) {
@@ -1221,21 +1224,30 @@ export class PostgresAgentRunner extends AgentRunner {
 
         const parentRunIdResolved = await this.getLatestRunId(request.threadId);
         parentRunId = parentRunIdResolved;
+        const precedingRun = historicRuns.find((run) => run.run_id === parentRunId);
+        const decisions = approvalDecisionEvents(precedingRun?.events ?? [], input);
         preRun = false;
 
-        await request.agent.runAgent(request.input, {
+        const publish = (event: BaseEvent) => {
+          runSubject.next(event);
+          nextSubject.next(event);
+          currentRunEvents.push(event);
+        };
+        let publishedDecisions = false;
+        await request.agent.runAgent(input, {
           onEvent: ({ event }) => {
-            let processedEvent: BaseEvent = event;
-            if (event.type === EventType.RUN_STARTED) {
-              const runStartedEvent = event as RunStartedEvent;
+            let processedEvent = stripAgentApprovalEvents(event, request.agent.messages ?? []);
+            if (!processedEvent) return;
+            if (processedEvent.type === EventType.RUN_STARTED) {
+              const runStartedEvent = processedEvent as RunStartedEvent;
               if (!runStartedEvent.input) {
-                const sanitizedMessages = request.input.messages
-                  ? request.input.messages.filter(
+                const sanitizedMessages = input.messages
+                  ? input.messages.filter(
                       (message) => !historicMessageIds.has(message.id),
                     )
                   : undefined;
                 const updatedInput = {
-                  ...request.input,
+                  ...input,
                   ...(sanitizedMessages !== undefined
                     ? { messages: sanitizedMessages }
                     : {}),
@@ -1257,9 +1269,11 @@ export class PostgresAgentRunner extends AgentRunner {
               liveReserved,
             ) as BaseEvent;
 
-            runSubject.next(processedEvent);
-            nextSubject.next(processedEvent);
-            currentRunEvents.push(processedEvent);
+            publish(processedEvent);
+            if (processedEvent.type === EventType.RUN_STARTED && !publishedDecisions) {
+              for (const decision of decisions) publish(decision);
+              publishedDecisions = true;
+            }
           },
         });
 
@@ -1275,7 +1289,7 @@ export class PostgresAgentRunner extends AgentRunner {
           request.threadId,
           request.input.runId,
           currentRunEvents,
-          request.input,
+          input,
           parentRunId,
         );
 
@@ -1342,7 +1356,7 @@ export class PostgresAgentRunner extends AgentRunner {
               request.threadId,
               request.input.runId,
               currentRunEvents,
-              request.input,
+              input,
               parentRunId,
             );
           }
@@ -1473,10 +1487,22 @@ export class PostgresAgentRunner extends AgentRunner {
     // while preserving all other event types (messages, tool calls,
     // STATE_*, REASONING_*, STEP_*).
     const historicRuns = await this.getHistoricRuns(request.threadId);
+    const runsById = new Map(historicRuns.map((run) => [run.run_id, run]));
     const allHistoricEvents: BaseEvent[] = [];
     for (const run of historicRuns) {
+      // Older runs have the original resume input and preceding interrupt,
+      // but no receipt event. Project the same activity during replay.
+      const precedingRun = run.parent_run_id ? runsById.get(run.parent_run_id) : undefined;
+      const decisions = precedingRun && !run.events.some(isApprovalDecisionEvent)
+        ? approvalDecisionEvents(precedingRun.events, run.input)
+        : [];
+      let insertedDecisions = false;
       for (const event of run.events) {
         allHistoricEvents.push(event);
+        if (event.type === EventType.RUN_STARTED && !insertedDecisions) {
+          allHistoricEvents.push(...decisions);
+          insertedDecisions = true;
+        }
       }
     }
     const snapshotRunIds = new Set(historicRuns.map((run) => run.run_id));
@@ -2360,7 +2386,8 @@ export class PostgresAgentRunner extends AgentRunner {
     if (await this.isThreadTombstoned(request.threadId)) return;
 
     const agentId = request.agent.agentId ?? "default";
-    const messages = (request.agent as unknown as { messages?: Message[] }).messages;
+    const agentMessages = (request.agent as unknown as { messages?: Message[] }).messages;
+    const messages = agentMessages && withoutApprovalMessages(agentMessages);
     const userId = getRunnerUser()?.id ?? null;
     const orgId = getRunnerUser()?.orgId ?? null;
 

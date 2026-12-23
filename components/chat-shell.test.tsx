@@ -164,6 +164,7 @@ vi.mock("./hitl/approval-card", () => ({
 
 vi.mock("./tools/tool-renders", () => ({
   ToolRenders: () => null,
+  ChatToolCallsView: () => null,
 }));
 
 vi.mock("./upgrade-dialog", () => ({

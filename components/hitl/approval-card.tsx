@@ -1,6 +1,8 @@
 "use client";
 
 import { useInterrupt } from "@copilotkit/react-core/v2";
+import type { z } from "zod";
+import { CHAT_APPROVAL_ACTIVITY, approvalDecisionSchema, approvalTitle, legacyApprovalPrompt } from "@/lib/agents/chat-approval";
 
 interface HitlHandlersProps {
   agentId: string;
@@ -10,27 +12,12 @@ export function HitlHandlers({ agentId }: HitlHandlersProps) {
   useInterrupt({
     agentId,
     render: ({ event, interrupt, resolve }) => {
-      let title = interrupt?.reason;
-      let description = interrupt?.message;
-
-      if ((!title || !description) && event?.value) {
-        try {
-          const value =
-            typeof event.value === "string"
-              ? JSON.parse(event.value)
-              : event.value;
-          title = title ?? value?.reason;
-          description = description ?? value?.message;
-        } catch {
-          // value isn't JSON, fall through to defaults
-        }
-      }
-
+      const legacy = legacyApprovalPrompt(event.value);
       return (
         <ApprovalCard
-          title={title ?? event.name ?? "Approval Required"}
+          title={approvalTitle(interrupt?.reason ?? legacy?.reason)}
           description={
-            description ??
+            interrupt?.message ?? legacy?.message ??
             "The agent is requesting your approval to proceed."
           }
           onApprove={() => resolve({ approved: true })}
@@ -42,6 +29,26 @@ export function HitlHandlers({ agentId }: HitlHandlersProps) {
 
   return null;
 }
+
+function ApprovalDecisionRow({ content }: { content: z.infer<typeof approvalDecisionSchema> }) {
+  return (
+    <div className="my-2 flex items-start gap-2 rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm dark:border-zinc-800 dark:bg-zinc-900">
+      <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" className={`mt-0.5 size-4 shrink-0 ${content.approved ? "text-green-700 dark:text-green-400" : "text-zinc-600 dark:text-zinc-400"}`}>
+        <path d={content.approved ? "m3.5 8 3 3 6-6" : "m5 5 6 6m0-6-6 6"} stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+      <span className={`shrink-0 font-medium ${content.approved ? "text-green-800 dark:text-green-300" : "text-zinc-800 dark:text-zinc-100"}`}>
+        {content.approved ? "Approved" : "Denied"}
+      </span>
+      <span className="min-w-0 wrap-anywhere text-zinc-600 dark:text-zinc-300">{content.title}</span>
+    </div>
+  );
+}
+
+export const approvalActivityRenderers = [{
+  activityType: CHAT_APPROVAL_ACTIVITY,
+  content: approvalDecisionSchema,
+  render: ApprovalDecisionRow,
+}];
 
 function ApprovalCard({
   title,

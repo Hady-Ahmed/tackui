@@ -1,9 +1,9 @@
 "use client";
 
-import { memo, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, createContext, memo, useContext, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { useRenderTool } from "@copilotkit/react-core/v2";
+import { CopilotChatToolCallsView, useRenderTool, type CopilotChatToolCallGroupProps, type CopilotChatToolCallsViewProps } from "@copilotkit/react-core/v2";
 import {
   argPreview,
   humanizeToolName,
@@ -22,6 +22,7 @@ export function ToolRenders({ agentId }: ToolRendersProps) {
   useRenderTool(
     {
       name: "*",
+      group: true,
       render: ({ name, status, parameters, result }) => {
         const isRunning = status === "inProgress" || status === "executing";
 
@@ -40,6 +41,40 @@ export function ToolRenders({ agentId }: ToolRendersProps) {
 
   return null;
 }
+
+const InToolGroup = createContext(false);
+
+export function ChatToolCallsView(props: CopilotChatToolCallsViewProps) {
+  return <CopilotChatToolCallsView {...props} group={ToolCallGroup} />;
+}
+
+function ToolCallGroup({ calls, renderCall, isActive }: CopilotChatToolCallGroupProps) {
+  const rows = calls.map((call) => <Fragment key={call.toolCall.id}>{renderCall(call)}</Fragment>);
+  if (calls.length < 3) return <>{rows}</>;
+
+  const failed = calls.filter(({ toolMessage }) => (
+    toolMessage?.error || (typeof toolMessage?.content === "string" && isErrorResult(toolMessage.content, tryParse(toolMessage.content)))
+  )).length;
+
+  return (
+    <details className={`group/tool my-1.5 min-w-0 ${toolSurface}`}>
+      <summary className="flex min-h-10 cursor-pointer list-none items-center gap-2 rounded-lg px-3 py-1.5 text-sm font-medium text-zinc-800 hover:bg-zinc-100 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-600 sm:min-h-9 dark:text-zinc-100 dark:hover:bg-zinc-800 dark:focus-visible:outline-blue-400 [&::-webkit-details-marker]:hidden">
+        <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" className="size-3.5 shrink-0 text-zinc-600 dark:text-zinc-400">
+          <path d="M3 4.5h10m-10 3.5h10m-10 3.5h10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+        </svg>
+        <span className="flex-1">{calls.length} tool calls</span>
+        {isActive && <span className="text-xs text-blue-700 dark:text-blue-300">Running</span>}
+        {failed > 0 && <span className="text-xs text-red-700 dark:text-red-300">{failed} failed</span>}
+        <ChevronIcon className="group-open/tool:rotate-180" />
+      </summary>
+      <div className="divide-y divide-zinc-200 border-t border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
+        <InToolGroup.Provider value={true}>{rows}</InToolGroup.Provider>
+      </div>
+    </details>
+  );
+}
+
+const toolSurface = "rounded-lg border border-zinc-200 bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900";
 
 function tryParse(value: unknown): unknown {
   if (value == null) return null;
@@ -80,6 +115,7 @@ function ToolCallRow({
 }) {
   const [expanded, setExpanded] = useState(false);
   const [copied, setCopied] = useState(false);
+  const inGroup = useContext(InToolGroup);
   const detailsId = useId();
 
   // Memoized so the memoized ResultBody (and arg rows) never re-parse on
@@ -119,7 +155,7 @@ function ToolCallRow({
   };
 
   return (
-    <div className="my-1.5 min-w-0 rounded-lg border border-zinc-200 bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900">
+    <div className={`min-w-0 ${inGroup ? "" : `my-1.5 ${toolSurface}`}`}>
       <button
         type="button"
         disabled={!hasDetails}
@@ -466,7 +502,7 @@ function StatusIcon({ running, error }: { running: boolean; error: boolean }) {
   );
 }
 
-function ChevronIcon({ open }: { open: boolean }) {
+function ChevronIcon({ open, className = "" }: { open?: boolean; className?: string }) {
   return (
     <svg
       xmlns="http://www.w3.org/2000/svg"
@@ -474,7 +510,7 @@ function ChevronIcon({ open }: { open: boolean }) {
       fill="currentColor"
       className={`size-3.5 shrink-0 text-zinc-600 motion-safe:transition-transform dark:text-zinc-400 ${
         open ? "rotate-180" : ""
-      }`}
+      } ${className}`}
       aria-hidden="true"
     >
       <path
