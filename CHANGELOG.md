@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: Close the agent editor in place.** A single Close editor control
+  returns to the Agents list, and Back to chat still opens the original conversation.
+
 - **Changed: Save knowledge base changes with the agent.** The builder has
   one picker with the selected base's document count and management link.
   Attaching, switching, or detaching saves with the rest of the agent's settings.

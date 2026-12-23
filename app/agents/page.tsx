@@ -173,6 +173,8 @@ function AgentsPageInner() {
     setFormOpen(true);
   }
   const panelRef = useRef<HTMLDivElement>(null);
+  const listHeadingRef = useRef<HTMLHeadingElement>(null);
+  const focusListAfterClose = useRef(false);
 
   // The signed-in user id — drives the author-only Edit gate on builder
   // rows (same rule the backend PATCH/DELETE enforce).
@@ -505,6 +507,9 @@ function AgentsPageInner() {
   useEffect(() => {
     if (formOpen) {
       panelRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    } else if (focusListAfterClose.current) {
+      focusListAfterClose.current = false;
+      listHeadingRef.current?.focus();
     }
   }, [formOpen, editing?.id, addKind]);
 
@@ -547,12 +552,19 @@ function AgentsPageInner() {
   };
 
   const closePanel = () => {
+    if (editing?.kind === "builder") focusListAfterClose.current = true;
     setForm(emptyForm);
     setEditing(null);
     setError(null);
     resetFormTest();
     setFormOpen(false);
-    if (editParam) router.replace(returnToChat ?? "/agents");
+    if (editParam) {
+      const remaining = new URLSearchParams(searchParams.toString());
+      remaining.delete("edit");
+      remaining.delete("add");
+      const query = remaining.toString();
+      router.replace(query ? `/agents?${query}` : "/agents", { scroll: false });
+    }
   };
 
   // Header-button toggle: opening from closed starts a clean builder
@@ -738,18 +750,20 @@ function AgentsPageInner() {
 
         <section className="mb-10">
           <div className="mb-4 flex items-center justify-between gap-3">
-            <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-400">
+            <h2 ref={listHeadingRef} tabIndex={-1} className="text-sm font-semibold uppercase tracking-wide text-zinc-400 outline-none">
               {/* The count only renders once loading resolved — "(0)" during
                   the fetch reads as data loss on slow connections. */}
               {loading ? "Configured agents" : `Configured agents (${agents.length})`}
             </h2>
-            <button
-              type="button"
-              onClick={toggleForm}
-              className="shrink-0 rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
-            >
-              {formOpen ? "Close" : "+ Add agent"}
-            </button>
+            {(!formOpen || editing?.kind !== "builder") && (
+              <button
+                type="button"
+                onClick={toggleForm}
+                className="shrink-0 rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+              >
+                {formOpen ? "Close" : "+ Add agent"}
+              </button>
+            )}
           </div>
 
           {showPanel && (

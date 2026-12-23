@@ -412,6 +412,18 @@ describe("BuilderForm — saving and returning to chat", () => {
     expect(patchBodies).toEqual([]);
   });
 
+  it("offers one Close editor control whether or not the agent has unsaved changes", async () => {
+    const onCancel = vi.fn();
+    stubEditFetch();
+    render(<BuilderForm {...builderProps({ mode: "edit", agentId: SAVE_AGENT.id, onCancel })} />);
+    const close = await screen.findByRole("button", { name: "Close editor" });
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "Uncommitted draft" } });
+    expect(screen.getByRole("button", { name: "Close editor" })).toBe(close);
+    fireEvent.click(close);
+    expect(onCancel).toHaveBeenCalledOnce();
+  });
+
   it("saves in place, updates the baseline, and opens chat only on request", async () => {
     const onSaved = vi.fn();
     const onOpenChat = vi.fn();

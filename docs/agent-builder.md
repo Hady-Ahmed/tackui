@@ -1497,8 +1497,9 @@ The admin UI is the Connectors section on `/agents`
   builder agents the viewer authored, a pencil opens the edit form
   directly. The pencil is visible on the active agent and on touch
   devices, and appears on hover or keyboard focus on other editable rows.
-  **Back to chat** returns to the original conversation. **Open in chat**
-  resumes it when editing that conversation's agent.
+  **Close editor** returns focus to the Agents list. **Back to chat**
+  preserves the original conversation even after closing the editor.
+  **Open in chat** resumes it when editing that conversation's agent.
 - **`/admin`** (`app/admin/page.tsx`) — the platform admin page, one
   surface with three tabs (`components/admin-nav.tsx`): "Catalog & users"
   (`/admin`), "Models" (`/admin?tab=models`) and "Tools"

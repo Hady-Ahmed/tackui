@@ -39,7 +39,9 @@ import AgentsPage from "./page";
  */
 
 const mockPush = vi.hoisted(() => vi.fn());
+const mockReplace = vi.hoisted(() => vi.fn());
 const mockGet = vi.hoisted(() => vi.fn<(name: string) => string | null>(() => null));
+const mockSearchString = vi.hoisted(() => vi.fn(() => ""));
 // Stable identities for the session/auth-config payloads: real hooks
 // return referentially stable data between renders. Since #472 the
 // catalog-loader effect keys on value primitives, so identity drift no
@@ -80,8 +82,8 @@ const authConfigHook = vi.hoisted(() =>
   >(() => stableAuthConfig),
 );
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ push: mockPush }),
-  useSearchParams: () => ({ get: mockGet }),
+  useRouter: () => ({ push: mockPush, replace: mockReplace }),
+  useSearchParams: () => ({ get: mockGet, toString: mockSearchString }),
 }));
 
 vi.mock("@/lib/auth/auth-client", () => ({
@@ -108,10 +110,17 @@ vi.mock("@/lib/billing/use-billing", () => ({
   useBilling: () => ({ billing: null, loading: false }),
 }));
 
-vi.mock("@/components/back-to-chat", () => ({ BackToChat: () => null }));
+vi.mock("@/components/back-to-chat", () => ({
+  BackToChat: ({ href = "/app" }: { href?: string }) => <a href={href}>Back to chat</a>,
+}));
 vi.mock("@/components/builder/builder-form", () => ({
-  BuilderForm: ({ mode, onOpenChat }: { mode: string; onOpenChat: () => void }) =>
-    mode === "edit" ? <button onClick={onOpenChat}>Open in chat</button> : null,
+  BuilderForm: ({ mode, onOpenChat, onCancel }: { mode: string; onOpenChat: () => void; onCancel: () => void }) =>
+    mode === "edit" ? (
+      <>
+        <button onClick={onOpenChat}>Open in chat</button>
+        <button onClick={onCancel}>Close editor</button>
+      </>
+    ) : null,
 }));
 vi.mock("@/components/connectors-admin", () => ({
   ConnectorsAdmin: () => null,
@@ -240,7 +249,9 @@ describe("AgentsPage — editing from chat", () => {
   afterEach(() => {
     cleanup();
     mockGet.mockReset().mockReturnValue(null);
+    mockSearchString.mockReset().mockReturnValue("");
     mockPush.mockClear();
+    mockReplace.mockReset();
     Reflect.deleteProperty(Element.prototype, "scrollIntoView");
     vi.unstubAllGlobals();
   });
@@ -264,6 +275,29 @@ describe("AgentsPage — editing from chat", () => {
 
     await screen.findByText("This agent is unavailable to edit.");
     expect(screen.queryByRole("heading", { name: "Edit Research Agent" })).toBeNull();
+  });
+
+  it("closes to the agents list and keeps the original conversation link", async () => {
+    Object.defineProperty(Element.prototype, "scrollIntoView", { value: vi.fn(), configurable: true });
+    let params = new URLSearchParams({ edit: "a1", fromAgent: "a1", fromThread: "t1" });
+    mockGet.mockImplementation((name) => params.get(name));
+    mockSearchString.mockImplementation(() => params.toString());
+    mockReplace.mockImplementation((href: string) => {
+      params = new URL(href, "http://localhost").searchParams;
+    });
+    stubPageFetch(null, [builderAgent()]);
+    const view = render(<AgentsPage />);
+
+    const close = await screen.findByRole("button", { name: "Close editor" });
+    expect(screen.queryByRole("button", { name: /^Close$/ })).toBeNull();
+    fireEvent.click(close);
+    view.rerender(<AgentsPage />);
+
+    expect(screen.queryByRole("heading", { name: "Edit Research Agent" })).toBeNull();
+    expect(screen.getByRole("heading", { name: /Configured agents/ })).toBe(document.activeElement);
+    expect(screen.getByRole("link", { name: "Back to chat" }).getAttribute("href")).toBe("/app?agent=a1&thread=t1");
+    expect(mockReplace).toHaveBeenCalledWith("/agents?fromAgent=a1&fromThread=t1", { scroll: false });
+    expect(mockPush).not.toHaveBeenCalled();
   });
 });
 

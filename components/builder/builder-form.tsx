@@ -153,7 +153,7 @@ export function BuilderForm({
    * itself; the page is the single source.
    */
   publishListing?: PublicBuilderListing | null;
-  /** The Cancel button — the parent closes the panel. */
+  /** Close the form and return to the agents list. */
   onCancel: () => void;
 }) {
   const { data: session, isPending } = authClient.useSession();
@@ -917,6 +917,19 @@ export function BuilderForm({
               <span role="status" className="text-sm text-zinc-600 dark:text-zinc-300">
                 {savedNotice && noChanges ? "Changes saved" : !noChanges && !staleSnapshot && !saving ? "Unsaved changes" : ""}
               </span>
+              <button
+                type="button"
+                onClick={onCancel}
+                aria-label="Close editor"
+                title="Close editor"
+                disabled={saving || deleting}
+                className="ml-auto inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-50 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              >
+                <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" className="size-4">
+                  <path d="m4 4 8 8m0-8-8 8" />
+                </svg>
+                <span className="hidden sm:inline">Close editor</span>
+              </button>
             </div>
             {formError}
           </div>
@@ -1368,14 +1381,16 @@ export function BuilderForm({
               {saving ? "Saving…" : "Create agent"}
             </button>
           )}
-          <button
-            type="button"
-            onClick={onCancel}
-            disabled={saving || deleting}
-            className="rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
-          >
-            {mode === "edit" && noChanges ? "Close editor" : "Cancel"}
-          </button>
+          {mode === "create" && (
+            <button
+              type="button"
+              onClick={onCancel}
+              disabled={saving}
+              className="rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+            >
+              Cancel
+            </button>
+          )}
           {mode === "edit" && (
             <button
               type="button"
