@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: Set up knowledge bases from one panel.** New bases open to
+  the document list with one Add documents button and an upfront prompt
+  when the embedding key is missing. Attach a builder agent and try it
+  in chat from the same panel.
+
 - **Fixed: Keep rejected attachment sends out of conversation history.**
   The draft stays available if the agent rejects the message before its run starts.
 

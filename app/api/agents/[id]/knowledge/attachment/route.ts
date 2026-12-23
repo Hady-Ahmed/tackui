@@ -82,6 +82,7 @@ import { canCurateKb } from "../../../../kb/kb-authz";
 
 const attachBodySchema = z.object({
   kbId: z.string().min(1),
+  expectedKbId: z.string().min(1).nullable().optional(),
 });
 
 /**
@@ -160,7 +161,9 @@ export async function GET(
 }
 
 /** PUT /api/agents/[id]/knowledge/attachment — attach, or switch in one
- *  publish when the agent is attached to a different KB. */
+ *  publish when the agent is attached to a different KB. If sent,
+ *  expectedKbId must match the reviewed attachment (null if unattached)
+ *  before replacing it. */
 export async function PUT(
   request: Request,
   { params }: { params: Promise<{ id: string }> },
@@ -238,9 +241,21 @@ export async function PUT(
             ),
           };
         }
+        const expectedId = parsed.data.expectedKbId;
+        const expected = expectedId ? await getKnowledgeBase(expectedId, user.orgId) : null;
+        if (expectedId && !expected) {
+          return {
+            ok: false,
+            error: NextResponse.json(
+              { error: "This agent's knowledge base changed. Check its current attachment and try again." },
+              { status: 409 },
+            ),
+          };
+        }
         return publishKnowledgeRefDiff(agent, agent.remoteAgentId!, user.orgId, {
           ref: { name: fresh.storageKey },
           contract,
+          ...(expectedId !== undefined ? { expectedRef: expected?.storageKey ?? null } : {}),
         });
       },
     );

@@ -17,7 +17,7 @@
  * - the delete-confirm dialog listing every attached agent (the detail
  *   endpoint's used-by list), fetched fresh at open time — the cascade
  *   itself re-scans server-side and is the authoritative truth;
- * - the curation panel: the doc list, the three upload rows, and
+ * - the curation panel: the doc list, the upload form, and
  *   per-doc delete, addressed to the KB's OWN content routes. Owner +
  *   org admins mutate; other org members read (a read-only panel with
  *   a one-line explanation — the same pinned matrix the routes
@@ -36,7 +36,7 @@
  * instead of leaving a dead button.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { ExpandableText } from "@/components/expandable-text";
 import { ConfirmDialog } from "@/components/confirm-dialog";
@@ -48,6 +48,7 @@ import {
 } from "@/lib/agents/shareable-on-publish";
 import { ModalShell } from "@/components/modal-shell";
 import { useDialogFocus } from "@/components/use-dialog-focus";
+import { KnowledgeAgentActions } from "./knowledge-agent-actions";
 import {
   buildKnowledgeUploadForm,
   extractErrorMessage,
@@ -65,7 +66,6 @@ import {
   knowledgeSizeLabel,
   knowledgeStatusChip,
   knowledgeTextError,
-  knowledgeUrlChunkError,
   knowledgeUrlError,
   parseKnowledgeChunkFields,
   type KnowledgeChunkParse,
@@ -110,7 +110,7 @@ interface KbUsedByAgent {
 type KbCounts =
   | { status: "loading" }
   | { status: "error"; error: string }
-  | { status: "ok"; docCount: number; usedByCount: number };
+  | { status: "ok"; docCount: number; usedBy: KbUsedByAgent[] };
 
 /** The error copy for a 2xx detail response whose body isn't the detail
  *  answer (fail-closed — zeros would read as "no documents, no
@@ -245,7 +245,9 @@ export function KnowledgeManager({
             const body = data as { docs?: unknown; usedBy?: unknown };
             const docsRaw = body?.docs;
             const usedByRaw = body?.usedBy;
-            if (!Array.isArray(docsRaw) || !Array.isArray(usedByRaw)) {
+            if (!Array.isArray(docsRaw) || !Array.isArray(usedByRaw) || !usedByRaw.every((agent) =>
+              typeof agent?.id === "string" && typeof agent?.name === "string",
+            )) {
               setCounts((prev) => ({
                 ...prev,
                 [kb.id]: { status: "error", error: KB_COUNTS_MALFORMED_ERROR },
@@ -257,7 +259,7 @@ export function KnowledgeManager({
               [kb.id]: {
                 status: "ok",
                 docCount: docsRaw.length,
-                usedByCount: (usedByRaw as KbUsedByAgent[]).length,
+                usedBy: usedByRaw as KbUsedByAgent[],
               },
             }));
           } catch {
@@ -314,6 +316,13 @@ export function KnowledgeManager({
         );
         return;
       }
+      if (typeof data.id !== "string") {
+        setCreateError("Couldn't open the new knowledge base. Reload the list to find it.");
+        return;
+      }
+      const created = data as KbRow;
+      setKbs((prev) => [...(prev ?? []).filter((kb) => kb.id !== created.id), created]);
+      setOpenKbId(created.id);
       setCreateName("");
       setCreateOpen(false);
       await fetchKbs();
@@ -482,6 +491,7 @@ export function KnowledgeManager({
   }, []);
 
   const openKb = kbs?.find((kb) => kb.id === openKbId) ?? null;
+  const openDetails = openKb ? counts[openKb.id] : undefined;
 
   return (
     <div>
@@ -493,11 +503,6 @@ export function KnowledgeManager({
           <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-50">
             New knowledge base
           </h2>
-          <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-            A knowledge base is a reusable document corpus your builder
-            agents can search. You become its owner; you can add documents
-            right after creating it.
-          </p>
           <div className="mt-3 flex flex-wrap items-start gap-2">
             <label className="min-w-0 flex-1">
               <span className="sr-only">Name</span>
@@ -545,6 +550,20 @@ export function KnowledgeManager({
             onDocsChanged={handleDocsChanged}
             onAuthzStale={handleAuthzStale}
             onClose={() => setOpenKbId(null)}
+            agentActions={(
+              <KnowledgeAgentActions
+                kb={openKb}
+                agents={openDetails?.status === "ok" ? openDetails.usedBy : undefined}
+                useError={openDetails?.status === "error"}
+                currentUserId={currentUserId}
+                onUnauthorized={onUnauthorized}
+                onAttached={(previousKbId) => {
+                  handleDocsChanged(openKb.id);
+                  if (previousKbId && previousKbId !== openKb.id) handleDocsChanged(previousKbId);
+                }}
+                onRetry={() => retryCounts(openKb)}
+              />
+            )}
           />
         </div>
       )}
@@ -594,16 +613,6 @@ export function KnowledgeManager({
             No knowledge bases yet — create one to give your builder agents
             searchable documents.
           </p>
-          <button
-            type="button"
-            onClick={() => {
-              setCreateOpen(true);
-              setActionError(null);
-            }}
-            className="mt-3 rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
-          >
-            Create a knowledge base
-          </button>
         </div>
       ) : kbs ? (
         <ul className="space-y-3">
@@ -883,7 +892,7 @@ function CountCell({
     <span>
       {render({
         docCount: counts.docCount,
-        usedByCount: counts.usedByCount,
+        usedByCount: counts.usedBy.length,
       })}
     </span>
   );
@@ -906,6 +915,7 @@ function KbCurationPanel({
   onDocsChanged,
   onAuthzStale,
   onClose,
+  agentActions,
 }: {
   kb: KbRow;
   canCurate: boolean;
@@ -917,6 +927,7 @@ function KbCurationPanel({
    *  stale render heals. */
   onAuthzStale: () => void;
   onClose: () => void;
+  agentActions: ReactNode;
 }) {
   const [docs, setDocs] = useState<KnowledgeDocRow[] | null>(null);
   const [docsError, setDocsError] = useState<string | null>(null);
@@ -928,12 +939,62 @@ function KbCurationPanel({
   // row captured at ask time (the copy names the document); null = no
   // ask open.
   const [pendingDocDelete, setPendingDocDelete] = useState<KnowledgeDocRow | null>(null);
+  const [addingDocs, setAddingDocs] = useState(false);
+  const [uploadSource, setUploadSource] = useState<KnowledgeUploadSource["kind"]>("file");
+  const [keyStatus, setKeyStatus] = useState<
+    { kind: "loading" | "disabled" | "error" }
+    | { kind: "ready" | "missing"; label: string }
+  >({ kind: "loading" });
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const addDocsRef = useRef<HTMLButtonElement>(null);
   const [pasteName, setPasteName] = useState("");
   const [pasteText, setPasteText] = useState("");
   const [url, setUrl] = useState("");
   const [chunkSizeText, setChunkSizeText] = useState("");
   const [chunkOverlapText, setChunkOverlapText] = useState("");
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    headingRef.current?.focus();
+  }, []);
+
+  const checkKey = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const res = await fetch("/api/knowledge/config?includeKey=1", { signal });
+      if (signal?.aborted) return;
+      if (res.status === 401) {
+        onUnauthorized();
+        return;
+      }
+      if (!res.ok) throw new Error("Could not check the embedding key");
+      const data = await res.json();
+      if (signal?.aborted) return;
+      if (data.enabled === false) {
+        setKeyStatus({ kind: "disabled" });
+      } else if (typeof data.key?.label === "string" && typeof data.key.connected === "boolean") {
+        setKeyStatus({ kind: data.key.connected ? "ready" : "missing", label: data.key.label });
+      } else {
+        setKeyStatus({ kind: "error" });
+      }
+    } catch {
+      if (!signal?.aborted) setKeyStatus({ kind: "error" });
+    }
+  }, [onUnauthorized]);
+
+  useEffect(() => {
+    if (!canCurate) return;
+    const controller = new AbortController();
+    async function load() {
+      await checkKey(controller.signal);
+    }
+    void load();
+    return () => controller.abort();
+  }, [canCurate, checkKey]);
+
+  const closeUpload = () => {
+    setAddingDocs(false);
+    addDocsRef.current?.focus();
+  };
 
   /** Every action error flows through here so the "Manage keys →" flag
    *  can only ride the error that earned it: the upload's key-gate 400
@@ -1089,13 +1150,13 @@ function KbCurationPanel({
       if (fileInputRef.current) fileInputRef.current.value = "";
       return;
     }
-    let anyOk = false;
+    let uploaded = 0;
     setUploading(true);
     try {
       for (const file of picked) {
         const ok = await performUpload({ kind: "file", file }, chunk);
         if (!ok) break; // the error is on screen; stop the batch there
-        anyOk = true;
+        uploaded += 1;
       }
     } finally {
       setUploading(false);
@@ -1105,7 +1166,8 @@ function KbCurationPanel({
     // files 1-2 — their rows must show even though the batch stopped.
     await loadDocs();
     onDocsChanged(kb.id);
-    if (anyOk) scheduleRefresh();
+    if (uploaded > 0) scheduleRefresh();
+    if (uploaded === picked.length) closeUpload();
   };
 
   const handleText = async () => {
@@ -1130,6 +1192,7 @@ function KbCurationPanel({
     if (ok) {
       setPasteText("");
       setPasteName("");
+      closeUpload();
       await loadDocs();
       onDocsChanged(kb.id);
       scheduleRefresh();
@@ -1142,21 +1205,13 @@ function KbCurationPanel({
       setActionError(problem);
       return;
     }
-    const chunk = parseKnowledgeChunkFields(chunkSizeText, chunkOverlapText);
-    if (!chunk.ok) {
-      setActionError(chunk.error);
-      return;
-    }
-    // Fail-fast (#269): chunk settings on a URL upload are refused
-    // before any request — the platform's page reader owns chunking.
-    const chunkProblem = knowledgeUrlChunkError(chunk);
-    if (chunkProblem) {
-      setActionError(chunkProblem);
-      return;
-    }
-    const ok = await uploadDoc({ kind: "url", url: url.trim() }, chunk);
+    const ok = await uploadDoc(
+      { kind: "url", url: url.trim() },
+      parseKnowledgeChunkFields("", ""),
+    );
     if (ok) {
       setUrl("");
+      closeUpload();
       await loadDocs();
       onDocsChanged(kb.id);
       scheduleRefresh();
@@ -1211,13 +1266,19 @@ function KbCurationPanel({
     if (deletingId === null) setPendingDocDelete(null);
   };
 
-  const docsEmptyCopy = knowledgeListEmptyCopy(docs, docsError);
+  const docsEmptyCopy = docs?.length === 0 ? "No documents yet." : knowledgeListEmptyCopy(docs, docsError);
+  const uploadId = `kb-${kb.id}-upload`;
+  const canAdd = keyStatus.kind === "ready" || keyStatus.kind === "error";
 
   return (
-    <div className="rounded-xl border border-zinc-200 bg-white p-6 dark:border-zinc-800 dark:bg-zinc-950">
+    <div className="rounded-xl border border-zinc-200 bg-white p-4 sm:p-6 dark:border-zinc-800 dark:bg-zinc-950">
       <div className="mb-4 flex items-center justify-between gap-3">
         <div className="min-w-0">
-          <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-50">
+          <h2
+            ref={headingRef}
+            tabIndex={-1}
+            className="break-words text-base font-semibold text-zinc-900 focus:outline-none dark:text-zinc-50"
+          >
             {kb.name}
           </h2>
           {/* The storage key is support copy, not user-facing identity —
@@ -1272,146 +1333,56 @@ function KbCurationPanel({
         </div>
       )}
 
-      {canCurate && (
-        <>
-          {/* The add form and the existing-doc list are different jobs;
-              naming them keeps the panel from reading as one long form
-              (#624). The headings are labels, not extra cards. */}
-          <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-zinc-400">
-            Add documents
-          </h3>
-          <div className="mb-5 space-y-4 rounded-lg border border-zinc-200 px-3 py-3 dark:border-zinc-700">
-            <div className="space-y-1.5">
-              <p className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
-                Files
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+          Existing documents{docs ? ` (${docs.length})` : ""}
+        </h3>
+        {canCurate && (
+          <button
+            ref={addDocsRef}
+            type="button"
+            aria-expanded={addingDocs}
+            aria-controls={uploadId}
+            disabled={!canAdd || uploading}
+            onClick={() => setAddingDocs(!addingDocs)}
+            className="rounded-lg bg-zinc-900 px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-zinc-700 disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white"
+          >
+            {uploading ? "Uploading…" : "Add documents"}
+          </button>
+        )}
+      </div>
+      {canCurate && keyStatus.kind !== "ready" && keyStatus.kind !== "loading" && (
+        <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-zinc-100 px-3 py-2.5 text-sm text-zinc-700 dark:bg-zinc-900 dark:text-zinc-200">
+          {keyStatus.kind === "disabled" ? (
+            <p>Document uploads are unavailable on this deployment.</p>
+          ) : (
+            <>
+              <p>
+                {keyStatus.kind === "missing"
+                  ? `Connect your ${keyStatus.label} API key to add documents.`
+                  : "Couldn’t check your API key. You can check again or try an upload."}
               </p>
-              <label
-                className={`flex cursor-pointer items-center justify-center rounded-lg border border-dashed border-zinc-300 px-3 py-3 text-xs text-zinc-600 transition-colors hover:border-zinc-400 hover:bg-zinc-50 focus-within:border-blue-500 dark:border-zinc-600 dark:text-zinc-300 dark:hover:border-zinc-500 dark:hover:bg-zinc-800 ${
-                  uploading ? "pointer-events-none opacity-50" : ""
-                }`}
-              >
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  multiple
-                  accept={KNOWLEDGE_FILE_ACCEPT}
-                  disabled={uploading}
-                  onChange={(e) => void handleFiles(e.target.files)}
-                  aria-label="Upload files"
-                  className="sr-only"
-                />
-                <span>Choose files…</span>
-              </label>
-              <p className="text-[11px] text-zinc-400">{KNOWLEDGE_FILE_TYPE_HINT}</p>
-            </div>
-
-            <div className="space-y-1.5">
-              <p className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
-                Paste text
-              </p>
-              <input
-                value={pasteName}
-                onChange={(e) => setPasteName(e.target.value)}
-                maxLength={200}
-                placeholder="Document name"
-                aria-label="Pasted text document name"
-                className={inputClass()}
-              />
-              <textarea
-                value={pasteText}
-                onChange={(e) => setPasteText(e.target.value)}
-                rows={3}
-                placeholder="Paste the document's text here…"
-                aria-label="Paste text to add as a document"
-                maxLength={KNOWLEDGE_MAX_UPLOAD_BYTES}
-                className={inputClass()}
-              />
+              {keyStatus.kind === "missing" && (
+                <Link
+                  href="/app/credentials"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="font-medium underline underline-offset-2 hover:opacity-80"
+                >
+                  Manage keys
+                </Link>
+              )}
               <button
                 type="button"
-                onClick={() => void handleText()}
-                disabled={uploading}
-                className="rounded-lg border border-zinc-200 px-3 py-2 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                onClick={() => void checkKey()}
+                className="font-medium underline underline-offset-2 hover:opacity-80"
               >
-                Add text
+                Check again
               </button>
-            </div>
-
-            <div className="space-y-1.5">
-              <p className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
-                Web page
-              </p>
-              <div className="flex gap-2">
-                <input
-                  value={url}
-                  onChange={(e) => setUrl(e.target.value)}
-                  placeholder="https://example.com/page"
-                  aria-label="Page URL to add as a document"
-                  className={inputClass()}
-                />
-                <button
-                  type="button"
-                  onClick={() => void handleUrl()}
-                  disabled={uploading}
-                  className="shrink-0 rounded-lg border border-zinc-200 px-3 py-2 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
-                >
-                  Add URL
-                </button>
-              </div>
-              <p className="text-[11px] text-zinc-400">{KNOWLEDGE_URL_HINT}</p>
-            </div>
-
-            <details className="text-xs text-zinc-500 dark:text-zinc-400">
-              <summary className="cursor-pointer select-none">
-                Advanced — chunk size and overlap
-              </summary>
-              <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <label className="block">
-                  <span className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                    Chunk size
-                  </span>
-                  <input
-                    type="number"
-                    min={1}
-                    value={chunkSizeText}
-                    onChange={(e) => setChunkSizeText(e.target.value)}
-                    aria-label="Chunk size"
-                    className={inputClass()}
-                  />
-                  <span className="mt-1 block text-[11px] text-zinc-400">
-                    Leave blank for the default
-                  </span>
-                </label>
-                <label className="block">
-                  <span className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                    Chunk overlap
-                  </span>
-                  <input
-                    type="number"
-                    min={0}
-                    value={chunkOverlapText}
-                    onChange={(e) => setChunkOverlapText(e.target.value)}
-                    aria-label="Chunk overlap"
-                    className={inputClass()}
-                  />
-                  <span className="mt-1 block text-[11px] text-zinc-400">
-                    Leave blank for the default
-                  </span>
-                </label>
-              </div>
-              <p className="mt-2">
-                Applies to files and pasted text — the platform&apos;s own
-                defaults apply when left blank. URL uploads use the
-                platform&apos;s page reader, so chunk settings don&apos;t
-                apply to them.
-              </p>
-            </details>
-          </div>
-        </>
+            </>
+          )}
+        </div>
       )}
-
-      <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-zinc-400">
-        Existing documents{docs ? ` (${docs.length})` : ""}
-      </h3>
       {docsError ? (
         <div className="flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 dark:border-red-900 dark:bg-red-950">
           <span className="text-xs text-red-700 dark:text-red-300">{docsError}</span>
@@ -1438,6 +1409,155 @@ function KbCurationPanel({
           ))}
         </div>
       ) : null}
+
+      {canCurate && (
+        <div id={uploadId} hidden={!addingDocs || !canAdd} className="mt-4">
+          {addingDocs && canAdd && (
+            <div className="space-y-4 rounded-lg border border-zinc-200 px-3 py-3 dark:border-zinc-700">
+              <div role="group" aria-label="Document source" className="flex flex-wrap gap-1">
+                {([
+                  ["file", "Files"],
+                  ["text", "Paste text"],
+                  ["url", "Web page"],
+                ] as const).map(([source, label]) => (
+                  <button
+                    key={source}
+                    type="button"
+                    aria-pressed={uploadSource === source}
+                    disabled={uploading}
+                    onClick={() => {
+                      setUploadSource(source);
+                      setActionError(null);
+                    }}
+                    className="rounded-md px-3 py-1.5 text-sm font-medium text-zinc-600 transition-colors hover:bg-zinc-100 aria-pressed:bg-zinc-200 aria-pressed:text-zinc-900 disabled:opacity-50 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:aria-pressed:bg-zinc-800 dark:aria-pressed:text-white"
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              {uploadSource === "file" && (
+                <div className="space-y-1.5">
+                  <label
+                    className={`flex cursor-pointer items-center justify-center rounded-lg border border-dashed border-zinc-300 px-3 py-3 text-xs text-zinc-600 transition-colors hover:border-zinc-400 hover:bg-zinc-50 focus-within:border-blue-500 dark:border-zinc-600 dark:text-zinc-300 dark:hover:border-zinc-500 dark:hover:bg-zinc-800 ${
+                      uploading ? "pointer-events-none opacity-50" : ""
+                    }`}
+                  >
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      multiple
+                      accept={KNOWLEDGE_FILE_ACCEPT}
+                      disabled={uploading}
+                      onChange={(e) => void handleFiles(e.target.files)}
+                      aria-label="Upload files"
+                      className="sr-only"
+                    />
+                    <span>Choose files…</span>
+                  </label>
+                  <p className="text-[11px] text-zinc-400">{KNOWLEDGE_FILE_TYPE_HINT}</p>
+                </div>
+              )}
+              {uploadSource === "text" && (
+                <div className="space-y-1.5">
+                  <input
+                    value={pasteName}
+                    onChange={(e) => setPasteName(e.target.value)}
+                    maxLength={200}
+                    placeholder="Document name"
+                    aria-label="Pasted text document name"
+                    className={inputClass()}
+                  />
+                  <textarea
+                    value={pasteText}
+                    onChange={(e) => setPasteText(e.target.value)}
+                    rows={3}
+                    placeholder="Paste the document's text here…"
+                    aria-label="Paste text to add as a document"
+                    maxLength={KNOWLEDGE_MAX_UPLOAD_BYTES}
+                    className={inputClass()}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleText()}
+                    disabled={uploading}
+                    className="rounded-lg border border-zinc-200 px-3 py-2 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                  >
+                    Add text
+                  </button>
+                </div>
+              )}
+              {uploadSource === "url" && (
+                <div className="space-y-1.5">
+                  <div className="flex gap-2">
+                    <input
+                      value={url}
+                      onChange={(e) => setUrl(e.target.value)}
+                      placeholder="https://example.com/page"
+                      aria-label="Page URL to add as a document"
+                      className={inputClass()}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleUrl()}
+                      disabled={uploading}
+                      className="shrink-0 rounded-lg border border-zinc-200 px-3 py-2 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                    >
+                      Add URL
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-zinc-400">{KNOWLEDGE_URL_HINT}</p>
+                </div>
+              )}
+              {uploadSource !== "url" && (
+                <details className="text-xs text-zinc-500 dark:text-zinc-400">
+                  <summary className="cursor-pointer select-none">
+                    Advanced — chunk size and overlap
+                  </summary>
+                  <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <label className="block">
+                      <span className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                        Chunk size
+                      </span>
+                      <input
+                        type="number"
+                        min={1}
+                        value={chunkSizeText}
+                        onChange={(e) => setChunkSizeText(e.target.value)}
+                        aria-label="Chunk size"
+                        className={inputClass()}
+                      />
+                      <span className="mt-1 block text-[11px] text-zinc-400">
+                        Leave blank for the default
+                      </span>
+                    </label>
+                    <label className="block">
+                      <span className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                        Chunk overlap
+                      </span>
+                      <input
+                        type="number"
+                        min={0}
+                        value={chunkOverlapText}
+                        onChange={(e) => setChunkOverlapText(e.target.value)}
+                        aria-label="Chunk overlap"
+                        className={inputClass()}
+                      />
+                      <span className="mt-1 block text-[11px] text-zinc-400">
+                        Leave blank for the default
+                      </span>
+                    </label>
+                  </div>
+                  <p className="mt-2">
+                    Leave these blank to use the default settings for files and pasted text.
+                  </p>
+                </details>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {agentActions}
 
       {/* The doc delete confirm (#518) — the shared styled dialog instead
           of the native `confirm()`: names the document and states what a

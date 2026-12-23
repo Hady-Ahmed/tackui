@@ -248,7 +248,7 @@ for content mutations, `kbMutate` for registry writes).
 | `POST /api/kb/[id]/content` | One multipart upload (exactly one of `file`/`text`/`url` + optional `name` + optional `chunkSize`/`chunkOverlap`). The gates ride verbatim from the agent-addressed era: content-length pre-parse cap, 10 MB post-parse cap, the format allowlist (pinned in lockstep with the service's tuple), URL shape + https-only + `assertSafeUrl` (SSRF), chunk params with `overlap < size`, URL + chunk refused at the first gate (#269). The ACTOR's embedding key resolves server-side from their credentials — the browser's body never carries one; a curator without the capability-named provider's key gets 400 with copy naming the provider, and the body carries the structured `KB_EMBEDDING_KEY_MISSING` code (this route's ONLY coded response) — both upload banners turn it into a "Manage keys →" link to `/app/credentials`, mirroring the chat 402 banner; every other error here stays code-less so the link never rides a validation failure. 202; ingest is async (the contents row lands after the response — the UI re-fetches on a delay). |
 | `DELETE /api/kb/[id]/content/[contentId]` | Remove one doc. Idempotent service-side (`{ok: true}` on unknown ids); pure curation — no config publish, no detach machinery. |
 | `PUT/DELETE/GET /api/agents/[id]/knowledge/attachment` | The explicit attach/switch/detach + the attached-KB resolve, which also answers the viewer's curation bit and the owner's display name (`{kb, canCurate, kbOwnerName}` — `canCurate` server-derived from the same predicate `resolveCuratedKb` gates on (the builder form's live view renders read-only from it, #384); `kbOwnerName` is the KB owner's display name resolved from the Better Auth `"user"` table, #414 — the publish dialog's read-only owner line names them; null covers legacy no-owner rows and unresolvable ids, and the raw id never leaves the server). Author-only (agent-edit semantics); the lifecycle is above. |
-| `GET /api/agents/[id]/knowledge/config` + `GET /api/knowledge/config` | The capability signal's two read-only proxies (the deployment-wide embedder answer; member-readable, no author gate). |
+| `GET /api/agents/[id]/knowledge/config` + `GET /api/knowledge/config` | The capability signal's two read-only proxies (the deployment-wide embedder answer; member-readable, no author gate). The deployment-level route accepts `?includeKey=1` to report the embedding provider label and whether the viewer has saved its key. It returns no credential values. |
 
 ## The `/knowledge` management page
 
@@ -300,7 +300,7 @@ row's right edge.
   enabled agent's config ONCE, bucket refs per storage key: A + N
   reads), not counts-on-list.
 - **Create** (name required; the creator becomes the owner) and
-  **rename** are inline forms. **Delete** opens a confirm dialog that
+  **rename** are inline forms. Creating a base opens its detail panel. **Delete** opens a confirm dialog that
   fetches the used-by list FRESH at open time and lists the agents the
   detail scan finds by name (the scan stays narrowed for the dialog —
   see the per-scope narrowing note above), states the cascade in verbs
@@ -317,24 +317,22 @@ row's right edge.
   between attempts (the error stays on screen, Delete re-gates on the
   fresh fetch). The cascade itself re-scans
   under the lock; the scan is the truth.
-- **Curation** mirrors the builder form's live view (three upload rows,
-  the Advanced chunk disclosure, status chips + polling while
-  processing, delete-with-confirm) as a standalone panel over the KB's
-  OWN content routes. Owner + org admins mutate; other org members get
-  the read-only list with a one-line explanation. Empty KBs are legal
-  and manageable — a KB may exist before any attachment and before any
-  document lands. The panel labels its two halves (#624): "Add
-  documents" above the upload form, "Existing documents (N)" above the
-  list (count once the list resolves). Read-only viewers see only the
-  second heading — the form is curator-only, as before. Document rows give the filename its own full-width
-  line below `sm` and wrap the chip/size/date/Delete meta beneath it
-  (#622) — sharing one line squeezed the name to a few characters at
-  phone widths; `sm:basis-auto` restores the inline row on desktop. The
-  builder form's live view duplicates this markup and follows the same
-  rule. A row's description clamps to two lines through the shared
-  `ExpandableText` component (#625); when the text overflows, a
-  Show more / Show less toggle reveals it, and a short description
-  renders no control.
+- **Curation** starts with the document list, including status, polling
+  while processing, and delete confirmation. Owners and org admins get
+  one **Add documents** button. It opens a choice of files, pasted text,
+  or a web page, with optional chunk settings for files and text.
+  The panel checks the viewer's embedding key before adding documents.
+  If the key is missing, the panel identifies the provider and opens
+  **Manage keys** in a new tab. **Check again** checks the key without
+  leaving the open base. Other org members can view the documents.
+  On phones the filename has its own line above the status and actions.
+- **Attached agents** lists agents that use the base. **Attach to agent**
+  offers builder agents the viewer owns. If the agent already uses a
+  different base, the picker names it before the viewer confirms the
+  switch. The attach request sends `expectedKbId` with the reviewed
+  base ID, or `null` for an unattached agent. The route returns 409
+  if the attachment changed to a different base in the meantime.
+  **Try in chat** opens chat with the corresponding agent selected.
 - **Sidebar**: the **Knowledge bases** link above the account controls opens
   `/knowledge`. The collapsed rail shows the same link as an icon.
 

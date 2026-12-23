@@ -116,6 +116,10 @@ type StubOptions = {
   shareableResults?: Record<string, Route>;
   deleteResults?: Record<string, Route>;
   uploadResults?: Route[];
+  hasKey?: () => boolean;
+  agents?: unknown[];
+  agentAttachment?: () => unknown;
+  onAttach?: () => void;
   contentDeleteResults?: Route[];
   /**
    * Fetch calls that reject instead of resolving (see ThrowSpec).
@@ -134,6 +138,7 @@ function stubKbFetch(options: StubOptions) {
     renameBodies: [] as Array<{ id: string; body: unknown }>,
     deleteKb: [] as string[],
     uploads: [] as string[],
+    attachments: [] as unknown[],
     contentDeletes: [] as string[],
   };
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -154,6 +159,18 @@ function stubKbFetch(options: StubOptions) {
       status,
       json: async () => body,
     });
+    if (url === "/api/knowledge/config?includeKey=1") {
+      return json({ enabled: true, key: { label: "OpenAI", connected: options.hasKey?.() ?? true } });
+    }
+    if (url === "/api/agents") return json(options.agents ?? []);
+    if (url === "/api/agents/a1/knowledge/attachment") {
+      if (method === "GET") return json({ kb: options.agentAttachment?.() ?? null });
+      if (method === "PUT") {
+        calls.attachments.push(JSON.parse(String(init?.body)));
+        options.onAttach?.();
+        return json({ id: "a1", name: "Reader" });
+      }
+    }
     if (url === "/api/kb") {
       if (method === "GET") {
         calls.listGets += 1;
@@ -334,7 +351,7 @@ describe("KnowledgeManager — the list + lazy counts", () => {
     stubKbFetch({ kbs: () => [] });
     renderManager();
     await waitFor(() => expect(screen.getByText(/No knowledge bases yet/)).toBeTruthy());
-    expect(screen.getByRole("button", { name: "Create a knowledge base" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "+ New knowledge base" })).toBeTruthy();
   });
 });
 
@@ -344,10 +361,9 @@ describe("KnowledgeManager — create / rename", () => {
     vi.unstubAllGlobals();
   });
 
-  it("create: an empty name is refused client-side without a POST; a valid name POSTs and refreshes", async () => {
-    const kbs: KbFixture[] = [];
+  it("validates the name and opens the newly created knowledge base", async () => {
     const { calls } = stubKbFetch({
-      kbs: () => kbs,
+      kbs: () => calls.createBodies.length ? [OWN] : [],
       createResult: { status: 201, body: { ...OWN, name: "Handbook" } },
     });
     renderManager();
@@ -364,8 +380,9 @@ describe("KnowledgeManager — create / rename", () => {
     fireEvent.click(screen.getByRole("button", { name: "Create" }));
     await waitFor(() => expect(calls.createBodies).toHaveLength(1));
     expect(calls.createBodies[0]).toEqual({ name: "Handbook" });
-    // The list re-fetched (the stub's kbs() was mutated by the test
-    // setup? No — the refresh is the assertion here).
+    const heading = await screen.findByRole("heading", { name: "Handbook" });
+    expect(document.activeElement).toBe(heading);
+    await screen.findByText("No documents yet.");
     await waitFor(() => expect(calls.listGets).toBeGreaterThanOrEqual(2));
   });
 
@@ -827,22 +844,41 @@ describe("KnowledgeManager — per-row authz rendering", () => {
   });
 });
 
+async function openAddDocuments(source?: "Paste text" | "Web page") {
+  const button = await screen.findByRole<HTMLButtonElement>("button", { name: "Add documents" });
+  await waitFor(() => expect(button.disabled).toBe(false));
+  fireEvent.click(button);
+  if (source) fireEvent.click(screen.getByRole("button", { name: source }));
+  return button;
+}
+
 describe("KnowledgeManager — the curation panel", () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
   });
 
-  it("an empty KB is manageable: the upload rows render next to the empty copy", async () => {
+  it("opens one upload source at a time below the document list", async () => {
     stubKbFetch({ kbs: () => [OWN], docsByKb: { "kb-own": [] } });
     renderManager({ currentUserId: "user-1", canManage: false });
 
     fireEvent.click(await screen.findByRole("button", { name: "Open" }));
-    await waitFor(() => expect(screen.getByText("No documents yet — add files, paste text, or a URL above.")).toBeTruthy());
-    expect(screen.getByText("Choose files…")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Add text" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Add URL" })).toBeTruthy();
+    const emptyList = await screen.findByText("No documents yet.");
+    expect(screen.queryByLabelText("Upload files")).toBeNull();
+    const add = await openAddDocuments();
+    expect(add.getAttribute("aria-expanded")).toBe("true");
+    const picker = screen.getByLabelText("Upload files");
+    expect(emptyList.compareDocumentPosition(picker) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getByText("Advanced — chunk size and overlap")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Paste text" }));
+    expect(screen.queryByLabelText("Upload files")).toBeNull();
+    expect(screen.getByRole("button", { name: "Add text" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Web page" }));
+    expect(screen.queryByRole("button", { name: "Add text" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Add URL" })).toBeTruthy();
+    expect(screen.queryByText("Advanced — chunk size and overlap")).toBeNull();
   });
 
   it("labels the add form and the existing-doc list, with the live count (#624)", async () => {
@@ -854,7 +890,7 @@ describe("KnowledgeManager — the curation panel", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Open" }));
     expect(
-      screen.getByRole("heading", { name: "Add documents" }),
+      screen.getByRole("button", { name: "Add documents" }),
     ).toBeTruthy();
     await waitFor(() =>
       expect(
@@ -876,7 +912,7 @@ describe("KnowledgeManager — the curation panel", () => {
         screen.getByRole("heading", { name: "Existing documents (1)" }),
       ).toBeTruthy(),
     );
-    expect(screen.queryByRole("heading", { name: "Add documents" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add documents" })).toBeNull();
   });
 
   it("document names claim a full row on phones instead of collapsing beside the meta (#622)", async () => {
@@ -927,8 +963,9 @@ describe("KnowledgeManager — the curation panel", () => {
     renderManager({ currentUserId: "user-1", canManage: false });
 
     fireEvent.click(await screen.findByRole("button", { name: "Open" }));
-    await waitFor(() => expect(screen.getByText("No documents yet — add files, paste text, or a URL above.")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("No documents yet.")).toBeTruthy());
     const detailsBefore = calls.detailGets.filter((d) => d.id === "kb-own").length;
+    const add = await openAddDocuments("Paste text");
 
     fireEvent.change(screen.getByLabelText("Pasted text document name"), { target: { value: "Intro" } });
     fireEvent.change(screen.getByLabelText("Paste text to add as a document"), { target: { value: "hello" } });
@@ -942,6 +979,7 @@ describe("KnowledgeManager — the curation panel", () => {
 
     await waitFor(() => expect(screen.getByText("intro.md")).toBeTruthy());
     expect(screen.getByText("Processing")).toBeTruthy();
+    expect(add.getAttribute("aria-expanded")).toBe("false");
     // The counts were invalidated and the detail fetch re-fired.
     await waitFor(() =>
       expect(calls.detailGets.filter((d) => d.id === "kb-own").length).toBeGreaterThan(detailsBefore),
@@ -958,7 +996,7 @@ describe("KnowledgeManager — the curation panel", () => {
     renderManager({ currentUserId: "user-1", canManage: false });
 
     fireEvent.click(await screen.findByRole("button", { name: "Open" }));
-    await waitFor(() => expect(screen.getByText("Choose files…")).toBeTruthy());
+    await openAddDocuments("Paste text");
 
     fireEvent.change(screen.getByLabelText("Pasted text document name"), { target: { value: "X" } });
     fireEvent.change(screen.getByLabelText("Paste text to add as a document"), { target: { value: "text" } });
@@ -971,6 +1009,53 @@ describe("KnowledgeManager — the curation panel", () => {
     // A plain route error carries no structured code — no Manage keys
     // link may ride it (#485).
     expect(screen.queryByRole("link", { name: "Manage keys →" })).toBeNull();
+  });
+
+  it("shows the missing key before upload and enables Add documents when rechecked", async () => {
+    let connected = false;
+    stubKbFetch({ kbs: () => [OWN], hasKey: () => connected });
+    renderManager();
+    fireEvent.click(await screen.findByRole("button", { name: "Open" }));
+
+    await screen.findByText("Connect your OpenAI API key to add documents.");
+    const manage = screen.getByRole("link", { name: "Manage keys" });
+    expect(manage.getAttribute("href")).toBe("/app/credentials");
+    expect(manage.getAttribute("target")).toBe("_blank");
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Add documents" }).disabled).toBe(true);
+
+    connected = true;
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    await openAddDocuments();
+    expect(screen.getByLabelText("Upload files")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Manage keys" })).toBeNull();
+  });
+
+  it("lets a reader explicitly switch a builder agent they own and then open chat", async () => {
+    const usedBy: Array<{ id: string; name: string }> = [];
+    const { calls } = stubKbFetch({
+      kbs: () => [OTHER],
+      detailBodies: { "kb-other": { kb: OTHER, docs: [], usedBy } },
+      agents: [
+        { id: "a1", name: "Reader", origin: "builder", authorUserId: "user-1" },
+        { id: "a2", name: "Other user’s agent", origin: "builder", authorUserId: "user-2" },
+        { id: "a3", name: "Custom agent", origin: "manual", authorUserId: "user-1" },
+      ],
+      agentAttachment: () => OWN,
+      onAttach: () => usedBy.push({ id: "a1", name: "Reader" }),
+    });
+    renderManager();
+    fireEvent.click(await screen.findByRole("button", { name: "Open" }));
+    fireEvent.click(screen.getByRole("button", { name: "Attach to agent" }));
+
+    const picker = await screen.findByRole("combobox", { name: "Choose a builder agent" });
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["Select an agent", "Reader"]);
+    fireEvent.change(picker, { target: { value: "a1" } });
+    await screen.findByText(/This agent currently uses/);
+    expect(calls.attachments).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Switch knowledge base" }));
+    const tryLink = await screen.findByRole("link", { name: "Try in chat with Reader" });
+    expect(tryLink.getAttribute("href")).toBe("/app?agent=a1");
+    expect(calls.attachments).toEqual([{ kbId: OTHER.id, expectedKbId: OWN.id }]);
   });
 
   it("a key-gate 400 (the route's structured code) pairs the copy with the Manage keys link to /app/credentials (#485)", async () => {
@@ -988,7 +1073,7 @@ describe("KnowledgeManager — the curation panel", () => {
     renderManager({ currentUserId: "user-1", canManage: false });
 
     fireEvent.click(await screen.findByRole("button", { name: "Open" }));
-    await waitFor(() => expect(screen.getByText("Choose files…")).toBeTruthy());
+    await openAddDocuments("Paste text");
 
     fireEvent.change(screen.getByLabelText("Pasted text document name"), { target: { value: "X" } });
     fireEvent.change(screen.getByLabelText("Paste text to add as a document"), { target: { value: "text" } });
@@ -1015,7 +1100,7 @@ describe("KnowledgeManager — the curation panel", () => {
     renderManager({ currentUserId: "user-1", canManage: false });
 
     fireEvent.click(await screen.findByRole("button", { name: "Open" }));
-    await waitFor(() => expect(screen.getByText("Choose files…")).toBeTruthy());
+    await openAddDocuments("Paste text");
     fireEvent.change(screen.getByLabelText("Pasted text document name"), { target: { value: "X" } });
     fireEvent.change(screen.getByLabelText("Paste text to add as a document"), { target: { value: "text" } });
     fireEvent.click(screen.getByRole("button", { name: "Add text" }));
@@ -1078,7 +1163,7 @@ describe("KnowledgeManager — the curation panel", () => {
     // The dialog closes on any outcome.
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await waitFor(() => expect(screen.queryByText("handbook.pdf")).toBeNull());
-    await waitFor(() => expect(screen.getByText("No documents yet — add files, paste text, or a URL above.")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("No documents yet.")).toBeTruthy());
   });
 
   it("Cancel and Escape never fire the doc DELETE", async () => {

@@ -293,11 +293,23 @@ describe("PUT /api/agents/[id]/knowledge/attachment", () => {
       tools: [],
       knowledge: { name: oldKb.storageKey },
     });
-    const res = await putAttach(agent.id, { kbId: newKb.id });
+    const res = await putAttach(agent.id, { kbId: newKb.id, expectedKbId: oldKb.id });
     expect(res.status).toBe(200);
     expect(mockUpdateConfig).toHaveBeenCalledTimes(1);
     const [, config] = mockUpdateConfig.mock.calls[0] as [string, Record<string, unknown>];
     expect(config.knowledge).toEqual({ name: newKb.storageKey });
+  });
+
+  it("rejects an attach if a different base was added since the user reviewed it", async () => {
+    const current = await createKnowledgeBase({ name: "Current", createdBy: authorId }, testOrg);
+    const target = await createKnowledgeBase({ name: "Target", createdBy: authorId }, testOrg);
+    mockGetCurrentConfig.mockResolvedValue({ knowledge: { name: current.storageKey } });
+
+    const res = await putAttach(agent.id, { kbId: target.id, expectedKbId: null });
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toContain("knowledge base changed");
+    expect(mockUpdateConfig).not.toHaveBeenCalled();
+    expect((await getAgent(agent.id, testOrg))?.requirements?.knowledge).toBeUndefined();
   });
 
   it("re-attaching the SAME kb is a no-op: 200, no publish", async () => {

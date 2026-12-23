@@ -106,6 +106,8 @@ export type KnowledgePublishOutcome =
 export interface KnowledgePublishTarget {
   ref: KnowledgeRef | null;
   contract?: { provider: string; model: string };
+  /** The attachment the caller reviewed before confirming a change. */
+  expectedRef?: string | null;
 }
 
 /**
@@ -134,9 +136,12 @@ export async function publishKnowledgeRefDiff(
     throw new Error("publishKnowledgeRefDiff(ref) requires the embedding contract");
   }
   const attach = target.ref !== null;
-  // Reads first — the current config is the diff base; the component
-  // (carrying the CAS guard version) and the catalogs are read only once
-  // the diff will actually run (a no-op pays one service read, and must
+  // Read the version before the config for a reviewed switch so a
+  // change between these reads cannot be overwritten with an older diff.
+  const reviewedVersion = target.expectedRef !== undefined ? await getAgentosComponent(remoteAgentId) : undefined;
+  // The current config is the diff base. Without a reviewed attachment,
+  // defer reading the component version until a publish is needed. Always
+  // defer catalog reads during a no-op, which must
   // not fail on an unrelated component/catalog hiccup).
   const currentConfig = await getAgentosCurrentConfig(remoteAgentId);
   if (!currentConfig) {
@@ -148,11 +153,21 @@ export async function publishKnowledgeRefDiff(
       ),
     };
   }
+  const currentRef = knowledgeRefOf(currentConfig);
+  if (target.expectedRef !== undefined && (currentRef?.name ?? null) !== target.expectedRef &&
+      currentRef?.name !== target.ref?.name) {
+    return {
+      ok: false,
+      error: NextResponse.json(
+        { error: "This agent's knowledge base changed. Check its current attachment and try again." },
+        { status: 409 },
+      ),
+    };
+  }
   // No-op when the config is already in the requested state: a re-attach
   // of the same KB skips the publish; a ref-less config skips the detach.
   if (attach) {
-    const current = knowledgeRefOf(currentConfig);
-    if (current !== null && current.name === target.ref!.name) {
+    if (currentRef !== null && currentRef.name === target.ref!.name) {
       // A ref in the config with no contract in the snapshot is the
       // crash-window divergence: the detach lifecycle wrote the
       // contract-less snapshot but its ref-less publish didn't land (or
@@ -174,7 +189,7 @@ export async function publishKnowledgeRefDiff(
   } else if (!("knowledge" in currentConfig)) {
     return { ok: true, updated: null };
   }
-  const component = await getAgentosComponent(remoteAgentId);
+  const component = reviewedVersion ?? await getAgentosComponent(remoteAgentId);
 
   const nextConfig: Record<string, unknown> = { ...currentConfig };
   if (target.ref) {

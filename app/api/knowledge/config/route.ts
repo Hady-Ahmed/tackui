@@ -25,15 +25,18 @@
  * and `{enabled: false, …}` without the flag is "the service answered,
  * knowledge is off". A transport/5xx failure is the standard AgentosError
  * shaping (502/503) — the form treats it as "show the preview", NEVER a
- * "knowledge is off" claim.
+ * "knowledge is off" claim. The opt-in includeKey=1 view also returns
+ * the provider label and whether the signed-in caller has saved a key.
  */
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth/context";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import { fetchKnowledgeConfig, AgentosError } from "@/lib/agents/builder";
+import { fieldForDepKey, prettifyProviderLabel, providerForDepKey } from "@/lib/credentials/catalog";
+import { getCredentialDecrypted } from "@/lib/credentials/credential-store";
 import { logError } from "@/lib/log/error";
 
-export async function GET() {
+export async function GET(request: Request) {
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const limited = checkUserLimit(user.id, "agentRead");
@@ -41,6 +44,16 @@ export async function GET() {
 
   try {
     const config = await fetchKnowledgeConfig();
+    if (config.enabled && new URL(request.url).searchParams.get("includeKey") === "1") {
+      const depKey = `${config.provider}_api_key`;
+      const provider = providerForDepKey(depKey);
+      const field = fieldForDepKey(provider, depKey);
+      const saved = await getCredentialDecrypted(user.id, provider);
+      return NextResponse.json({
+        ...config,
+        key: { label: prettifyProviderLabel(provider), connected: Boolean(saved?.[field]) },
+      }, { headers: { "Cache-Control": "private, no-store" } });
+    }
     return NextResponse.json(config);
   } catch (err) {
     if (err instanceof AgentosError) {
