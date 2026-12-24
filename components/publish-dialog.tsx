@@ -758,7 +758,7 @@ function KbSection({
         </label>
         <p id={lockHintId} className="mt-1 pl-5 text-zinc-600 dark:text-zinc-400">
           {knowledgeLocked
-            ? (shareDocuments ? "New installs can use the copied documents in chat. The base and its documents are read-only." : "The agent installs without a knowledge base. Installers can’t attach one.")
+            ? (shareDocuments ? "Installers can use these documents in chat. They can’t add, edit, or delete documents, switch to another knowledge base, or detach this one." : "The agent installs without a knowledge base. Installers can’t attach one.")
             : "Installers can edit their documents, switch bases, or use the agent without a base."}
         </p>
       </div>
