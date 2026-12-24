@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: Make mission Timeline outcomes easier to scan.** Approval rows
+  show Approved or Denied. Matching tool calls and results share one row
+  with expandable JSON.
+
 - **Changed: Preview mission images in place.** Click an image in Artifacts
   to open the full-size preview and download it from there.
 

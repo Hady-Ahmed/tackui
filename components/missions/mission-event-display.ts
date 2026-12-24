@@ -116,6 +116,7 @@ const EVENT_LABELS: Record<string, string> = {
   blocker_opened: "Blocker opened",
   blocker_resolved: "Blocker resolved",
   approval_requested: "Approval requested",
+  approval_resolved: "Approval resolved",
   trigger_received: "Incoming event",
   artifact_saved: "Artifact saved",
   alert_posted: "Important update posted",
@@ -140,6 +141,9 @@ export function missionEventLabel(
   if (type === "tool_call") {
     const name = text(payload.name);
     return name ? `${base} — ${name}` : base;
+  }
+  if (type === "approval_resolved" && typeof payload.accepted === "boolean") {
+    return payload.accepted ? "Approved" : "Denied";
   }
   return base;
 }
@@ -172,6 +176,8 @@ export function missionEventSummary(event: PublicMissionEvent): string | null {
       case "blocker_opened":
       case "approval_requested":
         return text(payload.title);
+      case "approval_resolved":
+        return text(payload.action);
       case "mission_created":
         return payload.maxCycles !== undefined
           ? `${String(payload.maxCycles)} cycles`
@@ -199,21 +205,55 @@ export function cycleSeqMap(
 export interface TimelineGroup {
   cycleId: string | null;
   label: string;
-  events: PublicMissionEvent[];
+  entries: TimelineEntry[];
+}
+
+export interface TimelineEntry {
+  event: PublicMissionEvent;
+  calls?: PublicMissionEvent[];
 }
 
 /**
- * Newest-first groups. Events are contiguous by cycle in the journal, so a
- * single descending pass keeps each cycle together and a `cycle_started`
- * event supplies the number when it is inside the loaded page.
+ * Match calls to results in journal order. A resumed approval can emit the
+ * same call again before its result. Keep both records in that disclosure.
+ * Call IDs can be reused across cycles or after a result has arrived.
  */
+function pairToolEvents(ordered: PublicMissionEvent[]) {
+  const pending = new Map<string, PublicMissionEvent[]>();
+  const callsByResult = new Map<number, PublicMissionEvent[]>();
+  const pairedCalls = new Set<number>();
+  for (let index = ordered.length - 1; index >= 0; index--) {
+    const event = ordered[index];
+    if (event.type !== "tool_call" && event.type !== "tool_result") continue;
+    const callId = event.payload.toolCallId;
+    if (!event.cycleId || typeof callId !== "string" || !callId.trim()) continue;
+    const key = JSON.stringify([event.cycleId, callId]);
+    const calls = pending.get(key);
+
+    if (event.type === "tool_call") {
+      if (calls) calls.push(event);
+      else pending.set(key, [event]);
+    } else if (calls) {
+      callsByResult.set(event.id, calls);
+      for (const call of calls) pairedCalls.add(call.id);
+      pending.delete(key);
+    }
+  }
+  return { callsByResult, pairedCalls };
+}
+
+/** Group rows newest first. Combined tool rows appear at the result's position. */
 export function groupTimeline(events: PublicMissionEvent[]): TimelineGroup[] {
   const seqs = cycleSeqMap(events);
+  const ordered = [...events].sort((a, b) => b.id - a.id);
+  const { callsByResult, pairedCalls } = pairToolEvents(ordered);
   const groups: TimelineGroup[] = [];
-  for (const event of [...events].sort((a, b) => b.id - a.id)) {
+  for (const event of ordered) {
+    if (pairedCalls.has(event.id)) continue;
+    const entry = { event, calls: callsByResult.get(event.id) };
     const last = groups.at(-1);
     if (last && last.cycleId === event.cycleId) {
-      last.events.push(event);
+      last.entries.push(entry);
       continue;
     }
     const seq = event.cycleId ? seqs.get(event.cycleId) : undefined;
@@ -224,7 +264,7 @@ export function groupTimeline(events: PublicMissionEvent[]): TimelineGroup[] {
           ? `Cycle ${seq}`
           : "Cycle"
         : "Mission",
-      events: [event],
+      entries: [entry],
     });
   }
   return groups;

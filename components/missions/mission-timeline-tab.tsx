@@ -70,8 +70,8 @@ export function MissionTimelineTab({
               {group.label}
             </h2>
             <ul className="space-y-1.5">
-              {group.events.map((event) => (
-                <TimelineRow key={event.id} event={event} />
+              {group.entries.map(({ event, calls }) => (
+                <TimelineRow key={event.id} event={event} calls={calls} />
               ))}
             </ul>
           </section>
@@ -107,27 +107,45 @@ export function MissionTimelineTab({
 
 const TimelineRow = memo(function TimelineRow({
   event,
+  calls,
 }: {
   event: PublicMissionEvent;
+  calls?: PublicMissionEvent[];
 }) {
-  const summary = missionEventSummary(event);
-  const expandable = Object.keys(event.payload).length > 0;
+  const labelEvent = calls?.at(-1) ?? event;
+  const isTool = event.type === "tool_call" || event.type === "tool_result";
+  const summary = isTool ? null : missionEventSummary(event);
+  const expandable = calls !== undefined || Object.keys(event.payload).length > 0;
+  const accepted = event.type === "approval_resolved" ? event.payload.accepted : null;
+  const approvalTone = accepted === true
+    ? { dot: "bg-emerald-500", text: "text-emerald-700 dark:text-emerald-300" }
+    : accepted === false
+      ? { dot: "bg-red-500", text: "text-red-700 dark:text-red-300" }
+      : null;
   const heading = (
     <>
       <span
-        className={`mt-1 h-1.5 w-1.5 shrink-0 rounded-full ${missionEventToneClass(event.type)}`}
+        className={`mt-1 h-1.5 w-1.5 shrink-0 rounded-full ${approvalTone?.dot ?? missionEventToneClass(event.type)}`}
         aria-hidden="true"
       />
       <span className="min-w-0 flex-1">
         <span className="flex flex-wrap items-baseline gap-x-2">
-          <span className="text-sm font-medium text-zinc-700 dark:text-zinc-200">
-            {missionEventLabel(event.type, event.payload)}
+          <span className={`text-sm font-medium wrap-anywhere ${approvalTone?.text ?? "text-zinc-700 dark:text-zinc-200"}`}>
+            {missionEventLabel(labelEvent.type, labelEvent.payload)}
           </span>
+          {approvalTone && summary && (
+            <span className="text-xs text-zinc-600 wrap-anywhere dark:text-zinc-300">{summary}</span>
+          )}
+          {calls && (
+            <span className="rounded-full bg-sky-50 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 dark:bg-sky-950 dark:text-sky-300">
+              Result
+            </span>
+          )}
           <span className="text-[10px] text-zinc-400">
             {formatRelativeTime(event.createdAt)}
           </span>
         </span>
-        {summary && (
+        {summary && !approvalTone && (
           <span className="mt-0.5 block break-words text-xs text-zinc-500 dark:text-zinc-400">
             {summary}
           </span>
@@ -152,10 +170,27 @@ const TimelineRow = memo(function TimelineRow({
             ▶
           </span>
         </summary>
-        <pre className="max-h-80 overflow-auto whitespace-pre-wrap break-words border-t border-zinc-100 px-3 py-2 font-mono text-[11px] text-zinc-600 dark:border-zinc-800 dark:text-zinc-300">
-          {formatEventPayload(event)}
-        </pre>
+        {calls?.map((call) => <TimelinePayload key={call.id} event={call} label="Tool call" />)}
+        <TimelinePayload event={event} label={calls ? "Tool result" : undefined} />
       </details>
     </li>
   );
 });
+
+function TimelinePayload({ event, label }: { event: PublicMissionEvent; label?: string }) {
+  return (
+    <div className="border-t border-zinc-100 px-3 py-2 dark:border-zinc-800">
+      {label && (
+        <p className="mb-1 flex flex-wrap items-baseline gap-2 text-xs font-medium text-zinc-600 dark:text-zinc-300">
+          {label}
+          <time dateTime={event.createdAt} className="text-[10px] font-normal text-zinc-400">
+            {formatRelativeTime(event.createdAt)}
+          </time>
+        </p>
+      )}
+      <pre className="max-h-80 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] text-zinc-600 dark:text-zinc-300">
+        {formatEventPayload(event)}
+      </pre>
+    </div>
+  );
+}

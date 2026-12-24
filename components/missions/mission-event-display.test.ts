@@ -118,6 +118,15 @@ describe("mission event display", () => {
     expect(missionEventLabel("brand_new_thing")).toBe("Brand new thing");
   });
 
+  it("labels explicit approval decisions and preserves the fallback for older entries", () => {
+    expect(missionEventLabel("approval_resolved", { accepted: true })).toBe("Approved");
+    expect(missionEventLabel("approval_resolved", { accepted: false })).toBe("Denied");
+    expect(missionEventLabel("approval_resolved", { accepted: "false" })).toBe("Approval resolved");
+    expect(missionEventSummary(event({
+      type: "approval_resolved", payload: { accepted: false, action: "update_listing" },
+    }))).toBe("update_listing");
+  });
+
   it("summarizes the useful part of each event", () => {
     expect(
       missionEventSummary(event({ type: "run_error", payload: { message: "boom" } })),
@@ -160,8 +169,44 @@ describe("mission event display", () => {
       "Cycle 1",
       "Mission",
     ]);
-    expect(groups[1]!.events.map((item) => item.id)).toEqual([3, 2]);
-    expect(groups[2]!.events.map((item) => item.id)).toEqual([1]);
+    expect(groups[1]!.entries.map(({ event: item }) => item.id)).toEqual([3, 2]);
+    expect(groups[2]!.entries.map(({ event: item }) => item.id)).toEqual([1]);
+  });
+
+  it("pairs each result with its call records and keeps approval events in order", () => {
+    const call = event({ id: 2, cycleId: "c1", type: "tool_call", payload: { toolCallId: "update" } });
+    const other = event({ id: 3, cycleId: "c1", type: "tool_call", payload: { toolCallId: "lookup" } });
+    const decision = event({ id: 4, cycleId: "c1", type: "approval_resolved", payload: { accepted: true } });
+    const resumed = { ...call, id: 5 };
+    const updateResult = event({ id: 6, cycleId: "c1", type: "tool_result", payload: { toolCallId: "update" } });
+    const lookupResult = event({ id: 7, cycleId: "c1", type: "tool_result", payload: { toolCallId: "lookup" } });
+    const nextCall = { ...call, id: 8 };
+    const nextResult = { ...updateResult, id: 9 };
+
+    const [group] = groupTimeline([call, other, decision, resumed, lookupResult, updateResult, nextCall, nextResult]);
+    expect(group.entries).toEqual([
+      { event: nextResult, calls: [nextCall] },
+      { event: lookupResult, calls: [other] },
+      { event: updateResult, calls: [call, resumed] },
+      { event: decision },
+    ]);
+  });
+
+  it("leaves unmatched events visible and pairs them when older history arrives", () => {
+    const payload = { toolCallId: "reused" };
+    const earlier = event({ id: 1, cycleId: "c1", type: "tool_call", payload });
+    const matching = event({ id: 2, cycleId: "c2", type: "tool_call", payload });
+    const result = event({ id: 3, cycleId: "c2", type: "tool_result", payload });
+    const legacy = event({ id: 4, cycleId: "c2", type: "tool_result", payload: {} });
+
+    expect(groupTimeline([result, earlier]).map((group) => group.entries)).toEqual([
+      [{ event: result }],
+      [{ event: earlier }],
+    ]);
+    expect(groupTimeline([result, earlier, matching, legacy]).map((group) => group.entries)).toEqual([
+      [{ event: legacy }, { event: result, calls: [matching] }],
+      [{ event: earlier }],
+    ]);
   });
 
   it("tones failures, pauses, completions, and tools distinctly", () => {

@@ -680,12 +680,13 @@ opens mission history and switches the main pane to the selected mission.
     poll and show the reason.
   - **Timeline** loads on first open. If loading fails, Retry starts a new
     request. The tab seeds the newest
-    200 journal events, groups them by cycle
-    newest-first, pages older history on demand, and expands tool
-    calls/results behind a disclosure. Payload keys that look like
-    credentials — including inside the JSON strings tool args/results arrive
-    as — are redacted recursively, and long values are truncated before
-    rendering.
+    200 journal events, groups them by cycle newest first, and pages older
+    history on demand. Approval rows show **Approved** or **Denied** beside
+    the action. Tool calls and their matching results share an expandable
+    row at the result's position, with the JSON for each event inside.
+    A call or result without a match gets its own row. Credential-shaped
+    keys are redacted recursively, including inside JSON strings, and long
+    values are truncated before rendering.
   Banners explain a paused mission by reason, a terminal failure, and a
   running mission whose lease heartbeat is older than the detail's
   `leaseStaleAfterMs` ("worker unavailable — retrying"). Resume is offered

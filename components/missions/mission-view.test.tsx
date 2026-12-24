@@ -1207,12 +1207,12 @@ describe("MissionView — supervision tabs", () => {
     await screen.findByText("Mission: five drafts");
 
     fireEvent.click(screen.getByRole("tab", { name: "Artifacts" }));
-    expect(await screen.findByText("draft.png")).toBeTruthy();
-    expect(screen.getByRole("img", { name: "draft.png" }).getAttribute("src")).toBe(
+    const preview = await screen.findByRole("button", { name: "Preview draft.png" });
+    expect(preview.querySelector("img")?.getAttribute("src")).toBe(
       "/api/artifacts/artifact-1",
     );
     const download = screen.getByRole("link", { name: "Download draft.png" });
-    expect(download.getAttribute("href")).toBe("/api/artifacts/artifact-1");
+    expect(download.getAttribute("href")).toBe("/api/artifacts/artifact-1?download=1");
     expect(download.getAttribute("download")).toBe("draft.png");
     expect(screen.getByText(/image\/png/)).toBeTruthy();
     expect(screen.getByText(/2\.0 KB/)).toBeTruthy();
@@ -1241,7 +1241,7 @@ describe("MissionView — supervision tabs", () => {
     await screen.findByText("Mission: five drafts");
 
     fireEvent.click(await screen.findByRole("button", { name: "View 2 artifacts" }));
-    expect(await screen.findByText("one.png")).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Preview one.png" })).toBeTruthy();
     expect(screen.getByRole("tab", { name: "Artifacts" }).getAttribute("aria-selected")).toBe(
       "true",
     );
