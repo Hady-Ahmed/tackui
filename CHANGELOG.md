@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: Simplify mission activity and settings.** Chat shows
+  a short activity status with a link to Timeline for tool details. Mission
+  settings contains the check-in schedule and event triggers.
+
 - **Changed: Make mission setup and progress easier to scan.** The goal and
   model come first, and Start mission stays visible. Chat shows task progress
   and the next scheduled check-in. The Plan tab opens with the task list, and

@@ -21,15 +21,11 @@ import { MissionArtifactsTab } from "./mission-artifacts-tab";
 import type { MissionSchedule } from "@/lib/missions/schemas";
 import { formatMissionScheduleTime } from "@/lib/missions/wake";
 import { MissionPlanTab } from "./mission-plan-tab";
+import { MissionSettingsDialog } from "./mission-settings-dialog";
 import {
   MissionTimelineTab,
   type TimelineLoadState,
 } from "./mission-timeline-tab";
-import {
-  missionEventLabel,
-  missionEventSummary,
-  missionEventToneClass,
-} from "./mission-event-display";
 import {
   formatNextWake,
   formatRelativeTime,
@@ -119,8 +115,8 @@ function reportArtifactIds(
  * two seconds while the mission is active. Messages are merged by id and the
  * cursor only moves forward, so a slow response can never duplicate or
  * rewind the thread; the worker's settlement message carries the report
- * summary into the chat thread. Timeline events join this poll when the
- * Timeline tab is open.
+ * summary into the chat thread. Timeline events join the poll after the
+ * reader opens Timeline.
  */
 export function MissionView({
   missionId,
@@ -144,6 +140,7 @@ export function MissionView({
   const [loadingOlderMessages, setLoadingOlderMessages] = useState(false);
   const [olderMessagesError, setOlderMessagesError] = useState(false);
   const [tab, setTab] = useState<MissionTab>("chat");
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
@@ -509,12 +506,9 @@ export function MissionView({
     status === "waiting" ||
     status === "blocked";
 
-  // A single seed path avoids a second request if the user opens Timeline
-  // while the initial Chat activity request is settling. Only Retry can
-  // restart a failed seed. Inactive missions load on first tab open.
-  const needsTimeline = polling || tab === "timeline";
+  // Load the journal on first open. Retry can restart a failed seed.
   useEffect(() => {
-    if (!needsTimeline) return;
+    if (tab !== "timeline") return;
     if (timelineSeeded || timelineState !== "idle") return;
     // Defer one microtask so the seed does not synchronously setState inside
     // the effect body (loadTimeline flips to "loading" before fetching).
@@ -525,7 +519,7 @@ export function MissionView({
     return () => {
       cancelled = true;
     };
-  }, [loadTimeline, needsTimeline, timelineSeeded, timelineState]);
+  }, [loadTimeline, tab, timelineSeeded, timelineState]);
 
   const waitingUntil = status === "waiting" ? detail?.mission.nextWakeAt : undefined;
 
@@ -1032,6 +1026,16 @@ export function MissionView({
             </p>
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              aria-label="Mission settings"
+              aria-haspopup="dialog"
+              disabled={busy !== null}
+              onClick={() => { setActionError(null); setSettingsOpen(true); }}
+              className="rounded-lg border border-zinc-300 px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-900"
+            >
+              Settings
+            </button>
             {active && !mission.takeover && (
               <button
                 type="button"
@@ -1216,7 +1220,7 @@ export function MissionView({
               : "The worker is temporarily unavailable. The mission will retry automatically."}
           </div>
         )}
-        {actionError && (
+        {actionError && !settingsOpen && (
           <p
             role="alert"
             className="mt-2 rounded-lg bg-red-50 px-3 py-2 text-xs text-red-600 dark:bg-red-950 dark:text-red-400"
@@ -1336,7 +1340,6 @@ export function MissionView({
               )}
               <MissionChatActivity
                 mission={mission}
-                events={timeline}
                 hasRequest={!!detail.blocker}
                 retrying={retryCycleId !== null}
                 now={now}
@@ -1492,9 +1495,7 @@ export function MissionView({
         >
           <MissionPlanTab
             mission={mission}
-            showEventTriggers
             busy={!!busy}
-            onScheduleSave={(schedule) => saveSettings({ schedule })}
             onConstraintsSave={(constraints) => saveSettings({ constraints })}
             onSetupSave={saveSettings}
             unavailableTools={detail.unavailableTools}
@@ -1541,6 +1542,16 @@ export function MissionView({
           />
         ))}
       </div>
+
+      {settingsOpen && (
+        <MissionSettingsDialog
+          mission={mission}
+          busy={busy === "settings"}
+          error={actionError}
+          onScheduleSave={(schedule) => saveSettings({ schedule })}
+          onClose={() => { setActionError(null); setSettingsOpen(false); }}
+        />
+      )}
 
       {deleteOpen && (
         <ConfirmDialog
@@ -1829,38 +1840,14 @@ const BLOCKER_COMPOSER_HINTS: Record<PublicMissionBlocker["kind"], string> = {
   approval: "Approve or deny the action in the card above to continue.",
 };
 
-const CHAT_ACTIVITY_EVENT_TYPES = new Set([
-  "tool_call",
-  "tool_result",
-  "artifact_saved",
-  "report_received",
-  "approval_requested",
-  "blocker_opened",
-]);
-
-function chatActivityEvents(events: PublicMissionEvent[]): PublicMissionEvent[] {
-  return [...events]
-    .filter((event) => CHAT_ACTIVITY_EVENT_TYPES.has(event.type))
-    .sort((a, b) => a.id - b.id)
-    .slice(-4);
-}
-
-/**
- * Streaming-style live state at the bottom of the Chat thread: the worker's
- * current activity while a cycle runs, the scheduled wait when queued, and the
- * latest tool/artifact events from the journal. It reuses the timeline's
- * redacted summaries so Chat can never expose a raw credential payload.
- */
 function MissionChatActivity({
   mission,
   hasRequest,
-  events,
   retrying,
   now,
   onTimeline,
 }: {
   mission: PublicMission;
-  events: PublicMissionEvent[];
   hasRequest: boolean;
   retrying: boolean;
   now: number;
@@ -1887,8 +1874,6 @@ function MissionChatActivity({
       </div>
     );
   }
-
-  const recent = chatActivityEvents(events);
 
   return (
     <div
@@ -1954,46 +1939,13 @@ function MissionChatActivity({
             </div>
           </div>
         )}
-        {recent.length > 0 && (
-          <div
-            className={`${
-              running || waiting || blocked
-                ? "mt-2 border-t border-zinc-100 pt-2 dark:border-zinc-800"
-                : ""
-            } space-y-1`}
-          >
-            <p className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
-              {running ? "Recent activity" : "Last activity"}
-            </p>
-            <ul className="space-y-1">
-              {recent.map((event) => {
-                const summary = missionEventSummary(event);
-                return (
-                  <li key={event.id} className="flex items-start gap-2 text-xs">
-                    <span
-                      aria-hidden="true"
-                      className={`mt-1 h-1.5 w-1.5 shrink-0 rounded-full ${missionEventToneClass(event.type)}`}
-                    />
-                    <span className="min-w-0 flex-1 break-words">
-                      <span className="font-medium text-zinc-700 dark:text-zinc-200">
-                        {missionEventLabel(event.type, event.payload)}
-                      </span>
-                      {summary && (
-                        <span className="text-zinc-500 dark:text-zinc-400">
-                          {" "}
-                          — {summary}
-                        </span>
-                      )}
-                    </span>
-                    <span className="shrink-0 text-[10px] text-zinc-400">
-                      {formatRelativeTime(event.createdAt)}
-                    </span>
-                  </li>
-                );
-              })}
-            </ul>
-          </div>
-        )}
+        <button
+          type="button"
+          onClick={onTimeline}
+          className="mt-1.5 text-xs font-medium text-blue-700 underline-offset-2 hover:underline dark:text-blue-300"
+        >
+          View timeline
+        </button>
       </div>
     </div>
   );

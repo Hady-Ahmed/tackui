@@ -56,12 +56,14 @@ test("launches a scheduled mission, wakes on a webhook, approves a tool, reviews
   }
 
   await test.step("Wake from a webhook before check-in and deduplicate its retry", async () => {
-    await page.getByRole("tab", { name: "Plan", exact: true }).click();
-    await page.getByLabel("Trigger name", { exact: true }).fill("Listing review");
-    await page.getByRole("button", { name: "Add trigger", exact: true }).click();
-    const token = page.getByLabel("Bearer token. Copy it now.", { exact: true });
+    await page.getByRole("button", { name: "Mission settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Mission settings" });
+    await settings.getByText("Run when something happens", { exact: true }).click();
+    await settings.getByLabel("Trigger name", { exact: true }).fill("Listing review");
+    await settings.getByRole("button", { name: "Add trigger", exact: true }).click();
+    const token = settings.getByLabel("Bearer token. Copy it now.", { exact: true });
     await expect(token).toBeVisible();
-    const endpoint = await page.getByLabel("Webhook URL", { exact: true }).inputValue();
+    const endpoint = await settings.getByLabel("Webhook URL", { exact: true }).inputValue();
     const delivery = {
       headers: { Authorization: `Bearer ${await token.inputValue()}`, "Idempotency-Key": randomUUID() },
       data: { type: "listing.review_requested", data: { listingId: LISTING_ID } },
@@ -71,7 +73,7 @@ test("launches a scheduled mission, wakes on a webhook, approves a tool, reviews
     const duplicate = await request.post(endpoint, delivery);
     expect(duplicate.status()).toBe(200);
     expect(await duplicate.json()).toMatchObject({ duplicate: true });
-    await page.getByRole("main").getByRole("tab", { name: "Chat", exact: true }).click();
+    await settings.getByRole("button", { name: "Close", exact: true }).click();
   });
 
   await test.step("Approve the parked Etsy call and surface an uncertain write", async () => {

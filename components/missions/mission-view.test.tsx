@@ -216,6 +216,9 @@ function stubMissionFetch(options: {
       ) {
         return jsonResponse(options.artifacts ?? []);
       }
+      if (method === "GET" && path === `/api/missions/${state.mission.id}/triggers`) {
+        return jsonResponse({ triggers: [] });
+      }
       if (
         method === "GET" &&
         path === `/api/missions/${state.mission.id}/messages`
@@ -385,17 +388,15 @@ describe("MissionView — header and chat", () => {
     );
 
     expect(await screen.findByText("Mission: five drafts")).toBeTruthy();
-    // The mount request asks for messages only; the newest timeline page is
-    // seeded separately (descending) for live Chat activity — never the
-    // oldest 200-event page.
+    // Opening Chat loads the conversation. Timeline loads on demand.
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/missions/m1?include=messages",
       expect.objectContaining({ signal: expect.anything() }),
     );
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+    expect(fetchMock).not.toHaveBeenCalledWith(
       "/api/missions/m1/timeline?order=desc",
       expect.objectContaining({ signal: expect.anything() }),
-    ));
+    );
     expect(screen.getByText("Running")).toBeTruthy();
     expect(screen.getAllByText(/Using Etsy/).length).toBeGreaterThan(0);
     expect(screen.getByText(/gpt-4o/)).toBeTruthy();
@@ -525,7 +526,7 @@ describe("MissionView — header and chat", () => {
     );
   });
 
-  it("shows live activity and recent tool calls in Chat while running", async () => {
+  it("shows live status in Chat and opens tool activity in Timeline", async () => {
     const { state } = stubMissionFetch({
       initial: mission({
         status: "running",
@@ -558,11 +559,7 @@ describe("MissionView — header and chat", () => {
       name: "Mission activity",
     });
     expect(within(activity).getByText("Using etsy…")).toBeTruthy();
-    expect(
-      await within(activity).findByText("Tool call — create_draft_listing"),
-    ).toBeTruthy();
-    expect(within(activity).getByText(/Sunset print/)).toBeTruthy();
-    expect(within(activity).getByText("Artifact saved")).toBeTruthy();
+    expect(within(activity).queryByText(/Tool call|Sunset print|Artifact saved/)).toBeNull();
 
     state.mission = mission({
       status: "running",
@@ -578,6 +575,10 @@ describe("MissionView — header and chat", () => {
         ).toBeTruthy(),
       { timeout: 5_000 },
     );
+    fireEvent.click(within(activity).getByRole("button", { name: "View timeline" }));
+    const timeline = screen.getByRole("tabpanel", { name: "Timeline" });
+    expect(await within(timeline).findByText("Tool call — create_draft_listing")).toBeTruthy();
+    expect(within(timeline).getByText("Artifact saved")).toBeTruthy();
   }, 10_000);
 
   it("shows a queued mission's scheduled next cycle in Chat", async () => {
@@ -690,7 +691,7 @@ describe("MissionView — header and chat", () => {
     await waitFor(() => expect(screen.getByText("Second update.")).toBeTruthy());
     expect(fetchMock.mock.calls.length).toBeGreaterThan(initialCalls);
     expect(fetchMock).toHaveBeenCalledWith(
-      "/api/missions/m1?include=timeline,messages&after=0&messagesAfter=1",
+      "/api/missions/m1?include=messages&messagesAfter=1",
       expect.objectContaining({ signal: expect.anything() }),
     );
     // The first message is still rendered exactly once after the merge.
@@ -1532,12 +1533,26 @@ it("changes a sleeping mission to weekly without starting a run", async () => {
   render(<MissionView missionId="m1" onMissionChanged={() => {}} />);
   fireEvent.click(await screen.findByRole("tab", { name: "Plan" }));
   const plan = screen.getByRole("tabpanel", { name: "Plan" });
-  expect(within(plan).getByText("Daily at 10:00 (UTC)")).toBeTruthy();
-  fireEvent.click(within(plan).getByRole("button", { name: "Edit schedule" }));
+  expect(within(plan).queryByText(/Check-in schedule|Run when something happens/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Mission settings" }));
+  const settings = screen.getByRole("dialog", { name: "Mission settings" });
+  expect(within(settings).getByText("Daily at 10:00 (UTC)")).toBeTruthy();
+  const triggers = within(settings).getByText("Run when something happens");
+  expect(triggers.closest("details")?.open).toBe(false);
+  const close = within(settings).getByRole("button", { name: "Close" });
+  expect(document.activeElement).toBe(close);
+  fireEvent.keyDown(close, { key: "Tab", shiftKey: true });
+  expect(document.activeElement).toBe(triggers);
+  fireEvent.keyDown(triggers, { key: "Tab" });
+  expect(document.activeElement).toBe(close);
+  fireEvent.click(triggers);
+  expect(await within(settings).findByRole("button", { name: "Add trigger" })).toBeTruthy();
+  fireEvent.click(within(settings).getByRole("button", { name: "Edit schedule" }));
   fireEvent.click(screen.getByRole("button", { name: "Weekly" }));
   fireEvent.change(screen.getByLabelText(/Day of week/), { target: { value: "3" } });
   fireEvent.click(screen.getByRole("button", { name: "Save schedule" }));
-  await within(plan).findByText("Every Wednesday at 10:00 (UTC)");
+  await within(settings).findByText("Every Wednesday at 10:00 (UTC)");
+  fireEvent.click(within(settings).getByRole("button", { name: "Close" }));
   fireEvent.click(screen.getByRole("button", { name: "Add constraints" }));
   fireEvent.change(screen.getByLabelText("Instructions for every future run"), {
     target: { value: "Drafts only" },
@@ -1574,7 +1589,9 @@ it("shows task progress and the next check-in in Chat, with the task list first 
   fireEvent.click(within(progress).getByRole("button", { name: "View plan" }));
   const plan = screen.getByRole("tabpanel", { name: "Plan" });
   expect(within(plan).getAllByRole("heading", { level: 2 })[0].textContent).toBe("Plan");
-  expect(screen.getByText("Agent’s next work session")).toBeTruthy();
-  expect(screen.getByText("Your next check-in")).toBeTruthy();
   expect(within(plan).getByText("3 of 100 cycles used")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Mission settings" }));
+  const settings = screen.getByRole("dialog", { name: "Mission settings" });
+  expect(within(settings).getByText("Agent’s next work session")).toBeTruthy();
+  expect(within(settings).getByText("Your next check-in")).toBeTruthy();
 });

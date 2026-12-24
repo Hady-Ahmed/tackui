@@ -48,10 +48,10 @@ until you stop it, pause it or reach a limit.
 
 For a Friday check-in, an agent can request a Wednesday review and then a
 Monday follow-up. The worker runs the Wednesday review, asks for the Friday
-update, and retains Monday's work unless the agent revises its plan. **Plan**
-shows both upcoming times. **Timeline** records background progress. **Chat**
-shows your next check-in alongside task progress, plus past check-ins, replies
-to your messages and requests for help.
+update, and retains Monday's work unless the agent revises its plan.
+**Mission settings** shows both upcoming times. **Timeline** records
+background progress. **Chat** shows your next check-in alongside task
+progress, plus past check-ins, replies to your messages and requests for help.
 A check-in sets the attention badge and can send an opt-in link-only email.
 The check-in time is when a run becomes due. The update arrives when the
 run reports. Worker delays, quiet hours, failures, blocked or paused missions
@@ -660,11 +660,14 @@ opens mission history and switches the main pane to the selected mission.
     showing the resolver's reason, actor, candidates, and a "Check again"
     action, or the approval card (action, arguments, note, Accept/Deny).
     Accept/Deny is disabled while a request is in flight; a budget error
-    leaves the card open for a top-up. When a run is queued to retry after a
-    failure, one notice gives the retry timing and links to Timeline for details.
+    leaves the card open for a top-up. A short activity status links to
+    Timeline for run details. When a run is queued to retry after a failure,
+    that status shows the retry timing.
   - **Plan** opens with ranked tasks, including priorities, dependencies and
-    deadlines. Below are the schedule, setup, goal, success criteria, constraints,
-    run budget, and the dossier's decisions and notes.
+    deadlines. Below are the setup, goal, success criteria, constraints, run
+    budget, and the dossier's decisions and notes.
+  - **Mission settings** opens from the header. Review or edit the check-in
+    schedule and expand **Run when something happens** to manage triggers.
   - **Artifacts** lists the mission's saved files from
     `GET /api/missions/:id/artifacts`: raster images render as inline
     previews through the authenticated download route, other MIME types show
@@ -673,8 +676,8 @@ opens mission history and switches the main pane to the selected mission.
     the mission is `queued`/`running`/`waiting`, and fetches once more when
     the status changes; terminal missions do not poll. 401/404/503 stop the
     poll and show the reason.
-  - **Timeline** shares one initial fetch with the Chat activity panel. If
-    loading fails, Retry starts a new request. The tab seeds the newest
+  - **Timeline** loads on first open. If loading fails, Retry starts a new
+    request. The tab seeds the newest
     200 journal events, groups them by cycle
     newest-first, pages older history on demand, and expands tool
     calls/results behind a disclosure. Payload keys that look like
@@ -969,22 +972,25 @@ check-in schedule continues from its existing calendar.
 
 ## Event triggers
 
-Open an existing mission and choose **Plan → Event triggers**. Add a trigger
-and tell the agent in its goal or standing instructions what to do when the
-event arrives. A mission can have up to ten triggers. Keep ongoing work on a
-daily or weekly schedule for owner check-ins. A finite mission accepts events
-while active and returns HTTP 410 for new deliveries after it ends.
+The mission owner opens **Settings → Run when something happens** to add a
+trigger. Tell the agent in its goal or constraints what to do when the
+event arrives. The agent can request another work session through a run
+report. Trigger creation is an owner setting. A mission can have up to
+ten triggers. Use daily or weekly check-ins for an ongoing assignment.
+A finite mission accepts events while active and returns HTTP 410 for new
+deliveries after it ends.
 
 - **Generic webhook.** Save the endpoint URL and the bearer token shown on
   creation. The trigger card includes an example request. Configure the sender to POST JSON with
   `Authorization: Bearer <token>` and an `Idempotency-Key` unique to the
   event. Reuse the same key when retrying. For example, send
   `{"type":"order.created","data":{"orderId":"123"}}`. The body limit is 8 KB.
-  Rotate the token in Plan if you lose it or need to replace it.
+  Rotate the token in mission settings if you lose it or need to replace it.
 - **Etsy paid order.** Connect your shop in **Connections**, then add an
   **Etsy paid order** trigger. In the Etsy developer Webhook Portal, register
   the public HTTPS endpoint for `order.paid` and paste its signing secret
-  into Plan. TackUI verifies the signature, timestamp, and connected shop.
+  into mission settings. TackUI verifies the signature, timestamp, and
+  connected shop.
   The agent receives the shop and receipt IDs. Fetching order details
   requires an attached tool with the appropriate Etsy permissions.
   [Etsy webhook documentation](https://developers.etsy.com/documentation/essentials/webhooks/)

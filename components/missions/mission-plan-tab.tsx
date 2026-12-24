@@ -3,12 +3,8 @@
 import { MissionSetupFields, MissionSetupSummary, type MissionSetupDraft } from "./mission-setup";
 import { useState } from "react";
 import { rankTasks } from "@/lib/missions/tasks";
-import { describeSchedule, formatMissionScheduleTime } from "@/lib/missions/wake";
-import type { MissionSchedule } from "@/lib/missions/schemas";
-import { ScheduleFields } from "./schedule-fields";
 import type { PublicMissionDetail } from "@/lib/missions/public";
 import type { MissionPlanStep, MissionStatus } from "@/lib/missions/types";
-import { MissionTriggersPanel } from "./mission-triggers-panel";
 import { formatRelativeTime, missionTaskCounts } from "./mission-display";
 
 const STEP_TONES: Record<MissionPlanStep["status"], string> = {
@@ -67,96 +63,11 @@ function emptyPlanCopy(status: MissionStatus): string {
 const SECTION_LABEL =
   "text-[11px] font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500";
 
-type ScheduleSave = (schedule: MissionSchedule | null) => Promise<boolean>;
-
-function MissionSchedulePanel({ mission, save, busy }: {
-  mission: PublicMissionDetail;
-  save?: ScheduleSave;
-  busy?: boolean;
-}) {
-  const schedule = mission.schedule;
-  const [draft, setDraft] = useState<MissionSchedule | null | undefined>();
-  const editable = save && ["waiting", "paused", "blocked"].includes(mission.status);
-  return (
-    <section className="rounded-2xl border border-zinc-200 bg-white p-4 text-sm dark:border-zinc-800 dark:bg-zinc-900">
-      {editable && draft !== undefined ? (
-        <form className="space-y-3" onSubmit={async (event) => {
-          event.preventDefault();
-          if (await save(draft)) setDraft(undefined);
-        }}>
-          <ScheduleFields value={draft} onChange={setDraft} quietHours={mission.quietHours} />
-          <p className="text-xs text-zinc-500 dark:text-zinc-400">
-            {mission.status !== "waiting"
-              ? "Saving keeps the current status. Work resumes when you are ready."
-              : draft ? "Your check-in time changes. Pending work stays scheduled."
-              : "Scheduled reports stop. The agent continues until the goal is met."}
-          </p>
-          <div className="flex items-center gap-3">
-            <button disabled={busy} className="rounded-lg bg-blue-600 px-3 py-1.5 text-white disabled:opacity-50">
-              Save schedule
-            </button>
-            <button type="button" disabled={busy} onClick={() => setDraft(undefined)}>Cancel</button>
-          </div>
-        </form>
-      ) : (
-        <div className="flex items-center justify-between gap-3">
-          <div>
-            <h2 className={SECTION_LABEL}>Check-in schedule</h2>
-            <p className="mt-1">{schedule ? describeSchedule(schedule) : "Until done"}</p>
-            {mission.quietHours && (
-              <p className="text-xs text-zinc-500">
-                Quiet hours {mission.quietHours.start}–{mission.quietHours.end} ({mission.quietHours.tz})
-              </p>
-            )}
-          </div>
-          {editable && (
-            <button type="button" disabled={busy} onClick={() => setDraft(schedule)}
-              className="shrink-0 rounded-lg border border-zinc-300 px-3 py-1.5 text-xs dark:border-zinc-700">
-              Edit schedule
-            </button>
-          )}
-        </div>
-      )}
-      {draft === undefined && schedule && mission.status === "waiting" && (
-        <div className="mt-3 border-t border-zinc-100 pt-3 dark:border-zinc-800">
-          <dl className="grid gap-2 sm:grid-cols-2">
-            {([
-              ["Agent’s next work session", mission.workWakeAt],
-              ["Your next check-in", mission.nextCheckInAt],
-            ] as const).map(([label, date]) => (
-              <div key={label}>
-                <dt className={SECTION_LABEL}>{label}</dt>
-                <dd className="mt-1">
-                  {date ? (
-                    <time dateTime={date}>
-                      {formatMissionScheduleTime(new Date(date), schedule.tz, {
-                        month: "short", day: "numeric",
-                        hour: "numeric", minute: "2-digit", timeZoneName: "short",
-                      })}
-                    </time>
-                  ) : "No extra session planned"}
-                </dd>
-              </div>
-            ))}
-          </dl>
-          {mission.dossier.lastReport?.nextStep && (
-            <p className="mt-3 whitespace-pre-wrap text-xs text-zinc-500 dark:text-zinc-400">
-              {mission.dossier.lastReport.nextStep}
-            </p>
-          )}
-        </div>
-      )}
-    </section>
-  );
-}
-
 export function MissionPlanTab({
-  mission, onScheduleSave, onConstraintsSave, onSetupSave, showEventTriggers, unavailableTools = [], busy,
+  mission, onConstraintsSave, onSetupSave, unavailableTools = [], busy,
 }: {
   mission: PublicMissionDetail;
-  onScheduleSave?: ScheduleSave;
   onConstraintsSave?: (constraints: string | null) => Promise<boolean>;
-  showEventTriggers?: boolean;
   onSetupSave?: (setup: MissionSetupDraft) => Promise<boolean>;
   unavailableTools?: string[];
   busy?: boolean;
@@ -256,10 +167,16 @@ export function MissionPlanTab({
               </ol>
             </>
           )}
+          {mission.status === "waiting" && mission.dossier.lastReport?.nextStep && (
+            <div className="mt-3 border-t border-zinc-100 pt-3 dark:border-zinc-800">
+              <h3 className={SECTION_LABEL}>Next step</h3>
+              <p className="mt-1 whitespace-pre-wrap text-sm text-zinc-700 dark:text-zinc-300">
+                {mission.dossier.lastReport.nextStep}
+              </p>
+            </div>
+          )}
         </section>
 
-        <MissionSchedulePanel key={`schedule:${mission.id}`} mission={mission} save={onScheduleSave} busy={busy} />
-        {showEventTriggers && <MissionTriggersPanel key={`triggers:${mission.id}`} missionId={mission.id} />}
         <section className="space-y-3 rounded-2xl border border-zinc-200 bg-white p-4 shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
           <div className="flex items-center justify-between gap-2">
             <h2 className={SECTION_LABEL}>Model and tools</h2>

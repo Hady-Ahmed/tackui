@@ -151,10 +151,10 @@ export function MissionTriggersPanel({ missionId }: { missionId: string }) {
   }
 
   return (
-    <section className="space-y-3 rounded-2xl border border-zinc-200 bg-white p-4 shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
-      <h2 className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">Event triggers</h2>
+    <div className="space-y-3 border-t border-zinc-100 px-4 pt-3 pb-4 dark:border-zinc-800">
       <p className="text-xs text-zinc-500 dark:text-zinc-400">
-        Incoming events can wake this mission between check-ins. Quiet hours and mission limits still apply.
+        Start an extra run when an Etsy order is paid or another app sends a webhook.
+        Your check-in schedule stays the same.
       </p>
       {error && <p role="alert" className="text-xs text-red-700 dark:text-red-300">{error}</p>}
       {triggers === null && (error ? (
@@ -185,6 +185,6 @@ export function MissionTriggersPanel({ missionId }: { missionId: string }) {
           <button type="submit" disabled={busy || !label.trim()} className={button}>Add trigger</button>
         </form>
       </>}
-    </section>
+    </div>
   );
 }
