@@ -1,6 +1,5 @@
 "use client";
 
-import { memo } from "react";
 import type { PublicMissionEvent } from "@/lib/missions/public";
 import { formatRelativeTime } from "./mission-display";
 import {
@@ -9,13 +8,17 @@ import {
   missionEventLabel,
   missionEventSummary,
   missionEventToneClass,
+  timelineToolName,
+  timelineToolRecords,
+  timelineToolResult,
+  type TimelineTool,
 } from "./mission-event-display";
 
 export type TimelineLoadState = "idle" | "loading" | "ready" | "error";
 
 /**
- * Timeline tab. Rows are newest first and grouped by cycle; payloads are
- * disclosed behind `<details>` after the helper's key redaction and size cap.
+ * Timeline shows the latest cycle first and the sequence within each cycle
+ * in journal order. Technical details preserve the redacted source records.
  */
 export function MissionTimelineTab({
   events,
@@ -63,23 +66,30 @@ export function MissionTimelineTab({
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
-      <div className="space-y-5">
-        {groupTimeline(events).map((group, groupIndex) => (
-          <section key={`${group.cycleId ?? "mission"}-${groupIndex}`}>
-            <h2 className="mb-2 text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
+      <div className="mx-auto max-w-3xl space-y-6">
+        {groupTimeline(events).map((group) => (
+          <section key={group.cycleId ?? group.entries[0]?.event.id ?? group.technical[0]?.id} className="space-y-2">
+            <h2 className="text-sm font-semibold text-zinc-800 dark:text-zinc-100">
               {group.label}
             </h2>
-            <ul className="space-y-1.5">
-              {group.entries.map(({ event, calls }) => (
-                <TimelineRow key={event.id} event={event} calls={calls} />
-              ))}
-            </ul>
+            {group.entries.length > 0 && (
+              <ol className="ml-1 space-y-3 border-l border-zinc-200 pl-4 dark:border-zinc-800">
+                {group.entries.map(({ event, tool }) => tool
+                  ? <ToolRow key={event.id} event={event} tool={tool} />
+                  : <TimelineRow key={event.id} event={event} />)}
+              </ol>
+            )}
+            {group.technical.length > 0 && (
+              <div className="pl-5">
+                <TechnicalDetails events={group.technical} label="Technical details for this cycle" />
+              </div>
+            )}
           </section>
         ))}
+        <p className="text-xs text-zinc-500 dark:text-zinc-400">
+          Secrets are redacted and long payloads are truncated.
+        </p>
       </div>
-      <p className="mt-4 text-[11px] text-zinc-400">
-        Secrets are redacted and long payloads are truncated.
-      </p>
       {hasOlder && onLoadOlder && (
         <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
           {olderError && (
@@ -105,92 +115,106 @@ export function MissionTimelineTab({
   );
 }
 
-const TimelineRow = memo(function TimelineRow({
-  event,
-  calls,
-}: {
-  event: PublicMissionEvent;
-  calls?: PublicMissionEvent[];
-}) {
-  const labelEvent = calls?.at(-1) ?? event;
-  const isTool = event.type === "tool_call" || event.type === "tool_result";
-  const summary = isTool ? null : missionEventSummary(event);
-  const expandable = calls !== undefined || Object.keys(event.payload).length > 0;
+function TimelineRow({ event }: { event: PublicMissionEvent }) {
   const accepted = event.type === "approval_resolved" ? event.payload.accepted : null;
-  const approvalTone = accepted === true
-    ? { dot: "bg-emerald-500", text: "text-emerald-700 dark:text-emerald-300" }
-    : accepted === false
-      ? { dot: "bg-red-500", text: "text-red-700 dark:text-red-300" }
-      : null;
-  const heading = (
-    <>
-      <span
-        className={`mt-1 h-1.5 w-1.5 shrink-0 rounded-full ${approvalTone?.dot ?? missionEventToneClass(event.type)}`}
-        aria-hidden="true"
-      />
-      <span className="min-w-0 flex-1">
-        <span className="flex flex-wrap items-baseline gap-x-2">
-          <span className={`text-sm font-medium wrap-anywhere ${approvalTone?.text ?? "text-zinc-700 dark:text-zinc-200"}`}>
-            {missionEventLabel(labelEvent.type, labelEvent.payload)}
-          </span>
-          {approvalTone && summary && (
-            <span className="text-xs text-zinc-600 wrap-anywhere dark:text-zinc-300">{summary}</span>
-          )}
-          {calls && (
-            <span className="rounded-full bg-sky-50 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 dark:bg-sky-950 dark:text-sky-300">
-              Result
-            </span>
-          )}
-          <span className="text-[10px] text-zinc-400">
-            {formatRelativeTime(event.createdAt)}
-          </span>
-        </span>
-        {summary && !approvalTone && (
-          <span className="mt-0.5 block break-words text-xs text-zinc-500 dark:text-zinc-400">
-            {summary}
-          </span>
-        )}
-      </span>
-    </>
-  );
-
-  if (!expandable) {
-    return <li className="flex items-start gap-2">{heading}</li>;
-  }
-
+  const outcome = approvalOutcome(accepted);
+  const summary = event.type === "tool_result" ? timelineToolResult(event) : missionEventSummary(event);
   return (
-    <li>
-      <details className="group rounded-lg border border-transparent open:border-zinc-200 open:bg-white dark:open:border-zinc-800 dark:open:bg-zinc-900">
-        <summary className="flex cursor-pointer list-none items-start gap-2 rounded-lg px-1 py-1 hover:bg-zinc-50 dark:hover:bg-zinc-900">
-          {heading}
-          <span
-            aria-hidden="true"
-            className="mt-0.5 text-[10px] text-zinc-400 group-open:rotate-90"
-          >
-            ▶
-          </span>
-        </summary>
-        {calls?.map((call) => <TimelinePayload key={call.id} event={call} label="Tool call" />)}
-        <TimelinePayload event={event} label={calls ? "Tool result" : undefined} />
-      </details>
+    <li className="relative">
+      <TimelineDot tone={outcome?.dot ?? missionEventToneClass(event.type)} />
+      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+        <span className={`text-sm font-medium wrap-anywhere ${outcome?.text ?? "text-zinc-800 dark:text-zinc-200"}`}>
+          {missionEventLabel(event.type, event.payload)}
+        </span>
+        {outcome && summary && (
+          <span className="text-xs text-zinc-600 wrap-anywhere dark:text-zinc-300">{summary}</span>
+        )}
+        <TimelineTime event={event} />
+      </div>
+      {summary && !outcome && (
+        <p className="mt-0.5 text-xs text-zinc-600 wrap-anywhere dark:text-zinc-300">{summary}</p>
+      )}
+      {Object.keys(event.payload).length > 0 && <TechnicalDetails events={[event]} />}
     </li>
   );
-});
+}
 
-function TimelinePayload({ event, label }: { event: PublicMissionEvent; label?: string }) {
+function ToolRow({ event, tool }: { event: PublicMissionEvent; tool: TimelineTool }) {
+  const decision = tool.approvals.findLast((entry) => entry.type === "approval_resolved");
+  const approval = approvalOutcome(decision?.payload.accepted);
+  const result = tool.result && (timelineToolResult(tool.result) ?? "Result recorded");
   return (
-    <div className="border-t border-zinc-100 px-3 py-2 dark:border-zinc-800">
-      {label && (
-        <p className="mb-1 flex flex-wrap items-baseline gap-2 text-xs font-medium text-zinc-600 dark:text-zinc-300">
-          {label}
-          <time dateTime={event.createdAt} className="text-[10px] font-normal text-zinc-400">
-            {formatRelativeTime(event.createdAt)}
-          </time>
-        </p>
-      )}
-      <pre className="max-h-80 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] text-zinc-600 dark:text-zinc-300">
-        {formatEventPayload(event)}
-      </pre>
-    </div>
+    <li className="relative">
+      <TimelineDot tone={approval?.dot ?? "bg-sky-500"} />
+      <div className="space-y-1 rounded-lg border border-zinc-200 bg-white px-3 py-2.5 dark:border-zinc-800 dark:bg-zinc-900">
+        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+          <span className="text-sm font-medium text-zinc-800 wrap-anywhere dark:text-zinc-200">
+            {timelineToolName(event)}
+          </span>
+          {(approval || tool.approvals.length > 0) && (
+            <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${approval?.pill ?? "bg-amber-50 text-amber-800 dark:bg-amber-950 dark:text-amber-300"}`}>
+              {approval?.label ?? "Approval requested"}
+            </span>
+          )}
+          <TimelineTime event={event} />
+        </div>
+        {result && <p className="text-sm text-zinc-600 wrap-anywhere dark:text-zinc-300">{result}</p>}
+        <TechnicalDetails events={timelineToolRecords(tool)} />
+      </div>
+    </li>
+  );
+}
+
+function approvalOutcome(accepted: unknown) {
+  if (accepted === true) {
+    return {
+      label: "Approved", dot: "bg-emerald-500", text: "text-emerald-700 dark:text-emerald-300",
+      pill: "bg-emerald-50 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300",
+    };
+  }
+  if (accepted === false) {
+    return {
+      label: "Denied", dot: "bg-red-500", text: "text-red-700 dark:text-red-300",
+      pill: "bg-red-50 text-red-800 dark:bg-red-950 dark:text-red-300",
+    };
+  }
+  return null;
+}
+
+function TimelineDot({ tone }: { tone: string }) {
+  return <span aria-hidden="true" className={`absolute top-2 -left-5 h-2 w-2 rounded-full ring-2 ring-zinc-50 dark:ring-black ${tone}`} />;
+}
+
+function TimelineTime({ event }: { event: PublicMissionEvent }) {
+  return (
+    <time dateTime={event.createdAt} className="text-xs text-zinc-500 dark:text-zinc-400">
+      {formatRelativeTime(event.createdAt)}
+    </time>
+  );
+}
+
+function TechnicalDetails({ events, label = "Technical details" }: {
+  events: PublicMissionEvent[];
+  label?: string;
+}) {
+  return (
+    <details className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
+      <summary className="w-fit cursor-pointer rounded px-1 py-1 hover:bg-zinc-100 dark:hover:bg-zinc-800">
+        {label}
+      </summary>
+      <ol className="mt-1 divide-y divide-zinc-200 rounded-md bg-zinc-50 px-2 dark:divide-zinc-800 dark:bg-zinc-950">
+        {events.map((event) => (
+          <li key={event.id} className="space-y-1 py-2">
+            <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+              <span className="font-mono text-[10px] wrap-anywhere">{event.type}</span>
+              <TimelineTime event={event} />
+            </div>
+            <pre className="max-h-80 overflow-auto font-mono text-[11px] whitespace-pre-wrap wrap-anywhere">
+              {formatEventPayload(event)}
+            </pre>
+          </li>
+        ))}
+      </ol>
+    </details>
   );
 }

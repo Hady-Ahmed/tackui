@@ -2492,6 +2492,13 @@ describe("independent work during owner requests", () => {
     expect(runner.calls).toHaveLength(1);
     expect((await getOpenMissionBlocker(mission.id))?.id).toBe(card?.id);
     expect((await resolveApproval(mission, mission.id, card!.id, { accepted: false })).status).toBe("queued");
+    const journal = await listMissionEvents(mission.id);
+    expect(journal.find((entry) => entry.type === "approval_requested")?.payload).toMatchObject({
+      toolCallIds: ["parked"],
+    });
+    expect(journal.find((entry) => entry.type === "approval_resolved")?.payload).toMatchObject({
+      accepted: false, toolCallIds: ["parked"],
+    });
   });
 
   it("keeps a task approval open through a user pause and saves denial without waking", async (ctx) => {

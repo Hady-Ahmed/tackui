@@ -577,7 +577,7 @@ describe("MissionView — header and chat", () => {
     );
     fireEvent.click(within(activity).getByRole("button", { name: "View timeline" }));
     const timeline = screen.getByRole("tabpanel", { name: "Timeline" });
-    expect(await within(timeline).findByText("Tool call — create_draft_listing")).toBeTruthy();
+    expect(await within(timeline).findByText("Create draft listing")).toBeTruthy();
     expect(within(timeline).getByText("Artifact saved")).toBeTruthy();
   }, 10_000);
 
@@ -1271,16 +1271,16 @@ describe("MissionView — supervision tabs", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Timeline" }));
     const timelinePanel = screen.getByRole("tabpanel", { name: "Timeline" });
     expect(
-      await within(timelinePanel).findByText("Tool call — mission_report"),
+      await within(timelinePanel).findByText("Mission report"),
     ).toBeTruthy();
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
       "/api/missions/m1/timeline?order=desc",
       expect.objectContaining({ signal: expect.anything() }),
     ));
     const labels = within(timelinePanel)
-      .getAllByText(/Tool call — mission_report|Mission created/)
+      .getAllByText(/Mission report|Mission created/)
       .map((node) => node.textContent);
-    expect(labels).toEqual(["Tool call — mission_report", "Mission created"]);
+    expect(labels).toEqual(["Mission report", "Mission created"]);
     // The payload is redacted before it reaches the DOM, even while the
     // native disclosure is closed.
     expect(screen.getByText(/"apiKey": "\[redacted\]"/)).toBeTruthy();
@@ -1299,7 +1299,7 @@ describe("MissionView — supervision tabs", () => {
     expect(
       await within(
         screen.getByRole("tabpanel", { name: "Timeline" }),
-      ).findByText("Report received"),
+      ).findByText("report_received"),
     ).toBeTruthy();
   }, 10_000);
 

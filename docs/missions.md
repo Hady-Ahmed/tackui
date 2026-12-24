@@ -679,14 +679,17 @@ opens mission history and switches the main pane to the selected mission.
     the status changes; terminal missions do not poll. 401/404/503 stop the
     poll and show the reason.
   - **Timeline** loads on first open. If loading fails, Retry starts a new
-    request. The tab seeds the newest
-    200 journal events, groups them by cycle newest first, and pages older
-    history on demand. Approval rows show **Approved** or **Denied** beside
-    the action. Tool calls and their matching results share an expandable
-    row at the result's position, with the JSON for each event inside.
-    A call or result without a match gets its own row. Credential-shaped
-    keys are redacted recursively, including inside JSON strings, and long
-    values are truncated before rendering.
+    request. The tab seeds the newest 200 journal events and pages older
+    history on demand. The latest cycle appears first, with each cycle's
+    events in the order they happened. A tool entry shows its approval
+    decision and result together when those events can be matched. Current
+    approvals record the call IDs. For earlier records, Timeline uses the
+    action name only when it identifies one call in the approval window.
+    **Technical details** preserves each recorded call, including repeats
+    from a resumed approval, as well as the raw approval and result
+    payloads. Report callbacks and transport endings are available in the
+    cycle's technical details. Credential-shaped keys are redacted
+    recursively, and long values are truncated before rendering.
   Banners explain a paused mission by reason, a terminal failure, and a
   running mission whose lease heartbeat is older than the detail's
   `leaseStaleAfterMs` ("worker unavailable — retrying"). Resume is offered

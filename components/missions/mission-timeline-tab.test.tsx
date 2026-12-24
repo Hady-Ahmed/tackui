@@ -10,31 +10,43 @@ function event(id: number, type: string, payload: PublicMissionEvent["payload"])
   return { id, type, payload, cycleId: "cycle-one", createdAt: new Date().toISOString() };
 }
 
-it("shows approval decisions and keeps paired call and result JSON in one disclosure", () => {
+it("keeps the approval, result, and chronological context on the tool row", () => {
   render(<MissionTimelineTab
     events={[
-      event(1, "tool_call", { toolCallId: "call-1", name: "lookup", args: '{"apiKey":"mock-secret","order":"2"}' }),
-      event(2, "approval_resolved", { accepted: true, action: "lookup" }),
-      event(3, "tool_result", { toolCallId: "call-1", content: '{"count":2}' }),
-      event(4, "approval_resolved", { accepted: false, action: "update_order" }),
+      event(1, "cycle_started", { seq: 1, wakeReason: "reopen" }),
+      event(2, "approval_requested", { title: "Approve lookup" }),
+      event(3, "tool_call", { toolCallId: "call-1", name: "lookup", args: '{"apiKey":"mock-secret","order":"2"}' }),
+      event(4, "run_finished", {}),
+      event(5, "approval_resolved", { accepted: true, action: "lookup", toolLevel: true }),
+      event(6, "tool_call", { toolCallId: "call-1", name: "lookup", args: '{"apiKey":"mock-secret","order":"2"}' }),
+      event(7, "tool_result", { toolCallId: "call-1", content: '"Found two orders."' }),
+      event(8, "report_received", { status: "done" }),
+      event(9, "report_processed", { targetStatus: "completed" }),
     ]}
     state="ready"
     hasOlder={false}
     onRetry={() => {}}
   />);
 
-  expect(screen.getByText("Approved").closest("summary")?.textContent).toContain("lookup");
-  expect(screen.getByText("Denied").closest("summary")?.textContent).toContain("update_order");
-  const row = screen.getByText("Tool call — lookup").closest("details")!;
-  expect(row.open).toBe(false);
-  expect(within(row).getByText("Result").closest("summary")).toBeTruthy();
-  expect(screen.getAllByRole("listitem")).toHaveLength(3);
+  const rows = screen.getAllByRole("listitem").filter((row) => !row.closest("details"));
+  expect(rows).toHaveLength(3);
+  expect(within(rows[0]).getByText("Mission reopened")).toBeTruthy();
+  expect(within(rows[2]).getByText("Mission completed")).toBeTruthy();
+  const row = within(rows[1]);
+  expect(row.getByText("Lookup")).toBeTruthy();
+  expect(row.getByText("Approved")).toBeTruthy();
+  expect(row.getByText("Found two orders.")).toBeTruthy();
 
-  fireEvent.click(within(row).getByText("Tool call — lookup"));
-  expect(row.open).toBe(true);
-  expect(within(row).getByText("Tool call")).toBeTruthy();
-  expect(within(row).getByText("Tool result")).toBeTruthy();
-  expect(row.textContent).toContain("[redacted]");
-  expect(row.textContent).not.toContain("mock-secret");
-  expect(row.textContent).toContain("count");
+  const disclosure = row.getByText("Technical details").closest("details")!;
+  expect(disclosure.open).toBe(false);
+  fireEvent.click(row.getByText("Technical details"));
+  expect(disclosure.open).toBe(true);
+  expect(within(disclosure).getAllByText("tool_call")).toHaveLength(2);
+  expect(within(disclosure).getByText("tool_result")).toBeTruthy();
+  expect(disclosure.textContent).toContain("[redacted]");
+  expect(disclosure.textContent).not.toContain("mock-secret");
+  const diagnostics = screen.getByText("Technical details for this cycle").closest("details")!;
+  expect(diagnostics.open).toBe(false);
+  expect(within(diagnostics).getByText("run_finished")).toBeTruthy();
+  expect(within(diagnostics).getByText("report_received")).toBeTruthy();
 });

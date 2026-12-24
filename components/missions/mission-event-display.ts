@@ -1,4 +1,5 @@
 import type { PublicMissionEvent } from "@/lib/missions/public";
+import { humanizeToolName } from "@/lib/tools/format";
 
 /**
  * Presentation helpers for the Timeline tab. The payloads are owner-visible
@@ -128,6 +129,17 @@ const EVENT_LABELS: Record<string, string> = {
   notification_sent: "Notification sent",
 };
 
+const CYCLE_START_LABELS: Partial<Record<string, string>> = {
+  create: "Mission started",
+  reopen: "Mission reopened",
+  wake: "Scheduled work started",
+  steer: "Work started after a message",
+  event: "Work started after an incoming event",
+  retry: "Retry started",
+  approval_resolved: "Work started after an approval decision",
+  blocker_resolved: "Work started after a request was resolved",
+};
+
 export function missionEventLabel(
   type: string,
   payload: Record<string, unknown> = {},
@@ -135,6 +147,11 @@ export function missionEventLabel(
   const base =
     EVENT_LABELS[type] ??
     `${type.charAt(0).toUpperCase()}${type.slice(1).replace(/_/g, " ")}`;
+  if (type === "cycle_started") {
+    const wakeReason = typeof payload.wakeReason === "string" ? payload.wakeReason : "";
+    return Object.hasOwn(CYCLE_START_LABELS, wakeReason) ? CYCLE_START_LABELS[wakeReason] ?? base : base;
+  }
+  if (type === "report_processed" && payload.targetStatus === "completed") return "Mission completed";
   if (type === "report_processed" && typeof payload.checkIn === "boolean") {
     return payload.checkIn ? "Scheduled check-in" : "Background work";
   }
@@ -161,8 +178,6 @@ export function missionEventSummary(event: PublicMissionEvent): string | null {
       case "cycle_failed":
       case "cycle_timed_out":
         return text(payload.error);
-      case "cycle_started":
-        return text(payload.wakeReason);
       case "trigger_received":
         return text(payload.eventType);
       case "report_received":
@@ -206,68 +221,166 @@ export interface TimelineGroup {
   cycleId: string | null;
   label: string;
   entries: TimelineEntry[];
+  technical: PublicMissionEvent[];
+}
+
+export interface TimelineTool {
+  calls: PublicMissionEvent[];
+  approvals: PublicMissionEvent[];
+  result?: PublicMissionEvent;
 }
 
 export interface TimelineEntry {
   event: PublicMissionEvent;
-  calls?: PublicMissionEvent[];
+  tool?: TimelineTool;
 }
 
-/**
- * Match calls to results in journal order. A resumed approval can emit the
- * same call again before its result. Keep both records in that disclosure.
- * Call IDs can be reused across cycles or after a result has arrived.
- */
-function pairToolEvents(ordered: PublicMissionEvent[]) {
-  const pending = new Map<string, PublicMissionEvent[]>();
-  const callsByResult = new Map<number, PublicMissionEvent[]>();
-  const pairedCalls = new Set<number>();
-  for (let index = ordered.length - 1; index >= 0; index--) {
-    const event = ordered[index];
-    if (event.type !== "tool_call" && event.type !== "tool_result") continue;
-    const callId = event.payload.toolCallId;
-    if (!event.cycleId || typeof callId !== "string" || !callId.trim()) continue;
-    const key = JSON.stringify([event.cycleId, callId]);
-    const calls = pending.get(key);
+function baseToolName(name: unknown): string {
+  return text(name)?.replace(/__[0-9a-f]{20}$/, "") ?? "";
+}
 
-    if (event.type === "tool_call") {
-      if (calls) calls.push(event);
-      else pending.set(key, [event]);
-    } else if (calls) {
-      callsByResult.set(event.id, calls);
-      for (const call of calls) pairedCalls.add(call.id);
-      pending.delete(key);
-    }
+export function timelineToolName(event: PublicMissionEvent): string {
+  return humanizeToolName(baseToolName(event.payload.name)) || "Tool call";
+}
+
+/** Only plain text is shown on the row. Structured results stay expandable. */
+export function timelineToolResult(result: PublicMissionEvent): string | null {
+  const content = text(result.payload.content);
+  if (!content || content.startsWith("{") || content.startsWith("[")) return null;
+  if (!content.startsWith('"')) return missionEventSummary(result);
+  try {
+    const value: unknown = JSON.parse(content);
+    const redacted = text(redactEventPayload(value));
+    return redacted ? truncate(redacted) : null;
+  } catch {
+    return null;
   }
-  return { callsByResult, pairedCalls };
 }
 
-/** Group rows newest first. Combined tool rows appear at the result's position. */
-export function groupTimeline(events: PublicMissionEvent[]): TimelineGroup[] {
-  const seqs = cycleSeqMap(events);
-  const ordered = [...events].sort((a, b) => b.id - a.id);
-  const { callsByResult, pairedCalls } = pairToolEvents(ordered);
-  const groups: TimelineGroup[] = [];
-  for (const event of ordered) {
-    if (pairedCalls.has(event.id)) continue;
-    const entry = { event, calls: callsByResult.get(event.id) };
-    const last = groups.at(-1);
-    if (last && last.cycleId === event.cycleId) {
-      last.entries.push(entry);
-      continue;
-    }
-    const seq = event.cycleId ? seqs.get(event.cycleId) : undefined;
-    groups.push({
-      cycleId: event.cycleId,
-      label: event.cycleId
-        ? seq !== undefined
-          ? `Cycle ${seq}`
-          : "Cycle"
-        : "Mission",
-      entries: [entry],
+export function timelineToolRecords(tool: TimelineTool): PublicMissionEvent[] {
+  return [...tool.calls, ...tool.approvals, ...(tool.result ? [tool.result] : [])]
+    .sort((a, b) => a.id - b.id);
+}
+
+type ToolEntry = TimelineEntry & { tool: TimelineTool };
+
+/** Match explicit call IDs first. Older journal entries only carry an action
+ *  name. Use it when exactly one call fits the same approval window. */
+function toolsForApproval(approval: PublicMissionEvent, tools: ToolEntry[], before: number): ToolEntry[] {
+  const deciding = approval.type === "approval_resolved";
+  if (deciding && approval.payload.toolLevel !== true) return [];
+  const candidates = tools.filter(({ event, tool }) =>
+    event.id < before && (!tool.result || tool.result.id > approval.id) &&
+    (!deciding || !tool.approvals.some((entry) => entry.type === "approval_resolved")),
+  );
+  const ids = approval.payload.toolCallIds;
+  if (Array.isArray(ids) && ids.length > 0) {
+    return ids.flatMap((id: unknown) => {
+      const matching = candidates.filter(({ event }) => event.payload.toolCallId === id);
+      const started = matching.filter(({ event }) => event.id < approval.id);
+      return started.length === 1 ? started : matching.length === 1 ? matching : [];
     });
   }
-  return groups;
+
+  const action = baseToolName(deciding
+    ? approval.payload.action
+    : text(approval.payload.title)?.replace(/^Approve /, ""));
+  const matching = candidates.filter(({ event }) =>
+    action && baseToolName(event.payload.name) === action && (!deciding || event.id < approval.id),
+  );
+  return matching.length === 1 ? matching : [];
+}
+
+function cycleTimeline(events: PublicMissionEvent[]): Pick<TimelineGroup, "entries" | "technical"> {
+  const entries: TimelineEntry[] = [];
+  const tools: ToolEntry[] = [];
+  const pending = new Map<string, TimelineTool>();
+  const approvals: PublicMissionEvent[] = [];
+  const technical = new Set<number>();
+  const reported = events.some((event) => event.type === "report_processed");
+
+  for (const event of events) {
+    if (event.type === "run_finished" || event.type === "report_received") {
+      technical.add(event.id);
+      continue;
+    }
+
+    const id = event.cycleId ? text(event.payload.toolCallId) : null;
+    const tool = id ? pending.get(id) : undefined;
+    if (event.type === "tool_call" && event.cycleId) {
+      if (tool) {
+        tool.calls.push(event);
+      } else {
+        const entry = { event, tool: { calls: [event], approvals: [] } };
+        entries.push(entry);
+        tools.push(entry);
+        if (id) pending.set(id, entry.tool);
+      }
+    } else if (event.type === "tool_result" && id && tool) {
+      tool.result = event;
+      pending.delete(id);
+    } else {
+      entries.push({ event });
+      if (event.type === "approval_requested" || event.type === "approval_resolved") {
+        approvals.push(event);
+      }
+    }
+  }
+
+  const attachedApprovals = new Set<number>();
+  for (const [index, approval] of approvals.entries()) {
+    const matched = toolsForApproval(approval, tools, approvals[index + 1]?.id ?? Infinity);
+    for (const { tool } of matched) tool.approvals.push(approval);
+    if (matched.length) attachedApprovals.add(approval.id);
+  }
+
+  if (reported) {
+    for (const { event, tool } of tools) {
+      if (event.payload.name === "mission_report" && tool.approvals.length === 0) {
+        for (const record of timelineToolRecords(tool)) technical.add(record.id);
+      }
+    }
+  }
+  return {
+    entries: entries.filter(({ event }) => !attachedApprovals.has(event.id) && !technical.has(event.id)),
+    technical: events.filter((event) => technical.has(event.id)),
+  };
+}
+
+/** Newest cycles first, with the events within each cycle in journal order. */
+export function groupTimeline(events: PublicMissionEvent[]): TimelineGroup[] {
+  const seqs = cycleSeqMap(events);
+  const cycles = new Map<string, PublicMissionEvent[]>();
+  const groups: PublicMissionEvent[][] = [];
+  let missionEvents: PublicMissionEvent[] | undefined;
+  for (const event of [...events].sort((a, b) => a.id - b.id)) {
+    // Keep mission-wide events near when they happened, including after a run.
+    if (!event.cycleId) {
+      if (!missionEvents) {
+        missionEvents = [];
+        groups.push(missionEvents);
+      }
+      missionEvents.push(event);
+      continue;
+    }
+    missionEvents = undefined;
+    const cycle = cycles.get(event.cycleId);
+    if (cycle) cycle.push(event);
+    else {
+      const started = [event];
+      cycles.set(event.cycleId, started);
+      groups.push(started);
+    }
+  }
+  return groups.reverse().map((records) => {
+    const cycleId = records[0].cycleId;
+    const seq = cycleId ? seqs.get(cycleId) : undefined;
+    return {
+      cycleId,
+      label: cycleId ? seq === undefined ? "Cycle" : `Cycle ${seq}` : "Mission",
+      ...cycleTimeline(records),
+    };
+  });
 }
 
 /** Dot color for a journal row; failures and pauses stand out. */
