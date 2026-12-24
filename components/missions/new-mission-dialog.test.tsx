@@ -91,7 +91,12 @@ describe("NewMissionDialog", () => {
     const { onCreated, onClose } = renderDialog();
 
     await chooseModel();
-    fireEvent.change(screen.getByLabelText(/Goal/), {
+    const goal = screen.getByLabelText(/Goal/);
+    const modelPicker = screen.getByLabelText("Model");
+    const schedule = screen.getByRole("group", { name: "Check-in schedule" });
+    expect(goal.compareDocumentPosition(modelPicker) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(modelPicker.compareDocumentPosition(schedule) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.change(goal, {
       target: { value: "Create five drafts." },
     });
     fireEvent.click(screen.getByRole("button", { name: "Start mission" }));

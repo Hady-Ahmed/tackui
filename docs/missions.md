@@ -50,7 +50,8 @@ For a Friday check-in, an agent can request a Wednesday review and then a
 Monday follow-up. The worker runs the Wednesday review, asks for the Friday
 update, and retains Monday's work unless the agent revises its plan. **Plan**
 shows both upcoming times. **Timeline** records background progress. **Chat**
-shows scheduled check-ins, replies to your messages and requests for help.
+shows your next check-in alongside task progress, plus past check-ins, replies
+to your messages and requests for help.
 A check-in sets the attention badge and can send an opt-in link-only email.
 The check-in time is when a run becomes due. The update arrives when the
 run reports. Worker delays, quiet hours, failures, blocked or paused missions
@@ -623,14 +624,16 @@ opens mission history and switches the main pane to the selected mission.
   loading or disabled; the client-side `missionThreadIds` filter is a second
   layer. The runtime's thread APIs still work for replay, while the
   server-side guards above remain the authority.
-- **New mission dialog.** Set the goal, schedule, model, optional tools,
-  quiet hours and notifications. **Advanced settings** keeps the default
+- **New mission dialog.** Describe the goal and choose a model first.
+  Schedule, optional tools, quiet hours and notifications sit below.
+  **Start mission** or **Schedule mission** stays visible while the form scrolls.
+  **Advanced settings** keeps the default
   limits of 100 cycles and 60 minutes per cycle editable. The minimum
   interval between work sessions is five minutes. Creating a Mission
   selects it in the workspace.
 - **Mission view.** The sticky header shows the title with Rename/Delete
-  actions, status pill, model, current activity, budget, next wake, last
-  update, and email toggle, with Pause/Resume/Reopen/Retry/Stop controls. The
+  actions, status pill, model, current activity, last update, and email toggle,
+  with Pause/Resume/Reopen/Retry/Stop controls. The
   title can be edited in place (PATCH mirrors it to the mission thread), and
   Delete asks for confirmation through the shared `ConfirmDialog`; deleting
   a live mission surfaces the server's 409 message, and deleting the active
@@ -646,7 +649,9 @@ opens mission history and switches the main pane to the selected mission.
   are Chat, Plan, Artifacts, and Timeline, exposed as a proper tablist with
   `role="tab"`/`role="tabpanel"` wiring; the chat pane stays mounted while
   another tab is shown, preserving draft and scroll state.
-  - **Chat** renders the curated `mission_messages` thread as markdown
+  - **Chat** shows the number of completed tasks and, for a scheduled mission
+    that's active, the next check-in in its configured timezone. It renders the
+    curated `mission_messages` thread as markdown
     (`ReactMarkdown` + GFM, with `dir="auto"`), with the open blocker card
     above it. Older history loads on demand in 50-message pages while
     preserving scroll position, and new messages only auto-scroll when the
@@ -655,10 +660,11 @@ opens mission history and switches the main pane to the selected mission.
     showing the resolver's reason, actor, candidates, and a "Check again"
     action, or the approval card (action, arguments, note, Accept/Deny).
     Accept/Deny is disabled while a request is in flight; a budget error
-    leaves the card open for a top-up.
-  - **Plan** shows the goal, success criteria, constraints, the ranked
-    tasks with priorities, dependencies and deadlines, and the dossier's
-    decisions and notes.
+    leaves the card open for a top-up. When a run is queued to retry after a
+    failure, one notice gives the retry timing and links to Timeline for details.
+  - **Plan** opens with ranked tasks, including priorities, dependencies and
+    deadlines. Below are the schedule, setup, goal, success criteria, constraints,
+    run budget, and the dossier's decisions and notes.
   - **Artifacts** lists the mission's saved files from
     `GET /api/missions/:id/artifacts`: raster images render as inline
     previews through the authenticated download route, other MIME types show
@@ -675,7 +681,7 @@ opens mission history and switches the main pane to the selected mission.
     credentials — including inside the JSON strings tool args/results arrive
     as — are redacted recursively, and long values are truncated before
     rendering.
-  Banners explain a paused mission by reason, a failed last cycle, and a
+  Banners explain a paused mission by reason, a terminal failure, and a
   running mission whose lease heartbeat is older than the detail's
   `leaseStaleAfterMs` ("worker unavailable — retrying"). Resume is offered
   whenever the mission has budget headroom (`cyclesUsed < maxCycles`); a

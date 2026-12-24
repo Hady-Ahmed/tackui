@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import {
   filterTools, groupModelsByProvider, groupToolsByToolkit, modelKeyState, toolKeyState,
   type BuilderToolOption, type CredentialsState, type PlatformModel,
@@ -52,10 +52,11 @@ export const EMPTY_MISSION_SETUP: MissionSetupDraft = { model: null, tools: [], 
 const OPTIONS = { allow: "Allow automatically", ask: "Ask first" } as const;
 
 export function MissionSetupFields({
-  value, onChange,
+  value, onChange, children,
 }: {
   value: MissionSetupDraft;
   onChange: (setup: MissionSetupDraft) => void;
+  children?: ReactNode;
 }) {
   const models = useCatalog<{ models: PlatformModel[] }>("/api/models");
   const catalog = useCatalog<{ tools: BuilderToolOption[] }>("/api/tools");
@@ -132,6 +133,8 @@ export function MissionSetupFields({
         )}
         <p className="text-xs text-zinc-500 dark:text-zinc-400">Your model provider bills usage through your configured account.</p>
       </div>
+
+      {children}
 
       <fieldset className="min-w-0 space-y-2">
         <legend className="text-sm font-medium">Tools <span className="font-normal text-zinc-500">(optional)</span></legend>

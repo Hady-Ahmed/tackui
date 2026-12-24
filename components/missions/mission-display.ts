@@ -2,9 +2,17 @@ import type { PublicMission } from "@/lib/missions/public";
 import { MISSION_LIFETIME_BUDGET_CAP } from "@/lib/missions/limits";
 import type {
   MissionMessageKind,
+  MissionPlanStep,
   MissionStatus,
   PausedReason,
 } from "@/lib/missions/types";
+
+export function missionTaskCounts(plan: MissionPlanStep[]) {
+  return {
+    done: plan.filter((step) => step.status === "done").length,
+    total: plan.filter((step) => step.status !== "cancelled").length,
+  };
+}
 
 /**
  * Display helpers for the missions surfaces. Pure functions so the sorting,
@@ -94,8 +102,7 @@ export function pausedReasonLabel(reason: PausedReason | null): string {
 }
 
 /**
- * Whether the header should offer a top-up. The budget line is always
- * visible; the button appears when the remaining cycles are nearly gone or
+ * Whether the header should offer a top-up. The button appears when the remaining cycles are nearly gone or
  * already gone. That includes terminal missions: a completed/failed mission
  * at 0 remaining can still be reopened/retried after a top-up, and hiding the
  * control there stranded the user with a button that always failed.

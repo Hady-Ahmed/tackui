@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: Make mission setup and progress easier to scan.** The goal and
+  model come first, and Start mission stays visible. Chat shows task progress
+  and the next scheduled check-in. The Plan tab opens with the task list, and
+  automatic retries show a short notice with a link to Timeline.
+
 - **Added: Lock knowledge on catalog installs.** Publishers can share
   documents and lock knowledge independently. Locked installs preserve
   their read-only documents or stay without a knowledge base.

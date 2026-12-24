@@ -9,7 +9,7 @@ import { ScheduleFields } from "./schedule-fields";
 import type { PublicMissionDetail } from "@/lib/missions/public";
 import type { MissionPlanStep, MissionStatus } from "@/lib/missions/types";
 import { MissionTriggersPanel } from "./mission-triggers-panel";
-import { formatRelativeTime } from "./mission-display";
+import { formatRelativeTime, missionTaskCounts } from "./mission-display";
 
 const STEP_TONES: Record<MissionPlanStep["status"], string> = {
   done: "border-emerald-200/80 bg-emerald-50/70 dark:border-emerald-900/60 dark:bg-emerald-950/30",
@@ -166,8 +166,7 @@ export function MissionPlanTab({
   const canEditRules = onConstraintsSave && ["waiting", "paused"].includes(mission.status);
   const decisions = mission.dossier.decisions;
   const notes = mission.dossier.notes?.trim();
-  const doneCount = mission.plan.filter((step) => step.status === "done").length;
-  const total = mission.plan.filter((step) => step.status !== "cancelled").length;
+  const { done: doneCount, total } = missionTaskCounts(mission.plan);
   const progress = total ? Math.round((doneCount / total) * 100) : 0;
   const tasks = rankTasks(mission.plan);
   const readyCount = tasks.filter((row) => row.ready).length;
@@ -176,6 +175,89 @@ export function MissionPlanTab({
   return (
     <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5">
       <div className="mx-auto w-full max-w-3xl space-y-4">
+        <section className="rounded-2xl border border-zinc-200 bg-white p-4 shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
+          <div className="flex items-baseline justify-between gap-3">
+            <h2 className={SECTION_LABEL}>Plan</h2>
+            {mission.plan.length > 0 && (
+              <span className="text-xs font-medium tabular-nums text-zinc-500 dark:text-zinc-400">
+                {readyCount > 0 && <span>{readyCount} ready · </span>}
+                {total > 0 ? `${doneCount} of ${total} done` : "All tasks cancelled"}
+              </span>
+            )}
+          </div>
+          {mission.plan.length === 0 ? (
+            <p className="mt-2 rounded-xl border border-dashed border-zinc-200 px-3 py-4 text-sm text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
+              {emptyPlanCopy(mission.status)}
+            </p>
+          ) : (
+            <>
+              {total > 0 && <div
+                className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-800"
+                role="progressbar"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={progress}
+                aria-label="Plan progress"
+              >
+                <div
+                  className="h-full rounded-full bg-emerald-500 transition-[width] duration-500"
+                  style={{ width: `${progress}%` }}
+                />
+              </div>}
+              <ol className="mt-3 space-y-2">
+                {tasks.map(({ task: step, ready, waitingOn, overdue, promotedFor }, index) => (
+                  <li
+                    key={step.id ?? index}
+                    className={`flex items-start gap-3 rounded-xl border px-3 py-2.5 text-sm ${STEP_TONES[step.status]}`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ${STEP_BADGES[step.status]}`}
+                    >
+                      {STEP_GLYPHS[step.status]}
+                    </span>
+                    <div className="min-w-0 flex-1 space-y-1 wrap-anywhere">
+                      {step.id && (
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-zinc-500 dark:text-zinc-400">
+                          {active && ready && index === 0 && (
+                            <span className="font-semibold text-blue-600 dark:text-blue-300">Up next</span>
+                          )}
+                          <span>#{step.id}</span>
+                          <span className={step.priority === "high" ? "font-semibold text-amber-700 dark:text-amber-300" : ""}>
+                            {step.priority?.[0].toUpperCase()}{step.priority?.slice(1)} priority
+                          </span>
+                          {step.due_at && (
+                            <time dateTime={step.due_at} className={overdue ? "font-semibold text-rose-600 dark:text-rose-300" : ""}>
+                              {overdue ? "Overdue" : "Due"} {new Date(step.due_at).toLocaleString(undefined, {
+                                dateStyle: "medium", timeStyle: "short",
+                              })}
+                            </time>
+                          )}
+                        </div>
+                      )}
+                      <p className="whitespace-pre-wrap leading-relaxed text-zinc-800 dark:text-zinc-100">
+                        {step.step}
+                      </p>
+                      {waitingOn.length > 0 && step.status !== "cancelled" && (
+                        <p className="text-xs text-amber-700 dark:text-amber-300">
+                          Waiting on {waitingOn.map((id) => `#${id}`).join(", ")}
+                        </p>
+                      )}
+                      {promotedFor && <p className="text-xs text-blue-600 dark:text-blue-300">Unlocks #{promotedFor}</p>}
+                      {step.note && <p className="text-xs text-zinc-600 dark:text-zinc-300">{step.note}</p>}
+                    </div>
+                    <span
+                      className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${STEP_STATUS_PILLS[step.status]}`}
+                    >
+                      {STEP_STATUS_LABELS[step.status]}
+                    </span>
+                  </li>
+                ))}
+              </ol>
+            </>
+          )}
+        </section>
+
         <MissionSchedulePanel key={`schedule:${mission.id}`} mission={mission} save={onScheduleSave} busy={busy} />
         {showEventTriggers && <MissionTriggersPanel key={`triggers:${mission.id}`} missionId={mission.id} />}
         <section className="space-y-3 rounded-2xl border border-zinc-200 bg-white p-4 shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
@@ -261,87 +343,9 @@ export function MissionPlanTab({
           )}
         </section>
 
-        <section className="rounded-2xl border border-zinc-200 bg-white p-4 shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
-          <div className="flex items-baseline justify-between gap-3">
-            <h2 className={SECTION_LABEL}>Plan</h2>
-            {mission.plan.length > 0 && (
-              <span className="text-xs font-medium tabular-nums text-zinc-500 dark:text-zinc-400">
-                {mission.plan[0]?.id && <span>{readyCount} ready · </span>}
-                {doneCount} of {total} done
-              </span>
-            )}
-          </div>
-          {mission.plan.length === 0 ? (
-            <p className="mt-2 rounded-xl border border-dashed border-zinc-200 px-3 py-4 text-sm text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
-              {emptyPlanCopy(mission.status)}
-            </p>
-          ) : (
-            <>
-              <div
-                className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-800"
-                role="progressbar"
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={progress}
-                aria-label="Plan progress"
-              >
-                <div
-                  className="h-full rounded-full bg-emerald-500 transition-[width] duration-500"
-                  style={{ width: `${progress}%` }}
-                />
-              </div>
-              <ol className="mt-3 space-y-2">
-                {tasks.map(({ task: step, ready, waitingOn, overdue, promotedFor }, index) => (
-                  <li
-                    key={step.id ?? index}
-                    className={`flex items-start gap-3 rounded-xl border px-3 py-2.5 text-sm ${STEP_TONES[step.status]}`}
-                  >
-                    <span
-                      aria-hidden="true"
-                      className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ${STEP_BADGES[step.status]}`}
-                    >
-                      {STEP_GLYPHS[step.status]}
-                    </span>
-                    <div className="min-w-0 flex-1 space-y-1 wrap-anywhere">
-                      {step.id && (
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-zinc-500 dark:text-zinc-400">
-                          {active && ready && index === 0 && (
-                            <span className="font-semibold text-blue-600 dark:text-blue-300">Up next</span>
-                          )}
-                          <span>#{step.id}</span>
-                          <span className={step.priority === "high" ? "font-semibold text-amber-700 dark:text-amber-300" : ""}>
-                            {step.priority?.[0].toUpperCase()}{step.priority?.slice(1)} priority
-                          </span>
-                          {step.due_at && (
-                            <time dateTime={step.due_at} className={overdue ? "font-semibold text-rose-600 dark:text-rose-300" : ""}>
-                              {overdue ? "Overdue" : "Due"} {new Date(step.due_at).toLocaleString(undefined, {
-                                dateStyle: "medium", timeStyle: "short",
-                              })}
-                            </time>
-                          )}
-                        </div>
-                      )}
-                      <p className="whitespace-pre-wrap leading-relaxed text-zinc-800 dark:text-zinc-100">
-                        {step.step}
-                      </p>
-                      {waitingOn.length > 0 && step.status !== "cancelled" && (
-                        <p className="text-xs text-amber-700 dark:text-amber-300">
-                          Waiting on {waitingOn.map((id) => `#${id}`).join(", ")}
-                        </p>
-                      )}
-                      {promotedFor && <p className="text-xs text-blue-600 dark:text-blue-300">Unlocks #{promotedFor}</p>}
-                      {step.note && <p className="text-xs text-zinc-600 dark:text-zinc-300">{step.note}</p>}
-                    </div>
-                    <span
-                      className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${STEP_STATUS_PILLS[step.status]}`}
-                    >
-                      {STEP_STATUS_LABELS[step.status]}
-                    </span>
-                  </li>
-                ))}
-              </ol>
-            </>
-          )}
+        <section className="rounded-2xl border border-zinc-200 bg-white p-4 text-sm dark:border-zinc-800 dark:bg-zinc-900">
+          <h2 className={SECTION_LABEL}>Run budget</h2>
+          <p className="mt-1 tabular-nums">{mission.cyclesUsed} of {mission.maxCycles} cycles used</p>
         </section>
 
         <div className={`grid gap-4 ${notes ? "sm:grid-cols-2" : ""}`}>
