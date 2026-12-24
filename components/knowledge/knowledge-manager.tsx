@@ -77,14 +77,8 @@ interface KbRow {
   /** The member who created/owns the KB. Absent on legacy backfilled
    *  rows — admin-curated only. */
   createdBy?: string;
-  /**
-   * Owner-controlled shareability for the publish flow (#414): when on,
-   * catalog installs of a builder agent using this KB carry a COPY of
-   * its documents; when off (the default — new KBs share nothing), the
-   * install creates an empty KB. Flippable here by the owner + org
-   * admins (the same predicate the PATCH route enforces); the publish
-   * dialog's inline toggle edits the SAME column.
-   */
+  knowledgeLocked?: boolean;
+  catalogCopyOrphaned?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -149,7 +143,7 @@ export function KnowledgeManager({
    *  (resolveCuratedKb): the KB's owner, or canManageAgents. A legacy
    *  row with no recorded owner falls through to admin-only. */
   const canCurate = useCallback(
-    (kb: KbRow) => kb.createdBy === currentUserId || canManage,
+    (kb: KbRow) => !kb.knowledgeLocked && (kb.createdBy === currentUserId || canManage),
     [currentUserId, canManage],
   );
 
@@ -571,6 +565,7 @@ export function KnowledgeManager({
                       title={kb.createdBy ?? undefined}
                     >
                       {ownerLabel(kb, currentUserId)}
+                      {kb.knowledgeLocked && " · Read-only catalog copy"}
                       {" · Created "}
                       {new Date(kb.createdAt).toLocaleDateString()}
                       {/* The counts live on the meta line (#623) — inside the
@@ -622,14 +617,15 @@ export function KnowledgeManager({
                         {openKbId === kb.id ? "Close" : "Open"}
                       </button>
                       {curatable && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => startRename(kb)}
-                            className="text-xs font-medium text-blue-600 hover:underline dark:text-blue-400"
-                          >
-                            Rename
-                          </button>
+                        <button
+                          type="button"
+                          onClick={() => startRename(kb)}
+                          className="text-xs font-medium text-blue-600 hover:underline dark:text-blue-400"
+                        >
+                          Rename
+                        </button>
+                      )}
+                      {(curatable || (kb.catalogCopyOrphaned && (kb.createdBy === currentUserId || canManage))) && (
                           <button
                             type="button"
                             onClick={() => {
@@ -640,7 +636,6 @@ export function KnowledgeManager({
                           >
                             Delete
                           </button>
-                        </>
                       )}
                     </div>
                   </div>
@@ -1133,8 +1128,9 @@ function KbCurationPanel({
 
       {!canCurate && (
         <p className="mb-4 text-xs text-zinc-500 dark:text-zinc-400">
-          Only the knowledge base&apos;s owner and org admins can add or
-          remove documents — you&apos;re viewing it read-only.
+          {kb.knowledgeLocked
+            ? (kb.catalogCopyOrphaned ? "This catalog copy is read-only. You can delete it from the knowledge bases list." : "The publisher locked this copy. You can view its documents and use them in chat.")
+            : "Only the knowledge base’s owner and org admins can add or remove documents."}
         </p>
       )}
 

@@ -22,6 +22,7 @@
 import { NextResponse } from "next/server";
 import { canManageAgents, type RequestUser } from "@/lib/auth/context";
 import { getKnowledgeBase, type KbEntry } from "@/lib/agents/kb-store";
+import { lockedKnowledgeResponse } from "@/lib/agents/knowledge-lock";
 
 /** The curation gate's 403 body — names WHO may curate and WHAT to do;
  *  end-user-safe, no retry advice (a refusal isn't transient). */
@@ -35,6 +36,10 @@ export async function canCurateKb(
   kb: KbEntry,
   user: RequestUser,
 ): Promise<boolean> {
+  return !kb.knowledgeLocked && canManageKb(kb, user);
+}
+
+async function canManageKb(kb: KbEntry, user: RequestUser): Promise<boolean> {
   return kb.createdBy === user.id || (await canManageAgents(user));
 }
 
@@ -58,10 +63,14 @@ export async function resolveCuratedKb(
   id: string,
   orgId: string,
   user: RequestUser,
+  options?: { allowOrphanCleanup: true },
 ): Promise<{ error: NextResponse } | { kb: KbEntry }> {
   const resolved = await resolveKb(id, orgId);
   if ("error" in resolved) return resolved;
-  if (!(await canCurateKb(resolved.kb, user))) {
+  if (resolved.kb.knowledgeLocked && !(options?.allowOrphanCleanup && resolved.kb.catalogCopyOrphaned)) {
+    return { error: lockedKnowledgeResponse() };
+  }
+  if (!(await canManageKb(resolved.kb, user))) {
     return {
       error: NextResponse.json(
         { error: KB_CURATE_FORBIDDEN_MESSAGE },

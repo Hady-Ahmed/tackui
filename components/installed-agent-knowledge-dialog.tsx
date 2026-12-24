@@ -47,7 +47,11 @@ export function InstalledAgentKnowledgeDialog({
         if (!attachment.ok || !bases.ok) throw new Error("Couldn’t load knowledge bases.");
         const [current, options] = await Promise.all([attachment.json(), bases.json()]);
         if (controller.signal.aborted) return;
-        setData({ kb: current.kb, canCurate: current.canCurate, options });
+        setData({
+          kb: current.kb,
+          canCurate: current.canCurate,
+          options: (options as KnowledgeBaseSummary[]).filter((kb) => !kb.knowledgeLocked),
+        });
         setSelectedId(current.kb?.id ?? "");
       } catch {
         if (!controller.signal.aborted) setError("Couldn’t load knowledge bases. Try again.");
@@ -67,14 +71,14 @@ export function InstalledAgentKnowledgeDialog({
   }, [onClose, saving]);
 
   async function save() {
-    if (!data || !selectedId || selectedId === data.kb?.id || saving || needsReload) return;
+    if (!data || selectedId === (data.kb?.id ?? "") || saving || needsReload) return;
     setSaving(true);
     setError(null);
     try {
       const response = await fetch(attachmentUrl, {
-        method: "PUT",
+        method: selectedId ? "PUT" : "DELETE",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ kbId: selectedId, expectedKbId: data.kb?.id ?? null }),
+        body: JSON.stringify({ ...(selectedId ? { kbId: selectedId } : {}), expectedKbId: data.kb?.id ?? null }),
       });
       if (response.status === 401) {
         router.push("/login");
@@ -113,7 +117,7 @@ export function InstalledAgentKnowledgeDialog({
     >
       <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50">Change knowledge base</h2>
       <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
-        {agent.name} will search the documents in the base you choose.
+        {agent.name} will search the documents in the base you choose. Removing the attachment keeps its documents in your workspace.
       </p>
       {data ? (
         <form onSubmit={(event) => { event.preventDefault(); void save(); }}>
@@ -121,7 +125,7 @@ export function InstalledAgentKnowledgeDialog({
           <select id={labelId} ref={pickerRef} value={selectedId} disabled={saving || needsReload}
             onChange={(event) => setSelectedId(event.target.value)}
             className="mt-1 w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900">
-            {!data.kb && <option value="">Choose a knowledge base</option>}
+            <option value="">No knowledge base</option>
             {options?.map((kb) => <option key={kb.id} value={kb.id}>{kb.name}</option>)}
           </select>
           <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm">
@@ -142,7 +146,7 @@ export function InstalledAgentKnowledgeDialog({
             {needsReload ? (
               <button type="button" onClick={reload} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white">Reload</button>
             ) : (
-              <button type="submit" disabled={saving || !selectedId || selectedId === data.kb?.id}
+              <button type="submit" disabled={saving || selectedId === (data.kb?.id ?? "")}
                 className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50">
                 {saving ? "Saving…" : "Save changes"}
               </button>

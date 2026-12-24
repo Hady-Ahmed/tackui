@@ -55,6 +55,12 @@ Migration 0042 leaves existing listings private until their authors opt in.
 The former `shareable_on_publish` column and API field are retained for
 compatibility. They no longer grant access to documents.
 
+**Lock knowledge** is a separate listing setting. If documents are
+shared, a locked install receives a read-only copy. If sharing is off,
+the locked agent has no base and cannot attach one. The lock is saved
+on the installed agent. The copy itself remains read-only, including
+for workspace admins. After removing the agent, an owner or admin can
+delete the entire copy from Knowledge bases.
 
 ## Authz matrix (pinned — `app/api/kb/kb-authz.ts`)
 
@@ -73,9 +79,8 @@ Attaching is deliberately outside the curation gate: any org member can
 point their OWN agent at any org KB (reads are member-wide), but only
 the owner/admins change the KB itself.
 
-The UI renders the same matrix client-side (`canCurate(kb)` =
-`createdBy === viewer || canManageAgents`) — the /knowledge page hides
-mutation controls for non-curators and renders the curation panel
+The UI renders the same matrix client-side. The /knowledge page hides
+mutation controls for non-curators and locked copies and renders the panel
 read-only; the routes remain the backstop. The agent editor uses the
 attachment response's server-derived `canCurate` to offer **Manage
 documents** or **View documents**. Both open the selected base on

@@ -1071,6 +1071,7 @@ export interface KnowledgeBaseSummary {
   /** Display name — renamable on the KB page; never used for resolution. */
   name: string;
   createdBy?: string;
+  knowledgeLocked?: boolean;
 }
 
 /**

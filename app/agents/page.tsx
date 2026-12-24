@@ -1356,6 +1356,7 @@ function AgentRow({
         )}
       </td>
       <td className="px-4 py-3 text-right">
+        {agent.knowledgeLocked && <span className="mr-2 text-xs text-zinc-500 dark:text-zinc-400">Knowledge locked</span>}
         {canChangeInstalledKnowledge(agent, currentUserId) && (
           <button onClick={() => onChangeKnowledge(agent)} className="mr-2 text-xs font-medium text-blue-600 hover:underline dark:text-blue-400">
             Change knowledge base
@@ -1536,6 +1537,7 @@ function AgentCard({
         </p>
       )}
       <div className="mt-3 flex flex-wrap items-center gap-3">
+        {agent.knowledgeLocked && <span className="text-xs text-zinc-500 dark:text-zinc-400">Knowledge locked</span>}
         {canChangeInstalledKnowledge(agent, currentUserId) && (
           <button onClick={() => onChangeKnowledge(agent)} className="text-xs font-medium text-blue-600 hover:underline dark:text-blue-400">
             Change knowledge base

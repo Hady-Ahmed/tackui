@@ -80,6 +80,7 @@ import {
 } from "@/lib/agents/builder";
 import { getCurrentUser } from "@/lib/auth/context";
 import { getKnowledgeBaseByStorageKey } from "@/lib/agents/kb-store";
+import { lockedKnowledgeResponse } from "@/lib/agents/knowledge-lock";
 import { canCurateKb } from "../../../../kb/kb-authz";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import { listConnectors } from "@/lib/connectors/connector-store";
@@ -183,6 +184,7 @@ export async function POST(
   if (row.authorUserId !== user.id) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
+  if (mergeDocuments && row.knowledgeLocked) return lockedKnowledgeResponse();
 
   // ---- Source-side reads (no writes) ----
   const listing = await getTemplate(row.sourceTemplateId);

@@ -33,6 +33,7 @@
  * config version, so the agent's installers badge for it.
  */
 import { NextResponse } from "next/server";
+import { lockedKnowledgeResponse } from "@/lib/agents/knowledge-lock";
 import {
   AgentosError,
   agentosErrorResponse,
@@ -103,6 +104,7 @@ export async function withBuilderKnowledgeBase<T>(
     return await withKeyedLock(kbAttachmentLockKey(orgId, kb.storageKey), async () => {
       const current = await getKnowledgeBase(kbId, orgId);
       if (!current) throw new AgentosError(404, "Knowledge base not found.");
+      if (current.knowledgeLocked) throw new AgentosError(403, "This knowledge base belongs to a locked catalog install.");
       const capability = await fetchKnowledgeConfig();
       if (!capability.enabled) {
         throw new AgentosError(400, "Knowledge isn't enabled on this deployment.");
@@ -165,6 +167,7 @@ export async function publishKnowledgeRefDiff(
   orgId: string,
   target: KnowledgePublishTarget,
 ): Promise<KnowledgePublishOutcome> {
+  if (agent.knowledgeLocked) return { ok: false, error: lockedKnowledgeResponse() };
   // A ref without the contract that must accompany it is a caller bug —
   // without this guard the config would gain the ref while the snapshot
   // froze no embedding contract, and the run gate would stop demanding the
@@ -478,6 +481,7 @@ export async function listKbUsedBy(
 export async function cascadeDeleteKnowledgeBase(
   kb: KbEntry,
 ): Promise<NextResponse | null> {
+  if (kb.knowledgeLocked && !kb.catalogCopyOrphaned) return lockedKnowledgeResponse();
   try {
     return await withKeyedLock(
       kbAttachmentLockKey(kb.orgId, kb.storageKey),

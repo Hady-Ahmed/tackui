@@ -833,7 +833,7 @@ describe("KnowledgeManager — per-row authz rendering", () => {
     expect(screen.queryByText("Files")).toBeNull();
     expect(screen.queryByText("Choose files…")).toBeNull();
     expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
-    expect(screen.getByText(/viewing it read-only/)).toBeTruthy();
+    expect(screen.getByText(/only the knowledge base’s owner and org admins/i)).toBeTruthy();
     // The status chip still renders for the reader.
     expect(screen.getByText("Ready")).toBeTruthy();
   });

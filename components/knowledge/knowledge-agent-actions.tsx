@@ -22,7 +22,7 @@ export function KnowledgeAgentActions({ kb, agents, useError, currentUserId, onU
     <section aria-label="Attached agents" className="mt-5 border-t border-zinc-200 pt-5 dark:border-zinc-800">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Attached agents</h3>
-        {currentUserId && !open && (
+        {currentUserId && !open && !kb.knowledgeLocked && (
           <button type="button" className={secondaryButton} onClick={() => setOpen(true)}>Attach to agent</button>
         )}
       </div>
@@ -50,7 +50,7 @@ export function KnowledgeAgentActions({ kb, agents, useError, currentUserId, onU
           {agents ? "No agents attached yet." : "Loading attached agents…"}
         </p>
       )}
-      {open && currentUserId && (
+      {open && currentUserId && !kb.knowledgeLocked && (
         <AgentAttachmentForm
           kb={kb}
           currentUserId={currentUserId}
@@ -95,7 +95,7 @@ function AgentAttachmentForm({ kb, currentUserId, alreadyAttached, onUnauthorize
         if (!response.ok || !Array.isArray(body)) throw new Error("Couldn't load your agents. Try again.");
         if (controller.signal.aborted) return;
         setCandidates((body as PublicAgent[]).filter((agent) =>
-          agent.origin === "builder" && agent.authorUserId === currentUserId && !agent.templateRemovedAt,
+          agent.origin === "builder" && agent.authorUserId === currentUserId && !agent.templateRemovedAt && !agent.knowledgeLocked,
         ));
       } catch {
         if (!controller.signal.aborted) setError("Couldn't load your agents. Try again.");

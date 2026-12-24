@@ -787,7 +787,10 @@ The source listing must share the author's currently attached base.
 The installer must be able to manage the destination base. Both rules
 are checked server-side before any documents copy. The installer can
 change the base their agent searches from **Change knowledge base** in
-Agents or on the installed catalog card.
+Agents or on the installed catalog card when knowledge is unlocked.
+For a locked install, configuration updates preserve the installed
+attachment and document contents. Document merges are unavailable when
+either the listing or the installed copy is locked.
 
 The request body may carry `{ mergeDocuments: true }` — the update
 dialog's checkbox (default UNCHECKED: the corpus is the installer's

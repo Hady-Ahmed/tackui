@@ -428,7 +428,7 @@ export function BuilderForm({
         setKbListError("Couldn't read the knowledge-base list — try again shortly.");
         return;
       }
-      setKbList(data as KnowledgeBaseSummary[]);
+      setKbList((data as KnowledgeBaseSummary[]).filter((kb) => !kb.knowledgeLocked));
       setKbListError(null);
     } catch {
       setKbListError("Couldn't reach the server — try again shortly.");

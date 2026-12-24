@@ -72,4 +72,18 @@ describe("InstalledAgentKnowledgeDialog", () => {
     expect((await screen.findByRole<HTMLSelectElement>("combobox", { name: "Knowledge base" })).value).toBe("first");
     expect(onSaved).not.toHaveBeenCalled();
   });
+
+  it("detaches the reviewed base when choosing no knowledge base", async () => {
+    const fetchMock = stubFetch();
+    vi.stubGlobal("fetch", fetchMock);
+    const onSaved = vi.fn();
+    render(<InstalledAgentKnowledgeDialog agent={agent} onSaved={onSaved} onClose={vi.fn()} />);
+    fireEvent.change(await screen.findByRole("combobox", { name: "Knowledge base" }), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+    expect(fetchMock).toHaveBeenCalledWith(attachmentUrl, expect.objectContaining({
+      method: "DELETE",
+      body: JSON.stringify({ expectedKbId: "first" }),
+    }));
+  });
 });

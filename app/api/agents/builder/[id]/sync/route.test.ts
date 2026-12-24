@@ -1031,6 +1031,27 @@ describe("POST /api/agents/builder/[id]/sync", () => {
       expect(mockCopyCorpus).not.toHaveBeenCalled();
     });
 
+    it("keeps a locked install's documents fixed while allowing configuration updates", async () => {
+      await bumpSource();
+      await query("UPDATE agents SET knowledge_locked = TRUE WHERE id = $1 AND org_id = $2", [installedAgentId, testOrg]);
+      const response = await syncAgentMerging(installedAgentId, { mergeDocuments: true });
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({ code: "KNOWLEDGE_LOCKED" });
+      expect(mockCopyCorpus).not.toHaveBeenCalled();
+      expect(mockUpdateConfig).not.toHaveBeenCalled();
+      expect((await syncAgentMerging(installedAgentId)).status).toBe(200);
+      expect(mockCopyCorpus).not.toHaveBeenCalled();
+    });
+
+    it("keeps newly locked listing documents out of an older unlocked install", async () => {
+      await bumpSource();
+      await query("UPDATE agent_templates SET knowledge_locked = TRUE WHERE id = $1", [installedListingId]);
+      const response = await syncAgentMerging(installedAgentId, { mergeDocuments: true });
+      expect(response.status).toBe(409);
+      expect(mockCopyCorpus).not.toHaveBeenCalled();
+      expect(mockUpdateConfig).not.toHaveBeenCalled();
+    });
+
     it("the up-to-date no-op does not merge — even with the flag set", async () => {
       const res = await syncAgentMerging(installedAgentId, {
         mergeDocuments: true,

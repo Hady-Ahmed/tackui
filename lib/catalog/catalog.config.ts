@@ -89,6 +89,8 @@ export interface AgentTemplate {
   authorOrgId?: string;
   /** Builder listings only. The author explicitly approved this base for this listing. */
   sharedKnowledgeBaseId?: string;
+  /** Default knowledge policy for future installs of this builder listing. */
+  knowledgeLocked?: boolean;
   createdAt: string;
   updatedAt: string;
 }

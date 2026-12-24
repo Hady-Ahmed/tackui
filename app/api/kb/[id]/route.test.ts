@@ -46,6 +46,8 @@ vi.mock("@/lib/agents/builder", async (importOriginal) => {
 });
 
 import { GET, PATCH, DELETE } from "./route";
+import { POST as POST_CONTENT } from "./content/route";
+import { DELETE as DELETE_CONTENT } from "./content/[contentId]/route";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import {
   createKnowledgeBase,
@@ -198,6 +200,46 @@ beforeEach(async () => {
   mockDeleteCorpus.mockResolvedValue(undefined);
   kb = await createKnowledgeBase({ name: "Team Docs", createdBy: owner.id }, testOrg);
   mockGetCurrentUser.mockImplementation(async () => owner);
+});
+
+describe("Locked catalog knowledge", () => {
+  it("keeps a locked copy readable but refuses document and base changes for owners and admins", async () => {
+    const installed = await seedReferencingAgent("Locked Agent");
+    await query("UPDATE agents SET knowledge_locked = TRUE WHERE id = $1 AND org_id = $2", [installed.id, testOrg]);
+    const copy = await createKnowledgeBase({ name: "Locked copy", createdBy: owner.id }, testOrg, { lockedForAgentId: installed.id });
+    const context = { params: Promise.resolve({ id: copy.id }) };
+    const docContext = { params: Promise.resolve({ id: copy.id, contentId: "document" }) };
+    const read = await getKb(copy.id);
+    expect(read.status).toBe(200);
+    expect(await read.json()).toMatchObject({ kb: { knowledgeLocked: true } });
+    for (const user of [owner, orgAdmin, admin]) {
+      mockGetCurrentUser.mockResolvedValue(user);
+      const form = new FormData();
+      form.set("text", "Replacement document");
+      const mutations = await Promise.all([
+        patchKb(copy.id, { name: "Renamed" }),
+        deleteKb(copy.id),
+        POST_CONTENT(new Request("http://localhost/content", { method: "POST", body: form }), context),
+        DELETE_CONTENT(new Request("http://localhost/content/document", { method: "DELETE" }), docContext),
+      ]);
+      for (const response of mutations) {
+        expect(response.status).toBe(403);
+        expect(await response.json()).toMatchObject({ code: "KNOWLEDGE_LOCKED" });
+      }
+    }
+    expect((await getKnowledgeBase(copy.id, testOrg))?.name).toBe("Locked copy");
+  });
+
+  it("allows cleanup after uninstalling and keeps the remaining documents read-only", async () => {
+    const installed = await seedReferencingAgent("Locked Agent");
+    const copy = await createKnowledgeBase({ name: "Locked copy", createdBy: owner.id }, testOrg, { lockedForAgentId: installed.id });
+    await query("DELETE FROM agents WHERE id = $1 AND org_id = $2", [installed.id, testOrg]);
+    mockGetCurrentUser.mockResolvedValue(owner);
+    const current = await getKnowledgeBase(copy.id, testOrg);
+    expect(current).toMatchObject({ knowledgeLocked: true, catalogCopyOrphaned: true });
+    expect((await patchKb(copy.id, { name: "Renamed" })).status).toBe(403);
+    expect((await deleteKb(copy.id)).status).toBe(200);
+  });
 });
 
 describe("GET /api/kb/[id]", () => {

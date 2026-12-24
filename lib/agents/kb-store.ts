@@ -30,6 +30,10 @@ export interface KbEntry {
   createdBy?: string;
   /** Legacy compatibility field. Catalog sharing is set on each listing. */
   shareableOnPublish: boolean;
+  /** Read-only copy reserved for a locked catalog install. */
+  knowledgeLocked?: boolean;
+  /** The catalog copy can be deleted as a unit after its agent is removed. */
+  catalogCopyOrphaned?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -41,12 +45,20 @@ interface KbRow {
   storage_key: string;
   created_by: string | null;
   shareable_on_publish: boolean;
+  knowledge_locked?: boolean;
+  catalog_copy_orphaned?: boolean;
   created_at: Date | string;
   updated_at: Date | string;
 }
 
 const KB_SELECT_COLUMNS =
   `id, org_id, name, storage_key, created_by, shareable_on_publish, created_at, updated_at` as const;
+
+const KB_READ = `SELECT kb.*, kb.locked_for_agent_id IS NOT NULL AS knowledge_locked,
+    kb.locked_for_agent_id IS NOT NULL AND installed.id IS NULL AS catalog_copy_orphaned
+  FROM knowledge_bases kb
+  LEFT JOIN agents installed ON installed.id = kb.locked_for_agent_id
+    AND installed.org_id = kb.org_id AND installed.knowledge_locked`;
 
 function rowToEntry(row: KbRow): KbEntry {
   return {
@@ -56,6 +68,8 @@ function rowToEntry(row: KbRow): KbEntry {
     storageKey: row.storage_key,
     ...(row.created_by ? { createdBy: row.created_by } : {}),
     shareableOnPublish: row.shareable_on_publish,
+    ...(row.knowledge_locked ? { knowledgeLocked: true } : {}),
+    ...(row.catalog_copy_orphaned ? { catalogCopyOrphaned: true } : {}),
     createdAt: new Date(row.created_at).toISOString(),
     updatedAt: new Date(row.updated_at).toISOString(),
   };
@@ -145,7 +159,7 @@ export function kbStorageKeyFor(kbId: string): string {
 export async function createKnowledgeBase(
   input: CreateKnowledgeBaseInput,
   orgId: string,
-  opts?: { id?: string },
+  opts?: { id?: string; lockedForAgentId?: string },
 ): Promise<KbEntry> {
   const parsed = createKnowledgeBaseInputSchema.parse(input);
   if (opts?.id !== undefined && !/^[0-9a-f]{12}$/.test(opts.id)) {
@@ -158,10 +172,10 @@ export async function createKnowledgeBase(
   }
   const id = opts?.id ?? generateKbId();
   const result = await query<KbRow>(
-    `INSERT INTO knowledge_bases (id, org_id, name, storage_key, created_by, shareable_on_publish)
-     VALUES ($1, $2, $3, $4, $5, $6)
-     RETURNING ${KB_SELECT_COLUMNS}`,
-    [id, orgId, parsed.name, kbStorageKeyFor(id), parsed.createdBy, parsed.shareableOnPublish],
+    `INSERT INTO knowledge_bases (id, org_id, name, storage_key, created_by, shareable_on_publish, locked_for_agent_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)
+     RETURNING ${KB_SELECT_COLUMNS}, locked_for_agent_id IS NOT NULL AS knowledge_locked`,
+    [id, orgId, parsed.name, kbStorageKeyFor(id), parsed.createdBy, parsed.shareableOnPublish, opts?.lockedForAgentId ?? null],
   );
   return rowToEntry(result.rows[0]);
 }
@@ -172,8 +186,7 @@ export async function getKnowledgeBase(
   orgId: string,
 ): Promise<KbEntry | null> {
   const result = await query<KbRow>(
-    `SELECT ${KB_SELECT_COLUMNS}
-     FROM knowledge_bases WHERE id = $1 AND org_id = $2`,
+    `${KB_READ} WHERE kb.id = $1 AND kb.org_id = $2`,
     [id, orgId],
   );
   return result.rows[0] ? rowToEntry(result.rows[0]) : null;
@@ -182,8 +195,7 @@ export async function getKnowledgeBase(
 /** List an org's KBs, oldest first (mirrors listAgents' ordering). */
 export async function listKnowledgeBases(orgId: string): Promise<KbEntry[]> {
   const result = await query<KbRow>(
-    `SELECT ${KB_SELECT_COLUMNS}
-     FROM knowledge_bases WHERE org_id = $1 ORDER BY created_at ASC`,
+    `${KB_READ} WHERE kb.org_id = $1 ORDER BY kb.created_at ASC`,
     [orgId],
   );
   return result.rows.map(rowToEntry);
@@ -246,8 +258,7 @@ export async function getKnowledgeBaseByStorageKey(
   orgId: string,
   client?: PgQueryable,
 ): Promise<KbEntry | null> {
-  const sql = `SELECT ${KB_SELECT_COLUMNS}
-    FROM knowledge_bases WHERE storage_key = $1 AND org_id = $2`;
+  const sql = `${KB_READ} WHERE kb.storage_key = $1 AND kb.org_id = $2`;
   const params = [storageKey, orgId];
   const result = client ? await client.query<KbRow>(sql, params) : await query<KbRow>(sql, params);
   return result.rows[0] ? rowToEntry(result.rows[0]) : null;

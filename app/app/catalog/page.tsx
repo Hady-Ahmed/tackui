@@ -431,7 +431,7 @@ function CatalogCard({
 
       {/* Builder cards: the three-state knowledge preview + the
           owned-copy framing — what installing actually creates. */}
-      {isBuilder && (
+      {isBuilder && !installed && (
         <BuilderKnowledgePreview listingId={entry.id} />
       )}
 
@@ -526,6 +526,7 @@ function InstalledActions({
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
         <span className="font-medium text-green-700 dark:text-green-400">Installed</span>
+        {agent.knowledgeLocked && <span className="text-zinc-600 dark:text-zinc-400">Knowledge locked</span>}
         {provider && (
           <span className="text-zinc-600 dark:text-zinc-400">
             {prettySlug(provider)} {singleApiKey ? "API key required" : "credentials required"}
@@ -649,11 +650,14 @@ function BuilderKnowledgePreview({ listingId }: { listingId: string }) {
   }
 
   const { knowledge } = fetchState;
-  // "none" → NOTHING. No "no knowledge base attached" line, and never
-  // the install-failure phrase ("no longer available" is the 400's
-  // message for a dead SOURCE, not a knowledge state) — absence of
-  // knowledge is not a caveat worth a card line.
-  if (knowledge.state === "none") return null;
+  const locked = knowledge.knowledgeLocked;
+  if (knowledge.state === "none") {
+    return locked ? (
+      <p className="mt-3 text-xs text-zinc-600 dark:text-zinc-400">
+        Installs without a knowledge base. Knowledge settings are locked.
+      </p>
+    ) : null;
+  }
 
   const providerLabel = knowledge.requiresEmbeddingKey
     ? prettySlug(knowledge.provider ?? "")
@@ -682,6 +686,11 @@ function BuilderKnowledgePreview({ listingId }: { listingId: string }) {
           </>
         )}
       </p>
+      {locked && (
+        <p className="mt-1 text-[11px] text-zinc-600 dark:text-zinc-400">
+          Read-only documents and knowledge settings.
+        </p>
+      )}
       {providerLabel && (
         <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">
           Runs with your own {providerLabel} key.

@@ -265,6 +265,8 @@ export interface AgentEntry {
    * deleting a template leaves installed copies working.
    */
   sourceTemplateId?: string;
+  /** Install-time policy for an installed builder agent's knowledge. */
+  knowledgeLocked?: boolean;
   /**
    * Builder provenance (migration 0013). "builder" agents resolve their
    * runtime config from platform env at run time (see AgentOrigin docs).
@@ -377,6 +379,7 @@ export interface PublicAgent {
   jwtSecretStatus: AgentSecretStatus;
   jwtScopes?: string[];
   sourceTemplateId?: string;
+  knowledgeLocked?: boolean;
   /** Builder provenance (absent = "manual"). */
   origin?: AgentOrigin;
   /** Creator attribution for builder agents. */

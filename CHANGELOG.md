@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Added: Lock knowledge on catalog installs.** Publishers can share
+  documents and lock knowledge independently. Locked installs preserve
+  their read-only documents or stay without a knowledge base.
+
 - **Fixed: Keep catalog knowledge private by default.** Each listing
   needs explicit consent to copy its attached base on install or sync.
   Existing listings start private and previously delivered copies remain

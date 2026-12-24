@@ -185,15 +185,18 @@ describe("PublishDialog — the KB section (#414)", () => {
       publishResult: { status: 201, body: LISTING },
     });
     const { renderResult } = renderDialog();
-    const privateChoice = await screen.findByRole<HTMLInputElement>("radio", { name: /bring their own/i });
-    const shareChoice = screen.getByRole<HTMLInputElement>("radio", { name: /include a copy.*handbook/i });
-    expect(privateChoice.checked).toBe(true);
+    const shareChoice = await screen.findByRole<HTMLInputElement>("checkbox", { name: "Share documents" });
+    const lockChoice = screen.getByRole<HTMLInputElement>("checkbox", { name: "Lock knowledge" });
+    expect(shareChoice.checked).toBe(false);
+    expect(lockChoice.checked).toBe(false);
+    fireEvent.click(lockChoice);
+    expect(shareChoice.checked).toBe(false);
     fireEvent.click(shareChoice);
-    expect(shareChoice.checked).toBe(true);
+    expect(lockChoice.checked).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     fireEvent.submit(renderResult.container.querySelector("form")!);
     await waitFor(() => expect(calls.publishPosts).toEqual([
-      expect.objectContaining({ sharedKnowledgeBaseId: KB_MINE.id }),
+      expect.objectContaining({ sharedKnowledgeBaseId: KB_MINE.id, knowledgeLocked: true }),
     ]));
   });
 
@@ -205,8 +208,8 @@ describe("PublishDialog — the KB section (#414)", () => {
     });
     const { renderResult } = renderDialog();
     fireEvent.click(await screen.findByRole("button", { name: "Edit listing" }));
-    expect((await screen.findByRole<HTMLInputElement>("radio", { name: /include a copy/i })).checked).toBe(true);
-    fireEvent.click(screen.getByRole("radio", { name: /bring their own/i }));
+    expect((await screen.findByRole<HTMLInputElement>("checkbox", { name: "Share documents" })).checked).toBe(true);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Share documents" }));
     fireEvent.submit(renderResult.container.querySelector("form")!);
     await waitFor(() => expect(calls.publishPatches).toEqual([
       expect.objectContaining({ sharedKnowledgeBaseId: null }),
@@ -220,7 +223,7 @@ describe("PublishDialog — the KB section (#414)", () => {
     });
     renderDialog();
     fireEvent.click(await screen.findByRole("button", { name: "Edit listing" }));
-    expect((await screen.findByRole<HTMLInputElement>("radio", { name: /bring their own/i })).checked).toBe(true);
+    expect((await screen.findByRole<HTMLInputElement>("checkbox", { name: "Share documents" })).checked).toBe(false);
   });
 
   it("author≠owner: a read-only line naming the owner — no toggle, no client-side derivation", async () => {
@@ -236,10 +239,10 @@ describe("PublishDialog — the KB section (#414)", () => {
     // The read-only owner line names the owner (server-derived name).
     await screen.findByText(/owned by grace hopper/i);
     // No switch control anywhere — the toggle is the owner's control.
-    expect(screen.queryByRole("radio")).toBeNull();
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Share documents" }).disabled).toBe(true);
   });
 
-  it("no KB attached: no KB section at all", async () => {
+  it("no KB attached: sharing is disabled and the lock is still available", async () => {
     stubFetch({
       publishState: { status: 200, body: { listing: null } },
       attachment: { status: 200, body: { kb: null, canCurate: false, kbOwnerName: null } },
@@ -247,8 +250,8 @@ describe("PublishDialog — the KB section (#414)", () => {
     renderDialog();
 
     await screen.findByText("Publish to the catalog");
-    expect(screen.queryByRole("radio")).toBeNull();
-    expect(screen.queryByText(/knowledge base/i)).toBeNull();
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Share documents" }).disabled).toBe(true);
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Lock knowledge" }).disabled).toBe(false);
   });
 
   it("legacy no-owner KB: the read-only line falls back to the honest collective", async () => {
@@ -262,7 +265,7 @@ describe("PublishDialog — the KB section (#414)", () => {
     });
     renderDialog();
     await screen.findByText(/owned by org admins/i);
-    expect(screen.queryByRole("radio")).toBeNull();
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Share documents" }).disabled).toBe(true);
   });
 });
 

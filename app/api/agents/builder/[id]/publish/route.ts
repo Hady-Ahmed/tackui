@@ -108,7 +108,7 @@ async function validateKnowledgeSharing(
   if (!kbId) return null;
   const ref = config && knowledgeRefOf(config);
   const kb = ref ? await getKnowledgeBaseByStorageKey(ref.name, orgId) : null;
-  if (kb?.id !== kbId || kb.createdBy !== authorId) {
+  if (kb?.id !== kbId || kb.createdBy !== authorId || kb.knowledgeLocked) {
     return NextResponse.json(
       { error: "You can only share documents from the currently attached knowledge base you own. Reopen the listing to check its attachment." },
       { status: 409 },

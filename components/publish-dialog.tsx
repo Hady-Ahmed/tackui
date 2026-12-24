@@ -11,7 +11,7 @@
  *   card copy prefills the form for the re-publish edit).
  * - `GET /api/agents/[id]/knowledge/attachment` — the agent's attached KB
  *   (`{kb, canCurate, kbOwnerName}`), the publish dialog's KB section:
- *   - no KB → no KB section at all;
+ *   - no KB → sharing is disabled, and the lock is still configurable;
  *   - the KB owner can include its documents for this listing when saving;
  *   - other authors can publish with an empty base for installers.
  *
@@ -50,7 +50,7 @@
  * mid-flight.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { RefObject } from "react";
 import type { PublicAgent } from "@/lib/agents/agents.config";
 import type { PublicBuilderListing } from "@/lib/catalog/template-store";
@@ -100,6 +100,7 @@ interface PublishCard {
   description: string;
   icon: string;
   sharedKnowledgeBaseId?: string | null;
+  knowledgeLocked?: boolean;
 }
 
 export function PublishDialog({
@@ -266,6 +267,7 @@ export function PublishDialog({
           // first-letter placeholder).
           ...(card.icon ? { icon: card.icon } : {}),
           sharedKnowledgeBaseId: card.sharedKnowledgeBaseId,
+          knowledgeLocked: card.knowledgeLocked,
         }),
       });
       if (res.status === 401) {
@@ -320,6 +322,7 @@ export function PublishDialog({
           // first-letter placeholder).
           ...(card.icon ? { icon: card.icon } : {}),
           sharedKnowledgeBaseId: card.sharedKnowledgeBaseId,
+          knowledgeLocked: card.knowledgeLocked,
         }),
       });
       if (res.status === 401) {
@@ -561,6 +564,7 @@ function PublishFormPane({
     tagline: listing?.tagline ?? "",
     description: listing?.description ?? agent.description,
     icon: listing?.icon ?? "",
+    knowledgeLocked: Boolean(listing?.knowledgeLocked),
   });
   const update = (patch: Partial<PublishCard>) =>
     setCard((prev) => ({ ...prev, ...patch }));
@@ -656,8 +660,10 @@ function PublishFormPane({
             kbState={kbState}
             canShare={canShare}
             shareDocuments={shareDocuments}
+            knowledgeLocked={Boolean(card.knowledgeLocked)}
             submitting={submitting}
-            onChange={(checked) => setShareChoice(checked ? kb?.id : null)}
+            onShareChange={(checked) => setShareChoice(checked ? kb?.id : null)}
+            onLockChange={(checked) => update({ knowledgeLocked: checked })}
             onRetry={onRetryKb}
           />
         </div>
@@ -703,62 +709,59 @@ function PublishFormPane({
   );
 }
 
-/** The KB section — only when the agent has a knowledge base attached. */
 function KbSection({
-  kbState, canShare, shareDocuments, submitting, onChange, onRetry,
+  kbState, canShare, shareDocuments, knowledgeLocked, submitting, onShareChange, onLockChange, onRetry,
 }: {
   kbState: KbSectionState;
   canShare: boolean;
   shareDocuments: boolean;
+  knowledgeLocked: boolean;
   submitting: boolean;
-  onChange: (checked: boolean) => void;
+  onShareChange: (checked: boolean) => void;
+  onLockChange: (checked: boolean) => void;
   onRetry: () => void;
 }) {
-  if (kbState.kind === "loading") return null;
-  if (kbState.kind === "error") {
-    return (
-      <div className="rounded-lg border border-zinc-200 px-3 py-2 dark:border-zinc-700">
-        <p className="text-xs text-red-700 dark:text-red-300">{kbState.error}</p>
-        <button
-          type="button"
-          onClick={onRetry}
-          className="mt-1 text-xs font-medium text-blue-600 hover:underline dark:text-blue-400"
-        >
-          Retry
-        </button>
-      </div>
-    );
-  }
-  const kb = kbState.kb;
-  if (!kb) return null;
-  if (!canShare) {
-    const owner = kb.createdBy ? (kbState.kbOwnerName ?? "another member") : "org admins";
-    return (
-      <p className="rounded-lg border border-zinc-200 px-3 py-2.5 text-xs text-zinc-600 dark:border-zinc-700 dark:text-zinc-300">
-        &ldquo;{kb.name}&rdquo; is owned by {owner}. Installers will add their own documents.
-      </p>
-    );
-  }
+  const shareHintId = useId();
+  const lockHintId = useId();
+  const kb = kbState.kind === "ready" ? kbState.kb : null;
+  const owner = kb?.createdBy && kbState.kind === "ready"
+    ? kbState.kbOwnerName ?? "another member"
+    : "org admins";
   return (
-    <fieldset className="rounded-lg border border-zinc-200 px-3 pb-3 text-xs dark:border-zinc-700">
-      <legend className="px-1 font-medium text-zinc-700 dark:text-zinc-300">Documents for this listing</legend>
-      <div className="space-y-2 pt-1">
-        <label className="flex items-start gap-2">
-          <input type="radio" name="catalog-documents" checked={!shareDocuments} disabled={submitting}
-            onChange={() => onChange(false)} className="mt-0.5 accent-blue-600" />
-          <span>Installers bring their own documents</span>
+    <fieldset className="space-y-3 rounded-lg border border-zinc-200 px-3 pb-3 pt-1 text-xs dark:border-zinc-700">
+      <legend className="px-1 font-medium text-zinc-700 dark:text-zinc-300">Knowledge</legend>
+      <div>
+        <label className="flex items-center gap-2 font-medium">
+          <input type="checkbox" checked={shareDocuments} disabled={submitting || !canShare}
+            onChange={(event) => onShareChange(event.target.checked)} aria-describedby={shareHintId} className="accent-blue-600" />
+          Share documents
         </label>
-        <label className="flex items-start gap-2">
-          <input type="radio" name="catalog-documents" checked={shareDocuments} disabled={submitting}
-            onChange={() => onChange(true)} className="mt-0.5 accent-blue-600" />
-          <span>Include a copy of the documents in &ldquo;{kb.name}&rdquo;</span>
-        </label>
-      </div>
-      {shareDocuments && (
-        <p className="mt-2 pl-5 text-zinc-600 dark:text-zinc-400">
-          New installs and optional updates can copy the current documents. Turning this off stops future copies. Existing copies stay with installers.
+        <p id={shareHintId} className="mt-1 pl-5 text-zinc-600 dark:text-zinc-400">
+          {kbState.kind === "loading" ? "Checking the attached knowledge base…" :
+            kbState.kind === "error" ? kbState.error :
+            !kb ? "Attach a knowledge base to share documents." :
+            !canShare ? `Only the owner can share “${kb.name}”. It is owned by ${owner}.` :
+            shareDocuments ? `Installers get their own copy of the documents in “${kb.name}”.` :
+            "Your documents stay private."}
         </p>
-      )}
+        {kbState.kind === "error" && (
+          <button type="button" onClick={onRetry} className="ml-5 mt-1 font-medium text-blue-700 hover:underline dark:text-blue-400">
+            Retry
+          </button>
+        )}
+      </div>
+      <div>
+        <label className="flex items-center gap-2 font-medium">
+          <input type="checkbox" checked={knowledgeLocked} disabled={submitting}
+            onChange={(event) => onLockChange(event.target.checked)} aria-describedby={lockHintId} className="accent-blue-600" />
+          Lock knowledge
+        </label>
+        <p id={lockHintId} className="mt-1 pl-5 text-zinc-600 dark:text-zinc-400">
+          {knowledgeLocked
+            ? (shareDocuments ? "New installs can use the copied documents in chat. The base and its documents are read-only." : "The agent installs without a knowledge base. Installers can’t attach one.")
+            : "Installers can edit their documents, switch bases, or use the agent without a base."}
+        </p>
+      </div>
     </fieldset>
   );
 }

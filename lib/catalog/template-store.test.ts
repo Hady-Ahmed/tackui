@@ -3068,12 +3068,12 @@ describe("installBuilderTemplate (owned-copy installs)", () => {
 
   let reviewedKbId: string | undefined;
 
-  async function seedListing(): Promise<AgentTemplate> {
+  async function seedListing(knowledgeLocked?: boolean): Promise<AgentTemplate> {
     const { listing } = await publishBuilderTemplate({
       sourceAgentId: sourceAgent.id,
       authorUserId: AUTHOR,
       authorOrgId: TEST_ORG,
-      card: { name: "Weather Pro", tagline: "Live forecasts", description: "Forecasts by city", sharedKnowledgeBaseId: reviewedKbId },
+      card: { name: "Weather Pro", tagline: "Live forecasts", description: "Forecasts by city", sharedKnowledgeBaseId: reviewedKbId, knowledgeLocked },
     });
     reviewedKbId = undefined;
     return listing;
@@ -3106,6 +3106,41 @@ describe("installBuilderTemplate (owned-copy installs)", () => {
       config: Record<string, unknown>;
     };
   }
+
+  it.each([
+    { share: true, lock: true, state: "copied" },
+    { share: true, lock: false, state: "copied" },
+    { share: false, lock: true, state: "none" },
+    { share: false, lock: false, state: "empty" },
+  ])("installs with sharing=$share and lock=$lock", async ({ share, lock, state }) => {
+    await seedSource({ withKnowledge: true });
+    await seedKb({ shareable: share });
+    const listing = await seedListing(lock);
+    expect(await getBuilderListingKnowledgeState(listing)).toMatchObject(
+      lock ? { state, knowledgeLocked: true } : { state },
+    );
+    const installed = await installBuilderTemplate(listing, OTHER_ORG, INSTALLER);
+    expect(installed.kbState).toBe(state);
+    expect(Boolean(installed.agent.knowledgeLocked)).toBe(lock);
+    expect(Boolean(installed.agent.requirements?.knowledge)).toBe(state !== "none");
+    expect(createdComponentCall().config.knowledge).toEqual(
+      installed.kb ? { name: installed.kb.storageKey } : undefined,
+    );
+    expect(builderMocks.copyCorpus).toHaveBeenCalledTimes(share ? 1 : 0);
+    const bases = await listKnowledgeBases(OTHER_ORG);
+    expect(bases).toHaveLength(state === "none" ? 0 : 1);
+    if (bases.length) expect(Boolean(bases[0].knowledgeLocked)).toBe(lock);
+  });
+
+  it("keeps the installed lock when the publisher changes the setting", async () => {
+    await seedSource({ withKnowledge: false });
+    const listing = await seedListing(true);
+    const installed = await installBuilderTemplate(listing, OTHER_ORG, INSTALLER);
+    expect(installed.kb).toBeNull();
+    await updateBuilderTemplate(sourceAgent.id, { ...listing, knowledgeLocked: false });
+    const current = await getAgent(installed.agent.id, OTHER_ORG);
+    expect(current?.knowledgeLocked).toBe(true);
+  });
 
   it("installs an owned copy: origin builder, the INSTALLER owns it, source_template_id = listing", async () => {
     await seedSource({ withKnowledge: false });

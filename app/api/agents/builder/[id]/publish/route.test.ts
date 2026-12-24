@@ -128,6 +128,17 @@ function card(overrides: Record<string, unknown> = {}) {
 }
 
 describe("Listing document consent", () => {
+  it("publishes a lock without sharing and preserves it across card-only edits", async () => {
+    const published = await publish(agent.id, card({ knowledgeLocked: true }));
+    expect(published.status).toBe(201);
+    expect(await published.json()).toMatchObject({ knowledgeLocked: true });
+    const edited = await patch(agent.id, card({ name: "Renamed listing" }));
+    expect(edited.status).toBe(200);
+    expect(await edited.json()).toMatchObject({ knowledgeLocked: true });
+    expect((await patch(agent.id, card({ knowledgeLocked: false }))).status).toBe(200);
+    expect((await getBuilderTemplateBySourceAgentId(agent.id))?.knowledgeLocked).toBeUndefined();
+  });
+
   it("persists consent for an attached base the publisher owns and can revoke it", async () => {
     const kb = await createKnowledgeBase({ name: "Publication material", createdBy: authorId }, testOrg);
     mockGetCurrentConfig.mockResolvedValue({ instructions: ["Ready"], knowledge: { name: kb.storageKey } });

@@ -196,6 +196,18 @@ afterEach(async () => {
 });
 
 describe("PUT /api/agents/[id]/knowledge/attachment", () => {
+  it("keeps a locked install's attachment read-only even for the installer", async () => {
+    const kb = await createKnowledgeBase({ name: "Replacement", createdBy: authorId }, testOrg);
+    await query("UPDATE agents SET knowledge_locked = TRUE WHERE id = $1 AND org_id = $2", [agent.id, testOrg]);
+    const attach = await putAttach(agent.id, { kbId: kb.id });
+    const detach = await deleteAttach(agent.id);
+    expect(attach.status).toBe(403);
+    expect(detach.status).toBe(403);
+    expect(await attach.json()).toMatchObject({ code: "KNOWLEDGE_LOCKED" });
+    expect(await detach.json()).toMatchObject({ code: "KNOWLEDGE_LOCKED" });
+    expect(mockUpdateConfig).not.toHaveBeenCalled();
+  });
+
   it("returns 401 when unauthenticated", async () => {
     mockGetCurrentUser.mockResolvedValue(null);
     const res = await putAttach(agent.id, { kbId: "nope" });
@@ -691,6 +703,18 @@ describe("GET attachment — the viewer's canCurate bit (#384)", () => {
 });
 
 describe("DELETE /api/agents/[id]/knowledge/attachment", () => {
+  it("preserves an attachment that changed since the installer reviewed it", async () => {
+    const reviewed = await createKnowledgeBase({ name: "Reviewed", createdBy: authorId }, testOrg);
+    const current = await createKnowledgeBase({ name: "Current", createdBy: authorId }, testOrg);
+    mockGetCurrentConfig.mockResolvedValue({ knowledge: { name: current.storageKey } });
+    const response = await DELETE(new Request("http://localhost/attachment", {
+      method: "DELETE",
+      body: JSON.stringify({ expectedKbId: reviewed.id }),
+    }), { params: Promise.resolve({ id: agent.id }) });
+    expect(response.status).toBe(409);
+    expect(mockUpdateConfig).not.toHaveBeenCalled();
+  });
+
   it("returns 401 when unauthenticated, 404 for an unknown agent, 403 for a non-author", async () => {
     mockGetCurrentUser.mockResolvedValue(null);
     expect((await deleteAttach(agent.id)).status).toBe(401);

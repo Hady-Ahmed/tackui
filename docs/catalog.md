@@ -259,11 +259,12 @@ affordance (#435)".
     by the listing author. The service copies the current corpus into a
     new installer-owned base under the shared base's name. An empty
     source creates an empty copy.
-  - **empty** — the listing has an attachment without a valid sharing
-    grant. The install creates an empty base named for the listing.
+  - **empty** — the unlocked listing has an attachment without a valid
+    sharing grant. The install creates an empty base named for the listing.
     The installed agent requires the embedding key and uses documents
     the installer adds or a workspace base they select.
-  - **none** — no knowledge: the config carries no ref, or the source KB
+  - **none** — no knowledge: a locked listing has no valid sharing grant,
+    the config carries no ref, the source KB
     row is gone (the delete cascade kept the author's snapshot
     consistent), or the deployment's knowledge capability is
     disabled/unsupported (accepted degradation — attach would be refused
@@ -650,11 +651,10 @@ the agent editor or the agents table.
   unpublish confirm on Cancel, Tab cycles within the dialog, and close
   returns focus to the control that opened it.
   Rate-limit bodies surface as-is. The form labels its title field
-  **Listing name**. If the author owns the attached knowledge base, the
-  form offers **Installers bring their own documents** by default and
-  **Include a copy of the documents** as an explicit opt-in. The selection
-  saves with Publish or Edit listing. Other authors publish with an empty
-  installer base. If the attachment can't be read, the form shows Retry.
+  **Listing name**. **Share documents** is available when the author owns
+  the attached base. **Lock knowledge** is also available without an
+  attachment. Both settings start off and save with Publish or Edit listing.
+  If the attachment can't be read, the form shows Retry.
 - **Document consent (migration 0042)** lives on
   `agent_templates.shared_knowledge_base_id`. Existing listings default
   to private and require explicit per-listing opt-in. The publish route
@@ -663,6 +663,13 @@ the agent editor or the agents table.
   source base at copy time under the listing row lock. Revocation stops
   future copies and leaves documents previously delivered in place.
   Normal configuration sync is available without a document merge.
+- **Knowledge lock (migration 0043)** applies at install time. A locked
+  copy with shared documents gets a read-only corpus. A locked copy
+  without documents has no attached base or embedding-key requirement.
+  The server prevents attachment changes, edits to a locked corpus, and
+  optional document merges into locked installs. The lock on an installed
+  copy survives edits to its listing. A listing currently marked locked
+  also prevents document merges into earlier unlocked installs.
 - **Card rendering** — both surfaces share `ExpandableText` (the
   tagline/description clamps) and the `attributionLine()` string
   helper (catalog.config — client-safe). Platform cards keep the
@@ -677,8 +684,8 @@ the agent editor or the agents table.
   a required model, embedding, or toolkit key, the card offers **Add API
   key** and links to that provider on the API keys page. This is a
   presence check. The run gate still validates dependencies. Installers
-  can use **Change knowledge base** on the catalog card or Agents list
-  to pick a workspace base and manage its documents.
+  can use **Change knowledge base** on an unlocked catalog card or Agents
+  row to pick a workspace base, detach it, or open the documents.
 - **The installer card's knowledge preview** — fetched lazily per
   builder card via `GET /api/catalog/[id]` (the live three-state
   resolution; a service read per card, like the KB page's counts).

@@ -6,7 +6,7 @@ export function canEditOwnBuilderAgent(agent: PublicAgent, userId: string | null
 
 export function canChangeInstalledKnowledge(agent: PublicAgent, userId: string | null): boolean {
   return Boolean(userId && agent.authorUserId === userId && agent.origin === "builder" &&
-    agent.sourceTemplateId && !agent.templateRemovedAt);
+    agent.sourceTemplateId && !agent.templateRemovedAt && !agent.knowledgeLocked);
 }
 
 export function installedKnowledgeHref(agentId: string): string {
