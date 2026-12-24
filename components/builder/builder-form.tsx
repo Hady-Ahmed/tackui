@@ -899,15 +899,8 @@ export function BuilderForm({
         className="space-y-6 rounded-xl border border-zinc-200 bg-white p-4 sm:p-6 dark:border-zinc-800 dark:bg-zinc-950"
       >
         {mode === "edit" && (
-          <div className="sticky top-0 z-10 -mx-4 -mt-4 space-y-2 border-b border-zinc-200 bg-white px-4 py-3 dark:border-zinc-800 dark:bg-zinc-950 sm:-mx-6 sm:-mt-6 sm:px-6">
+          <>
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="submit"
-                disabled={saving || deleting || knowledgeBlocked || builderDisabled || noChanges}
-                className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
-              >
-                {saving ? "Saving…" : "Save changes"}
-              </button>
               <button
                 type="button"
                 onClick={onOpenChat}
@@ -927,9 +920,6 @@ export function BuilderForm({
                   {publishListing?.isActive ? "Manage listing" : "Publish to catalog"}
                 </button>
               )}
-              <span role="status" className="text-sm text-zinc-600 dark:text-zinc-300">
-                {savedNotice && noChanges ? "Changes saved" : !noChanges && !staleSnapshot && !saving ? "Unsaved changes" : ""}
-              </span>
               <button
                 type="button"
                 onClick={onCancel}
@@ -944,8 +934,20 @@ export function BuilderForm({
                 <span className="hidden sm:inline">Close editor</span>
               </button>
             </div>
-            {formError}
-          </div>
+            <div className="sticky top-0 z-10 -mx-4 flex flex-wrap items-center gap-2 border-b border-zinc-200 bg-white px-4 py-2 dark:border-zinc-800 dark:bg-zinc-950 sm:-mx-6 sm:px-6">
+              <button
+                type="submit"
+                disabled={saving || deleting || knowledgeBlocked || builderDisabled || noChanges}
+                className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+              >
+                {saving ? "Saving…" : "Save changes"}
+              </button>
+              <span role="status" className="text-sm text-zinc-600 dark:text-zinc-300">
+                {savedNotice && noChanges ? "Changes saved" : !noChanges && !staleSnapshot && !saving ? "Unsaved changes" : ""}
+              </span>
+              {formError}
+            </div>
+          </>
         )}
 
         {/* Identity */}

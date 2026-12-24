@@ -112,8 +112,6 @@ type StubOptions = {
   docsByKb?: Record<string, KnowledgeDocRow[]>;
   createResult?: Route;
   renameResults?: Record<string, Route>;
-  /** The shareable-on-publish toggle's PATCH results (#414). */
-  shareableResults?: Record<string, Route>;
   deleteResults?: Record<string, Route>;
   uploadResults?: Route[];
   hasKey?: () => boolean;
@@ -202,10 +200,7 @@ function stubKbFetch(options: StubOptions) {
       }
       if (method === "PATCH") {
         calls.renameBodies.push({ id, body: init?.body ? JSON.parse(String(init.body)) : null });
-        // The shareable toggle rides the same PATCH route; its results
-        // are configured separately (renameResults stays the rename
-        // tests' knob).
-        const r = options.shareableResults?.[id] ?? options.renameResults?.[id];
+        const r = options.renameResults?.[id];
         if (!r) return json({ error: "unexpected rename in this test" }, 500);
         return json(r.body, r.status);
       }
@@ -1215,178 +1210,5 @@ describe("KnowledgeManager — the curation panel", () => {
     stubKbFetch({ listStatus: 401, listBody: { error: "Unauthorized" } });
     renderManager({ onUnauthorized });
     await waitFor(() => expect(onUnauthorized).toHaveBeenCalled());
-  });
-});
-
-describe("KnowledgeManager — the shareable-on-publish toggle (#414)", () => {
-  afterEach(() => {
-    cleanup();
-    vi.unstubAllGlobals();
-  });
-
-  it("turning shareable ON asks first; Cancel and Escape leave it off and send no PATCH (#627)", async () => {
-    const { calls } = stubKbFetch({ kbs: () => [OWN] });
-    renderManager({ currentUserId: "user-1", canManage: false });
-
-    const toggle = await screen.findByRole("switch", {
-      name: /shareable on publish — handbook/i,
-    });
-    fireEvent.click(toggle);
-
-    // The ask names the KB and explains the consequence. The switch
-    // stays OFF (controlled by the stored state) and nothing fires yet.
-    const dialog = await screen.findByRole("dialog", {
-      name: 'Make "Handbook" shareable on publish?',
-    });
-    // The visible copy names the KB — the accessible name is not drawn,
-    // and the page shows several rows.
-    expect(
-      within(dialog).getByText(/Make "Handbook" shareable on publish\?/),
-    ).toBeTruthy();
-    expect(
-      within(dialog).getByText(/future installers .* will get a copy/i),
-    ).toBeTruthy();
-    expect((toggle as HTMLInputElement).checked).toBe(false);
-    expect(calls.renameBodies).toHaveLength(0);
-
-    // Cancel dismisses: no request, still off.
-    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(calls.renameBodies).toHaveLength(0);
-    expect((toggle as HTMLInputElement).checked).toBe(false);
-
-    // Escape does the same.
-    fireEvent.click(toggle);
-    await screen.findByRole("dialog", {
-      name: 'Make "Handbook" shareable on publish?',
-    });
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(calls.renameBodies).toHaveLength(0);
-  });
-
-  it("confirming the ask flips optimistically, PATCHes the new value, and reverts on failure", async () => {
-    const { calls } = stubKbFetch({
-      kbs: () => [OWN],
-      shareableResults: {
-        "kb-own": { status: 500, body: { error: "Rate limit exceeded. Try again in 5 seconds." } },
-      },
-    });
-    renderManager({ currentUserId: "user-1", canManage: false });
-
-    // The owner gets the toggle (a switch, not read-only text).
-    const toggle = await screen.findByRole("switch", {
-      name: /shareable on publish — handbook/i,
-    });
-    expect((toggle as HTMLInputElement).checked).toBe(false);
-    // The explanation is visible text (not tooltip-only — invisible on
-    // touch) and wired to the switch via aria-describedby.
-    expect(screen.getByText(/installers get a copy of these documents/i)).toBeTruthy();
-    expect(toggle.getAttribute("aria-describedby")).toBe("shareable-hint-kb-own");
-
-    fireEvent.click(toggle);
-    const dialog = await screen.findByRole("dialog", {
-      name: 'Make "Handbook" shareable on publish?',
-    });
-    fireEvent.click(
-      within(dialog).getByRole("button", { name: "Share on publish" }),
-    );
-
-    // The flip is optimistic: the checkbox flips BEFORE the PATCH lands.
-    expect((toggle as HTMLInputElement).checked).toBe(true);
-
-    // The PATCH carries only the shareable field.
-    await waitFor(() => expect(calls.renameBodies).toHaveLength(1));
-    expect(calls.renameBodies[0]).toEqual({
-      id: "kb-own",
-      body: { shareableOnPublish: true },
-    });
-
-    // The failure reverts the flip and surfaces the retryable error; the
-    // dialog has closed either way.
-    await waitFor(() => expect((toggle as HTMLInputElement).checked).toBe(false));
-    await screen.findByText(/rate limit exceeded/i);
-    expect(screen.queryByRole("dialog")).toBeNull();
-  });
-
-  it("a thrown toggle PATCH reverts the optimistic flip and surfaces the catch copy", async () => {
-    stubKbFetch({ kbs: () => [OWN], throwOn: [{ url: "/api/kb/kb-own", method: "PATCH" }] });
-    renderManager({ currentUserId: "user-1", canManage: false });
-
-    const toggle = await screen.findByRole("switch", {
-      name: /shareable on publish — handbook/i,
-    });
-    fireEvent.click(toggle);
-    fireEvent.click(
-      within(
-        await screen.findByRole("dialog", {
-          name: 'Make "Handbook" shareable on publish?',
-        }),
-      ).getByRole("button", { name: "Share on publish" }),
-    );
-    expect((toggle as HTMLInputElement).checked).toBe(true);
-    // The catch branch keeps the same promise the !ok branch does — the
-    // optimistic flip reverts when the request never answers — before
-    // surfacing its fallback copy.
-    await waitFor(() => expect((toggle as HTMLInputElement).checked).toBe(false));
-    await screen.findByText("Couldn't reach the server — please try again.");
-  });
-
-  it("an org admin can flip a KB they don't own — the PATCH succeeds and the row keeps the new state", async () => {
-    const { calls } = stubKbFetch({
-      kbs: () => [OTHER],
-      shareableResults: {
-        "kb-other": { status: 200, body: { ...OTHER, shareableOnPublish: false } },
-      },
-    });
-    renderManager({ currentUserId: "user-1", canManage: true });
-
-    const toggle = await screen.findByRole("switch", {
-      name: /shareable on publish — wiki/i,
-    });
-    expect((toggle as HTMLInputElement).checked).toBe(true);
-    // Turning OFF is the privacy-safe direction — no ask (#627).
-    fireEvent.click(toggle);
-    expect(screen.queryByRole("dialog")).toBeNull();
-    await waitFor(() => expect(calls.renameBodies).toHaveLength(1));
-    expect(calls.renameBodies[0]).toEqual({
-      id: "kb-other",
-      body: { shareableOnPublish: false },
-    });
-    // No revert: the optimistic state stands (the PATCH succeeded).
-    await waitFor(() =>
-      expect((screen.getByRole("switch") as HTMLInputElement).checked).toBe(false),
-    );
-    expect(screen.queryByText(/rate limit/i)).toBeNull();
-  });
-
-  it("a plain member (not the owner, no admin role) sees the read-only state — no control", async () => {
-    stubKbFetch({ kbs: () => [OTHER] });
-    renderManager({ currentUserId: "user-1", canManage: false });
-
-    await screen.findByText("Wiki");
-    expect(screen.getByText("Shareable on publish: On")).toBeTruthy();
-    expect(screen.queryByRole("switch")).toBeNull();
-  });
-
-  it("a 403 after a stale render reverts the flip and re-fetches the list to heal", async () => {
-    const { calls } = stubKbFetch({
-      kbs: () => [OTHER],
-      shareableResults: {
-        "kb-other": { status: 403, body: { error: "Forbidden" } },
-      },
-    });
-    renderManager({ currentUserId: "user-1", canManage: true });
-
-    const toggle = await screen.findByRole("switch", {
-      name: /shareable on publish — wiki/i,
-    });
-    fireEvent.click(toggle);
-    await waitFor(() => expect(calls.renameBodies).toHaveLength(1));
-    // Revert...
-    await waitFor(() => expect((toggle as HTMLInputElement).checked).toBe(true));
-    // ...error surfaced, and the list re-fetched (the heal).
-    await screen.findByText(/forbidden/i);
-    await waitFor(() => expect(calls.listGets).toBe(2));
   });
 });

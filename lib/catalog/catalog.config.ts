@@ -87,6 +87,8 @@ export interface AgentTemplate {
    * org whose name is on the listing (governance branch of unpublish).
    */
   authorOrgId?: string;
+  /** Builder listings only. The author explicitly approved this base for this listing. */
+  sharedKnowledgeBaseId?: string;
   createdAt: string;
   updatedAt: string;
 }

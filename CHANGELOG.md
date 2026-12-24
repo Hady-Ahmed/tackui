@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: Keep catalog knowledge private by default.** Each listing
+  needs explicit consent to copy its attached base on install or sync.
+  Existing listings start private and previously delivered copies remain
+  with installers.
+- **Changed: Configure installed knowledge and simplify publishing.**
+  Installers can switch to another workspace knowledge base. The
+  publishing form labels the catalog title Listing name. Save changes
+  is the only editor action that stays on screen during scrolling.
+
 - **Changed: Publish and launch agents from the catalog flow.** Publish from
   the editor with a live card preview, then open the exact listing. Installed
   cards link to chat or to the API keys the agent requires.

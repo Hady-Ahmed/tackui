@@ -44,17 +44,17 @@ NEVER derive or reshape a storage_key; the store resolves it:
   (`"knowledge": {"name": "<storage_key>"}`) keep resolving unchanged.
   No config rewrites, no vector restamping, nothing re-embeds.
 
-**`shareable_on_publish`** ships with the publish batch (migration
-0019, #416): a `BOOLEAN NOT NULL DEFAULT FALSE` column — owner-controlled
-shareability for the catalog publish flow. When true, the (upcoming)
-owned-copy install flow copies the KB's corpus into the installer's org;
-when false — every pre-0019 row, via the DEFAULT — it installs empty.
-Read AT INSTALL TIME, so flips don't reach installs already made, and a
-KB whose flag was never set shares nothing. Mutable through the PATCH
-route's `shareableOnPublish` field under the same owner+org-admin gate
-as rename (any member CANNOT toggle their way into cross-org sharing);
-client-forged values are stripped on create (server-stamped like
-`createdBy` — new KBs share nothing until the owner flips the flag).
+### Sharing documents in the catalog
+
+Publishing an agent keeps its documents private by default. An author who
+owns the attached knowledge base can opt in for that listing in the publish
+form. The grant identifies the reviewed base. Switching the source attachment
+to a different base never grants permission to copy that base.
+
+Migration 0042 leaves existing listings private until their authors opt in.
+The former `shareable_on_publish` column and API field are retained for
+compatibility. They no longer grant access to documents.
+
 
 ## Authz matrix (pinned — `app/api/kb/kb-authz.ts`)
 
@@ -238,7 +238,7 @@ for content mutations, `kbMutate` for registry writes).
 | `GET /api/kb` | The org's KB list, oldest first — bare `KbEntry[]` (id, name, storage_key, createdBy, createdAt…). **No counts** — the builder form's picker consumes this on every agent edit and must stay cheap; the /knowledge page fills counts lazily per row from the detail route. |
 | `POST /api/kb` | Create. Body `{name}` (zod: trimmed 1–100). `id`/`storageKey`/`createdBy`/`orgId` are server-stamped; client-forged values are stripped. |
 | `GET /api/kb/[id]` | Detail: `{kb, docs, usedBy}` — the row, the corpus's doc list (service read; unknown/empty corpus = `[]`), and the used-by list mapped to `{id, name}` per agent (the ref-truth scan; a failed read fails the request — fail-closed). The delete-confirm dialog lists agents from `usedBy`; the count is `usedBy.length`. The scan's `remoteAgentId` (the platform publish handle) stays server-side. |
-| `PATCH /api/kb/[id]` | Rename and/or toggle publish-shareability (`{name?, shareableOnPublish?}`, at least one required — absent keys preserve stored values, an explicit `false` still lands). Owner + org admins via `resolveCuratedKb`; storage_key stays the immutable corpus identity. Plain UPDATE, no read-merge-write. |
+| `PATCH /api/kb/[id]` | Rename a knowledge base. The legacy `shareableOnPublish` field is still accepted for compatibility. Owner + org admins via `resolveCuratedKb`; storage_key stays the immutable corpus identity. Plain UPDATE, no read-merge-write. |
 | `DELETE /api/kb/[id]` | The all-or-nothing cascade above. 503 on lock contention, 409 delete-flavored copy on a concurrent agent edit. |
 | `GET /api/kb/[id]/content` | The corpus's doc list (any org member). |
 | `POST /api/kb/[id]/content` | One multipart upload (exactly one of `file`/`text`/`url` + optional `name` + optional `chunkSize`/`chunkOverlap`). The gates ride verbatim from the agent-addressed era: content-length pre-parse cap, 10 MB post-parse cap, the format allowlist (pinned in lockstep with the service's tuple), URL shape + https-only + `assertSafeUrl` (SSRF), chunk params with `overlap < size`, URL + chunk refused at the first gate (#269). The ACTOR's embedding key resolves server-side from their credentials — the browser's body never carries one; a curator without the capability-named provider's key gets 400 with copy naming the provider, and the body carries the structured `KB_EMBEDDING_KEY_MISSING` code (this route's ONLY coded response) — both upload banners turn it into a "Manage keys →" link to `/app/credentials`, mirroring the chat 402 banner; every other error here stays code-less so the link never rides a validation failure. 202; ingest is async (the contents row lands after the response — the UI re-fetches on a delay). |
@@ -254,35 +254,9 @@ an attachment picker with a document count and a link to the base). Per row: nam
 ownership relation ("Owned by you" / "Owned by another member" / "No
 recorded owner — org admins manage it"; the roster's names aren't
 client-resolvable, the raw id rides the tooltip), doc + used-by counts
-on the meta line, the shareable-on-publish cell (#414), and the Open /
-Rename / Delete action group (curators see the latter two). The actions
-are one nowrap group (#623): an ancestor wrap can't strand Open while
-Rename and Delete drop to another line. On phones the shareable cell
-stacks above that group; from `md` up the two sit side by side at the
-row's right edge.
-
-- **Shareable on publish (#414).** Each row carries the KB's
-  `shareable_on_publish` state (the list route returns the full
-  `KbEntry`). Curators (owner + org admins — `canCurate`, the same
-  predicate the PATCH route's `resolveCuratedKb` enforces) get the
-  toggle: the flip is OPTIMISTIC (the checkbox flips before the
-  `PATCH /api/kb/[id] { shareableOnPublish }` lands) and REVERTED on
-  any failure (401 → revert + the page's `/login` hand-off; 403/404
-  after a stale render → revert + surface the error + re-fetch the
-  list to heal, same as the rename handler). Everyone else sees the
-  read-only state ("Shareable on publish: On/Off") — the fact is
-  org-visible, the control isn't. Default off: every KB shares nothing
-  until its owner says so. Turning it ON asks first (#627): the ask
-  names the consequence (future installers get a copy in their own
-  organization; copies that already exist are not recalled), and both
-  surfaces render the same copy from
-  `lib/agents/shareable-on-publish.ts`. Turning it OFF stops future
-  copies and stays one click — the privacy-safe direction never grows
-  friction. **Include a copy of the documents** in the publish dialog
-  edits the same column through the same route. The confirmation renders
-  inline there (the dialog already owns the page's one modal), while
-  /knowledge uses the shared ConfirmDialog with a primary-toned
-  confirm.
+on the meta line and the Open, Rename, and Delete actions. Rename and
+Delete are available to curators. Document-sharing choices are edited from
+the relevant catalog listing.
 
 - **Counts are lazy and fail-closed per row.** The list renders
   immediately from `GET /api/kb`; one detail GET per KB fills the
@@ -339,9 +313,6 @@ row's right edge.
 
 ## Not in this batch
 
-- **Cross-org sharing, per-KB permissions, audit trails** — the
-  owner+admin model is the whole of the authz surface today.
-  (`shareable_on_publish` itself now SHIPS with the publish batch —
-  see the entity section above — but it is only the owner's consent
-  flag; the install flow that reads it, and any per-KB permission
-  model, belong to the install batch.)
+- **Per-KB permissions and audit trails** remain outside the owner and
+  org-admin curation model. Catalog sharing is limited to document copies
+  that the author approves on a specific listing.

@@ -16,7 +16,8 @@ import {
   type CredentialsState,
   type PlatformModel,
 } from "@/components/builder/builder-config";
-import { canEditOwnBuilderAgent, chatHref } from "@/lib/agents/agent-navigation";
+import { canChangeInstalledKnowledge, canEditOwnBuilderAgent, chatHref } from "@/lib/agents/agent-navigation";
+import { InstalledAgentKnowledgeDialog } from "@/components/installed-agent-knowledge-dialog";
 import { ConnectorsAdmin } from "@/components/connectors-admin";
 import { DeleteConfirmDialog } from "@/components/delete-confirm-dialog";
 import { UpgradeDialog } from "@/components/upgrade-dialog";
@@ -137,6 +138,7 @@ function AgentsPageInner() {
   const searchParams = useSearchParams();
   const addParam = searchParams.get("add");
   const editParam = searchParams.get("edit");
+  const knowledgeParam = searchParams.get("knowledge");
   const fromAgent = searchParams.get("fromAgent");
   const fromThread = searchParams.get("fromThread");
   const returnToChat = fromAgent ? chatHref(fromAgent, fromThread) : undefined;
@@ -179,6 +181,11 @@ function AgentsPageInner() {
   // The signed-in user id — drives the author-only Edit gate on builder
   // rows (same rule the backend PATCH/DELETE enforce).
   const currentUserId = session?.user.id ?? config?.user?.id ?? null;
+  const [knowledgeTarget, setKnowledgeTarget] = useState<PublicAgent | null>(null);
+  const [knowledgeNotice, setKnowledgeNotice] = useState(false);
+  const knowledgeAgent = knowledgeTarget ?? agents.find(
+    (agent) => agent.id === knowledgeParam && canChangeInstalledKnowledge(agent, currentUserId),
+  );
   const [handledEdit, setHandledEdit] = useState<string | null>(null);
   if (editParam && editParam !== handledEdit && !loading && !listError && currentUserId) {
     setHandledEdit(editParam);
@@ -565,6 +572,15 @@ function AgentsPageInner() {
       const query = remaining.toString();
       router.replace(query ? `/agents?${query}` : "/agents", { scroll: false });
     }
+  };
+
+  const closeKnowledgeDialog = () => {
+    setKnowledgeTarget(null);
+    if (!knowledgeParam) return;
+    const remaining = new URLSearchParams(searchParams.toString());
+    remaining.delete("knowledge");
+    const query = remaining.toString();
+    router.replace(query ? `/agents?${query}` : "/agents", { scroll: false });
   };
 
   // Header-button toggle: opening from closed starts a clean builder
@@ -1110,6 +1126,7 @@ function AgentsPageInner() {
                         onOpenPublish={(a, initialView) => setPublishDialog({ agent: a, initialView })}
                         onRetryPublish={(id) => void fetchPublishState(id)}
                         onSync={setSyncDialog}
+                        onChangeKnowledge={setKnowledgeTarget}
                       />
                     ))}
                   </tbody>
@@ -1134,6 +1151,7 @@ function AgentsPageInner() {
                     onOpenPublish={(a, initialView) => setPublishDialog({ agent: a, initialView })}
                     onRetryPublish={(id) => void fetchPublishState(id)}
                     onSync={setSyncDialog}
+                    onChangeKnowledge={setKnowledgeTarget}
                   />
                 ))}
               </ul>
@@ -1207,6 +1225,22 @@ function AgentsPageInner() {
 
         {/* The sync's success toast (#435) — polite live region so screen
             readers hear it; auto-dismisses on the shared clock pattern. */}
+        {knowledgeAgent && (
+          <InstalledAgentKnowledgeDialog
+            key={knowledgeAgent.id}
+            agent={knowledgeAgent}
+            onClose={closeKnowledgeDialog}
+            onSaved={() => {
+              setKnowledgeNotice(true);
+              void fetchAgents();
+            }}
+          />
+        )}
+        {knowledgeNotice && (
+          <p role="status" className="mt-4 rounded-lg border border-green-200 bg-green-50 px-3 py-2 text-sm text-green-700 dark:border-green-900 dark:bg-green-950 dark:text-green-300">
+            Knowledge base changed.
+          </p>
+        )}
         {syncToast && (
           <div
             role="status"
@@ -1265,6 +1299,7 @@ type RowActionProps = {
    *  affordance's click target. Author-gated by the same predicate the
    *  sync route enforces (canEditBuilderRow). */
   onSync: (agent: PublicAgent) => void;
+  onChangeKnowledge: (agent: PublicAgent) => void;
 };
 
 function canEditBuilderRow(
@@ -1288,6 +1323,7 @@ function AgentRow({
   onOpenPublish,
   onRetryPublish,
   onSync,
+  onChangeKnowledge,
 }: RowActionProps) {
   const managed = Boolean(agent.sourceTemplateId);
   const isBuilder = agent.origin === "builder";
@@ -1320,6 +1356,11 @@ function AgentRow({
         )}
       </td>
       <td className="px-4 py-3 text-right">
+        {canChangeInstalledKnowledge(agent, currentUserId) && (
+          <button onClick={() => onChangeKnowledge(agent)} className="mr-2 text-xs font-medium text-blue-600 hover:underline dark:text-blue-400">
+            Change knowledge base
+          </button>
+        )}
         {canEdit && (
           <button
             onClick={() => (isBuilder ? onEdit(agent) : onEditCustom(agent))}
@@ -1468,6 +1509,7 @@ function AgentCard({
   onOpenPublish,
   onRetryPublish,
   onSync,
+  onChangeKnowledge,
 }: RowActionProps) {
   const managed = Boolean(agent.sourceTemplateId);
   const isBuilder = agent.origin === "builder";
@@ -1494,6 +1536,11 @@ function AgentCard({
         </p>
       )}
       <div className="mt-3 flex flex-wrap items-center gap-3">
+        {canChangeInstalledKnowledge(agent, currentUserId) && (
+          <button onClick={() => onChangeKnowledge(agent)} className="text-xs font-medium text-blue-600 hover:underline dark:text-blue-400">
+            Change knowledge base
+          </button>
+        )}
         {canEdit && (
           <button
             onClick={() => (isBuilder ? onEdit(agent) : onEditCustom(agent))}

@@ -547,7 +547,8 @@ with the same ordering and failure posture.
 
 The editor's **Publish to catalog** action uses the saved agent. Save pending
 changes first. Once the listing is live, the same action becomes **Manage
-listing**. See [the catalog UI](./catalog.md#publish--catalog-ui-414) for the card
+listing**. Only **Save changes** stays visible while scrolling the editor.
+The publish form labels the catalog title **Listing name**. See [the catalog UI](./catalog.md#publish--catalog-ui-414) for the card
 preview, document sharing, and install actions.
 
 A builder agent can be published to the catalog as a **builder-origin
@@ -782,6 +783,12 @@ install created it with).
 
 ### The optional author-documents merge (#436)
 
+The source listing must share the author's currently attached base.
+The installer must be able to manage the destination base. Both rules
+are checked server-side before any documents copy. The installer can
+change the base their agent searches from **Change knowledge base** in
+Agents or on the installed catalog card.
+
 The request body may carry `{ mergeDocuments: true }` — the update
 dialog's checkbox (default UNCHECKED: the corpus is the installer's
 property; additions to it are opt-in per update even though they are
@@ -867,7 +874,7 @@ per the standing ops note, never split this release.
 Dialog contract (#435 + #436): the checkbox renders below the
 structural-facts list — unchecked by default, labeled "Also add the
 author's new knowledge-base documents (adds only — never removes
-yours.)", shown ONLY when `knowledgeMergeAvailable` (BOTH snapshots
+yours.)", shown only for a listing with an explicit grant and when `knowledgeMergeAvailable` (both snapshots
 carry a knowledge contract — presence, not equality: a mismatched pair
 is exactly the merge request the route refuses with the embedder copy;
 no corpus on either side → no checkbox). The facts list does NOT change
@@ -1380,10 +1387,9 @@ The admin UI is the Connectors section on `/agents`
 - Migration `0019_builder_publish.sql` (publish core, #416) adds the
   catalog side: `agent_templates.origin` (`'platform'` DEFAULT) +
   `source_agent_id`/`author_user_id`/`author_org_id` and the partial
-  UNIQUE index on `source_agent_id` (one listing per agent), plus
-  `knowledge_bases.shareable_on_publish` (see
-  [knowledge-bases.md](./knowledge-bases.md)). Additive throughout —
-  old code keeps writing platform rows via the DEFAULT.
+  UNIQUE index on `source_agent_id` (one listing per agent).
+  Migration 0042 adds the listing's optional document grant. See
+  [Knowledge bases](./knowledge-bases.md#sharing-documents-in-the-catalog).
 
 ## UI surface
 

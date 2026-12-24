@@ -60,13 +60,13 @@ import { z } from "zod";
 import { getAgent, stampAgentComponentVersion, toPublicAgent } from "@/lib/agents/agent-store";
 import {
   applyBuilderInstallSync,
+  copyListingKnowledgeIfShared,
   getTemplate,
   syncRequirementsSnapshot,
 } from "@/lib/catalog/template-store";
 import {
   AgentosError,
   agentosErrorResponse,
-  copyKnowledgeCorpus,
   deriveRequirementsFromConfig,
   fetchAgentosModels,
   fetchBuilderTools,
@@ -79,6 +79,8 @@ import {
   BuilderValidationError,
 } from "@/lib/agents/builder";
 import { getCurrentUser } from "@/lib/auth/context";
+import { getKnowledgeBaseByStorageKey } from "@/lib/agents/kb-store";
+import { canCurateKb } from "../../../../kb/kb-authz";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import { listConnectors } from "@/lib/connectors/connector-store";
 import { logError } from "@/lib/log/error";
@@ -426,13 +428,29 @@ export async function POST(
       );
     }
     try {
+      const target = await getKnowledgeBaseByStorageKey(installerRef.name, user.orgId);
+      if (!target || !(await canCurateKb(target, user))) {
+        return NextResponse.json(
+          { error: "Choose a knowledge base you can manage before adding the author’s documents." },
+          { status: 409 },
+        );
+      }
       // The SAME service call the install-time copy uses — the dedupe
       // mode set, never a second client. A missing SOURCE corpus (the
       // author's KB deleted, or never uploaded to) is the zero-corpus
       // no-op — the same state the install treats as a zero-row copy.
-      await copyKnowledgeCorpus(sourceRef.name, installerRef.name, {
+      const copied = await copyListingKnowledgeIfShared(listing.id, sourceRef.name, installerRef.name, {
         dedupe: true,
       });
+      if (!copied) {
+        return NextResponse.json(
+          {
+            error: "This listing no longer shares these documents. Update the agent without adding documents.",
+            code: "KNOWLEDGE_SHARING_DISABLED",
+          },
+          { status: 409 },
+        );
+      }
     } catch (err) {
       if (err instanceof AgentosError && err.status === 404) {
         // Nothing to add — the merge is an adds-only pull; an empty

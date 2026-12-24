@@ -25,6 +25,12 @@ import CatalogPage from "./page";
 vi.mock("@/lib/auth/use-can-manage-agents", () => ({
   useCanManageAgents: () => ({ canManage: true, loading: false }),
 }));
+vi.mock("@/lib/auth/auth-client", () => ({
+  authClient: { useSession: () => ({ data: { user: { id: "installer" } } }) },
+}));
+vi.mock("@/lib/auth/use-auth-config", () => ({
+  useAuthConfig: () => ({ config: null }),
+}));
 
 vi.mock("@/lib/billing/use-billing", () => ({
   useBilling: () => ({ billing: null, loading: false }),
@@ -327,6 +333,7 @@ const INSTALLED_COPY: PublicAgent = {
   description: "Forecasts by city",
   orgId: "installing-workspace",
   sourceTemplateId: "tpl-builder",
+  authorUserId: "installer",
   origin: "builder",
   authMode: "none",
   hasJwtSecret: false,
@@ -390,6 +397,7 @@ describe("CatalogPage — listing and chat handoffs", () => {
 
     const chat = await screen.findByRole("link", { name: "Open in chat" });
     expect(chat.getAttribute("href")).toBe("/app?agent=installed-agent");
+    expect(screen.getByRole("link", { name: "Change knowledge base" }).getAttribute("href")).toBe("/agents?knowledge=installed-agent");
     const listing = screen.getByRole("article", { name: "Weather Bot" });
     expect(listing.id).toBe("weather-bot");
     expect(document.activeElement).toBe(listing);

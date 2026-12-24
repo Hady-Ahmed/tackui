@@ -4,6 +4,15 @@ export function canEditOwnBuilderAgent(agent: PublicAgent, userId: string | null
   return Boolean(userId) && agent.origin === "builder" && agent.authorUserId === userId && !agent.sourceTemplateId;
 }
 
+export function canChangeInstalledKnowledge(agent: PublicAgent, userId: string | null): boolean {
+  return Boolean(userId && agent.authorUserId === userId && agent.origin === "builder" &&
+    agent.sourceTemplateId && !agent.templateRemovedAt);
+}
+
+export function installedKnowledgeHref(agentId: string): string {
+  return `/agents?knowledge=${encodeURIComponent(agentId)}`;
+}
+
 export function chatHref(agentId: string, threadId?: string | null): string {
   const params = new URLSearchParams({ agent: agentId });
   if (threadId) params.set("thread", threadId);

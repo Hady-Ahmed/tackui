@@ -10,6 +10,9 @@ import {
 import type { BuilderListingKnowledgePreview } from "@/lib/catalog/template-store";
 import { planSatisfies, type PlanId } from "@/lib/billing/plans";
 import { useCanManageAgents } from "@/lib/auth/use-can-manage-agents";
+import { authClient } from "@/lib/auth/auth-client";
+import { useAuthConfig } from "@/lib/auth/use-auth-config";
+import { canChangeInstalledKnowledge, installedKnowledgeHref } from "@/lib/agents/agent-navigation";
 import { useBilling } from "@/lib/billing/use-billing";
 import { UpgradeDialog } from "@/components/upgrade-dialog";
 import { BackToChat } from "@/components/back-to-chat";
@@ -67,6 +70,9 @@ type SavedCredential = { provider: string; fields: string[] };
 
 export default function CatalogPage() {
   const router = useRouter();
+  const { data: session } = authClient.useSession();
+  const { config } = useAuthConfig();
+  const currentUserId = session?.user.id ?? config?.user?.id ?? null;
   const { canManage, loading: canManageLoading } = useCanManageAgents();
   const { billing } = useBilling();
   const [entries, setEntries] = useState<CatalogSurfaceEntry[]>([]);
@@ -300,6 +306,7 @@ export default function CatalogPage() {
                 entry={entry}
                 installed={agents.find((a) => a.sourceTemplateId === entry.id && !a.templateRemovedAt)}
                 savedCredentials={savedCredentials}
+                currentUserId={currentUserId}
                 orgPlan={orgPlan}
                 isSaas={isSaas}
                 atCap={atCap}
@@ -357,6 +364,7 @@ function CatalogCard({
   entry,
   installed,
   savedCredentials,
+  currentUserId,
   orgPlan,
   isSaas,
   atCap,
@@ -370,6 +378,7 @@ function CatalogCard({
   entry: CatalogSurfaceEntry;
   installed: PublicAgent | undefined;
   savedCredentials: SavedCredential[] | null | undefined;
+  currentUserId: string | null;
   orgPlan: PlanId;
   isSaas: boolean;
   atCap: boolean;
@@ -437,7 +446,7 @@ function CatalogCard({
             unlock
           </button>
         ) : installed ? (
-          <InstalledActions agent={installed} savedCredentials={savedCredentials} />
+          <InstalledActions agent={installed} savedCredentials={savedCredentials} canChangeKnowledge={canChangeInstalledKnowledge(installed, currentUserId)} />
         ) : canManage ? (
           atCap ? (
             // At the plan's agent cap the install would just 402 — the
@@ -496,9 +505,11 @@ function CatalogCard({
 function InstalledActions({
   agent,
   savedCredentials,
+  canChangeKnowledge,
 }: {
   agent: PublicAgent;
   savedCredentials: SavedCredential[] | null | undefined;
+  canChangeKnowledge: boolean;
 }) {
   const required = agent.requirements ? requiredCredentialFields(agent.requirements) : null;
   const checking = Boolean(required?.size && savedCredentials === undefined);
@@ -531,6 +542,11 @@ function InstalledActions({
           className="block rounded-lg bg-blue-600 px-4 py-2 text-center text-sm font-medium text-white transition-colors hover:bg-blue-700"
         >
           {provider ? "Add API key" : "Open in chat"}
+        </a>
+      )}
+      {canChangeKnowledge && (
+        <a href={installedKnowledgeHref(agent.id)} className="inline-block py-1 text-xs font-medium text-blue-700 hover:underline dark:text-blue-400">
+          Change knowledge base
         </a>
       )}
     </div>

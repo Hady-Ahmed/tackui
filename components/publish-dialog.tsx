@@ -12,15 +12,8 @@
  * - `GET /api/agents/[id]/knowledge/attachment` — the agent's attached KB
  *   (`{kb, canCurate, kbOwnerName}`), the publish dialog's KB section:
  *   - no KB → no KB section at all;
- *   - the viewer IS the KB owner → the inline "Include a copy of the documents"
- *     toggle (optimistic flip through the same PATCH /api/kb/[id] route
- *     the /knowledge page's toggle uses — one fact, two surfaces), with
- *     the one-line explanation of what installers get. Turning it ON
- *     asks inline first (#627 — it discloses the corpus to future
- *     installers); turning it OFF stays one click;
- *   - a different owner → a read-only line NAMING them (server-derived
- *     `kbOwnerName` — ids never leave the server), per the pinned
- *     author==owner-only toggle contract.
+ *   - the KB owner can include its documents for this listing when saving;
+ *   - other authors can publish with an empty base for installers.
  *
  * Panes: the publish form (also the EDIT-LISTING form when the listing
  * is live — #431: same fields, saving via PATCH on the publish
@@ -57,16 +50,12 @@
  * mid-flight.
  */
 
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
 import type { PublicAgent } from "@/lib/agents/agents.config";
 import type { PublicBuilderListing } from "@/lib/catalog/template-store";
 import { authClient } from "@/lib/auth/auth-client";
 import { useOrgs } from "@/lib/billing/use-orgs";
-import {
-  SHAREABLE_ON_PUBLISH_CONFIRM,
-  shareableOnPublishQuestion,
-} from "@/lib/agents/shareable-on-publish";
 import { extractErrorMessage } from "@/components/builder/builder-config";
 import { CatalogCardCopy } from "@/components/catalog-card-copy";
 import { ModalShell } from "@/components/modal-shell";
@@ -82,7 +71,6 @@ interface AttachedKb {
   /** The owner's user id — the author==owner toggle gate. Absent on
    *  legacy backfilled rows (admin-curated only). */
   createdBy?: string;
-  shareableOnPublish: boolean;
 }
 
 /** The KB section's read state — tri-state and fail-closed (a failed or
@@ -111,6 +99,7 @@ interface PublishCard {
   tagline: string;
   description: string;
   icon: string;
+  sharedKnowledgeBaseId?: string | null;
 }
 
 export function PublishDialog({
@@ -141,10 +130,6 @@ export function PublishDialog({
   const [error, setError] = useState<string | null>(null);
   // The user-navigated pane override; null = derive from the fresh state.
   const [paneOverride, setPaneOverride] = useState<Pane | null>(null);
-  // The KB toggle's optimistic flip + revert-on-failure pair.
-  const [toggling, setToggling] = useState(false);
-  const [kbError, setKbError] = useState<string | null>(null);
-
   // The attribution preview — "by <you> · <org>". Both are client-side
   // facts here (the dialog is the AUTHOR's own surface): the session
   // carries the user's name, useOrgs the active org's.
@@ -214,8 +199,7 @@ export function PublishDialog({
       if (
         typeof kb === "object" &&
         typeof (kb as AttachedKb).id === "string" &&
-        typeof (kb as AttachedKb).name === "string" &&
-        typeof (kb as AttachedKb).shareableOnPublish === "boolean"
+        typeof (kb as AttachedKb).name === "string"
       ) {
         setKbState({
           kind: "ready",
@@ -263,58 +247,8 @@ export function PublishDialog({
 
   const retry = () => {
     setError(null);
-    setKbError(null);
     void load();
     void loadKb();
-  };
-
-  /** The KB toggle — one optimistic flip, reverted on any failure. The
-   *  SAME column the /knowledge page's toggle edits (PATCH /api/kb/[id]
-   *  `shareableOnPublish`), so the two surfaces can't drift. */
-  const toggleShareable = async (kb: AttachedKb) => {
-    if (toggling) return;
-    const next = !kb.shareableOnPublish;
-    setToggling(true);
-    setKbError(null);
-    setKbState((prev) =>
-      prev.kind === "ready" && prev.kb?.id === kb.id
-        ? { ...prev, kb: { ...prev.kb, shareableOnPublish: next } }
-        : prev,
-    );
-    const revert = () =>
-      setKbState((prev) =>
-        prev.kind === "ready" && prev.kb?.id === kb.id
-          ? { ...prev, kb: { ...prev.kb, shareableOnPublish: kb.shareableOnPublish } }
-          : prev,
-      );
-    try {
-      const res = await fetch(`/api/kb/${kb.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ shareableOnPublish: next }),
-      });
-      if (res.status === 401) {
-        revert();
-        onUnauthorized();
-        return;
-      }
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        revert();
-        setKbError(
-          extractErrorMessage(
-            data,
-            "Couldn't update the knowledge base's shareable setting — please try again.",
-          ),
-        );
-        return;
-      }
-    } catch {
-      revert();
-      setKbError("Couldn't reach the server — please try again.");
-    } finally {
-      setToggling(false);
-    }
   };
 
   const handlePublish = async (card: PublishCard) => {
@@ -331,6 +265,7 @@ export function PublishDialog({
           // Icon optional → absent clears it (the card falls back to the
           // first-letter placeholder).
           ...(card.icon ? { icon: card.icon } : {}),
+          sharedKnowledgeBaseId: card.sharedKnowledgeBaseId,
         }),
       });
       if (res.status === 401) {
@@ -384,6 +319,7 @@ export function PublishDialog({
           // Icon optional → absent clears it (the card falls back to the
           // first-letter placeholder).
           ...(card.icon ? { icon: card.icon } : {}),
+          sharedKnowledgeBaseId: card.sharedKnowledgeBaseId,
         }),
       });
       if (res.status === 401) {
@@ -435,7 +371,7 @@ export function PublishDialog({
     }
   };
 
-  const busy = submitting || toggling;
+  const busy = submitting;
 
   /**
    * The form's mode (#431): a LIVE listing's form is the edit-listing
@@ -467,7 +403,7 @@ export function PublishDialog({
 
   // Escape = the backdrop's dismissal (#527): `onClose` from any pane,
   // gated on the same busy flag the overlay's onClick reads — the
-  // listener detaches while a round-trip or the KB toggle is in flight,
+  // listener detaches while a save is in flight,
   // mirroring the backdrop's `busy ? undefined : onClose`. The focus
   // hook owns only Tab (it ignores every other key), so this window
   // listener composes with the trap rather than fighting it.
@@ -518,13 +454,10 @@ export function PublishDialog({
           authorName={authorName}
           orgName={orgName}
           kbState={kbState}
-          kbError={kbError}
           currentUserId={currentUserId}
           submitting={submitting}
-          toggling={toggling}
           error={error}
           initialFocusRef={formNameRef}
-          onToggleShareable={toggleShareable}
           onRetryKb={() => void loadKb()}
           onSubmit={editing ? handleEditListing : handlePublish}
           onCancel={
@@ -596,13 +529,10 @@ function PublishFormPane({
   authorName,
   orgName,
   kbState,
-  kbError,
   currentUserId,
   submitting,
-  toggling,
   error,
   initialFocusRef,
-  onToggleShareable,
   onRetryKb,
   onSubmit,
   onCancel,
@@ -615,14 +545,11 @@ function PublishFormPane({
   authorName: string | null;
   orgName: string | null;
   kbState: KbSectionState;
-  kbError: string | null;
   currentUserId: string | null;
   submitting: boolean;
-  toggling: boolean;
   error: string | null;
   /** The dialog's initial-focus target — the form's first field (#503). */
   initialFocusRef: RefObject<HTMLInputElement | null>;
-  onToggleShareable: (kb: AttachedKb) => void;
   onRetryKb: () => void;
   onSubmit: (card: PublishCard) => void;
   onCancel: () => void;
@@ -637,18 +564,22 @@ function PublishFormPane({
   });
   const update = (patch: Partial<PublishCard>) =>
     setCard((prev) => ({ ...prev, ...patch }));
-  const ownerIsViewer = Boolean(
-    kbState.kind === "ready" &&
-      kbState.kb &&
-      currentUserId &&
-      kbState.kb.createdBy === currentUserId,
+  const kb = kbState.kind === "ready" ? kbState.kb : null;
+  const canShare = Boolean(kb && currentUserId && kb.createdBy === currentUserId);
+  // The checked choice belongs to a specific KB, even if attachment loading is retried.
+  const [shareChoice, setShareChoice] = useState<string | null | undefined>(
+    listing?.sharedKnowledgeBaseId,
   );
+  const shareDocuments = Boolean(canShare && kb?.id === shareChoice);
+  const sharedKnowledgeBaseId = kbState.kind === "ready"
+    ? (shareDocuments ? kb?.id : null)
+    : undefined;
 
   return (
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        if (!submitting && !toggling) onSubmit(card);
+        if (!submitting) onSubmit({ ...card, sharedKnowledgeBaseId });
       }}
     >
       <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50">
@@ -671,7 +602,7 @@ function PublishFormPane({
           <div className="grid grid-cols-[minmax(0,1fr)_6.5rem] gap-3">
             <label className="block">
               <span className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                Name<span className="ml-0.5 text-red-500">*</span>
+                Listing name<span className="ml-0.5 text-red-500">*</span>
               </span>
               <input
                 ref={initialFocusRef}
@@ -723,10 +654,10 @@ function PublishFormPane({
           </label>
           <KbSection
             kbState={kbState}
-            kbError={kbError}
-            ownerIsViewer={ownerIsViewer}
-            submitting={submitting || toggling}
-            onToggle={onToggleShareable}
+            canShare={canShare}
+            shareDocuments={shareDocuments}
+            submitting={submitting}
+            onChange={(checked) => setShareChoice(checked ? kb?.id : null)}
             onRetry={onRetryKb}
           />
         </div>
@@ -749,14 +680,14 @@ function PublishFormPane({
         <button
           type="button"
           onClick={onCancel}
-          disabled={submitting || toggling}
+          disabled={submitting}
           className="rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
         >
           Cancel
         </button>
         <button
           type="submit"
-          disabled={submitting || toggling}
+          disabled={submitting}
           className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
         >
           {submitting
@@ -774,28 +705,19 @@ function PublishFormPane({
 
 /** The KB section — only when the agent has a knowledge base attached. */
 function KbSection({
-  kbState,
-  kbError,
-  ownerIsViewer,
-  submitting,
-  onToggle,
-  onRetry,
+  kbState, canShare, shareDocuments, submitting, onChange, onRetry,
 }: {
   kbState: KbSectionState;
-  kbError: string | null;
-  ownerIsViewer: boolean;
+  canShare: boolean;
+  shareDocuments: boolean;
   submitting: boolean;
-  onToggle: (kb: AttachedKb) => void;
+  onChange: (checked: boolean) => void;
   onRetry: () => void;
 }) {
-  // The inline ask (#627) — enabling discloses the corpus to future
-  // installers, so the switch waits here; disabling stays one click.
-  const [confirming, setConfirming] = useState(false);
-  const sharingScopeId = useId();
   if (kbState.kind === "loading") return null;
   if (kbState.kind === "error") {
     return (
-      <div className="mt-4 rounded-lg border border-zinc-200 px-3 py-2 dark:border-zinc-700">
+      <div className="rounded-lg border border-zinc-200 px-3 py-2 dark:border-zinc-700">
         <p className="text-xs text-red-700 dark:text-red-300">{kbState.error}</p>
         <button
           type="button"
@@ -808,99 +730,37 @@ function KbSection({
     );
   }
   const kb = kbState.kb;
-  if (!kb) return null; // No KB attached → no KB section at all.
-  if (!ownerIsViewer) {
-    // The pinned contract: the inline toggle is the OWNER's control. A
-    // different owner sees the read-only line naming them (server-derived
-    // display name; the legacy no-owner fallback mirrors the KB page's).
-    const owner = kbOwnerFallback(kb, kbState.kbOwnerName);
+  if (!kb) return null;
+  if (!canShare) {
+    const owner = kb.createdBy ? (kbState.kbOwnerName ?? "another member") : "org admins";
     return (
-      <div className="mt-4 rounded-lg border border-zinc-200 px-3 py-2.5 dark:border-zinc-700">
-        <p className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
-          Knowledge base &ldquo;{kb.name}&rdquo; is owned by {owner} — they
-          decide whether its documents install with your agent.
-        </p>
-      </div>
+      <p className="rounded-lg border border-zinc-200 px-3 py-2.5 text-xs text-zinc-600 dark:border-zinc-700 dark:text-zinc-300">
+        &ldquo;{kb.name}&rdquo; is owned by {owner}. Installers will add their own documents.
+      </p>
     );
   }
   return (
-    <div className="mt-4 rounded-lg border border-zinc-200 px-3 py-2.5 dark:border-zinc-700">
-      <label className="flex items-start gap-2.5">
-        <input
-          type="checkbox"
-          role="switch"
-          aria-describedby={sharingScopeId}
-          checked={kb.shareableOnPublish}
-          disabled={submitting}
-          onChange={() => {
-            if (kb.shareableOnPublish) {
-              onToggle(kb);
-              return;
-            }
-            setConfirming(true);
-          }}
-          className="mt-0.5 h-4 w-4 shrink-0 rounded border-zinc-300 text-blue-600 dark:border-zinc-600"
-        />
-        <span className="min-w-0">
-          <span className="block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-            Include a copy of the documents
-          </span>
-        </span>
-      </label>
-      <p id={sharingScopeId} className="mt-1 pl-6 text-xs text-zinc-600 dark:text-zinc-400">
-        This setting saves immediately and applies to future installs of any
-        published agent using &ldquo;{kb.name}&rdquo;. With sharing off,
-        installers get an empty knowledge base.
-      </p>
-      {/* The ask appears inline (the dialog already owns the page's one
-          modal — useDialogFocus forbids co-mounted traps): the switch
-          stays OFF, no PATCH fires until Share on publish. */}
-      {confirming && !kb.shareableOnPublish && (
-        <div
-          role="group"
-          aria-label="Confirm shareable on publish"
-          className="mt-3 rounded-md border border-blue-200 bg-blue-50 px-3 py-2.5 dark:border-blue-900 dark:bg-blue-950"
-        >
-          <p className="text-[11px] text-zinc-700 dark:text-zinc-300">
-            {shareableOnPublishQuestion(kb.name)}
-          </p>
-          <div className="mt-2 flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setConfirming(false)}
-              disabled={submitting}
-              className="rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setConfirming(false);
-                onToggle(kb);
-              }}
-              disabled={submitting}
-              className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
-            >
-              {SHAREABLE_ON_PUBLISH_CONFIRM}
-            </button>
-          </div>
-        </div>
-      )}
-      {kbError && (
-        <p className="mt-2 text-[11px] text-red-600 dark:text-red-400" role="alert">
-          {kbError}
+    <fieldset className="rounded-lg border border-zinc-200 px-3 pb-3 text-xs dark:border-zinc-700">
+      <legend className="px-1 font-medium text-zinc-700 dark:text-zinc-300">Documents for this listing</legend>
+      <div className="space-y-2 pt-1">
+        <label className="flex items-start gap-2">
+          <input type="radio" name="catalog-documents" checked={!shareDocuments} disabled={submitting}
+            onChange={() => onChange(false)} className="mt-0.5 accent-blue-600" />
+          <span>Installers bring their own documents</span>
+        </label>
+        <label className="flex items-start gap-2">
+          <input type="radio" name="catalog-documents" checked={shareDocuments} disabled={submitting}
+            onChange={() => onChange(true)} className="mt-0.5 accent-blue-600" />
+          <span>Include a copy of the documents in &ldquo;{kb.name}&rdquo;</span>
+        </label>
+      </div>
+      {shareDocuments && (
+        <p className="mt-2 pl-5 text-zinc-600 dark:text-zinc-400">
+          New installs and optional updates can copy the current documents. Turning this off stops future copies. Existing copies stay with installers.
         </p>
       )}
-    </div>
+    </fieldset>
   );
-}
-
-/** The read-only owner line's name, null-safe (legacy no-owner rows and
- *  unresolvable names — same fallback family as the KB page's owner cell). */
-function kbOwnerFallback(kb: AttachedKb, kbOwnerName: string | null): string {
-  if (!kb.createdBy) return "org admins";
-  return kbOwnerName ?? "another member";
 }
 
 function PublishedPane({

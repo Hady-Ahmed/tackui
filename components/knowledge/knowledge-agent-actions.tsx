@@ -95,7 +95,7 @@ function AgentAttachmentForm({ kb, currentUserId, alreadyAttached, onUnauthorize
         if (!response.ok || !Array.isArray(body)) throw new Error("Couldn't load your agents. Try again.");
         if (controller.signal.aborted) return;
         setCandidates((body as PublicAgent[]).filter((agent) =>
-          agent.origin === "builder" && agent.authorUserId === currentUserId && !agent.sourceTemplateId,
+          agent.origin === "builder" && agent.authorUserId === currentUserId && !agent.templateRemovedAt,
         ));
       } catch {
         if (!controller.signal.aborted) setError("Couldn't load your agents. Try again.");

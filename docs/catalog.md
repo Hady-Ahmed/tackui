@@ -253,20 +253,16 @@ affordance (#435)".
   best-effort platform orphan delete (component create failure), corpus
   copy, installer KB row, agent row. A failed install leaves no
   half-copied corpus and no agent with a ref to a missing corpus.
-- **The three KB states** — resolved AT INSTALL TIME by reading the source
-  KB's `shareable_on_publish` flag then (never frozen at publish):
-  - **copied** — source KB exists and is shareable: the service's
-    `POST /platform/knowledge/copy` row-copies the corpus into a fresh
-    installer-owned KB (copy completes BEFORE the KB row/attach persist; a
-    copy 404 is a zero-row source corpus and installs as an empty copy),
-    then the KB row is created (name = the source KB's name — that IS the
-    provenance anchor; owned by the installer; `shareable_on_publish`
-    false) and attached.
-  - **empty** — source KB exists, flag false: an EMPTY installer-owned KB
-    under the same name is created and attached — no corpus copy, no
-    service call. The installed agent DECLARES knowledge (the run gate
-    demands the embedding key) but retrieval returns nothing until the
-    installer's own docs land.
+- **The three KB states** are resolved at install time against the author's
+  current attachment:
+  - **copied** — the listing explicitly shares the attached base, owned
+    by the listing author. The service copies the current corpus into a
+    new installer-owned base under the shared base's name. An empty
+    source creates an empty copy.
+  - **empty** — the listing has an attachment without a valid sharing
+    grant. The install creates an empty base named for the listing.
+    The installed agent requires the embedding key and uses documents
+    the installer adds or a workspace base they select.
   - **none** — no knowledge: the config carries no ref, or the source KB
     row is gone (the delete cascade kept the author's snapshot
     consistent), or the deployment's knowledge capability is
@@ -653,21 +649,20 @@ the agent editor or the agents table.
   contract (#503): the form panes open on their first field, the
   unpublish confirm on Cancel, Tab cycles within the dialog, and close
   returns focus to the control that opened it.
-  Rate-limit bodies surface as-is (retryable); network/5xx failures
-  surface the "please try again" copy. The KB section rides the form:
-  - no KB attached → no section at all;
-  - the author IS the KB owner (`kb.createdBy === currentUserId` —
-    the pinned gate; admin authors use /knowledge) → the inline
-    **Include a copy of the documents** toggle, optimistic through
-    `PATCH /api/kb/[id]` with revert-on-failure — the SAME column the
-    /knowledge page's toggle edits. It saves immediately and affects
-    future installs of any published agent using that knowledge base;
-  - a different owner → a read-only line naming them (the attachment
-    GET's `kbOwnerName`), falling back to "org admins" for legacy
-    no-owner rows.
-  A failed/malformed attachment read is an error with retry — never a
-  false "no KB" (fail-closed: the section would otherwise vanish
-  while a KB rides the publish).
+  Rate-limit bodies surface as-is. The form labels its title field
+  **Listing name**. If the author owns the attached knowledge base, the
+  form offers **Installers bring their own documents** by default and
+  **Include a copy of the documents** as an explicit opt-in. The selection
+  saves with Publish or Edit listing. Other authors publish with an empty
+  installer base. If the attachment can't be read, the form shows Retry.
+- **Document consent (migration 0042)** lives on
+  `agent_templates.shared_knowledge_base_id`. Existing listings default
+  to private and require explicit per-listing opt-in. The publish route
+  verifies the reviewed base is still attached and owned by the publisher.
+  Both install and sync recheck the active listing's grant and the
+  source base at copy time under the listing row lock. Revocation stops
+  future copies and leaves documents previously delivered in place.
+  Normal configuration sync is available without a document merge.
 - **Card rendering** — both surfaces share `ExpandableText` (the
   tagline/description clamps) and the `attributionLine()` string
   helper (catalog.config — client-safe). Platform cards keep the
@@ -681,7 +676,9 @@ the agent editor or the agents table.
   the workspace's own agent. If the saved credential field names lack
   a required model, embedding, or toolkit key, the card offers **Add API
   key** and links to that provider on the API keys page. This is a
-  presence check. The run gate still validates dependencies.
+  presence check. The run gate still validates dependencies. Installers
+  can use **Change knowledge base** on the catalog card or Agents list
+  to pick a workspace base and manage its documents.
 - **The installer card's knowledge preview** — fetched lazily per
   builder card via `GET /api/catalog/[id]` (the live three-state
   resolution; a service read per card, like the KB page's counts).

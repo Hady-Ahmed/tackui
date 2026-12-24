@@ -34,7 +34,7 @@ import {
   createKnowledgeBase,
   deleteKnowledgeBase,
   generateKbId,
-  getKnowledgeBaseByStorageKeyCrossOrg,
+  getKnowledgeBaseByStorageKey,
   kbStorageKeyFor,
   type KbEntry,
 } from "@/lib/agents/kb-store";
@@ -285,6 +285,7 @@ interface TemplateRow {
   source_agent_id: string | null;
   author_user_id: string | null;
   author_org_id: string | null;
+  shared_knowledge_base_id: string | null;
   created_at: Date | string;
   updated_at: Date | string;
 }
@@ -332,6 +333,7 @@ function rowToTemplate(row: TemplateRow): AgentTemplate {
     ...(row.source_agent_id ? { sourceAgentId: row.source_agent_id } : {}),
     ...(row.author_user_id ? { authorUserId: row.author_user_id } : {}),
     ...(row.author_org_id ? { authorOrgId: row.author_org_id } : {}),
+    ...(row.shared_knowledge_base_id ? { sharedKnowledgeBaseId: row.shared_knowledge_base_id } : {}),
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
   };
@@ -372,7 +374,7 @@ export function toPublicTemplates(templates: AgentTemplate[]): PublicAgentTempla
 const TEMPLATE_COLUMNS = `id, slug, name, tagline, description, category, icon, endpoint,
   auth_mode, jwt_secret, jwt_scopes, required_plan, free_daily_quota,
   paid_daily_quota, sort_order, is_active, origin, source_agent_id,
-  author_user_id, author_org_id, created_at, updated_at`;
+  author_user_id, author_org_id, shared_knowledge_base_id, created_at, updated_at`;
 
 /**
  * List templates. `activeOnly` (the default) hides deactivated ones —
@@ -1149,6 +1151,7 @@ export async function annotateAgentTemplateState(
                 entry.requirements,
                 sourceRequirements,
               );
+              pub.builderUpdatePreview.knowledgeMergeAvailable &&= Boolean(template.sharedKnowledgeBaseId);
             }
           }
         }
@@ -1215,6 +1218,7 @@ export const builderPublishBodySchema = z.object({
   tagline: fieldShapes.tagline,
   description: fieldShapes.description,
   icon: fieldShapes.icon,
+  sharedKnowledgeBaseId: z.string().min(1).max(64).nullable().optional(),
 });
 export type BuilderPublishInput = z.infer<typeof builderPublishBodySchema>;
 
@@ -1331,10 +1335,10 @@ async function reactivateBuilderListing(
   const result = await query<TemplateRow>(
     `UPDATE agent_templates
      SET name = $1, tagline = $2, description = $3,
-         icon = $4, is_active = TRUE, updated_at = now()
+         icon = $4, is_active = TRUE, updated_at = now(), shared_knowledge_base_id = $6
      WHERE id = $5
      RETURNING ${TEMPLATE_COLUMNS}`,
-    [card.name, card.tagline, card.description, card.icon ?? null, id],
+    [card.name, card.tagline, card.description, card.icon ?? null, id, card.sharedKnowledgeBaseId ?? null],
   );
   return rowToTemplate(result.rows[0]);
 }
@@ -1346,8 +1350,9 @@ async function insertBuilderListing(
   const result = await query<TemplateRow>(
     `INSERT INTO agent_templates
        (id, slug, name, tagline, description, icon, endpoint, auth_mode,
-        sort_order, is_active, origin, source_agent_id, author_user_id, author_org_id)
-     VALUES ($1, $2, $3, $4, $5, $6, '', 'none', 0, TRUE, 'builder', $7, $8, $9)
+        sort_order, is_active, origin, source_agent_id, author_user_id, author_org_id,
+        shared_knowledge_base_id)
+     VALUES ($1, $2, $3, $4, $5, $6, '', 'none', 0, TRUE, 'builder', $7, $8, $9, $10)
      RETURNING ${TEMPLATE_COLUMNS}`,
     [
       generateAgentId(),
@@ -1359,6 +1364,7 @@ async function insertBuilderListing(
       input.sourceAgentId,
       input.authorUserId,
       input.authorOrgId,
+      input.card.sharedKnowledgeBaseId ?? null,
     ],
   );
   return rowToTemplate(result.rows[0]);
@@ -1565,10 +1571,14 @@ export async function updateBuilderTemplate(
   const result = await query<TemplateRow>(
     `UPDATE agent_templates
      SET name = $1, tagline = $2, description = $3, icon = $4,
-         updated_at = now()
+         updated_at = now(),
+         shared_knowledge_base_id = CASE WHEN $6 THEN $7 ELSE shared_knowledge_base_id END
      WHERE source_agent_id = $5
      RETURNING ${TEMPLATE_COLUMNS}`,
-    [card.name, card.tagline, card.description, card.icon ?? null, sourceAgentId],
+    [
+      card.name, card.tagline, card.description, card.icon ?? null, sourceAgentId,
+      card.sharedKnowledgeBaseId !== undefined, card.sharedKnowledgeBaseId ?? null,
+    ],
   );
   return result.rows[0] ? rowToTemplate(result.rows[0]) : null;
 }
@@ -1623,6 +1633,8 @@ export interface PublicBuilderListing {
   icon?: string;
   origin: "builder";
   isActive: boolean;
+  /** Author-only publish responses. Omitted on catalog reads. */
+  sharedKnowledgeBaseId?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -1642,6 +1654,49 @@ export function toPublicBuilderListing(
     createdAt: listing.createdAt,
     updatedAt: listing.updatedAt,
   };
+}
+
+function listingAllowsKnowledgeCopy(
+  listing: Pick<AgentTemplate, "origin" | "isActive" | "authorOrgId" | "authorUserId" | "sharedKnowledgeBaseId">,
+  kb: KbEntry,
+): boolean {
+  return listing.origin === "builder" &&
+    listing.isActive &&
+    listing.authorOrgId === kb.orgId &&
+    Boolean(listing.authorUserId && listing.authorUserId === kb.createdBy) &&
+    listing.sharedKnowledgeBaseId === kb.id;
+}
+
+/** Recheck the current grant under the listing row lock before any corpus leaves its org. */
+export async function copyListingKnowledgeIfShared(
+  listingId: string,
+  sourceKey: string,
+  targetKey: string,
+  options?: { dedupe: true },
+): Promise<boolean> {
+  return withTransaction(async (client) => {
+    const result = await client.query<Pick<TemplateRow,
+      "origin" | "is_active" | "author_org_id" | "author_user_id" | "shared_knowledge_base_id"
+    >>(
+      `SELECT origin, is_active, author_org_id, author_user_id, shared_knowledge_base_id
+       FROM agent_templates WHERE id = $1 FOR UPDATE`,
+      [listingId],
+    );
+    const row = result.rows[0];
+    if (!row?.shared_knowledge_base_id || !row.author_org_id || !row.author_user_id ||
+      row.origin !== "builder" || !row.is_active) return false;
+    const kb = await getKnowledgeBaseByStorageKey(sourceKey, row.author_org_id, client);
+    if (!kb || !listingAllowsKnowledgeCopy({
+      origin: row.origin,
+      isActive: row.is_active,
+      authorOrgId: row.author_org_id,
+      authorUserId: row.author_user_id,
+      sharedKnowledgeBaseId: row.shared_knowledge_base_id,
+    }, kb)) return false;
+    if (options) await copyKnowledgeCorpus(sourceKey, targetKey, options);
+    else await copyKnowledgeCorpus(sourceKey, targetKey);
+    return true;
+  });
 }
 
 /* ------------------------------------------------------------------------ */
@@ -1770,9 +1825,8 @@ export class BuilderSourceUnavailableError extends Error {
 }
 
 /** The three KB states an install resolves to, evaluated AT INSTALL TIME
- *  (the source KB's `shareable_on_publish` flag is read then, never frozen
- *  at publish):
- *  - "copied" — source KB exists AND is shareable: its corpus is row-copied
+ *  (the listing's grant must still match the author's attached base):
+ *  - "copied" — the listing shares the attached KB: its corpus is row-copied
  *    into a fresh installer-owned KB, then attached.
  *  - "empty"  — source KB exists, flag false: an EMPTY installer-owned KB
  *    (same name + ownership) is created and attached — the company-policies
@@ -1999,14 +2053,9 @@ export async function installBuilderTemplate(
 
   let sourceKb: KbEntry | null = null;
   if (knowledgeEnabled && ref) {
-    sourceKb = await getKnowledgeBaseByStorageKeyCrossOrg(ref.name);
+    sourceKb = await getKnowledgeBaseByStorageKey(ref.name, snapshot.source.orgId);
   }
-  const kbState: BuilderInstallKbState =
-    !knowledgeEnabled || !sourceKb
-      ? "none"
-      : sourceKb.shareableOnPublish
-        ? "copied"
-        : "empty";
+  let kbState: BuilderInstallKbState = sourceKb ? "empty" : "none";
   const contract =
     kbState === "none"
       ? undefined
@@ -2130,39 +2179,31 @@ export async function installBuilderTemplate(
   let kb: KbEntry | null = null;
   let corpusTarget: string | null = null;
   try {
-    if (kbState !== "none") {
+    if (sourceKb) {
       const freshKbId = generateKbId();
       const targetKey = kbStorageKeyFor(freshKbId);
-      if (kbState === "copied") {
-        try {
-          await copyKnowledgeCorpus(ref!.name, targetKey);
+      try {
+        if (await copyListingKnowledgeIfShared(listing.id, sourceKb.storageKey, targetKey)) {
+          kbState = "copied";
           corpusTarget = targetKey;
-        } catch (err) {
-          // A corpus exists only as its rows (the service's contract): a
-          // 404 source is a zero-row corpus — the nearest legal copy of an
-          // empty one. The KB row + attach proceed; the copy starts empty.
-          if (err instanceof AgentosError && err.status === 404) {
-            corpusTarget = targetKey;
-          } else {
-            // The copy may have committed service-side and lost its
-            // response (the same request-lost class the component create
-            // compensates for): the target name is fresh and the service
-            // delete is idempotent — compensate before unwinding.
-            await deleteKnowledgeCorpus(targetKey).catch((cErr) => {
-              logError("[catalog] compensating corpus delete failed", cErr, {
-                targetKey,
-              });
+        }
+      } catch (err) {
+        // A shared source with no corpus rows starts empty as well.
+        if (err instanceof AgentosError && err.status === 404) {
+          kbState = "copied";
+          corpusTarget = targetKey;
+        } else {
+          // A lost response may follow a committed service-side copy.
+          await deleteKnowledgeCorpus(targetKey).catch((cErr) => {
+            logError("[catalog] compensating corpus delete failed", cErr, {
+              targetKey,
             });
-            throw err;
-          }
+          });
+          throw err;
         }
       }
-      // The installer's KB row: the SOURCE KB's display name (the
-      // provenance's "Copied from <name>" rides the name itself), owned by
-      // the installer, shareable=false — new KBs share nothing until their
-      // owner flips the flag.
       kb = await createKnowledgeBase(
-        { name: sourceKb!.name, createdBy: installerUserId },
+        { name: kbState === "copied" ? sourceKb.name : listing.name, createdBy: installerUserId },
         orgId,
         { id: freshKbId },
       );
@@ -2286,7 +2327,7 @@ export async function installBuilderTemplate(
  * The installer card's KB preview (GET /api/catalog/[id] for builder
  * listings) — the three states as they would resolve AT INSTALL TIME,
  * evaluated live: the source config's ref, the deployment's capability
- * signal, the source KB row's `shareable_on_publish` flag (read now —
+ * signal, the listing's grant for the source KB (read now —
  * flips reach future cards and future installs alike). Read-only: nothing
  * here writes.
  *
@@ -2328,7 +2369,7 @@ export async function getBuilderListingKnowledgeState(
     // proceed without knowledge.
     return { state: "none" };
   }
-  const sourceKb = await getKnowledgeBaseByStorageKeyCrossOrg(snapshot.ref.name);
+  const sourceKb = await getKnowledgeBaseByStorageKey(snapshot.ref.name, snapshot.source.orgId);
   if (!sourceKb) {
     // The cascade deleted the source KB — the install would silently
     // install without knowledge; the card shows nothing.
@@ -2340,8 +2381,8 @@ export async function getBuilderListingKnowledgeState(
     provider: knowledgeCfg.provider,
     model: knowledgeCfg.model,
   };
-  if (!sourceKb.shareableOnPublish) {
-    return { state: "empty", ...base };
+  if (!listingAllowsKnowledgeCopy(listing, sourceKb)) {
+    return { state: "empty", ...base, name: listing.name };
   }
   const docs = await fetchKnowledgeList(snapshot.ref.name);
   return { state: "copied", ...base, docCount: docs.length };

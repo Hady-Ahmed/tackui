@@ -225,6 +225,7 @@ async function seedSourceKb(): Promise<string> {
 }
 
 async function seedInstall() {
+  const sourceKb = (await listKnowledgeBases(AUTHOR_ORG)).find((kb) => kb.storageKey === sourceKbKey);
   const listing = (
     await publishBuilderTemplate({
       sourceAgentId: sourceAgentId,
@@ -234,6 +235,7 @@ async function seedInstall() {
         name: "Weather Pro",
         tagline: "Live forecasts",
         description: "Forecasts by city",
+        sharedKnowledgeBaseId: sourceKb?.id,
       },
     })
   ).listing;
@@ -1007,6 +1009,17 @@ describe("POST /api/agents/builder/[id]/sync", () => {
       // untouched updated_at (the version-only simulation never moved it).
       expect(row?.installedTemplateUpdatedAt).toBe("2026-12-01T00:00:00.000Z");
       expect(row?.installedSourceVersion).toBe(7);
+    });
+
+    it("keeps the source documents private after the listing grant is revoked", async () => {
+      await bumpSource();
+      await query("UPDATE agent_templates SET shared_knowledge_base_id = NULL WHERE id = $1", [installedListingId]);
+      const response = await syncAgentMerging(installedAgentId, { mergeDocuments: true });
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ code: "KNOWLEDGE_SHARING_DISABLED" });
+      expect(mockCopyCorpus).not.toHaveBeenCalled();
+      expect(mockUpdateConfig).not.toHaveBeenCalled();
+      expect((await syncAgentMerging(installedAgentId)).status).toBe(200);
     });
 
     it("flag absent → no merge call (the #434 shape unchanged)", async () => {

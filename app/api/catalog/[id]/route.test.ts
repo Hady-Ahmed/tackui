@@ -454,12 +454,14 @@ describe("GET /api/catalog/[id] — builder-origin listings", () => {
       deleted_at: null,
     });
     let ref: string | undefined;
+    let sharedKnowledgeBaseId: string | undefined;
     if (opts.kb) {
       const kb = await createKnowledgeBase(
         { name: "Company Policies", createdBy: "author-1", shareableOnPublish: opts.kb.shareable },
         AUTHOR_ORG,
       );
       ref = kb.storageKey;
+      if (opts.kb.shareable) sharedKnowledgeBaseId = kb.id;
     }
     builderMocks.getCurrentConfig.mockResolvedValue({
       id: "comp-src-1",
@@ -476,7 +478,7 @@ describe("GET /api/catalog/[id] — builder-origin listings", () => {
       sourceAgentId: agent.id,
       authorUserId: "author-1",
       authorOrgId: AUTHOR_ORG,
-      card: { name: "Weather Pro", tagline: "Live forecasts", description: "Forecasts by city" },
+      card: { name: "Weather Pro", tagline: "Live forecasts", description: "Forecasts by city", sharedKnowledgeBaseId },
     });
     return listing.id;
   }
@@ -496,6 +498,7 @@ describe("GET /api/catalog/[id] — builder-origin listings", () => {
     expect(data.slug).toBe("weather-pro");
     expect(data.description).toBe("Forecasts by city");
     expect(data.origin).toBe("builder");
+    expect(data.sharedKnowledgeBaseId).toBeUndefined();
     expect(data.knowledge).toEqual({
       state: "copied",
       name: "Company Policies",

@@ -15,7 +15,7 @@
 
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { query } from "@/lib/db/pg";
+import { query, type PgQueryable } from "@/lib/db/pg";
 
 /** One knowledge base row, mapped camelCase (no secrets — none exist). */
 export interface KbEntry {
@@ -28,14 +28,7 @@ export interface KbEntry {
   /** The member who created/owns the KB. Absent on legacy backfilled rows
    *  whose agent had no recorded author. */
   createdBy?: string;
-  /**
-   * Owner-controlled shareability for the publish flow (migration 0019):
-   * when true, the install flow copies the KB's corpus into the
-   * installer's org; when false (the default — every pre-0019 row) it
-   * installs empty. Read AT INSTALL TIME, so flips don't reach installs
-   * already made. Mutable by the KB owner + org admins (the PATCH route's
-   * resolveCuratedKb gate — consistent with the KB mutate matrix).
-   */
+  /** Legacy compatibility field. Catalog sharing is set on each listing. */
   shareableOnPublish: boolean;
   createdAt: string;
   updatedAt: string;
@@ -76,9 +69,7 @@ const kbNameSchema = z.string().trim().min(1).max(100);
  * Create input. `orgId` is NOT here: it is server-stamped by the caller
  * from the session, never client-supplied (same discipline as
  * createAgent). `id`/`storageKey` are server-generated.
- * `shareableOnPublish` defaults false — new KBs share nothing until the
- * owner flips the flag (and the wire body schema below strips it, so a
- * forged create-time value never lands).
+ * The legacy sharing field defaults to false and is ignored by the catalog.
  */
 export const createKnowledgeBaseInputSchema = z.object({
   name: kbNameSchema,
@@ -253,36 +244,11 @@ export async function deleteKnowledgeBase(
 export async function getKnowledgeBaseByStorageKey(
   storageKey: string,
   orgId: string,
+  client?: PgQueryable,
 ): Promise<KbEntry | null> {
-  const result = await query<KbRow>(
-    `SELECT ${KB_SELECT_COLUMNS}
-     FROM knowledge_bases WHERE storage_key = $1 AND org_id = $2`,
-    [storageKey, orgId],
-  );
-  return result.rows[0] ? rowToEntry(result.rows[0]) : null;
-}
-
-/**
- * Get a KB by its storage_key across ALL orgs — the builder-origin
- * install flow's source-KB resolution (#412). The listing's source agent
- * config names a corpus whose KB row lives in the AUTHOR's org (unknown
- * to the installer), and storage_key is globally UNIQUE (the shared
- * multi-tenant corpus namespace) — so the cross-org lookup is safe by
- * construction: it cannot over-match, and what it returns IS the row the
- * config ref means. The row read here is the author-side flag read AT
- * INSTALL TIME (`shareableOnPublish` governs the three-state resolution);
- * no other consumer may use this function — every KB-addressed route
- * stays org-scoped via `getKnowledgeBaseByStorageKey`. Null = the config
- * ref's corpus has no KB row (the delete cascade removed it, or it never
- * had one) — the install's "nothing" state.
- */
-export async function getKnowledgeBaseByStorageKeyCrossOrg(
-  storageKey: string,
-): Promise<KbEntry | null> {
-  const result = await query<KbRow>(
-    `SELECT ${KB_SELECT_COLUMNS}
-     FROM knowledge_bases WHERE storage_key = $1`,
-    [storageKey],
-  );
+  const sql = `SELECT ${KB_SELECT_COLUMNS}
+    FROM knowledge_bases WHERE storage_key = $1 AND org_id = $2`;
+  const params = [storageKey, orgId];
+  const result = client ? await client.query<KbRow>(sql, params) : await query<KbRow>(sql, params);
   return result.rows[0] ? rowToEntry(result.rows[0]) : null;
 }

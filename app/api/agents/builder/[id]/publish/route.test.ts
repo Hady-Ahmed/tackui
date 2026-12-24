@@ -75,6 +75,7 @@ import { runMigrations } from "@/lib/db/migrate";
 import { query } from "@/lib/db/pg";
 import type { AgentEntry } from "@/lib/agents/agents.config";
 import type { AgentTemplate } from "@/lib/catalog/catalog.config";
+import { createKnowledgeBase } from "@/lib/agents/kb-store";
 
 const MODELS = [
   { provider: "openai", id: "gpt-4o-mini", platform_tier: true, requires_key: true, dep_key: "openai_api_key", name: "OpenAIChat" },
@@ -125,6 +126,33 @@ async function createFixture(
 function card(overrides: Record<string, unknown> = {}) {
   return { name: "Weather Pro", tagline: "Live forecasts", description: "Forecasts by city", ...overrides };
 }
+
+describe("Listing document consent", () => {
+  it("persists consent for an attached base the publisher owns and can revoke it", async () => {
+    const kb = await createKnowledgeBase({ name: "Publication material", createdBy: authorId }, testOrg);
+    mockGetCurrentConfig.mockResolvedValue({ instructions: ["Ready"], knowledge: { name: kb.storageKey } });
+    const published = await publish(agent.id, card({ sharedKnowledgeBaseId: kb.id }));
+    expect(published.status).toBe(201);
+    expect(await published.json()).toMatchObject({ sharedKnowledgeBaseId: kb.id });
+    expect((await getBuilderTemplateBySourceAgentId(agent.id))?.sharedKnowledgeBaseId).toBe(kb.id);
+
+    const saved = await patch(agent.id, card({ sharedKnowledgeBaseId: null }));
+    expect(saved.status).toBe(200);
+    expect((await getBuilderTemplateBySourceAgentId(agent.id))?.sharedKnowledgeBaseId).toBeUndefined();
+  });
+
+  it("refuses to share another member’s base or a base that is no longer attached", async () => {
+    const owned = await createKnowledgeBase({ name: "Owned base", createdBy: authorId }, testOrg);
+    const other = await createKnowledgeBase({ name: "Another member’s base", createdBy: "other-member" }, testOrg);
+    mockGetCurrentConfig.mockResolvedValue({ instructions: ["Ready"], knowledge: { name: other.storageKey } });
+    expect((await publish(agent.id, card({ sharedKnowledgeBaseId: other.id }))).status).toBe(409);
+    expect((await publish(agent.id, card({ sharedKnowledgeBaseId: owned.id }))).status).toBe(409);
+    expect(await getBuilderTemplateBySourceAgentId(agent.id)).toBeNull();
+    expect((await publish(agent.id, card())).status).toBe(201);
+    expect((await patch(agent.id, card({ sharedKnowledgeBaseId: other.id }))).status).toBe(409);
+    expect((await getBuilderTemplateBySourceAgentId(agent.id))?.sharedKnowledgeBaseId).toBeUndefined();
+  });
+});
 
 async function publish(agentId: string, body: unknown) {
   return POST(
