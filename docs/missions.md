@@ -457,8 +457,9 @@ signed link.
 - **Download.** `GET /api/artifacts/:id` accepts either the owner's session
   (rows are matched by user/org) or a mission token bound to the artifact's
   mission. A token for another mission is a 403 even if the id leaks.
-  Raster images render `inline`; everything else is `attachment` with an
-  RFC 5987 filename. Responses carry `Cache-Control: private, no-store`,
+  Raster images render `inline`. Requests with `?download=1` and all other
+  file types use `attachment` with an RFC 5987 filename. Responses carry
+  `Cache-Control: private, no-store`,
   `X-Content-Type-Options: nosniff`, and `Content-Security-Policy: sandbox`.
   The bucket key never leaves the server. The proxy bypasses the cookie gate
   for this route (the route does its own token/session check) but the global
@@ -670,8 +671,9 @@ opens mission history and switches the main pane to the selected mission.
     schedule and expand **Run when something happens** to manage triggers.
   - **Artifacts** lists the mission's saved files from
     `GET /api/missions/:id/artifacts`: raster images render as inline
-    previews through the authenticated download route, other MIME types show
-    a type tile, and every card carries name, MIME, size, producing cycle,
+    previews through the authenticated download route. Click an image to
+    open a full-size preview with **Download image**. Other MIME types show
+    a type tile. Every card carries name, MIME, size, producing cycle,
     and a download link. The tab fetches on open, polls every 5 s only while
     the mission is `queued`/`running`/`waiting`, and fetches once more when
     the status changes; terminal missions do not poll. 401/404/503 stop the

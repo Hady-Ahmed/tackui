@@ -7,7 +7,7 @@
  *    mission. A token for another mission is rejected even if the id leaks.
  *
  * The bucket is private and its key never leaves the server. Raster images
- * render inline; everything else downloads. `CSP: sandbox` and `nosniff`
+ * render inline unless downloaded explicitly. `CSP: sandbox` and `nosniff`
  * keep a malicious-but-allowlisted file inert if the browser navigates to it.
  */
 
@@ -204,7 +204,8 @@ export async function GET(
     throw err;
   }
 
-  const inline = isInlineImageMime(artifact.mime);
+  const inline = isInlineImageMime(artifact.mime) &&
+    new URL(request.url).searchParams.get("download") !== "1";
   return new Response(object.body, {
     status: 200,
     headers: {

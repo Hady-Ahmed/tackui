@@ -3,7 +3,7 @@
 import { useEffect, useState, type ComponentProps } from "react";
 import { CopilotChat, CopilotChatAttachmentRenderer, CopilotChatUserMessage, type CopilotChatReasoningMessage } from "@copilotkit/react-core/v2";
 import { attachmentId } from "@/lib/attachments/parts";
-import { ChatAttachmentImage } from "./chat-attachment-image";
+import { ImagePreview } from "./image-preview";
 import { ChatToolCallsView } from "./tools/tool-renders";
 
 const OPENING_DELAY_MS = 200;
@@ -54,7 +54,7 @@ function ChatUserMessage(props: ComponentProps<typeof CopilotChatUserMessage>) {
             {media.map((part, index) => {
               const name = typeof part.metadata?.filename === "string" ? part.metadata.filename : undefined;
               return part.type === "image" && part.source.type === "url" && attachmentId(part)
-                ? <ChatAttachmentImage key={index} url={part.source.value} name={name ?? "Image attachment"} />
+                ? <ImagePreview key={index} url={part.source.value} name={name ?? "Image attachment"} />
                 : <CopilotChatAttachmentRenderer key={index} type={part.type} source={part.source} filename={name} />;
             })}
           </div>

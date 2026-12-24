@@ -3,9 +3,16 @@
 import Image from "next/image";
 import { useRef } from "react";
 
-export function ChatAttachmentImage({ url, name }: { url: string; name: string }) {
+export function ImagePreview({ url, name, wide = false }: {
+  url: string;
+  name: string;
+  wide?: boolean;
+}) {
   const viewer = useRef<HTMLDialogElement>(null);
   const actionClass = "inline-flex min-h-11 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-lg px-3 text-sm font-medium text-zinc-800 hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-blue-600 dark:text-zinc-200 dark:hover:bg-zinc-800 dark:focus-visible:outline-blue-400";
+  const thumbnailClass = wide
+    ? "block aspect-video w-full focus-visible:-outline-offset-2 dark:bg-zinc-900"
+    : "h-16 w-20 shrink-0 rounded-xl dark:bg-zinc-800";
 
   return (
     <>
@@ -13,10 +20,11 @@ export function ChatAttachmentImage({ url, name }: { url: string; name: string }
         type="button"
         aria-label={`Preview ${name}`}
         aria-haspopup="dialog"
-        className="relative h-16 w-20 shrink-0 cursor-zoom-in overflow-hidden rounded-xl bg-zinc-100 focus-visible:outline-2 focus-visible:outline-blue-600 dark:bg-zinc-800 dark:focus-visible:outline-blue-400"
+        className={`relative cursor-zoom-in overflow-hidden bg-zinc-100 focus-visible:outline-2 focus-visible:outline-blue-600 dark:focus-visible:outline-blue-400 ${thumbnailClass}`}
         onClick={() => viewer.current?.showModal()}
       >
-        <Image src={url} alt="" fill unoptimized className="object-cover" />
+        {/* The browser fetches these authenticated images with its session. */}
+        <Image src={url} alt="" fill unoptimized className={wide ? "object-contain" : "object-cover"} />
       </button>
       <dialog
         ref={viewer}

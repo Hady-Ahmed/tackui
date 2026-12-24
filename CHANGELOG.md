@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: Preview mission images in place.** Click an image in Artifacts
+  to open the full-size preview and download it from there.
+
 - **Changed: Simplify mission activity and settings.** Chat shows
   a short activity status with a link to Timeline for tool details. Mission
   settings contains the check-in schedule and event triggers.
