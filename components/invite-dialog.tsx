@@ -7,8 +7,7 @@ import { ModalShell } from "@/components/modal-shell";
 import { useDialogFocus } from "@/components/use-dialog-focus";
 
 /**
- * Invite-by-email dialog for org owners/admins. Opens from the account
- * menu.
+ * Invite-by-email dialog for workspace owners and admins.
  *
  * The seat cap is enforced server-side by better-auth's `membershipLimit`
  * (wired in lib/auth/auth.ts to read the subscription's seats). This
@@ -45,15 +44,17 @@ import { useDialogFocus } from "@/components/use-dialog-focus";
 export function InviteDialog({
   open,
   onClose,
+  onInvited,
 }: {
   open: boolean;
   onClose: () => void;
+  onInvited?: () => void;
 }) {
   if (!open) return null;
-  return <InviteDialogBody onClose={onClose} />;
+  return <InviteDialogBody onClose={onClose} onInvited={onInvited} />;
 }
 
-function InviteDialogBody({ onClose }: { onClose: () => void }) {
+function InviteDialogBody({ onClose, onInvited }: { onClose: () => void; onInvited?: () => void }) {
   const TRANSPORT_ERROR = "Couldn't reach the server — please try again.";
   const { seats, memberCount, refresh } = useOrgs();
   const [email, setEmail] = useState("");
@@ -188,6 +189,7 @@ function InviteDialogBody({ onClose }: { onClose: () => void }) {
     setInvitingAnother(false);
     setEmail("");
     refresh();
+    onInvited?.();
   }
 
   return (

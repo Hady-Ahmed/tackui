@@ -20,8 +20,7 @@ import { OrgSwitcher } from "./org-switcher";
  * second request.
  *
  * The auth client, the orgs hook and next/navigation's router are mocked
- * at the module boundary; the switcher's own list comes from the auth
- * client (two orgs, so it does not self-hide). The `window.location`
+ * at the module boundary. The `window.location`
  * stub mirrors the invite/new-workspace suites: vitest's jsdom worker
  * installs `location` on the global with `configurable: true`, so
  * delete/reassign works here even though jsdom itself defines it
@@ -29,13 +28,14 @@ import { OrgSwitcher } from "./org-switcher";
  * `globals: false` disables auto-cleanup).
  */
 
-const { setActive, routerRefresh, orgs } = vi.hoisted(() => ({
+const { setActive, routerRefresh, orgs, singleWorkspace } = vi.hoisted(() => ({
   setActive: vi.fn(
     async (): Promise<{ error: { message?: string } | null }> => ({
       error: null,
     }),
   ),
   routerRefresh: vi.fn(),
+  singleWorkspace: { value: false },
   orgs: [
     { id: "org-1", name: "Personal", slug: "personal" },
     { id: "org-2", name: "Tack UI", slug: "tack-ui" },
@@ -43,42 +43,23 @@ const { setActive, routerRefresh, orgs } = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/auth/auth-client", () => ({
-  authClient: {
-    useListOrganizations: () => ({ data: orgs, isPending: false }),
-    useActiveOrganization: () => ({
-      data: { id: "org-1", name: "Personal", slug: "personal" },
-    }),
-    organization: { setActive },
-  },
+  authClient: { organization: { setActive } },
+}));
+
+vi.mock("@/lib/auth/use-auth-config", () => ({
+  useAuthConfig: () => ({ config: { authDisabled: false } }),
 }));
 
 vi.mock("@/lib/billing/use-orgs", () => ({
   useOrgs: () => ({
-    orgs: [
-      {
-        id: "org-1",
-        name: "Personal",
-        slug: "personal",
-        role: "owner",
-        plan: "free",
-        seats: null,
-        memberCount: 1,
-      },
-      {
-        id: "org-2",
-        name: "Tack UI",
-        slug: "tack-ui",
-        role: "owner",
-        plan: "free",
-        seats: null,
-        memberCount: 1,
-      },
-    ],
+    orgs: (singleWorkspace.value ? orgs.slice(0, 1) : orgs).map((org) => ({
+      ...org,
+      role: "owner",
+      plan: "free",
+      seats: null,
+      memberCount: 1,
+    })),
     activeOrgId: "org-1",
-    canCreateOrg: true,
-    seats: null,
-    memberCount: 1,
-    refresh: () => {},
   }),
 }));
 
@@ -271,6 +252,19 @@ describe("OrgSwitcher — keyboard dismissal and trigger state (#606)", () => {
   function targetOrg(): HTMLButtonElement {
     return screen.getByRole("button", { name: /Tack UI/ }) as HTMLButtonElement;
   }
+
+  it("shows one active workspace and a Members link even without billing", () => {
+    singleWorkspace.value = true;
+    try {
+      render(<OrgSwitcher />);
+      fireEvent.click(screen.getByRole("button", { name: "Workspace: Personal" }));
+      expect(screen.getByRole("link", { name: "Members" }).getAttribute("href")).toBe("/app/members");
+      expect(screen.getByRole("button", { name: /^Personal\s*Active$/ }).getAttribute("aria-current")).toBe("true");
+      expect(screen.queryByText("Free")).toBeNull();
+    } finally {
+      singleWorkspace.value = false;
+    }
+  });
 
   it("the trigger reports aria-expanded as the popup opens and closes", () => {
     render(<OrgSwitcher />);

@@ -6,33 +6,27 @@ import type {
   KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import { authClient } from "@/lib/auth/auth-client";
-import { useOrgs } from "@/lib/billing/use-orgs";
+import { useAuthConfig } from "@/lib/auth/use-auth-config";
+import { useOrgs, type OrgMembership } from "@/lib/billing/use-orgs";
 
-/**
- * Org switcher dropdown — lets a user switch between workspaces.
- *
- * Self-renders only when the user belongs to >1 org (so users with a
- * single personal workspace never see it). This happens when they've
- * created additional workspaces (via the account menu's "New workspace"
- * button) or been invited to someone else's team.
- *
- * Creating workspaces lives OUTSIDE this component (in the account menu's
- * "New workspace" button + dialog) so it's reachable even when the user
- * has only one org and the switcher is hidden.
- *
- * Switching calls better-auth's setActiveOrganization then hard-navigates
- * to /app so server components + the runner re-scope to the new org.
- */
-export function OrgSwitcher() {
+function workspacePlan(org: OrgMembership): string | null {
+  if (org.plan === "team") return `Team · ${org.memberCount}/${org.seats ?? "?"} seats`;
+  if (org.plan === "pro") return "Pro";
+  return org.plan === "free" ? "Free" : null;
+}
+
+/** Keep the active workspace and its Members link visible, even with one workspace. */
+export function OrgSwitcher({ compact = false, showPlans = false }: { compact?: boolean; showPlans?: boolean }) {
   const TRANSPORT_ERROR = "Couldn't reach the server — please try again.";
-  const { data: orgs, isPending: orgsLoading } = authClient.useListOrganizations();
-  const { data: activeOrg } = authClient.useActiveOrganization();
-  const { orgs: orgsWithRoles } = useOrgs();
+  const { orgs, activeOrgId } = useOrgs();
+  const { config } = useAuthConfig();
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [switching, setSwitching] = useState(false);
+  const [position, setPosition] = useState<{ left: number; top: number }>();
   const ref = useRef<HTMLDivElement>(null);
   const btnRef = useRef<HTMLButtonElement>(null);
   const pointerToggled = useRef(false);
@@ -67,8 +61,6 @@ export function OrgSwitcher() {
     if (!open) return;
     function onKeyDown(e: KeyboardEvent) {
       if (e.key !== "Escape") return;
-      // Capture phase: this switcher is nested inside the account menu's
-      // popup, so the innermost open popup consumes Escape first.
       e.stopPropagation();
       setOpen(false);
       btnRef.current?.focus();
@@ -108,18 +100,17 @@ export function OrgSwitcher() {
     }
   };
 
-  const list = orgs ?? orgsWithRoles ?? [];
-  // Wait for both data sources before rendering. better-auth's
-  // useListOrganizations and our useOrgs load at different speeds —
-  // rendering during that gap causes a brief flash. After both resolve,
-  // self-hide when there's only one org (single-personal-workspace users).
-  const ready = !orgsLoading && orgsWithRoles.length > 0;
-  if (!ready) return null;
-  if (list.length <= 1) return null;
+  const activeOrg = orgs.find((org) => org.id === activeOrgId);
+  if (config?.authDisabled || !activeOrg) return null;
 
   async function switchTo(orgId: string) {
     // aria-disabled does not block a second activation; this guard does.
     if (switching) return;
+    if (orgId === activeOrgId) {
+      setOpen(false);
+      btnRef.current?.focus();
+      return;
+    }
     setSwitching(true);
     setError(null);
     let result: Awaited<ReturnType<typeof authClient.organization.setActive>>;
@@ -149,90 +140,85 @@ export function OrgSwitcher() {
     window.location.assign(new URL("/app", window.location.origin).href);
   }
 
-  const activeName = activeOrg?.name ?? orgsWithRoles.find((o) => o.id === (activeOrg?.id ?? ""))?.name ?? "Workspace";
-  const activeOrgInfo = orgsWithRoles.find((o) => o.id === (activeOrg?.id ?? ""));
-
   return (
-    <div
-      ref={ref}
-      className="relative"
-      onKeyDown={handleMenuKeyDown}
-      onBlur={handleMenuBlur}
-    >
+    <div ref={ref} className="relative" onKeyDown={handleMenuKeyDown} onBlur={handleMenuBlur}>
       <button
         ref={btnRef}
+        type="button"
         onClick={() => {
-          // The pointer press already closed the menu; its click must not
-          // toggle it back open.
           if (pointerToggled.current) {
             pointerToggled.current = false;
             return;
+          }
+          if (compact && !open) {
+            const trigger = btnRef.current?.getBoundingClientRect();
+            if (trigger) setPosition({ left: trigger.right + 8, top: trigger.top });
           }
           setOpen((v) => !v);
         }}
         onMouseDown={handleTriggerMouseDown}
         aria-expanded={open}
-        className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-800"
+        aria-label={`Workspace: ${activeOrg.name}`}
+        title={compact ? activeOrg.name : undefined}
+        className={`flex items-center gap-2 rounded-lg border border-zinc-200 text-left hover:bg-zinc-100 dark:border-zinc-800 dark:hover:bg-zinc-800 ${compact ? "size-9 justify-center" : "w-full px-2.5 py-1.5"}`}
       >
-        <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded bg-zinc-200 text-xs font-medium text-zinc-700 dark:bg-zinc-700 dark:text-zinc-200">
-          {(activeName || "?").charAt(0).toUpperCase()}
-        </div>
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-medium text-zinc-900 dark:text-zinc-50">
-            {activeName}
-          </p>
-          <p className="truncate text-xs text-zinc-400">
-            {activeOrgInfo?.plan === "team"
-              ? `Team · ${activeOrgInfo.memberCount}/${activeOrgInfo.seats ?? "?"} seats`
-              : activeOrgInfo?.plan === "pro"
-                ? "Pro"
-                : "Free"}
-          </p>
-        </div>
-        <svg className="h-4 w-4 shrink-0 text-zinc-400" viewBox="0 0 20 20" fill="currentColor">
-          <path fillRule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.17l3.71-3.94a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clipRule="evenodd" />
-        </svg>
+        <span aria-hidden="true" className="flex size-6 shrink-0 items-center justify-center rounded bg-zinc-200 text-xs font-medium text-zinc-700 dark:bg-zinc-800 dark:text-zinc-200">
+          {activeOrg.name.charAt(0).toUpperCase()}
+        </span>
+        {!compact && (
+          <>
+            <span className="min-w-0 flex-1">
+              <span className="block text-[11px] text-zinc-500 dark:text-zinc-400">Workspace</span>
+              <span className="block truncate text-sm font-medium text-zinc-900 dark:text-zinc-50">{activeOrg.name}</span>
+            </span>
+            <svg aria-hidden="true" className="size-4 shrink-0 text-zinc-400" viewBox="0 0 20 20" fill="currentColor">
+              <path fillRule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.17l3.71-3.94a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clipRule="evenodd" />
+            </svg>
+          </>
+        )}
       </button>
 
       {open && (
-        <div className="absolute bottom-full left-0 right-0 mb-1 rounded-lg border border-zinc-200 bg-white py-1 shadow-lg dark:border-zinc-800 dark:bg-zinc-950">
+        <div style={compact ? position : undefined}
+          className={`z-30 rounded-lg border border-zinc-200 bg-white py-1 shadow-lg dark:border-zinc-800 dark:bg-zinc-950 ${compact ? "fixed w-60" : "absolute inset-x-0 top-full mt-1"}`}>
           <div className="max-h-60 overflow-y-auto">
-            {/* Rows stay focusable while switching (aria-disabled, not
-                disabled): a native disable blurs the focused row, closing
-                the popup before a failed switch can show its error (#606). */}
-            {list.map((org) => {
-              const info = orgsWithRoles.find((o) => o.id === org.id);
-              const plan = info?.plan ?? "free";
+            {/* Keep rows focusable while switching so failures stay visible. */}
+            {orgs.map((org) => {
+              const plan = showPlans ? workspacePlan(org) : null;
+              const isActive = org.id === activeOrgId;
               return (
                 <button
                   key={org.id}
-                  onClick={() => switchTo(org.id)}
+                  type="button"
+                  onClick={() => void switchTo(org.id)}
+                  aria-current={isActive || undefined}
                   aria-disabled={switching || undefined}
-                  className={`flex w-full items-center justify-between px-3 py-2 text-left text-sm text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800${switching ? " opacity-50" : ""}`}
+                  className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800${switching ? " opacity-50" : ""}`}
                 >
-                  <div className="min-w-0 flex-1">
-                    <span className="truncate">{org.name}</span>
-                    <span className="ml-2 text-xs text-zinc-400">
-                      {plan === "team"
-                        ? `Team · ${info?.memberCount ?? 0}/${info?.seats ?? "?"} seats`
-                        : plan === "pro"
-                          ? "Pro"
-                          : "Free"}
-                    </span>
-                  </div>
-                  {org.id === (activeOrg?.id ?? "") && (
-                    <span className="ml-2 shrink-0 text-xs text-blue-600 dark:text-blue-400">active</span>
-                  )}
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate">{org.name}</span>
+                    {plan && <span className="block text-xs text-zinc-500 dark:text-zinc-400">{plan}</span>}
+                  </span>
+                  {isActive && <span className="shrink-0 text-xs text-blue-600 dark:text-blue-400">Active</span>}
                 </button>
               );
             })}
           </div>
 
           {error && (
-            <div className="border-t border-zinc-200 px-3 py-2 text-xs text-red-600 dark:border-zinc-800 dark:text-red-400">
+            <p role="alert" className="border-t border-zinc-200 px-3 py-2 text-xs text-red-600 dark:border-zinc-800 dark:text-red-400">
               {error}
-            </div>
+            </p>
           )}
+
+          <div className="border-t border-zinc-200 pt-1 dark:border-zinc-800">
+            <Link href="/app/members" aria-disabled={switching || undefined} onClick={(event) => {
+              if (switching) event.preventDefault();
+              else setOpen(false);
+            }} className="block px-3 py-2 text-sm text-zinc-700 hover:bg-zinc-100 aria-disabled:opacity-50 dark:text-zinc-300 dark:hover:bg-zinc-800">
+              Members
+            </Link>
+          </div>
         </div>
       )}
     </div>

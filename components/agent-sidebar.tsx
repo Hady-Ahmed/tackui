@@ -10,6 +10,7 @@ import { useBilling } from "@/lib/billing/use-billing";
 import { ConversationList } from "./conversation-list";
 import { SidebarActionMenu } from "./sidebar-action-menu";
 import { AccountMenu } from "./account-menu";
+import { OrgSwitcher } from "./org-switcher";
 import { ThemeToggle } from "./theme-toggle";
 import { MissionList } from "./missions/mission-list";
 import { missionNeedsYou } from "./missions/mission-display";
@@ -208,6 +209,10 @@ export function AgentSidebar({
           </button>
         </div>
 
+        <div className="shrink-0 px-3 [&:has(>div)]:pb-3">
+          <OrgSwitcher showPlans={billing !== null} />
+        </div>
+
         {missionsEnabled && (
           <SidebarTabs id={id} tab={selectedTab} onChange={onTabChange} needsAttention={needsAttention} />
         )}
@@ -312,6 +317,9 @@ export function AgentSidebar({
           <button type="button" onClick={onToggleCollapse} className={`mb-2 p-2 ${sidebarButton}`} aria-label="Expand sidebar" title="Expand sidebar">
             <span className="block rotate-180"><SidebarIcon name="back" /></span>
           </button>
+          <div className="shrink-0 [&:has(>div)]:mb-2">
+            <OrgSwitcher compact showPlans={billing !== null} />
+          </div>
           {missionsEnabled && <SidebarTabs id={`${id}-rail`} tab={selectedTab} onChange={onTabChange} needsAttention={needsAttention} compact />}
           <div
             id={`${id}-rail-chat-panel`}

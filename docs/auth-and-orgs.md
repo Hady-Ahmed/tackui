@@ -151,16 +151,14 @@ configured external provider. Register the exact
 
 (SaaS team plan + self-host multi-user.)
 
-- `components/org-switcher.tsx` — pure switcher dropdown. Self-renders
-  only when the user belongs to >1 org (Free/Pro users with one personal
-  org never see it; appears when they create additional workspaces or get
-  invited to someone else's team). Shows per-org plan badges (Free/Pro/Team
-  + seat count) in the dropdown. Switching calls
-  `authClient.organization.setActive` then hard-navigates to `/app`.
+- `components/org-switcher.tsx` — separate control in the chat sidebar.
+  Shows the active workspace even for a single workspace, with a **Members**
+  link in the menu. Plan and seat labels appear when billing is enabled.
+  Switching calls `authClient.organization.setActive` then hard-navigates
+  to `/app`.
 - `components/new-workspace-dialog.tsx` — create-new-workspace modal,
   always available on SaaS (rendered from the account menu's "New
-  workspace" button, not the switcher, so it's reachable even when the
-  user has only one org and the switcher is hidden). Calls
+  workspace" button). Calls
   `authClient.organization.create`. New workspaces start on Free (3
   agents, 1 member, no invites); upgrade to Team from the account menu
   after switching to the new workspace.
@@ -184,8 +182,11 @@ configured external provider. Register the exact
   (top-level string in better-auth's response, not a nested object).
   Refreshes the `useInvitations` cache on accept/reject so the
   account-menu badge updates immediately.
-- `app/app/members/page.tsx` — workspace member management (org
-  owners/admins). Roster via `listMembers` — one role indicator per
+- `app/app/members/page.tsx` — roster and workspace member management.
+  Owners and admins can **Invite member** from this page when the plan
+  supports invitations. The pending list refreshes after sending. The
+  roster loads independently of pending invitations, which only workspace
+  owners and admins can request. Roster via `listMembers` — one role indicator per
   row: the role select for viewers who can change the role, a static
   badge otherwise (read-only viewers, self rows, owner rows seen by
   non-owner managers). Remove a member (inline confirm) via
@@ -210,9 +211,8 @@ configured external provider. Register the exact
   `membershipLimit` checks acceptance. In SaaS, a Postgres advisory lock
   covers the seat check and acceptance per workspace across app replicas.
   If the last seat fills, the other invitation stays pending. Redirects to `/app` under solo
-  mode (no multi-user meaning). The account menu's "Manage members"
-  link is gated identically to "Invite member" (`canManage &&
-  maxMembers === null` — self-host or Team plan). Billing buttons
+  mode (no multi-user meaning). **Invite member** is available for self-host
+  workspaces and Team plans. Billing buttons
   (Upgrade plan + Manage subscription) in the account menu are
   `canManage`-gated (owner/admin only) to match the server's
   `canManageAgents` check — members no longer see dead buttons that

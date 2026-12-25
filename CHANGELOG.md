@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: Put workspace switching and members in the sidebar.** The
+  active workspace is visible above Chat and Missions. Members can open
+  the roster without loading pending invitations. Owners and admins can
+  invite directly from Members when the workspace supports it.
+
 - **Changed: Clarify Etsy setup and connection status.** Register the Seller
   App before authorizing the shop. Connected shops show their name and status
   first, with credentials and OAuth details under Manage. HTTP callbacks

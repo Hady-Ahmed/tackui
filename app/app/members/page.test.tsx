@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { OrgMember } from "@/lib/org-members";
 import MembersPage from "./page";
 
@@ -14,7 +14,7 @@ import MembersPage from "./page";
  * (read-only viewers, self rows, owner rows seen by non-owner
  * managers) and keeps showing the raw role text.
  *
- * The page's data hooks (session, auth config, can-manage, orgs,
+ * The page's data hooks (session, auth config, orgs,
  * billing) and the org-members wrappers are mocked at the module
  * boundary (next/navigation too); back-to-chat is stubbed. RTL cleanup
  * runs in afterEach (vitest's `globals: false` disables auto-cleanup).
@@ -23,8 +23,7 @@ import MembersPage from "./page";
  */
 
 const h = vi.hoisted(() => ({
-  // canManage mirrors useCanManageAgents' `boolean | null` contract.
-  canManage: { value: true as boolean | null },
+  role: { value: "owner" },
   sessionUserId: { value: "user-me" },
   members: {
     value: [] as Array<{
@@ -43,6 +42,7 @@ const h = vi.hoisted(() => ({
       status: string;
     }>,
   },
+  listInvitations: vi.fn(),
 }));
 
 // The router payload is hoisted once (the app/agents/page.test.tsx
@@ -83,13 +83,6 @@ const authConfigHook = vi.hoisted(() =>
   })),
 );
 
-const canManageHook = vi.hoisted(() =>
-  vi.fn<() => { canManage: boolean | null; loading: boolean }>(() => ({
-    canManage: h.canManage.value,
-    loading: false,
-  })),
-);
-
 const orgsHook = vi.hoisted(() =>
   vi.fn<
     () => {
@@ -114,7 +107,7 @@ const orgsHook = vi.hoisted(() =>
         id: "org-1",
         name: "Acme",
         slug: "acme",
-        role: "owner",
+        role: h.role.value,
         plan: "self-host",
         seats: null,
         memberCount: 0,
@@ -138,10 +131,6 @@ vi.mock("@/lib/auth/use-auth-config", () => ({
   useAuthConfig: authConfigHook,
 }));
 
-vi.mock("@/lib/auth/use-can-manage-agents", () => ({
-  useCanManageAgents: canManageHook,
-}));
-
 vi.mock("@/lib/billing/use-orgs", () => ({ useOrgs: orgsHook }));
 
 vi.mock("@/lib/billing/use-billing", () => ({
@@ -150,10 +139,14 @@ vi.mock("@/lib/billing/use-billing", () => ({
 
 vi.mock("@/components/back-to-chat", () => ({ BackToChat: () => null }));
 
+vi.mock("@/components/invite-dialog", () => ({
+  InviteDialog: ({ open, onInvited }: { open: boolean; onInvited: () => void }) => open
+    ? <button type="button" onClick={onInvited}>Send test invite</button> : null,
+}));
+
 vi.mock("@/lib/org-members", () => ({
   listMembers: () => Promise.resolve({ data: h.members.value, error: null }),
-  listInvitations: () =>
-    Promise.resolve({ data: h.invitations.value, error: null }),
+  listInvitations: h.listInvitations,
   removeMember: vi.fn(() =>
     Promise.resolve({ data: { memberId: "" }, error: null }),
   ),
@@ -193,10 +186,11 @@ async function rowFor(email: string) {
 describe("MembersPage — one role indicator per row (#491)", () => {
   beforeEach(() => {
     memberSeq = 0;
-    h.canManage.value = true;
+    h.role.value = "owner";
     h.sessionUserId.value = "user-me";
     h.members.value = [];
     h.invitations.value = [];
+    h.listInvitations.mockReset().mockImplementation(async () => ({ data: h.invitations.value, error: null }));
   });
 
   afterEach(() => {
@@ -240,7 +234,7 @@ describe("MembersPage — one role indicator per row (#491)", () => {
   });
 
   it("a read-only viewer gets the badge — no select anywhere", async () => {
-    h.canManage.value = false;
+    h.role.value = "member";
     h.members.value = [
       member({
         id: "m-me",
@@ -260,6 +254,9 @@ describe("MembersPage — one role indicator per row (#491)", () => {
     renderPage();
 
     await rowFor("alice@example.com");
+    expect(h.listInvitations).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Invite member" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Leave" })).toBeTruthy();
     expect(screen.queryByRole("combobox")).toBeNull();
     // Every row still shows its role text, as the static pill.
     const badges = screen.getAllByText("member");
@@ -274,6 +271,7 @@ describe("MembersPage — one role indicator per row (#491)", () => {
     // server blocks admins from changing owners' roles, so the owner
     // row gets the badge while a regular member's row still gets the
     // select.
+    h.role.value = "admin";
     h.members.value = [
       member({
         id: "m-me",
@@ -308,6 +306,22 @@ describe("MembersPage — one role indicator per row (#491)", () => {
     // still manageable.
     const bobRow = await rowFor("bob@example.com");
     expect(within(bobRow).getByRole("combobox")).toBeTruthy();
+  });
+
+  it("keeps the roster when the invitations request fails", async () => {
+    h.members.value = [member({ email: "owner@example.com" })];
+    h.listInvitations.mockResolvedValueOnce({ data: null, error: { message: "Invitations unavailable" } });
+    renderPage();
+    expect(await rowFor("owner@example.com")).toBeTruthy();
+    expect((await screen.findByRole("alert")).textContent).toBe("Invitations unavailable");
+  });
+
+  it("lets owners invite from the roster and refreshes pending invitations after sending", async () => {
+    renderPage();
+    fireEvent.click(screen.getByRole("button", { name: "Invite member" }));
+    h.invitations.value = [{ id: "invite-1", email: "teammate@example.com", role: "member", status: "pending" }];
+    fireEvent.click(screen.getByRole("button", { name: "Send test invite" }));
+    expect(await screen.findByText("teammate@example.com")).toBeTruthy();
   });
 
   it("the viewer's own row shows the badge — no select on self", async () => {

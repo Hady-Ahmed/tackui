@@ -42,6 +42,8 @@ vi.mock("./account-menu", () => ({
   AccountMenu: () => null,
 }));
 
+vi.mock("./org-switcher", () => ({ OrgSwitcher: () => null }));
+
 vi.mock("./theme-toggle", () => ({
   ThemeToggle: () => null,
 }));

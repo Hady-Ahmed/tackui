@@ -18,7 +18,7 @@ import { AccountMenu } from "./account-menu";
  * repo's component-test template (components/catalog-admin.test.tsx).
  */
 
-const { signOut, push, refresh, sessionState, authConfig, orgSwitcherState } =
+const { signOut, push, refresh, sessionState, authConfig } =
   vi.hoisted(() => ({
     signOut: vi.fn(
       async (): Promise<{ error: { message?: string } | null }> => ({
@@ -40,7 +40,6 @@ const { signOut, push, refresh, sessionState, authConfig, orgSwitcherState } =
       authDisabled: false,
       user: null as { name?: string; email?: string } | null,
     },
-    orgSwitcherState: { real: false },
   }));
 
 vi.mock("next/navigation", () => ({
@@ -53,19 +52,6 @@ vi.mock("@/lib/auth/auth-client", () => ({
       data: sessionState.session,
       isPending: false,
     }),
-    useListOrganizations: () => ({
-      data: [
-        { id: "org-1", name: "Personal", slug: "personal" },
-        { id: "org-2", name: "Tack UI", slug: "tack-ui" },
-      ],
-      isPending: false,
-    }),
-    useActiveOrganization: () => ({
-      data: { id: "org-1", name: "Personal", slug: "personal" },
-    }),
-    organization: {
-      setActive: async () => ({ error: null }),
-    },
     signOut,
   },
 }));
@@ -105,43 +91,6 @@ vi.mock("@/lib/billing/use-invitations", () => ({
   useInvitations: () => ({ count: 0, invitations: [], refresh: () => {} }),
 }));
 
-vi.mock("@/lib/billing/use-orgs", () => ({
-  useOrgs: () => ({
-    orgs: [
-      {
-        id: "org-1",
-        name: "Personal",
-        slug: "personal",
-        role: "owner",
-        plan: "free",
-        seats: null,
-        memberCount: 1,
-      },
-      {
-        id: "org-2",
-        name: "Tack UI",
-        slug: "tack-ui",
-        role: "owner",
-        plan: "free",
-        seats: null,
-        memberCount: 1,
-      },
-    ],
-    activeOrgId: "org-1",
-    canCreateOrg: true,
-    seats: null,
-    memberCount: 1,
-    refresh: () => {},
-  }),
-}));
-
-vi.mock("@/components/org-switcher", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./org-switcher")>();
-  return {
-    OrgSwitcher: () => (orgSwitcherState.real ? <actual.OrgSwitcher /> : null),
-  };
-});
-vi.mock("@/components/invite-dialog", () => ({ InviteDialog: () => null }));
 vi.mock("@/components/upgrade-dialog", () => ({ UpgradeDialog: () => null }));
 vi.mock("@/components/new-workspace-dialog", () => ({
   NewWorkspaceDialog: () => null,
@@ -439,13 +388,11 @@ describe("AccountMenu — keyboard dismissal and trigger state (#606)", () => {
     };
     authConfig.authDisabled = false;
     authConfig.user = null;
-    orgSwitcherState.real = false;
   });
 
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
-    orgSwitcherState.real = false;
   });
 
   it("the trigger reports aria-expanded as the popup opens and closes", () => {
@@ -715,32 +662,11 @@ describe("AccountMenu — keyboard dismissal and trigger state (#606)", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("Escape closes the nested org popup first, then the account menu", () => {
-    orgSwitcherState.real = true;
-    render(<AccountMenu collapsed />);
-    const accountTrigger = screen.getByRole("button", { name: "Ada Lovelace" });
-    fireEvent.click(accountTrigger);
-
-    const orgTrigger = screen.getByRole("button", { name: /Personal/ });
-    fireEvent.click(orgTrigger);
-
-    expect(screen.getByRole("button", { name: /Tack UI/ })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Sign out" })).toBeTruthy();
-
-    // The org's document capture listener consumes the first Escape.
-    fireEvent.keyDown(screen.getByRole("button", { name: /Tack UI/ }), {
-      key: "Escape",
-    });
-    expect(screen.queryByRole("button", { name: /Tack UI/ })).toBeNull();
-    expect(document.activeElement).toBe(orgTrigger);
-    expect(screen.getByRole("button", { name: "Sign out" })).toBeTruthy();
-    expect(accountTrigger.getAttribute("aria-expanded")).toBe("true");
-
-    // The second Escape reaches the account's document bubble listener.
-    fireEvent.keyDown(orgTrigger, { key: "Escape" });
-    expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull();
-    expect(accountTrigger.getAttribute("aria-expanded")).toBe("false");
-    expect(document.activeElement).toBe(accountTrigger);
+  it("leaves workspace switching and member management to the workspace control", () => {
+    renderMenu();
+    expect(screen.queryByRole("button", { name: /Workspace:/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Invite member" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Manage members" })).toBeNull();
   });
 });
 

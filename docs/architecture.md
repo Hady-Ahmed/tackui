@@ -469,7 +469,9 @@ follow in their original workspace order. The browser remembers the order
 and selected agent for that workspace across reloads. **All agents** opens
 an alphabetical list searchable by name and description.
 **Add agent** opens links to create an agent or browse the catalog, and
-**Knowledge bases** opens the workspace's document library.
+The **Workspace** control above the view tabs names the active workspace,
+switches workspaces, and opens **Members**. **Knowledge bases** opens the
+workspace's document library.
 
 Conversations start with the 25 most recent for the selected agent. **Load
 older conversations** appends another page. Each conversation's actions menu

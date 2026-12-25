@@ -11,7 +11,7 @@
  * The journey:
  * 1. The owner (seed admin) creates one probe thread in their workspace,
  *    then invites the seeded second user by email through the real
- *    invite dialog (account menu → "Invite member"). The pending
+ *    invite dialog (workspace switcher → Members → "Invite member"). The pending
  *    invitation shows on /app/members.
  * 2. The member (seeded, pre-verified, plain user) logs in — their first
  *    session ever, so the app's session hook creates their personal
@@ -146,6 +146,10 @@ function accountMenuButton(page: Page, email: string) {
   return page.getByRole("button", { name: new RegExp(email.replace(/\./g, "\\.")) });
 }
 
+function workspaceButton(page: Page, name: string) {
+  return page.getByRole("button", { name: `Workspace: ${name}`, exact: true });
+}
+
 /** The invite dialog's panel. Every dialog-internal step of the invite
  * interaction is scoped to it (#517): a click or assertion can only
  * resolve inside the dialog, so a dialog that closed spuriously fails
@@ -167,7 +171,7 @@ function agentRow(page: Page, name: string) {
   return page.locator("table tbody tr").filter({ hasText: name });
 }
 
-test("the owner invites the member by email through the account menu", async ({
+test("the owner invites the member by email from the Members page", async ({
   browser,
 }) => {
   const context = await browser.newContext({ storageState: adminSession });
@@ -221,7 +225,8 @@ test("the owner invites the member by email through the account menu", async ({
   // The real invite dialog — the self-host copy (seats are unlimited
   // with billing off) pins the seats-null path too.
   await page.goto("/app");
-  await accountMenuButton(page, "e2e-admin@test.local").click();
+  await workspaceButton(page, OWNER_ORG_NAME).click();
+  await page.getByRole("link", { name: "Members", exact: true }).click();
   await page
     .getByRole("button", { name: "Invite member", exact: true })
     .click();
@@ -254,17 +259,11 @@ test("the owner invites the member by email through the account menu", async ({
   });
   await expect(sendButton).toBeEnabled();
   await sendButton.click();
-  // The success pane replaces the form (role defaults to Member — the
-  // members page below pins the role it was sent with). Scoped to the
-  // dialog like the steps above: only a banner inside this dialog
-  // counts. The pane now also offers Done and Invite another (#576); this
-  // test still leaves via the hard navigation below, which dismisses the
-  // dialog with the page.
+  // The success pane replaces the form. Closing it reveals the updated
+  // pending list on the same page, with the default Member role.
   await expect(dialog.getByText(/Invitation sent to/)).toBeVisible();
+  await dialog.getByRole("button", { name: "Done", exact: true }).click();
 
-  // The pending invitation is visible to the owner on the members page —
-  // addressed to the member, with the role and status the UI exposes.
-  await page.goto("/app/members");
   await expect(pendingRow).toBeVisible();
   await expect(
     pendingRow.getByText("Invited as member", { exact: true }),
@@ -343,19 +342,14 @@ test("the member accepts the invitation and joins the owner's workspace", async 
   await expect(page.getByText("No pending invitations.")).toBeVisible();
 
   // better-auth's acceptance auto-activates the invited workspace — the
-  // switcher (self-rendering now that the member belongs to two) already
-  // names it, so joining needs no extra step.
+  // sidebar switcher already names it, so joining needs no extra step.
   // Scoped to the header: the empty state renders its own second
   // "Back to chat" link (both target /app).
   await page
     .getByRole("banner")
     .getByRole("link", { name: "Back to chat" })
     .click();
-  await accountMenuButton(page, "e2e-member@test.local").click();
-  // Not exact: the switcher folds the plan badge into its accessible name.
-  await expect(
-    page.getByRole("button", { name: /E2E Admin's workspace/ }),
-  ).toBeVisible();
+  await expect(workspaceButton(page, OWNER_ORG_NAME)).toBeVisible();
 
   // The workspace agent is now visible in the member's session — org
   // scoping with a real membership.
@@ -365,12 +359,9 @@ test("the member accepts the invitation and joins the owner's workspace", async 
   // The switcher's own affordance, both ways: back to the member's
   // personal workspace — the agent vanishes (visibility follows the
   // active org, not just membership) — then forward again for the chat.
-  // (The account menu lives in the chat sidebar; /agents is standalone.)
+  // (The workspace switcher lives in the chat sidebar; /agents is standalone.)
   await page.goto("/app");
-  await accountMenuButton(page, "e2e-member@test.local").click();
-  // The closed switcher reads the owner's workspace (not exact: plan
-  // badge folded into the name); opening it reveals the workspace rows.
-  await page.getByRole("button", { name: /E2E Admin's workspace/ }).click();
+  await workspaceButton(page, OWNER_ORG_NAME).click();
   // With the dropdown open, this name can only be the personal-org row —
   // the closed switcher still reads the owner's workspace.
   await page.getByRole("button", { name: /E2E Member's workspace/ }).click();
@@ -378,11 +369,10 @@ test("the member accepts the invitation and joins the owner's workspace", async 
   // agents, so the chat area renders its empty state (and no input).
   await expect(page.getByText("No agents yet.", { exact: true })).toBeVisible();
 
-  await accountMenuButton(page, "e2e-member@test.local").click();
   // Symmetric: the closed switcher now reads the personal workspace;
   // opening it and picking the owner's-org row (the only match for this
   // name while the dropdown is open).
-  await page.getByRole("button", { name: /E2E Member's workspace/ }).click();
+  await workspaceButton(page, "E2E Member's workspace").click();
   await page.getByRole("button", { name: /E2E Admin's workspace/ }).click();
   // Post-nav settle signal: the workspace agent auto-selected, so the
   // chat input exists again.

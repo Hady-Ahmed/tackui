@@ -12,8 +12,6 @@ import { useAuthConfig } from "@/lib/auth/use-auth-config";
 import { useCanManageAgents } from "@/lib/auth/use-can-manage-agents";
 import { useBilling } from "@/lib/billing/use-billing";
 import { useInvitations } from "@/lib/billing/use-invitations";
-import { OrgSwitcher } from "@/components/org-switcher";
-import { InviteDialog } from "@/components/invite-dialog";
 import { UpgradeDialog } from "@/components/upgrade-dialog";
 import { NewWorkspaceDialog } from "@/components/new-workspace-dialog";
 
@@ -29,7 +27,6 @@ export function AccountMenu({ collapsed = false }: { collapsed?: boolean } = {})
   const { count: pendingInvites } = useInvitations(session?.user.emailVerified === true);
   const router = useRouter();
   const [open, setOpen] = useState(false);
-  const [inviteOpen, setInviteOpen] = useState(false);
   const [upgradeOpen, setUpgradeOpen] = useState(false);
   const [newWorkspaceOpen, setNewWorkspaceOpen] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -318,7 +315,6 @@ export function AccountMenu({ collapsed = false }: { collapsed?: boolean } = {})
 
       {createPortal(
         <>
-          <InviteDialog open={inviteOpen} onClose={() => setInviteOpen(false)} />
           <UpgradeDialog open={upgradeOpen} onClose={() => setUpgradeOpen(false)} />
           <NewWorkspaceDialog open={newWorkspaceOpen} onClose={() => setNewWorkspaceOpen(false)} />
         </>,
@@ -327,9 +323,6 @@ export function AccountMenu({ collapsed = false }: { collapsed?: boolean } = {})
 
       {open && (
         <div className={popupClassName} style={popupStyle}>
-          <div className="px-1 py-1">
-            <OrgSwitcher />
-          </div>
           {pendingInvites > 0 && (
             <button
               onClick={() => {
@@ -342,34 +335,6 @@ export function AccountMenu({ collapsed = false }: { collapsed?: boolean } = {})
               <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-blue-600 px-1.5 text-xs font-medium text-white">
                 {pendingInvites}
               </span>
-            </button>
-          )}
-          {canManage && (billing === null || billing.limits?.maxMembers === null) && (
-            <button
-              onClick={() => {
-                setInviteOpen(true);
-                setOpen(false);
-              }}
-              className="block w-full px-3 py-2 text-left text-sm text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
-            >
-              Invite member
-            </button>
-          )}
-          {/* Manage members — roster + remove + role change + cancel
-              invites. Gated identically to "Invite member" (self-host
-              or team plan, where multi-member workspaces exist). Free/pro
-              personal orgs have maxMembers === 1, so there's no one to
-              manage but yourself — hidden there, same as the invite
-              button. */}
-          {canManage && (billing === null || billing.limits?.maxMembers === null) && (
-            <button
-              onClick={() => {
-                router.push("/app/members");
-                setOpen(false);
-              }}
-              className="block w-full px-3 py-2 text-left text-sm text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
-            >
-              Manage members
             </button>
           )}
           {/* API keys — the runner's BYOK credentials (per-user, available
@@ -395,10 +360,7 @@ export function AccountMenu({ collapsed = false }: { collapsed?: boolean } = {})
           >
             Connections
           </button>
-          {/* New workspace — always available on SaaS. Lives here (not in
-              the org switcher) so it's reachable even when the user has
-              only one org and the switcher is hidden. Free workspaces
-              start with 3 agents, 1 member, no invites. */}
+          {/* New workspaces start on Free with 3 agents and 1 member. */}
           {billing && (
             <button
               onClick={() => {

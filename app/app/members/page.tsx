@@ -3,12 +3,12 @@
 import { useEffect, useState, useRef, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { useAuthConfig } from "@/lib/auth/use-auth-config";
-import { useCanManageAgents } from "@/lib/auth/use-can-manage-agents";
 import { useOrgs } from "@/lib/billing/use-orgs";
 import { useBilling } from "@/lib/billing/use-billing";
 import { resetInvitationsCache } from "@/lib/billing/use-invitations";
 import { authClient } from "@/lib/auth/auth-client";
 import { BackToChat } from "@/components/back-to-chat";
+import { InviteDialog } from "@/components/invite-dialog";
 import {
   listMembers,
   removeMember,
@@ -21,9 +21,8 @@ import {
 } from "@/lib/org-members";
 
 /**
- * Workspace member management — roster + remove + role change + cancel
- * pending invites. Reached from the account menu's "Manage members"
- * link (org owners/admins only).
+ * Members can see the workspace roster. Owners and admins can also
+ * manage roles and invitations, subject to Better Auth's permissions.
  *
  * Uses better-auth's organization client via lib/org-members.ts. The
  * server-side permission checks (owner/admin can remove; sole owner
@@ -38,15 +37,17 @@ const ONLY_OWNER_CODE = "YOU_CANNOT_LEAVE_THE_ORGANIZATION_AS_THE_ONLY_OWNER";
 
 export default function MembersPage() {
   const { config, loading: configLoading } = useAuthConfig();
-  const { canManage } = useCanManageAgents();
   const { orgs, activeOrgId, refresh: refreshOrgs } = useOrgs();
-  const { billing } = useBilling();
+  const { billing, loading: billingLoading } = useBilling();
   const { data: session } = authClient.useSession();
   const router = useRouter();
 
   const [members, setMembers] = useState<OrgMember[]>([]);
   const [invitations, setInvitations] = useState<SentInvitation[]>([]);
   const [loading, setLoading] = useState(true);
+  const [rosterError, setRosterError] = useState<string | null>(null);
+  const [invitationError, setInvitationError] = useState<string | null>(null);
+  const [inviteOpen, setInviteOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [actioning, setActioning] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
@@ -54,16 +55,10 @@ export default function MembersPage() {
 
   const activeOrg = orgs.find((o) => o.id === activeOrgId);
   const myId = session?.user?.id;
-  // Whether the current user is an owner of the active org, and how many
-  // owners the org has — used to gate actions the server would reject:
-  // only owners can remove/leave-as-owner, and the sole owner can't
-  // leave (no one to take over). Computed from the roster so it stays
-  // correct after every mutation.
-  const myMember = members.find((m) => m.userId === myId);
-  const amOwner = myMember?.role
-    .split(",")
-    .map((r) => r.trim())
-    .includes("owner");
+  const roles = activeOrg?.role.split(",").map((role) => role.trim()) ?? [];
+  const amOwner = roles.includes("owner");
+  const canManage = amOwner || roles.includes("admin");
+  const canInvite = canManage && !billingLoading && (billing === null || billing.limits.maxMembers === null);
   const ownerCount = members.filter((m) =>
     m.role.split(",").map((r) => r.trim()).includes("owner"),
   ).length;
@@ -78,17 +73,29 @@ export default function MembersPage() {
   const overMemberCap =
     canManage && memberCap !== null && members.length > memberCap;
 
-  const load = useCallback(async () => {
+  const loadRoster = useCallback(async () => {
     setLoading(true);
-    setError(null);
-    const [m, inv] = await Promise.all([listMembers(), listInvitations()]);
-    if (m.error || inv.error) {
-      setError(m.error?.message ?? inv.error?.message ?? "Failed to load");
-    } else {
-      setMembers(m.data ?? []);
-      setInvitations(inv.data ?? []);
+    setRosterError(null);
+    try {
+      const result = await listMembers();
+      if (result.error) setRosterError(result.error.message);
+      else setMembers(result.data ?? []);
+    } catch {
+      setRosterError("Couldn't load workspace members. Try again.");
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
+  }, []);
+
+  const loadPendingInvitations = useCallback(async () => {
+    setInvitationError(null);
+    try {
+      const result = await listInvitations();
+      if (result.error) setInvitationError(result.error.message);
+      else setInvitations(result.data ?? []);
+    } catch {
+      setInvitationError("Couldn't load pending invitations. Try again.");
+    }
   }, []);
 
   // Redirect in solo mode (no multi-user meaning). Mirrors the account
@@ -100,14 +107,18 @@ export default function MembersPage() {
     }
   }, [configLoading, config?.authDisabled, router]);
 
-  const loadRef = useRef(load);
+  const rosterLoader = useRef(loadRoster);
+  const invitationLoader = useRef(loadPendingInvitations);
   useEffect(() => {
-    loadRef.current = load;
-  });
+    rosterLoader.current = loadRoster;
+    invitationLoader.current = loadPendingInvitations;
+  }, [loadRoster, loadPendingInvitations]);
   useEffect(() => {
-    if (config?.authDisabled) return;
-    loadRef.current();
-  }, [config?.authDisabled]);
+    if (!configLoading && !config?.authDisabled) void rosterLoader.current();
+  }, [configLoading, config?.authDisabled]);
+  useEffect(() => {
+    if (!configLoading && !config?.authDisabled && canManage) void invitationLoader.current();
+  }, [activeOrgId, canManage, configLoading, config?.authDisabled]);
 
   function messageFor(err: OrgMemberError, fallback: string): string {
     if (err.code === ONLY_OWNER_CODE) {
@@ -137,7 +148,7 @@ export default function MembersPage() {
     }
     setNotice("Member removed.");
     refreshOrgs();
-    await load();
+    await loadRoster();
   }
 
   async function onLeave(member: OrgMember) {
@@ -164,7 +175,7 @@ export default function MembersPage() {
       return;
     }
     setNotice("Role updated.");
-    await load();
+    await loadRoster();
   }
 
   async function onCancel(inv: SentInvitation) {
@@ -178,7 +189,7 @@ export default function MembersPage() {
     setNotice("Invitation cancelled.");
     resetInvitationsCache();
     refreshOrgs();
-    await load();
+    await loadPendingInvitations();
   }
 
   if (configLoading) {
@@ -197,7 +208,7 @@ export default function MembersPage() {
   return (
     <div className="min-h-screen bg-zinc-50 dark:bg-black">
       <div className="mx-auto max-w-2xl px-4 py-6 md:px-6 md:py-10 text-zinc-900 dark:text-zinc-100">
-        <header className="mb-8 flex items-center justify-between gap-3">
+        <header className="mb-8 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-2xl font-semibold text-zinc-900 dark:text-zinc-50">
               Members
@@ -208,8 +219,18 @@ export default function MembersPage() {
                 : "Workspace members."}
             </p>
           </div>
-          <BackToChat />
+          <div className="flex flex-wrap items-center gap-2">
+            {canInvite && (
+              <button type="button" onClick={() => setInviteOpen(true)}
+                className="rounded-lg bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700">
+                Invite member
+              </button>
+            )}
+            <BackToChat />
+          </div>
         </header>
+
+        {canInvite && <InviteDialog open={inviteOpen} onClose={() => setInviteOpen(false)} onInvited={loadPendingInvitations} />}
 
       {error && (
         <div className="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
@@ -241,10 +262,13 @@ export default function MembersPage() {
           )}
 
           {/* Members roster */}
-          <h2 className="mt-8 text-sm font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
-            Members
-          </h2>
-          {members.length === 0 ? (
+          <h2 className="sr-only">Workspace members</h2>
+          {rosterError ? (
+            <div className="mt-2 flex flex-wrap items-center gap-3">
+              <p role="alert" className="text-sm text-red-700 dark:text-red-300">{rosterError}</p>
+              <button type="button" onClick={() => void loadRoster()} className="text-sm underline">Retry</button>
+            </div>
+          ) : members.length === 0 ? (
             <p className="mt-2 text-sm text-zinc-500">No members found.</p>
           ) : (
             <ul className="mt-2 divide-y divide-zinc-200 dark:divide-zinc-800">
@@ -357,11 +381,17 @@ export default function MembersPage() {
           )}
 
           {/* Pending invitations */}
-          {invitations.length > 0 && (
+          {canManage && (invitations.length > 0 || invitationError) && (
             <>
               <h2 className="mt-8 text-sm font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
                 Pending invitations
               </h2>
+              {invitationError && (
+                <div className="mt-2 flex flex-wrap items-center gap-3">
+                  <p role="alert" className="text-sm text-red-700 dark:text-red-300">{invitationError}</p>
+                  <button type="button" onClick={() => void loadPendingInvitations()} className="text-sm underline">Retry invitations</button>
+                </div>
+              )}
               <ul className="mt-2 divide-y divide-zinc-200 dark:divide-zinc-800">
                 {invitations.map((inv) => (
                   <li
@@ -378,17 +408,13 @@ export default function MembersPage() {
                       <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-700 dark:bg-amber-950 dark:text-amber-300">
                         pending
                       </span>
-                      {canManage && (
-                        <button
-                          onClick={() => onCancel(inv)}
-                          disabled={actioning === inv.id}
-                          className="rounded-lg border border-zinc-300 px-3 py-1.5 text-xs font-medium text-zinc-700 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300"
-                        >
-                          {actioning === inv.id
-                            ? "Cancelling…"
-                            : "Cancel invite"}
-                        </button>
-                      )}
+                      <button
+                        onClick={() => onCancel(inv)}
+                        disabled={actioning === inv.id}
+                        className="rounded-lg border border-zinc-300 px-3 py-1.5 text-xs font-medium text-zinc-700 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300"
+                      >
+                        {actioning === inv.id ? "Cancelling…" : "Cancel invite"}
+                      </button>
                     </div>
                   </li>
                 ))}
