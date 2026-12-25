@@ -244,6 +244,7 @@ function stubMissionFetch(options: {
         const body = JSON.parse(String(init?.body)) as {
           title?: string;
           emailNotifications?: boolean;
+          ownerAlerts?: boolean;
           schedule?: PublicMission["schedule"];
           constraints?: string | null;
         };
@@ -254,6 +255,7 @@ function stubMissionFetch(options: {
           ...(body.title !== undefined ? { title: body.title } : {}),
           emailNotifications:
             body.emailNotifications ?? state.mission.emailNotifications,
+          ownerAlerts: body.ownerAlerts ?? state.mission.ownerAlerts,
         };
         return jsonResponse({ mission: state.mission });
       }
@@ -1533,10 +1535,11 @@ it("changes a sleeping mission to weekly without starting a run", async () => {
   render(<MissionView missionId="m1" onMissionChanged={() => {}} />);
   fireEvent.click(await screen.findByRole("tab", { name: "Plan" }));
   const plan = screen.getByRole("tabpanel", { name: "Plan" });
-  expect(within(plan).queryByText(/Check-in schedule|Run when something happens/)).toBeNull();
+  expect(within(plan).queryByText(/Check-in schedule|Early alerts|Run when something happens/i)).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Mission settings" }));
   const settings = screen.getByRole("dialog", { name: "Mission settings" });
   expect(within(settings).getByText("Daily at 10:00 (UTC)")).toBeTruthy();
+  expect(within(settings).getByText(/The agent checks in on this schedule/)).toBeTruthy();
   const triggers = within(settings).getByText("Run when something happens");
   expect(triggers.closest("details")?.open).toBe(false);
   const close = within(settings).getByRole("button", { name: "Close" });
@@ -1561,6 +1564,47 @@ it("changes a sleeping mission to weekly without starting a run", async () => {
   await screen.findByRole("button", { name: "Edit constraints" });
   expect(state.mission.constraints).toBe("Drafts only");
   expect(state.mission.status).toBe("waiting");
+});
+
+it("explains the completed mission’s schedule and saves early alerts separately", async () => {
+  const { fetchMock } = stubMissionFetch({ initial: mission({ status: "completed", schedule: null }) });
+  render(<MissionView missionId="m1" onMissionChanged={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Mission settings" }));
+  const settings = within(screen.getByRole("dialog", { name: "Mission settings" }));
+  expect(settings.getByText("Until done")).toBeTruthy();
+  expect(settings.getByText(/the goal is met/)).toBeTruthy();
+  expect(settings.getByText(/After reopening it.*waiting, paused, or blocked/)).toBeTruthy();
+  expect(settings.queryByRole("button", { name: "Edit schedule" })).toBeNull();
+
+  const alerts = settings.getByRole<HTMLInputElement>("checkbox", { name: "Allow early alerts" });
+  fireEvent.click(alerts);
+  await waitFor(() => expect(alerts.checked).toBe(true));
+  expect(fetchMock).toHaveBeenCalledWith("/api/missions/m1", expect.objectContaining({
+    method: "PATCH", body: JSON.stringify({ ownerAlerts: true }),
+  }));
+  await waitFor(() => expect(alerts.disabled).toBe(false));
+  fireEvent.click(settings.getByRole("button", { name: "Close" }));
+  fireEvent.click(screen.getByRole("button", { name: "Mission settings" }));
+  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Allow early alerts" }).checked).toBe(true);
+});
+
+it("explains when schedule and early alerts can be edited during a run", async () => {
+  stubMissionFetch({ initial: mission({ status: "running", schedule: null }) });
+  render(<MissionView missionId="m1" onMissionChanged={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Mission settings" }));
+  const settings = within(screen.getByRole("dialog", { name: "Mission settings" }));
+  expect(settings.getByText(/edit the schedule when the mission is waiting, paused, or blocked/)).toBeTruthy();
+  expect(settings.queryByRole("button", { name: "Edit schedule" })).toBeNull();
+  expect(settings.getByRole<HTMLInputElement>("checkbox", { name: "Allow early alerts" }).disabled).toBe(true);
+});
+
+it("opens the schedule editor for a waiting mission without a schedule field", async () => {
+  stubMissionFetch({ initial: mission({ status: "waiting" }) });
+  render(<MissionView missionId="m1" onMissionChanged={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Mission settings" }));
+  const settings = within(screen.getByRole("dialog", { name: "Mission settings" }));
+  fireEvent.click(settings.getByRole("button", { name: "Edit schedule" }));
+  expect(settings.getByRole("button", { name: "Until done", pressed: true })).toBeTruthy();
 });
 
 it("shows task progress and the next check-in in Chat, with the task list first in Plan", async () => {

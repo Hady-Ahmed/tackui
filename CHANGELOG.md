@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: Clarify mission settings and permissions.** Timeline names work
+  sessions and agent progress. Mission settings explains the schedule and
+  includes early alerts. The tool picker labels bulk permission changes
+  separately from search.
+
 - **Changed: Make mission Timeline outcomes easier to scan.** Each cycle
   reads in order, and tool rows show their approval decision and result
   together. Technical details keeps the original calls and JSON available.

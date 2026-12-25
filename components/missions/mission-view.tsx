@@ -651,7 +651,7 @@ export function MissionView({
 
   const saveSettings = useCallback(async (
     patch: { emailNotifications: boolean } | { schedule: MissionSchedule | null } |
-      { constraints: string | null } | MissionSetupDraft,
+      { constraints: string | null } | { ownerAlerts: boolean } | MissionSetupDraft,
   ) => {
     if (busy) return false;
     setBusy("emailNotifications" in patch ? "email" : "settings");
@@ -1549,6 +1549,7 @@ export function MissionView({
           busy={busy === "settings"}
           error={actionError}
           onScheduleSave={(schedule) => saveSettings({ schedule })}
+          onAlertsChange={(ownerAlerts) => void saveSettings({ ownerAlerts })}
           onClose={() => { setActionError(null); setSettingsOpen(false); }}
         />
       )}

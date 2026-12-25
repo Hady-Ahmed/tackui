@@ -182,7 +182,7 @@ export function MissionPlanTab({
             <h2 className={SECTION_LABEL}>Model and tools</h2>
             {onSetupSave && !setup && <button type="button" disabled={busy || mission.status === "running"}
               className="text-sm font-medium text-blue-700 disabled:opacity-50 dark:text-blue-300"
-              onClick={() => setSetup({ model: mission.model, tools: mission.tools, ownerAlerts: mission.ownerAlerts })}>
+              onClick={() => setSetup({ model: mission.model, tools: mission.tools })}>
               Edit setup
             </button>}
           </div>

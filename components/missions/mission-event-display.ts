@@ -100,20 +100,20 @@ function truncate(value: string): string {
 const EVENT_LABELS: Record<string, string> = {
   tools_unavailable: "Tools unavailable",
   mission_created: "Mission created",
-  cycle_started: "Cycle started",
+  cycle_started: "Work session started",
   tool_call: "Tool call",
   tool_result: "Tool result",
   run_finished: "Run finished",
   run_error: "Run error",
   report_received: "Report received",
-  report_processed: "Report processed",
+  report_processed: "Agent reported progress",
   mission_paused: "Mission paused",
   mission_stopped: "Mission stopped",
   mission_completed: "Mission completed",
-  cycle_interrupted: "Cycle interrupted",
-  cycle_failed: "Cycle failed",
-  cycle_timed_out: "Cycle timed out",
-  cycle_retry_scheduled: "Cycle retry scheduled",
+  cycle_interrupted: "Work session interrupted",
+  cycle_failed: "Work session failed",
+  cycle_timed_out: "Work session timed out",
+  cycle_retry_scheduled: "Retry scheduled",
   blocker_opened: "Blocker opened",
   blocker_resolved: "Blocker resolved",
   approval_requested: "Approval requested",
@@ -152,9 +152,7 @@ export function missionEventLabel(
     return Object.hasOwn(CYCLE_START_LABELS, wakeReason) ? CYCLE_START_LABELS[wakeReason] ?? base : base;
   }
   if (type === "report_processed" && payload.targetStatus === "completed") return "Mission completed";
-  if (type === "report_processed" && typeof payload.checkIn === "boolean") {
-    return payload.checkIn ? "Scheduled check-in" : "Background work";
-  }
+  if (type === "report_processed" && payload.checkIn === true) return "Scheduled check-in";
   if (type === "tool_call") {
     const name = text(payload.name);
     return name ? `${base} — ${name}` : base;
@@ -377,7 +375,7 @@ export function groupTimeline(events: PublicMissionEvent[]): TimelineGroup[] {
     const seq = cycleId ? seqs.get(cycleId) : undefined;
     return {
       cycleId,
-      label: cycleId ? seq === undefined ? "Cycle" : `Cycle ${seq}` : "Mission",
+      label: cycleId ? seq === undefined ? "Work session" : `Work session ${seq}` : "Mission",
       ...cycleTimeline(records),
     };
   });

@@ -244,12 +244,14 @@ it("previews a weekly schedule and optionally defers the immediate kickoff", asy
   fireEvent.change(screen.getByLabelText(/Check-in time/), { target: { value: "10:30" } });
   fireEvent.change(screen.getByLabelText(/Schedule timezone/), { target: { value: "Europe/London" } });
   expect(screen.getByText(/Next scheduled check-in/)).toBeTruthy();
-  expect(screen.getByText(/The agent chooses when to work/)).toBeTruthy();
+  expect(screen.getByText(/The agent checks in on this schedule/)).toBeTruthy();
   fireEvent.click(screen.getByLabelText("Start working now"));
+  fireEvent.click(screen.getByLabelText("Allow early alerts"));
   fireEvent.click(screen.getByRole("button", { name: "Schedule mission" }));
   await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
   expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({
     schedule: { frequency: "weekly", weekday: 5, time: "10:30", tz: "Europe/London" },
     startOnSchedule: true,
+    ownerAlerts: true,
   });
 });

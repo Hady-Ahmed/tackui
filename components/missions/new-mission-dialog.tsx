@@ -66,6 +66,7 @@ function NewMissionDialogBody({
   const [quietEnd, setQuietEnd] = useState("07:00");
   const [quietTz, setQuietTz] = useState("UTC");
   const [emailNotifications, setEmailNotifications] = useState(false);
+  const [ownerAlerts, setOwnerAlerts] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -154,6 +155,7 @@ function NewMissionDialogBody({
             ? { start: quietStart, end: quietEnd, tz: quietTz.trim() }
             : null,
           emailNotifications,
+          ownerAlerts,
         }),
       });
       const body: unknown = await res.json().catch(() => null);
@@ -311,6 +313,10 @@ function NewMissionDialogBody({
                   onChange={(e) => setEmailNotifications(e.target.checked)}
                 />
                 Email updates
+              </label>
+              <label className="flex items-center gap-2 text-sm text-zinc-700 dark:text-zinc-200">
+                <input type="checkbox" checked={ownerAlerts} onChange={(e) => setOwnerAlerts(e.target.checked)} />
+                Allow early alerts
               </label>
             </div>
             {quietEnabled && (

@@ -45,7 +45,7 @@ it("keeps the approval, result, and chronological context on the tool row", () =
   expect(within(disclosure).getByText("tool_result")).toBeTruthy();
   expect(disclosure.textContent).toContain("[redacted]");
   expect(disclosure.textContent).not.toContain("mock-secret");
-  const diagnostics = screen.getByText("Technical details for this cycle").closest("details")!;
+  const diagnostics = screen.getByText("Technical details for this session").closest("details")!;
   expect(diagnostics.open).toBe(false);
   expect(within(diagnostics).getByText("run_finished")).toBeTruthy();
   expect(within(diagnostics).getByText("report_received")).toBeTruthy();

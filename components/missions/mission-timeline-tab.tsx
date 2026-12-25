@@ -81,7 +81,7 @@ export function MissionTimelineTab({
             )}
             {group.technical.length > 0 && (
               <div className="pl-5">
-                <TechnicalDetails events={group.technical} label="Technical details for this cycle" />
+                <TechnicalDetails events={group.technical} label="Technical details for this session" />
               </div>
             )}
           </section>

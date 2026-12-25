@@ -104,8 +104,8 @@ describe("mission event display", () => {
   });
 
   it("labels known events and includes the tool name", () => {
-    expect(missionEventLabel("report_processed")).toBe("Report processed");
-    expect(missionEventLabel("report_processed", { checkIn: false })).toBe("Background work");
+    expect(missionEventLabel("report_processed")).toBe("Agent reported progress");
+    expect(missionEventLabel("report_processed", { checkIn: false })).toBe("Agent reported progress");
     expect(missionEventLabel("report_processed", { checkIn: true })).toBe("Scheduled check-in");
     expect(missionEventSummary(event({
       type: "report_processed", payload: { summary: "Saved two drafts", status: "wait" },
@@ -169,8 +169,8 @@ describe("mission event display", () => {
     const groups = groupTimeline(events);
     expect(groups.map((group) => group.label)).toEqual([
       "Mission",
-      "Cycle 2",
-      "Cycle 1",
+      "Work session 2",
+      "Work session 1",
       "Mission",
     ]);
     expect(groups[0].entries.map(({ event: item }) => item.id)).toEqual([6]);

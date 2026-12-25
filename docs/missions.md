@@ -25,10 +25,10 @@ bills model requests through that account. TackUI limits cycles and runtime.
 Select a toolkit or workspace connector to add all of its current tools.
 Expand the group to pick individual functions. New selections start at
 **Ask first**. Use the permission menu beside a selected tool to change just
-that tool. The group menu applies to selected tools in that group and the
-**All selected tools** menu applies across the Mission. Both bulk controls
-leave unselected tools unchecked. Review and edit the saved model and tools
-under **Plan → Model and tools → Edit setup** between runs.
+that tool. The group menu applies to selected tools in that group. **Change
+permissions for all selected tools** applies across the Mission, including
+selections hidden by search. Review and edit the saved model and tools under
+**Plan → Model and tools → Edit setup** between runs.
 
 Enable early owner alerts if the Mission should share verified, important
 updates before the next check-in. Email updates have their own opt-in.
@@ -62,12 +62,13 @@ resolving a blocker, approval resumes, retries, resuming and topping up an
 exhausted budget can also trigger work. A single cycle can make multiple
 tool calls.
 
-In **Plan**, edit the schedule while waiting, paused or blocked. Changing
-a waiting mission to a new calendar recomputes its next wake. Switching to
-Until done preserves the pending wake. Paused and blocked missions keep
-their status. Edit constraints while waiting or paused to change instructions
-in every future fresh prompt without waking the agent. A chat message instead
-asks for immediate work on a sleeping mission.
+In **Mission settings**, edit the schedule while waiting, paused or blocked.
+The schedule is read-only in other states. Changing a waiting mission to a
+new calendar recomputes its next wake. Switching to Until done preserves
+the pending wake. Paused and blocked missions keep their status. Edit
+constraints in **Plan** while waiting or paused to change instructions in
+every future fresh prompt without waking the agent. A chat message asks for
+immediate work on a sleeping mission.
 
 ## Statuses and transitions
 
@@ -668,7 +669,8 @@ opens mission history and switches the main pane to the selected mission.
     deadlines. Below are the setup, goal, success criteria, constraints, run
     budget, and the dossier's decisions and notes.
   - **Mission settings** opens from the header. Review or edit the check-in
-    schedule and expand **Run when something happens** to manage triggers.
+    schedule, manage early alerts, and expand **Run when something happens**
+    to manage triggers.
   - **Artifacts** lists the mission's saved files from
     `GET /api/missions/:id/artifacts`: raster images render as inline
     previews through the authenticated download route. Click an image to
@@ -680,15 +682,15 @@ opens mission history and switches the main pane to the selected mission.
     poll and show the reason.
   - **Timeline** loads on first open. If loading fails, Retry starts a new
     request. The tab seeds the newest 200 journal events and pages older
-    history on demand. The latest cycle appears first, with each cycle's
-    events in the order they happened. A tool entry shows its approval
+    history on demand. The latest work session appears first, with each
+    session's events in the order they happened. A tool entry shows its approval
     decision and result together when those events can be matched. Current
     approvals record the call IDs. For earlier records, Timeline uses the
     action name only when it identifies one call in the approval window.
     **Technical details** preserves each recorded call, including repeats
     from a resumed approval, as well as the raw approval and result
     payloads. Report callbacks and transport endings are available in the
-    cycle's technical details. Credential-shaped keys are redacted
+    session's technical details. Credential-shaped keys are redacted
     recursively, and long values are truncated before rendering.
   Banners explain a paused mission by reason, a terminal failure, and a
   running mission whose lease heartbeat is older than the detail's
@@ -880,9 +882,10 @@ for a decision still use the existing blocker or approval card in Chat, with
 their own immediate notifications.
 
 An alert appears in Chat as an **Important update**, flags the sidebar on its
-next refresh, and records a Timeline entry. Enable **Allow early alerts
-for important updates** in **Notifications** to grant this tool. An alert
-can arrive during quiet hours while a cycle is already running.
+next refresh, and records a Timeline entry. Enable **Allow early alerts**
+when creating the mission or in **Mission settings → Notifications** between
+work sessions. An alert can arrive during quiet hours while a cycle is
+already running.
 
 The agent supplies a stable key for each update. A retry with the same key
 reuses the existing Chat message. The limit is three new alerts per mission
