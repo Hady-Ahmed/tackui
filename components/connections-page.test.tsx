@@ -38,6 +38,7 @@ function providerCard(overrides: Record<string, unknown> = {}) {
     requiredScopes: ["listings_r", "listings_w", "shops_r"],
     callbackUrl: "https://app.example/api/connections/etsy/callback",
     ui: {
+      callbackRequiresHttps: true,
       description:
         "Create draft listings for your own shop. You register your own Etsy Seller App — this app never uses a platform-wide shop connection.",
       instructions: [
@@ -119,17 +120,70 @@ afterEach(() => {
 });
 
 describe("ConnectionsPage", () => {
-  it("renders the server-built callback URL and the connected account", async () => {
+  it("leads with the connected shop and keeps credentials and OAuth under Manage", async () => {
     stubFetch(() => jsonResponse(providersResponse()));
     render(<ConnectionsPage />);
 
-    expect(await screen.findByText("Copper & Pine (shop-1)")).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Copper & Pine" })).toBeTruthy();
     expect(screen.getByText("Connected")).toBeTruthy();
+    const summary = screen.getByText("Manage", { exact: true });
+    const details = summary.closest("details")!;
+    expect(details.open).toBe(false);
+    expect(screen.getByLabelText("Keystring").closest("details")).toBe(details);
+    expect(screen.getByText("OAuth details").closest("details")).toBe(details);
+    fireEvent.click(summary);
     expect(
-      screen.getByText("https://app.example/api/connections/etsy/callback"),
+      within(details).getByText("https://app.example/api/connections/etsy/callback"),
     ).toBeTruthy();
+    expect(within(details).getByText("shop-1")).toBeTruthy();
     // The URL is the server's, not window.origin (BETTER_AUTH_URL may differ).
     expect(screen.queryByText(/http:\/\/localhost/)).toBeNull();
+  });
+
+  it("explains HTTPS and makes shop authorization the next action after saving the app", async () => {
+    let saved = false;
+    stubFetch((url, init) => {
+      if (url === "/api/connections/etsy/app" && init?.method === "PUT") saved = true;
+      return jsonResponse(providersResponse([providerCard({
+        callbackUrl: "http://localhost:4540/api/connections/etsy/callback",
+        connection: connection({ appConfigured: saved, status: "disconnected", connected: false,
+          accountName: null, accountId: null, scopes: [], accessExpiresAt: null }),
+      })]));
+    });
+    render(<ConnectionsPage />);
+
+    expect(await screen.findByRole("heading", { name: "1. Register and save your Seller App" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "2. Authorize your shop" })).toBeTruthy();
+    expect(screen.getByText(/Etsy requires an HTTPS callback/)).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Connect Etsy shop" })).toBeNull();
+    fireEvent.change(screen.getByLabelText("Keystring"), { target: { value: "local-key" } });
+    fireEvent.change(screen.getByLabelText("Shared secret"), { target: { value: "local-secret" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save app" }));
+
+    const authorize = await screen.findByRole("link", { name: "Connect Etsy shop" });
+    expect(document.activeElement).toBe(authorize);
+    expect(screen.getByText("App saved", { exact: true })).toBeTruthy();
+    expect(screen.getByText(/Etsy requires an HTTPS callback/)).toBeTruthy();
+    expect(screen.getByLabelText("Keystring").closest("details")?.open).toBe(false);
+  });
+
+  it("updates the shop status and offers reconnect when a connection check rejects the grant", async () => {
+    let rejected = false;
+    stubFetch((url) => {
+      if (url === "/api/connections/etsy/test") {
+        rejected = true;
+        return jsonResponse({ error: "Reconnect your Etsy shop." }, 409);
+      }
+      return jsonResponse(providersResponse([providerCard({ connection: connection(rejected
+        ? { status: "needs_reauth", connected: false } : {}) })]));
+    });
+    render(<ConnectionsPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Check connection" }));
+    expect(await screen.findByRole("link", { name: "Reconnect Etsy shop" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Copper & Pine" })).toBeTruthy();
+    expect(screen.getByText("Needs reconnect")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toBe("Reconnect your Etsy shop.");
   });
 
   it("turns the callback query into a notice and strips it from the URL", async () => {
@@ -220,14 +274,14 @@ describe("ConnectionsPage", () => {
     });
     render(<ConnectionsPage />);
 
-    await screen.findByText("App saved");
+    fireEvent.click(await screen.findByText("Manage", { exact: true }));
     fireEvent.change(screen.getByLabelText("Keystring"), {
       target: { value: "new-key" },
     });
     fireEvent.change(screen.getByLabelText("Shared secret"), {
       target: { value: "new-secret" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Save app" }));
+    fireEvent.click(screen.getByRole("button", { name: "Replace app" }));
 
     const dialog = screen.getByRole("dialog", {
       name: "Replace the Etsy Seller App",
@@ -345,7 +399,8 @@ describe("ConnectionsPage", () => {
     });
     render(<ConnectionsPage />);
 
-    await screen.findByText("Copper & Pine (shop-1)");
+    await screen.findByRole("heading", { name: "Copper & Pine" });
+    fireEvent.click(screen.getByText("Manage", { exact: true }));
     fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
     const dialog = screen.getByRole("dialog", { name: "Disconnect Etsy" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Disconnect" }));

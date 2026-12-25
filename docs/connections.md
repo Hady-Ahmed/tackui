@@ -180,7 +180,7 @@ A provider's cross-site redirect may not carry the session cookie, so the
    adapter also accepts the older `{count, results:[...]}` wrapper.
 6. Auto-resolves open `needs_connection` blockers for this user/provider.
    A failure there is logged but does not undo the stored grant; the
-   card's "Check again" re-runs the resolve.
+   mission blocker card's **Check again** retries the resolution.
 
 Failures redirect to the return path with `provider=<slug>` and a reason
 code: `app_credentials`, `denied`, `oauth` (the provider rejected the
@@ -198,7 +198,7 @@ saved connection and refresh the account display name. `409
 CONNECTION_NOT_READY` with a `stage` until the app and grant exist, `409
 CONNECTION_NEEDS_REAUTH` when the provider rejected the grant, and `502
 CONNECTION_TEST_FAILED` (safe copy, no tokens) for a transient upstream
-failure. The setup card's "Check again" uses this route. The response
+failure. The Connections card's **Check connection** uses this route. The response
 carries `account: { id, name, ...metadata }` (Etsy's metadata includes
 `currency`), never a token.
 
@@ -270,14 +270,17 @@ badge linking to `/app/connections`.
 
 ## UI
 
-- **`/app/connections`** (`components/connections-page.tsx`), linked from
-  the account menu. Fetches `GET /api/connections` and renders one card
-  per registered provider from server metadata: description, numbered
-  setup instructions (including the exact https callback URL with a copy
-  button), the adapter's app form fields, "Connect account" (authorize),
-  "Check again" (test), and disconnect. Replacing a saved app confirms
-  because it drops the grant. No provider name, field label, or setup step
-  is hardcoded in the component.
+- **`/app/connections`** (`components/connections-page.tsx`) renders one card
+  per registered provider from server metadata. Register and save the app
+  first, then authorize the account. A connected card leads with the account
+  name, status, and **Check connection**. **Manage** contains the app
+  credentials, callback URL, OAuth details, and disconnect. Replacing a
+  saved app asks for confirmation because it drops the grant.
+- Etsy requires HTTPS for the authorization callback and an exact match with
+  the address registered for the Seller App. An HTTP preview can demonstrate
+  the flow with a mock provider. For a real shop, set `BETTER_AUTH_URL` to the
+  public HTTPS origin and copy the displayed callback into the Seller App.
+  [Etsy authentication documentation](https://developers.etsy.com/documentation/essentials/authentication/#redirect-uris)
 - **Mission blocker card** — a `needs_connection` blocker fetches
   `GET /api/connections/:provider` for the same metadata, renders the
   provider's app form fields when the app is missing, and then "Connect

@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: Clarify Etsy setup and connection status.** Register the Seller
+  App before authorizing the shop. Connected shops show their name and status
+  first, with credentials and OAuth details under Manage. HTTP callbacks
+  explain the HTTPS requirement.
+
 - **Changed: Keep your chat draft during agent setup.** Chat offers separate
   actions for missing keys and connections. Return to the same conversation
   with the message and attachments ready to send.
