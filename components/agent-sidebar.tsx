@@ -238,6 +238,7 @@ export function AgentSidebar({
                   Back to chat
                 </button>
                 <h2 ref={browseHeading} tabIndex={-1} className="px-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">All agents</h2>
+                <KnowledgeLink />
                 <div className="px-2 py-2">
                   <input
                     type="search"
@@ -277,6 +278,7 @@ export function AgentSidebar({
                   <span className="ml-auto rotate-180"><SidebarIcon name="back" /></span>
                 </button>
               )}
+              <KnowledgeLink />
             </section>
             {activeAgent && (
               <ConversationList
@@ -298,13 +300,13 @@ export function AgentSidebar({
               <PrimarySidebarAction label="New mission" onClick={newMission} />
             </div>
             <nav aria-label="Mission history" className="sidebar-scrollbar min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+              <KnowledgeLink />
               <MissionList missions={missions} activeMissionId={activeMissionId} onSelectMission={selectMission} onNewMission={newMission} inTab />
             </nav>
           </div>
         )}
 
         <div className="shrink-0 border-t border-zinc-200 p-2 dark:border-zinc-800">
-          <KnowledgeLink />
           <div className="px-1">
             <AccountMenu />
             <ThemeToggle />
@@ -341,6 +343,7 @@ export function AgentSidebar({
               </button>
             )}
             <AddAgentMenu compact />
+            <KnowledgeLink compact />
           </div>
           {missionsEnabled && (
             <div
@@ -349,11 +352,11 @@ export function AgentSidebar({
               className="flex min-h-0 w-full flex-1 flex-col items-center"
             >
               <PrimarySidebarAction label="New mission" onClick={newMission} compact />
+              <KnowledgeLink compact />
               <MissionList missions={missions} activeMissionId={activeMissionId} onSelectMission={selectMission} onNewMission={newMission} collapsed inTab />
             </div>
           )}
           <div className="mt-2 flex shrink-0 flex-col items-center gap-1 border-t border-zinc-200 pt-2 dark:border-zinc-800">
-            <KnowledgeLink compact />
             <ThemeToggle collapsed />
             <AccountMenu collapsed />
           </div>
@@ -448,7 +451,7 @@ function KnowledgeLink({ compact }: { compact?: boolean }) {
   return (
     <Link
       href="/knowledge" aria-label="Knowledge bases" title={compact ? "Knowledge bases" : undefined}
-      className={`flex min-h-9 items-center gap-2 px-2.5 text-sm font-medium ${sidebarButton}`}
+      className={`flex min-h-9 items-center gap-2 px-2.5 text-sm font-medium max-md:min-h-11 ${sidebarButton}`}
     >
       <SidebarIcon name="knowledge" />
       {!compact && "Knowledge bases"}

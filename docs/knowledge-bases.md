@@ -313,8 +313,9 @@ the relevant catalog listing.
   Attachment changes apply with the rest of the agent's settings on
   **Save changes**. The Knowledge bases page can still attach an agent
   directly from that base.
-- **Sidebar**: the **Knowledge bases** link above the account controls opens
-  `/knowledge`. The collapsed rail shows the same link as an icon.
+- **Sidebar**: **Knowledge bases** next to the agent list opens `/knowledge`.
+  The shortcut is also available when browsing all agents or viewing Missions.
+  The collapsed rail shows the link as an icon.
 
 ## Not in this batch
 

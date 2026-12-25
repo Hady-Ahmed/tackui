@@ -468,14 +468,15 @@ are ordered by most recent selection. Agents that haven't been selected
 follow in their original workspace order. The browser remembers the order
 and selected agent for that workspace across reloads. **All agents** opens
 an alphabetical list searchable by name and description.
-**Add agent** opens links to create an agent or browse the catalog, and
+**Add agent** opens links to create an agent or browse the catalog.
+**Knowledge bases** sits alongside the agents and opens the workspace's
+document library.
 The **Workspace** control above the view tabs names the active workspace,
 switches workspaces, and opens **Members**. The Members page can show a
 different workspace's roster while chat keeps its active workspace. When
 billing is configured the switcher also offers workspace creation and
 billing. The account menu opens **Account settings** for personal details,
 API keys, and connections.
-**Knowledge bases** opens the workspace's document library.
 
 Conversations start with the 25 most recent for the selected agent. **Load
 older conversations** appends another page. Each conversation's actions menu

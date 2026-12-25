@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: Put Knowledge bases next to Agents.** The sidebar shortcut opens
+  the workspace library from the Agents area.
+
 - **Changed: Return from API keys and Connections to Account settings.**
   Both pages show **Back to settings** when opened from Account settings.
 
