@@ -261,20 +261,20 @@ them in one transaction and advancing one revision. Upgrade AgentOS
 alongside the web app to use this combined write. Older AgentOS versions
 use the individual catalog endpoints and can report a partial save.
 After a timeout, reload the catalog to confirm what saved before retrying.
-Platform env-key state is **not** displayed
-row-wise — builder runs are 100% BYOK, so "is `OPENAI_API_KEY` set?"
-answers nothing an enabler cares about; it surfaces only at the Test
-button (below), the one place the platform key does work. It returns as
-a per-provider column when the Phase 3 tier/publishing wakes.
+The expanded provider shows any server key needed for Test. Builder runs
+use the runner's own credentials, so model configuration can be saved
+even when the server key is missing.
 
 - ** tackui never talks to the AgentOS admin API from the browser** —
   the page goes through tackui's proxy routes (`GET/PUT
   /api/admin/platform/catalog`, `POST /api/admin/platform/test-model`),
   which mint the service token server-side. The AgentOS JWT secret
   never reaches the browser.
-- **Model editing is a per-provider row editor** — each model id is its
-  own input with inline Test/remove, `+ Add model id` appends, and
-  multi-line pastes split into rows; `Clear all` empties a provider's
+- **Model editing is a per-provider row editor** — choose a model by name
+  from the suggestions available for some providers, or use `+ Add custom ID`
+  to enter an ID directly. Suggestions are examples from provider docs,
+  and account access can vary. Each ID is an editable input with inline
+  Test/remove, multi-line pastes split into rows, and `Clear all` empties a provider's
   rows in one click (rendered only when ids exist, no confirmation —
   nothing persists until Save). Grammar
   `model-id[:key=value …]` (bare ids inside a provider's own
@@ -295,10 +295,11 @@ a per-provider column when the Phase 3 tier/publishing wakes.
   as defense-in-depth; the derivation lives in the pure helper
   `components/platform-admin-catalog.ts`.
 - **Test button** — one "hi" completion straight to the provider through
-  the platform's own env key, answering "does this model id exist and
-  does the platform key work?" before the admin enables it. Disabled
-  (with a tooltip) when the provider's platform env key isn't set —
-  runner keys are unaffected either way (BYOK runs bring their own).
+  the platform's own env key. The provider panel says which server
+  variable enables Test, or whether Admin testing is unavailable for the
+  provider. The result shows reply text (including text extracted from
+  structured content), a response without text, or the provider error.
+  Try the model in an agent to verify the full chat flow.
 - **Full-state replace:** PUT sends every provider/toolkit row; writes
   bump the AgentOS catalog revision and the registry rebuilds on the
   next request — changes go live without a restart. Disabling an
@@ -306,7 +307,7 @@ a per-provider column when the Phase 3 tier/publishing wakes.
   provider/toolkit the deployment can no longer produce (an agno
   upgrade dropped it) is accepted as the legit dead-row clear — enabling
   one is a 400. "No longer available" provider rows render non-editable
-  and offer no "Add model id" — their ids can only be cleared (per-row
+  and offer no "Add custom ID" — their ids can only be cleared (per-row
   ✕ or Clear all), which saves as `enabled: false` and clears the row.
 - **Soft warnings on a successful save:** the PUT response can carry a
   `warnings` array — the platform's soft notes (skipped rows, normalized

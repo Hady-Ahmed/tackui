@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: Make Admin model setup easier to use.** Choose suggested models
+  by name or enter a custom ID. Model tests explain missing server keys
+  and distinguish text replies, responses without text, and failures.
+
 - **Changed: Give platform user management its own tab.** The Users tab
   labels platform roles and confirms role changes and bans by account.
 

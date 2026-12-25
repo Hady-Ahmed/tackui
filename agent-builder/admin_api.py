@@ -323,6 +323,23 @@ def _apply_tools_update(state: CatalogState, update: ToolsUpdate, request: Reque
     return {"ok": True, "revision": state.revision, "warnings": []}
 
 
+def _test_reply_text(content: Any) -> str:
+    """Extract visible text from Agno's normalized response content."""
+    if isinstance(content, str):
+        return content.strip()[:200]
+    if not isinstance(content, (list, tuple)):
+        return ""
+    parts = []
+    for block in content:
+        if isinstance(block, dict):
+            kind, value = block.get("type"), block.get("text")
+        else:
+            kind, value = getattr(block, "type", None), getattr(block, "text", None)
+        if kind in ("text", "output_text") and isinstance(value, str):
+            parts.append(value)
+    return "".join(parts).strip()[:200]
+
+
 def _test_model(state: CatalogState, env: Dict[str, str], entry: str) -> Dict[str, Any]:
     """One 'hi' completion straight to the provider — the model object only.
 
@@ -380,8 +397,7 @@ def _test_model(state: CatalogState, env: Dict[str, str], entry: str) -> Dict[st
         raise
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"test failed: {str(e)[:300]}")
-    content = getattr(response, "content", None) or ""
-    return {"ok": True, "reply": str(content)[:200]}
+    return {"ok": True, "reply": _test_reply_text(response.content)}
 
 
 def attach_admin_routes(app: FastAPI) -> None:

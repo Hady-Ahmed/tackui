@@ -72,6 +72,18 @@ import {
   providerStatus,
   savedEntries,
 } from "./platform-admin-catalog";
+import { modelSuggestions } from "./platform-model-suggestions";
+
+type ModelTestResult = {
+  status: "reply" | "empty" | "error";
+  message: string;
+};
+
+const modelTestColors: Record<ModelTestResult["status"], string> = {
+  reply: "text-green-700 dark:text-green-300",
+  empty: "text-amber-800 dark:text-amber-300",
+  error: "text-red-700 dark:text-red-300",
+};
 
 /** One provider row of GET /api/admin/platform/catalog. */
 interface CatalogProvider {
@@ -177,7 +189,7 @@ export function PlatformAdmin({ section }: { section: "models" | "tools" }) {
   const [saveWarnings, setSaveWarnings] = useState<string[] | null>(null);
   // model entry (provider:id[:attrs]) currently being tested → result copy.
   const [testing, setTesting] = useState<string | null>(null);
-  const [testResults, setTestResults] = useState<Record<string, string>>({});
+  const [testResults, setTestResults] = useState<Record<string, ModelTestResult>>({});
   // Per-entry dismissal timers — a test result disappears after a few
   // seconds; re-testing resets the clock instead of stacking timers.
   const testTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
@@ -336,7 +348,7 @@ export function PlatformAdmin({ section }: { section: "models" | "tools" }) {
     setTesting(key);
     // No setError(null) here: the test result is row-scoped and must not
     // wipe an unrelated page error (e.g. the load banner) mid-flight.
-    let result: string;
+    let result: ModelTestResult;
     try {
       const res = await fetch("/api/admin/platform/test-model", {
         method: "POST",
@@ -344,21 +356,18 @@ export function PlatformAdmin({ section }: { section: "models" | "tools" }) {
         body: JSON.stringify({ entry: `${provider.slug}:${entry}` }),
       });
       const data = await res.json().catch(() => ({}));
-      result =
-        res.ok && data.ok
-          ? `✓ ${typeof data.reply === "string" ? data.reply.slice(0, 80) : "ok"}`
-          : `✗ ${
-              // Prefer the platform's own validation detail (admin-only
-              // surface — this is the one place the "why" belongs).
-              typeof data.detail === "string" && data.detail
-                ? data.detail
-                : typeof data.error === "string" && data.error
-                  ? data.error
-                  : "Test failed — please retry shortly."
-            }`;
+      if (res.ok && data?.ok === true) {
+        const reply = typeof data.reply === "string" ? data.reply.trim() : "";
+        result = reply
+          ? { status: "reply", message: `Model replied: ${reply}` }
+          : { status: "empty", message: "The provider responded without returning text." };
+      } else {
+        const { message, detail } = pageErrorFrom(data ?? {}, "Try again shortly.");
+        result = { status: "error", message: `Test failed. ${detail ?? message}` };
+      }
     } catch {
       // Own-proxy failure — without this the row would sit silent forever.
-      result = "✗ Couldn't reach the server — try again shortly.";
+      result = { status: "error", message: "Test failed. Couldn’t reach the server. Try again shortly." };
     }
     setTestResults((prev) => ({ ...prev, [key]: result }));
     // Auto-dismiss: reset this entry's clock (a re-test replaces the
@@ -599,6 +608,13 @@ export function PlatformAdmin({ section }: { section: "models" | "tools" }) {
           {visibleProviders.map((p) => {
             const d = draft[p.slug] ?? { models: [] };
             const open = expanded[p.slug] ?? false;
+            const suggestions = p.available ? modelSuggestions[p.slug] : undefined;
+            const prefix = `${p.slug}:`;
+            const enteredIds = new Set(savedEntries(d.models).map((row) => {
+              const entry = row.startsWith(prefix) ? row.slice(prefix.length) : row;
+              return entry.split(":", 1)[0];
+            }));
+            const testHelpId = `provider-test-help-${p.slug}`;
             // The header's status indicator — derived from the id rows,
             // never stored (see platform-admin-catalog.ts).
             const status = providerStatus(d.models);
@@ -708,82 +724,74 @@ export function PlatformAdmin({ section }: { section: "models" | "tools" }) {
                 </div>
                 {open && (
                   <div id={`provider-panel-${p.slug}`} className="px-3 pb-3">
-                    {/* The row list IS the editor — no textarea mirror:
-                        each id is its own input with Test/remove inline,
-                        and a multi-line paste splits into rows. Test
-                        composes `slug:trimmed-row` and persists nothing;
-                        buttons sit disabled with a tooltip when the
-                        platform key is missing — the one place key state
-                        surfaces in this UI. The slug is NOT displayed
-                        here: error copy names slugs, but the provider
-                        filter matches them too — type it there to find
-                        the row. Unavailable (dead) rows render read-only:
-                        the platform can't serve them, so their ids can
-                        only be cleared — which is exactly what this panel
-                        now exists to offer them (the old checkbox's
-                        untick-to-clear path). */}
+                    {p.available && !p.env_key_set && (
+                      <p id={testHelpId} className="mb-3 rounded-lg bg-zinc-100 px-3 py-2 text-xs text-zinc-600 dark:bg-zinc-900 dark:text-zinc-300">
+                        {p.platform_env_key ? (
+                          <>Set <code className="break-all font-semibold">{p.platform_env_key}</code> on the agent builder service to enable Test. You can still add models.</>
+                        ) : (
+                          "Admin testing is unavailable for this provider. You can still add models."
+                        )}
+                      </p>
+                    )}
                     <div className="space-y-1.5">
                       {d.models.map((line, i) => {
                         const resultKey = `${p.slug}:${line.trim()}`;
+                        const result = testResults[resultKey];
                         return (
-                          <div key={i} className="flex items-center gap-2">
-                            <input
-                              value={line}
-                              onChange={(e) => setModelRow(p.slug, i, e.target.value, line)}
-                              onPaste={(e) => pasteIntoRow(e, p.slug, i)}
-                              disabled={saving || !p.available}
-                              placeholder="model-id"
-                              aria-label={`Model id ${i + 1} for ${p.class_name ?? p.slug}`}
-                              className="min-w-0 flex-1 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 font-mono text-xs text-zinc-900 outline-none transition-colors focus:border-blue-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-50"
-                            />
-                            <button
-                              type="button"
-                              aria-label={`Test model id ${line.trim()} on ${p.class_name ?? p.slug}`}
-                              disabled={
-                                saving ||
-                                !p.available ||
-                                !p.env_key_set ||
-                                testing !== null ||
-                                !line.trim()
-                              }
-                              title={
-                                !p.available
-                                  ? "No longer available"
-                                  : p.env_key_set
-                                    ? !line.trim()
-                                      ? "Enter a model id first"
+                          <div key={i}>
+                            <div className="flex items-center gap-2">
+                              <input
+                                value={line}
+                                onChange={(e) => setModelRow(p.slug, i, e.target.value, line)}
+                                onPaste={(e) => pasteIntoRow(e, p.slug, i)}
+                                disabled={saving || !p.available}
+                                placeholder="Enter model ID"
+                                aria-label={`Model id ${i + 1} for ${p.class_name ?? p.slug}`}
+                                className="min-w-0 flex-1 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 font-mono text-xs text-zinc-900 outline-none transition-colors focus:border-blue-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-50"
+                              />
+                              <button
+                                type="button"
+                                aria-label={`Test model id ${line.trim()} on ${p.class_name ?? p.slug}`}
+                                aria-describedby={p.available && !p.env_key_set ? testHelpId : undefined}
+                                disabled={
+                                  saving ||
+                                  !p.available ||
+                                  !p.env_key_set ||
+                                  testing !== null ||
+                                  !line.trim()
+                                }
+                                title={
+                                  !p.available
+                                    ? "No longer available"
+                                    : p.env_key_set && !line.trim()
+                                      ? "Choose a model or enter its ID first"
                                       : undefined
-                                    : `Set ${p.platform_env_key} in the agent builder service's environment to test this model`
-                              }
-                              onClick={() => testModel(p, line.trim())}
-                              className="shrink-0 rounded border border-zinc-300 px-2 py-1 text-[10px] text-zinc-600 transition-colors hover:bg-zinc-50 disabled:opacity-40 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
-                            >
-                              {testing === resultKey ? "Testing…" : "Test"}
-                            </button>
-                            {testResults[resultKey] && (
-                              <span
-                                title={testResults[resultKey]}
-                                className={`max-w-64 shrink truncate ${
-                                  testResults[resultKey].startsWith("✓")
-                                    ? "text-green-600 dark:text-green-400"
-                                    : "text-red-600 dark:text-red-400"
-                                }`}
+                                }
+                                onClick={() => testModel(p, line.trim())}
+                                className="shrink-0 rounded border border-zinc-300 px-2 py-1 text-[10px] text-zinc-600 transition-colors hover:bg-zinc-50 disabled:opacity-40 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
                               >
-                                {testResults[resultKey]}
-                              </span>
-                            )}
-                            <button
-                              type="button"
-                              disabled={saving}
-                              title="Remove this model id"
-                              aria-label={`Remove model id ${i + 1} from ${p.slug}`}
-                              onClick={() =>
-                                updateModels(p.slug, (m) => m.filter((_, j) => j !== i))
-                              }
-                              className="shrink-0 rounded px-1 text-sm text-zinc-400 transition-colors hover:text-red-600 dark:text-zinc-500 dark:hover:text-red-400"
-                            >
-                              ✕
-                            </button>
+                                {testing === resultKey ? "Testing…" : "Test"}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={saving}
+                                title="Remove this model id"
+                                aria-label={`Remove model id ${i + 1} from ${p.slug}`}
+                                onClick={() =>
+                                  updateModels(p.slug, (m) => m.filter((_, j) => j !== i))
+                                }
+                                className="shrink-0 rounded px-1 text-sm text-zinc-400 transition-colors hover:text-red-600 dark:text-zinc-500 dark:hover:text-red-400"
+                              >
+                                ✕
+                              </button>
+                            </div>
+                            <div role="status">
+                              {result && testing !== resultKey && (
+                                <p className={`px-3 pt-1 text-xs break-words ${modelTestColors[result.status]}`}>
+                                  {result.message}
+                                </p>
+                              )}
+                            </div>
                           </div>
                         );
                       })}
@@ -794,14 +802,41 @@ export function PlatformAdmin({ section }: { section: "models" | "tools" }) {
                         their panel is for clearing. */}
                     {p.available && (
                       <>
-                        <button
-                          type="button"
-                          disabled={saving}
-                          onClick={() => updateModels(p.slug, (m) => [...m, ""])}
-                          className="mt-2 text-xs font-medium text-blue-600 hover:underline dark:text-blue-400"
-                        >
-                          + Add model id
-                        </button>
+                        <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2">
+                          {suggestions && (
+                            <select
+                              aria-label={`Add suggested model for ${p.class_name ?? p.slug}`}
+                              value=""
+                              disabled={saving}
+                              onChange={(e) => {
+                                const id = e.target.value;
+                                if (!id || enteredIds.has(id)) return;
+                                const blank = d.models.findIndex((row) => !row.trim());
+                                if (blank >= 0) setModelRow(p.slug, blank, id, d.models[blank]);
+                                else updateModels(p.slug, (models) => [...models, id]);
+                              }}
+                              className="max-w-full rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs text-zinc-800 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                            >
+                              <option value="" disabled>Choose a suggested model…</option>
+                              {suggestions.models.map(({ id, name }) => (
+                                <option key={id} value={id} disabled={enteredIds.has(id)}>{name}</option>
+                              ))}
+                            </select>
+                          )}
+                          <button
+                            type="button"
+                            disabled={saving}
+                            onClick={() => updateModels(p.slug, (m) => [...m, ""])}
+                            className="text-xs font-medium text-blue-600 hover:underline dark:text-blue-400"
+                          >
+                            + Add custom ID
+                          </button>
+                          {suggestions && (
+                            <a href={suggestions.docs} target="_blank" rel="noreferrer" className="text-xs text-zinc-600 underline underline-offset-2 dark:text-zinc-400">
+                              Provider model list
+                            </a>
+                          )}
+                        </div>
                         {/* Grammar hint — attributes ride on the id after a
                             colon; "one per line" is meaningless in a list. */}
                         <p className="mt-1 text-[11px] text-zinc-400 dark:text-zinc-500">

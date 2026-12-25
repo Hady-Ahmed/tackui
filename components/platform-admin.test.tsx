@@ -243,3 +243,66 @@ describe("PlatformAdmin — one catalog section per admin tab (#635)", () => {
     expect(screen.getByRole("button", { name: "Save 1 change" })).toBeTruthy();
   });
 });
+
+describe("PlatformAdmin — model setup and tests", () => {
+  async function openOpenAI({ keySet = true, probe = {} }: {
+    keySet?: boolean;
+    probe?: { ok?: boolean; reply?: string; detail?: string };
+  } = {}) {
+    const provider = {
+      ...catalog.providers[0],
+      slug: "openai-chat",
+      env_key_set: keySet,
+      models: [{ id: "gpt-5-mini", attrs: { max_tokens: 200 }, tier: false }],
+    };
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        return { ok: probe.ok === true, json: async () => probe };
+      }
+      return { ok: true, json: async () => ({ ...catalog, providers: [provider] }) };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<PlatformAdmin section="models" />);
+    const testButton = await screen.findByRole<HTMLButtonElement>("button", { name: /^Test model id/ });
+    return { fetchMock, testButton };
+  }
+
+  it("adds a suggestion by name to the draft and accepts a custom ID too", async () => {
+    await openOpenAI();
+    const picker = screen.getByRole("combobox", { name: "Add suggested model for OpenAI" });
+    expect(within(picker).getByRole<HTMLOptionElement>("option", { name: "GPT-5 mini" }).disabled).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: /Add custom ID/ }));
+    fireEvent.change(picker, { target: { value: "gpt-4.1-mini" } });
+    expect(screen.getAllByRole("textbox", { name: /Model id/ })).toHaveLength(2);
+    expect(screen.getByDisplayValue("gpt-4.1-mini")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /Add custom ID/ }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Model id 3 for OpenAI" }), {
+      target: { value: "my-fine-tuned-model" },
+    });
+    expect(screen.getByDisplayValue("my-fine-tuned-model")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Save 1 change" })).toBeTruthy();
+  });
+
+  it("shows the missing server key where the disabled test is visible", async () => {
+    const { testButton } = await openOpenAI({ keySet: false });
+    expect(testButton.disabled).toBe(true);
+    const hint = document.getElementById(testButton.getAttribute("aria-describedby") ?? "");
+    expect(hint?.textContent).toContain("Set OPENAI_API_KEY on the agent builder service to enable Test.");
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: /Add custom ID/ }).disabled).toBe(false);
+  });
+
+  it.each([
+    [{ ok: true, reply: " Hello! " }, "Model replied: Hello!"],
+    [{ ok: true, reply: " " }, "The provider responded without returning text."],
+    [{ detail: "Unknown model" }, "Test failed. Unknown model"],
+  ])("shows the outcome of a model probe %#", async (probe, message) => {
+    const { fetchMock, testButton } = await openOpenAI({ probe });
+    fireEvent.click(testButton);
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(fetchMock).toHaveBeenLastCalledWith("/api/admin/platform/test-model", expect.objectContaining({
+      body: JSON.stringify({ entry: "openai-chat:gpt-5-mini:max_tokens=200" }),
+    }));
+  });
+});

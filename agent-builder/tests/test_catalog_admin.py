@@ -1638,7 +1638,17 @@ def test_model_test_rejects_invalid_entries(bare_client, bare_app):
     assert res.status_code == 400
 
 
-def test_model_test_happy_path(bare_client, monkeypatch):
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        (" echo:gpt-4o-mini ", "echo:gpt-4o-mini"),
+        ([{"type": "text", "text": "Hello"}, {"type": "output_text", "text": " world"}], "Hello world"),
+        ([{"type": "thinking", "text": "not a reply"}, {"type": "tool_use", "text": "also not a reply"}], ""),
+        (None, ""),
+        ("x" * 220, "x" * 200),
+    ],
+)
+def test_model_test_happy_path(bare_client, monkeypatch, content, expected):
     """The green path: the platform key is set and the model answers the one
     'hi' completion. The wrapper construction is stubbed — no network."""
     from types import SimpleNamespace
@@ -1651,7 +1661,7 @@ def test_model_test_happy_path(bare_client, monkeypatch):
 
         def response(self, messages):
             assert [m.role for m in messages] == ["user"]
-            return SimpleNamespace(content=f"echo:{self.id}")
+            return SimpleNamespace(content=content)
 
     def fake_wrapper_for(entry):
         def make(id, **attrs):
@@ -1669,7 +1679,7 @@ def test_model_test_happy_path(bare_client, monkeypatch):
         json={"entry": "openai-chat:gpt-4o-mini"},
     )
     assert res.status_code == 200, res.text
-    assert res.json() == {"ok": True, "reply": "echo:gpt-4o-mini"}
+    assert res.json() == {"ok": True, "reply": expected}
     assert captured["id"] == "gpt-4o-mini"
 
 
