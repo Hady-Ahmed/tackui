@@ -405,7 +405,7 @@ describe("createTemplateBodySchema", () => {
 
 describe("updateTemplateBodySchema", () => {
   it("accepts a partial body", () => {
-    expect(updateTemplateBodySchema.safeParse({ name: "Renamed" }).success).toBe(true);
+    expect(updateTemplateBodySchema.parse({ name: "Renamed" })).toEqual({ name: "Renamed" });
     expect(updateTemplateBodySchema.safeParse({ isActive: false }).success).toBe(true);
     expect(updateTemplateBodySchema.safeParse({}).success).toBe(true);
   });

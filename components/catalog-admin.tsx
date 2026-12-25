@@ -3,9 +3,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PublicAgentTemplate, RequiredPlan, TemplateAuthMode } from "@/lib/catalog/catalog.config";
 import { buildTakedownConfirmMessage } from "@/lib/catalog/takedown-confirm";
+import { CatalogCardCopy } from "@/components/catalog-card-copy";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import {
-  TEST_HELP,
   TestBadge,
   useTestResults,
   type TestResult,
@@ -23,7 +23,7 @@ import {
  * optional fields send explicit nulls, and "Test connection" reuses the
  * reachability probe.
  *
- * The reports queue (#415) sits above the templates table: the open
+ * The Reports area (#415) contains the open
  * reports of builder-origin listings (reporter, reason/note, listing
  * link, date), each with "Takedown listing" (calls the SAME
  * DELETE /api/agents/builder/[id]/publish endpoint the publish dialog's
@@ -97,7 +97,7 @@ const emptyForm: FormState = {
   freeDailyQuota: "",
   paidDailyQuota: "",
   sortOrder: "0",
-  isActive: true,
+  isActive: false,
 };
 
 function slugify(name: string): string {
@@ -134,11 +134,12 @@ function extractErrorMessage(
 }
 
 export function CatalogAdmin() {
+  const [view, setView] = useState<"templates" | "reports">("templates");
   const [templates, setTemplates] = useState<PublicAgentTemplate[]>([]);
   const [loading, setLoading] = useState(true);
   const [form, setForm] = useState<FormState>(emptyForm);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [editingHasJwtSecret, setEditingHasJwtSecret] = useState(false);
+  const [editingTemplate, setEditingTemplate] = useState<PublicAgentTemplate | null>(null);
+  const editingId = editingTemplate?.id;
   // The action band (form validation + row mutation copy). Deliberately
   // separate from `listError`: a form lifecycle change or a successful
   // background refetch must never erase another surface's message (#582).
@@ -175,6 +176,10 @@ export function CatalogAdmin() {
   /** The template-delete ask's in-flight flag — see requestDelete. */
   const deleteAskInFlight = useRef(false);
   const [pendingTakedown, setPendingTakedown] = useState<OpenReport | null>(null);
+  const [pendingUnpublish, setPendingUnpublish] = useState<{
+    template: PublicAgentTemplate;
+    source: "list" | "form";
+  } | null>(null);
 
   const fetchTemplates = useCallback(async () => {
     setLoading(true);
@@ -230,10 +235,10 @@ export function CatalogAdmin() {
   // Bring the form into view when it opens or when the edit target
   // changes while it's already open.
   useEffect(() => {
-    if (formOpen) {
+    if (formOpen && view === "templates") {
       formRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
     }
-  }, [formOpen, editingId]);
+  }, [formOpen, editingId, view]);
 
   const updateForm = (patch: Partial<FormState>) => {
     setForm((prev) => ({ ...prev, ...patch }));
@@ -241,8 +246,7 @@ export function CatalogAdmin() {
   };
 
   const startEdit = (template: PublicAgentTemplate) => {
-    setEditingId(template.id);
-    setEditingHasJwtSecret(template.hasJwtSecret);
+    setEditingTemplate(template);
     setForm({
       name: template.name,
       slug: template.slug,
@@ -270,8 +274,7 @@ export function CatalogAdmin() {
 
   const resetForm = () => {
     setForm(emptyForm);
-    setEditingId(null);
-    setEditingHasJwtSecret(false);
+    setEditingTemplate(null);
     setError(null);
     errorOwner.current = null;
     resetFormTest();
@@ -290,8 +293,17 @@ export function CatalogAdmin() {
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting || pendingUnpublish) return;
+    if (editingTemplate?.isActive && !form.isActive) {
+      setPendingUnpublish({ template: editingTemplate, source: "form" });
+      return;
+    }
+    void saveTemplate();
+  };
+
+  const saveTemplate = async () => {
     setSubmitting(true);
     setError(null);
     // The form owns the band for the duration of this submit: a row
@@ -322,7 +334,8 @@ export function CatalogAdmin() {
       // server-side by the zod refinement.
       paidDailyQuota: form.paidDailyQuota ? Number(form.paidDailyQuota) : null,
       sortOrder: Number(form.sortOrder) || 0,
-      isActive: form.isActive,
+      // A copy edit should preserve a publication change made by another admin.
+      ...(!editingTemplate || editingTemplate.isActive !== form.isActive ? { isActive: form.isActive } : {}),
     };
 
     try {
@@ -387,6 +400,27 @@ export function CatalogAdmin() {
       setTogglingId(null);
     }
   };
+
+  const requestToggleActive = (template: PublicAgentTemplate) => {
+    if (togglingId || pendingUnpublish) return;
+    if (template.isActive) {
+      setPendingUnpublish({ template, source: "list" });
+    } else {
+      void handleToggleActive(template);
+    }
+  };
+
+  const unpublishing = pendingUnpublish?.source === "form" ? submitting : togglingId !== null;
+  const confirmUnpublish = async () => {
+    if (!pendingUnpublish || unpublishing) return;
+    if (pendingUnpublish.source === "form") await saveTemplate();
+    else await handleToggleActive(pendingUnpublish.template);
+    setPendingUnpublish(null);
+  };
+
+  const submitLabel = form.isActive
+    ? editingTemplate?.isActive ? "Save changes" : "Publish template"
+    : editingTemplate?.isActive ? "Unpublish and save" : "Save draft";
 
   /** The template-delete ask's copy (#518): names the victim AND, when
    *  the ask-time count saw installs, the documented blast-radius line
@@ -546,47 +580,28 @@ export function CatalogAdmin() {
 
   return (
     <section className="mb-10">
-      <h2 className="mb-1 text-sm font-semibold uppercase tracking-wide text-zinc-400">
-        Catalog templates (platform admin)
-      </h2>
-      <p className="mb-4 text-xs text-zinc-500 dark:text-zinc-400">
-        Curated agents every workspace can one-click install from{" "}
-        <code className="rounded bg-zinc-100 px-1 py-0.5 dark:bg-zinc-900">/app/catalog</code>.
-        Installed agents run live off this template — edits here (endpoint, auth, name)
-        propagate to every installed workspace automatically, no user action needed.
-        Deleting a template tombstones installed copies (past chats stay viewable);
-        unpublishing hides the card and pauses runs (reversible).
-      </p>
-
-      {/* Two bands, two concerns (#582). The list-load band owns the
-          load failure and its Retry: the failure is independent of the
-          form, so the Retry stays available in every open/close
-          sequence (the old formOpen gate let a close resurrect the
-          false "No templates yet" claim) and only a successful
-          fetchTemplates clears it. */}
-      {listError && (
-        <div className="mb-6 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
-          {listError}
+      <div
+        role="group"
+        aria-label="Catalog management"
+        className="mb-5 inline-flex flex-wrap gap-1 rounded-lg border border-zinc-200 p-1 dark:border-zinc-800"
+      >
+        {(["templates", "reports"] as const).map((area) => (
           <button
+            key={area}
             type="button"
-            onClick={() => void fetchTemplates()}
-            disabled={loading}
-            className="mt-3 rounded-lg border border-red-200 px-3 py-1.5 text-xs font-medium text-red-700 transition-colors hover:bg-red-100 disabled:opacity-50 dark:border-red-800 dark:text-red-300 dark:hover:bg-red-900"
+            aria-pressed={view === area}
+            onClick={() => setView(area)}
+            className={`rounded-md px-3 py-1.5 text-sm font-medium ${
+              view === area
+                ? "bg-zinc-100 text-zinc-900 dark:bg-zinc-800 dark:text-zinc-50"
+                : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-50"
+            }`}
           >
-            Retry
+            {area === "templates" ? "Platform templates" : "Reports"}
+            {area === "reports" && reports.length > 0 && ` (${reports.length})`}
           </button>
-        </div>
-      )}
-
-      {/* The action band carries form-validation and row-mutation copy;
-          it has no Retry (those surfaces keep their own controls). Both
-          bands render when both concerns are live — they describe
-          different things. */}
-      {error && (
-        <div className="mb-6 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
-          {error}
-        </div>
-      )}
+        ))}
+      </div>
 
       {/* The open moderation queue (#415) — builder-origin listings only
           by construction (platform templates aren't reportable). Rows
@@ -594,10 +609,13 @@ export function CatalogAdmin() {
           the two actions; a successful takedown auto-resolves the
           listing's open reports server-side, so one refetch shows the
           row leave. */}
-      <div className="mb-8">
-        <h3 className="mb-2 text-sm font-semibold uppercase tracking-wide text-zinc-400">
+      <section hidden={view !== "reports"} aria-labelledby="catalog-reports-heading">
+        <h2 id="catalog-reports-heading" className="text-base font-semibold text-zinc-900 dark:text-zinc-50">
           Open reports ({reports.length})
-        </h3>
+        </h2>
+        <p className="mb-4 mt-1 text-sm text-zinc-600 dark:text-zinc-400">
+          Review reports about listings published by workspace members.
+        </p>
         {reportError && (
           <div className="mb-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
             {reportError}
@@ -679,419 +697,498 @@ export function CatalogAdmin() {
             </table>
           </div>
         )}
-      </div>
+      </section>
 
-      <div className="mb-3 flex items-center justify-between gap-3">
-        <h3 className="text-sm font-semibold uppercase tracking-wide text-zinc-400">
-          Published templates ({templates.length})
-        </h3>
-        <button
-          type="button"
-          onClick={toggleForm}
-          className="shrink-0 rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
-        >
-          {formOpen ? "Close" : "+ New template"}
-        </button>
-      </div>
-
-      {formOpen && (
-      <form
-        ref={formRef}
-        onSubmit={handleSubmit}
-        className="mb-6 scroll-mt-4 space-y-4 rounded-xl border border-zinc-200 bg-white p-6 dark:border-zinc-800 dark:bg-zinc-950"
-      >
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <Field label="Name" required>
-            <input
-              value={form.name}
-              onChange={(e) =>
-                updateForm({
-                  name: e.target.value,
-                  ...(form.slugTouched ? {} : { slug: slugify(e.target.value) }),
-                })
-              }
-              required
-              className={inputClass()}
-              placeholder="Flight Finder"
-            />
-          </Field>
-          <Field label="Slug" required hint="URL-safe id for shareable links (/catalog#slug)">
-            <input
-              value={form.slug}
-              onChange={(e) => updateForm({ slug: e.target.value, slugTouched: true })}
-              required
-              pattern="[a-z0-9]+(-[a-z0-9]+)*"
-              title="Lowercase letters, numbers, and dashes"
-              className={inputClass()}
-              placeholder="flight-finder"
-            />
-          </Field>
-        </div>
-
-        <Field
-          label="Tagline"
-          required
-          hint={`One-line summary shown on the catalog card · ${form.tagline.length}/200`}
-        >
-          <input
-            value={form.tagline}
-            onChange={(e) => updateForm({ tagline: e.target.value })}
-            required
-            maxLength={200}
-            className={inputClass()}
-            placeholder="Find cheap flights across airlines"
-          />
-        </Field>
-
-        <Field
-          label="Description"
-          required
-          hint={`What the agent does, what to expect · ${form.description.length}/2000`}
-        >
-          <textarea
-            value={form.description}
-            onChange={(e) => updateForm({ description: e.target.value })}
-            rows={2}
-            required
-            maxLength={2000}
-            className={inputClass()}
-            placeholder="What the agent does, what to expect."
-          />
-        </Field>
-
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <Field label="Category" hint="Optional grouping label">
-            <input
-              value={form.category}
-              onChange={(e) => updateForm({ category: e.target.value })}
-              className={inputClass()}
-              placeholder="Travel"
-            />
-          </Field>
-          <Field label="Icon" hint="Optional single emoji shown on the card">
-            <input
-              value={form.icon}
-              onChange={(e) => updateForm({ icon: e.target.value })}
-              className={inputClass()}
-              placeholder="✈️"
-            />
-          </Field>
-        </div>
-
-        <Field label="Endpoint" required hint="full URL including port">
-          <input
-            value={form.endpoint}
-            onChange={(e) => updateForm({ endpoint: e.target.value })}
-            required
-            type="url"
-            className={inputClass()}
-            placeholder="https://agents.example.com/flight-finder"
-          />
-        </Field>
-
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <Field
-            label="Auth mode"
-            hint={
-              form.authMode === "jwt"
-                ? "Runtime mints a short-lived JWT per run, signed with the secret below"
-                : "No auth — user id is forwarded via forwardedProps.user_id"
-            }
-          >
-            <select
-              value={form.authMode}
-              onChange={(e) => {
-                const authMode = e.target.value as TemplateAuthMode;
-                updateForm({ authMode, jwtSecret: "", jwtScopes: "" });
-              }}
-              className={inputClass()}
-            >
-              <option value="none">None (anonymous)</option>
-              <option value="jwt">JWT (HS256)</option>
-            </select>
-          </Field>
-          {form.authMode === "jwt" && (
-            <>
-              <Field
-                label="JWT secret"
-                hint={
-                  editingId && editingHasJwtSecret
-                    ? "Key set ✓ — leave blank to keep existing, type a new value to replace"
-                    : "Shared HS256 secret (≥32 chars) — same value as the backend's JWT verification key."
-                }
-              >
-                <input
-                  value={form.jwtSecret}
-                  onChange={(e) => updateForm({ jwtSecret: e.target.value })}
-                  type="password"
-                  minLength={32}
-                  className={inputClass()}
-                  placeholder={
-                    editingId && editingHasJwtSecret ? "(unchanged)" : "at least 32 characters"
-                  }
-                />
-              </Field>
-              <Field
-                label="JWT scopes"
-                hint="Comma-separated. Only when the backend has authorization=True."
-              >
-                <input
-                  value={form.jwtScopes}
-                  onChange={(e) => updateForm({ jwtScopes: e.target.value })}
-                  className={inputClass()}
-                  placeholder="agents:run"
-                />
-              </Field>
-            </>
-          )}
-        </div>
-
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-          <Field label="Required plan" hint="Gate the agent to a paid tier">
-            <select
-              value={form.requiredPlan}
-              onChange={(e) =>
-                // Picking a plan gate means there's no free tier — clear
-                // the quota field visually so a stale value can't be
-                // misread as "kept" (the payload clears it either way).
-                updateForm({
-                  requiredPlan: e.target.value as FormState["requiredPlan"],
-                  freeDailyQuota: "",
-                })
-              }
-              className={inputClass()}
-            >
-              <option value="">All plans</option>
-              <option value="pro">Pro and up</option>
-              <option value="team">Team only</option>
-            </select>
-          </Field>
-          <Field
-            label="Free daily quota"
-            hint={
-              form.requiredPlan
-                ? "Not applicable — plan-gated agents have no free tier"
-                : "Runs per user per rolling 24h on the Free plan (SaaS). Blank = unlimited."
-            }
-          >
-            <input
-              value={form.freeDailyQuota}
-              onChange={(e) => updateForm({ freeDailyQuota: e.target.value })}
-              type="number"
-              min={1}
-              disabled={!!form.requiredPlan}
-              className={inputClass(!!form.requiredPlan)}
-              placeholder="unlimited"
-            />
-          </Field>
-          <Field
-            label="Paid daily quota"
-            hint="Runs per user per rolling 24h on Pro/Team (SaaS). Blank = unlimited. Applies to plan-gated agents too."
-          >
-            <input
-              value={form.paidDailyQuota}
-              onChange={(e) => updateForm({ paidDailyQuota: e.target.value })}
-              type="number"
-              min={1}
-              className={inputClass()}
-              placeholder="e.g. 100"
-            />
-          </Field>
-          <Field label="Sort order" hint="Lower numbers appear first">
-            <input
-              value={form.sortOrder}
-              onChange={(e) => updateForm({ sortOrder: e.target.value })}
-              type="number"
-              min={0}
-              className={inputClass()}
-            />
-          </Field>
-        </div>
-
-        <label className="flex items-center gap-2 text-sm text-zinc-700 dark:text-zinc-300">
-          <input
-            type="checkbox"
-            checked={form.isActive}
-            onChange={(e) => updateForm({ isActive: e.target.checked })}
-            className="h-4 w-4 rounded border-zinc-300"
-          />
-          Published (visible in the catalog)
-        </label>
-
-        <div className="flex flex-wrap items-center gap-2 pt-2">
-          <button
-            type="submit"
-            disabled={submitting}
-            className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
-          >
-            {submitting ? "Saving..." : editingId ? "Update template" : "Publish template"}
-          </button>
-          <button
-            type="button"
-            onClick={resetForm}
-            className="rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            onClick={() => runFormTest(form.endpoint)}
-            disabled={formTest.status === "loading" || !form.endpoint}
-            className="rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
-            title={TEST_HELP}
-          >
-            {formTest.status === "loading" ? "Testing..." : "Test connection"}
-          </button>
-          <TestBadge result={formTest} />
-        </div>
-      </form>
-      )}
-
-      {loading ? (
-        <p className="text-sm text-zinc-400">Loading...</p>
-      ) : templates.length === 0 ? (
-        // A failed load must never render the "No templates yet" claim
-        // (the templates may exist) — the list-error band above owns the
-        // failure and its Retry. Same no-false-empty rule as
-        // app/agents/page.tsx:321-325, though that page swaps in a
-        // dedicated error pane rather than keeping a band above the list.
-        !listError &&
-        // With the form open, "No templates yet — publish one" is both
-        // redundant and odd next to a create error; the form is the
-        // publish affordance (#582).
-        !formOpen && (
-          <div className="rounded-xl border border-dashed border-zinc-200 px-6 py-8 text-center dark:border-zinc-800">
-            <p className="text-sm text-zinc-400">
-              No templates yet — publish one to make it installable from{" "}
-              <code className="rounded bg-zinc-100 px-1 py-0.5 dark:bg-zinc-900">/app/catalog</code>.
+      <section hidden={view !== "templates"} aria-labelledby="platform-templates-heading">
+        <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 id="platform-templates-heading" className="text-base font-semibold text-zinc-900 dark:text-zinc-50">
+              Platform templates <span className="font-normal text-zinc-500">({templates.length})</span>
+            </h2>
+            <p className="mt-1 max-w-lg text-sm text-zinc-600 dark:text-zinc-400">
+              Curate agents for the catalog. Template edits apply to installed copies across workspaces.
             </p>
-            {!formOpen && (
+          </div>
+          <button
+            type="button"
+            onClick={toggleForm}
+            className="shrink-0 rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+          >
+            {formOpen ? "Close" : "+ New template"}
+          </button>
+        </div>
+
+        {/* Two bands, two concerns (#582). The list-load band owns the
+            load failure and its Retry: the failure is independent of the
+            form, so the Retry stays available in every open/close
+            sequence (the old formOpen gate let a close resurrect the
+            false "No templates yet" claim) and only a successful
+            fetchTemplates clears it. */}
+        {listError && (
+          <div className="mb-6 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
+            {listError}
+            <button
+              type="button"
+              onClick={() => void fetchTemplates()}
+              disabled={loading}
+              className="mt-3 rounded-lg border border-red-200 px-3 py-1.5 text-xs font-medium text-red-700 transition-colors hover:bg-red-100 disabled:opacity-50 dark:border-red-800 dark:text-red-300 dark:hover:bg-red-900"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
+        {/* The action band carries form-validation and row-mutation copy;
+            it has no Retry (those surfaces keep their own controls). Both
+            bands render when both concerns are live — they describe
+            different things. */}
+        {error && (
+          <div className="mb-6 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
+            {error}
+          </div>
+        )}
+
+        {formOpen && (
+          <form
+            ref={formRef}
+            onSubmit={handleSubmit}
+            aria-label={editingId ? "Edit platform template" : "New platform template"}
+            className="mb-6 scroll-mt-4 space-y-4 rounded-xl border border-zinc-200 bg-white p-6 dark:border-zinc-800 dark:bg-zinc-950"
+          >
+            <div className="grid gap-5 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+              <section aria-labelledby="template-listing-heading" className="min-w-0 space-y-4">
+                <h3 id="template-listing-heading" className="text-sm font-semibold text-zinc-900 dark:text-zinc-50">
+                  Listing details
+                </h3>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <Field label="Name" required>
+                    <input
+                      value={form.name}
+                      onChange={(e) =>
+                        updateForm({
+                          name: e.target.value,
+                          ...(form.slugTouched ? {} : { slug: slugify(e.target.value) }),
+                        })
+                      }
+                      required
+                      className={inputClass()}
+                      placeholder="Flight Finder"
+                    />
+                  </Field>
+                  <Field label="Slug" required hint="URL-safe id for shareable links (/catalog#slug)">
+                    <input
+                      value={form.slug}
+                      onChange={(e) => updateForm({ slug: e.target.value, slugTouched: true })}
+                      required
+                      pattern="[a-z0-9]+(-[a-z0-9]+)*"
+                      title="Lowercase letters, numbers, and dashes"
+                      className={inputClass()}
+                      placeholder="flight-finder"
+                    />
+                  </Field>
+                </div>
+
+                <Field
+                  label="Tagline"
+                  required
+                  hint={`One-line summary shown on the catalog card · ${form.tagline.length}/200`}
+                >
+                  <input
+                    value={form.tagline}
+                    onChange={(e) => updateForm({ tagline: e.target.value })}
+                    required
+                    maxLength={200}
+                    className={inputClass()}
+                    placeholder="Find cheap flights across airlines"
+                  />
+                </Field>
+
+                <Field
+                  label="Description"
+                  required
+                  hint={`What the agent does, what to expect · ${form.description.length}/2000`}
+                >
+                  <textarea
+                    value={form.description}
+                    onChange={(e) => updateForm({ description: e.target.value })}
+                    rows={2}
+                    required
+                    maxLength={2000}
+                    className={inputClass()}
+                    placeholder="What the agent does, what to expect."
+                  />
+                </Field>
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <Field label="Category" hint="Optional grouping label">
+                    <input
+                      value={form.category}
+                      onChange={(e) => updateForm({ category: e.target.value })}
+                      className={inputClass()}
+                      placeholder="Travel"
+                    />
+                  </Field>
+                  <Field label="Icon" hint="Optional single emoji shown on the card">
+                    <input
+                      value={form.icon}
+                      onChange={(e) => updateForm({ icon: e.target.value })}
+                      className={inputClass()}
+                      placeholder="✈️"
+                    />
+                  </Field>
+                </div>
+              </section>
+              <section aria-label="Catalog card preview" className="min-w-0">
+                <p className="mb-2 text-xs font-medium text-zinc-700 dark:text-zinc-300">Catalog card preview</p>
+                <div className="rounded-xl border border-zinc-200 p-4 dark:border-zinc-800">
+                  <CatalogCardCopy
+                    name={form.name.trim() || "Agent name"}
+                    icon={form.icon.trim()}
+                    byline={form.category.trim()}
+                    tagline={form.tagline.trim()}
+                    description={form.description.trim()}
+                    badge={form.requiredPlan && (
+                      <span className="shrink-0 rounded-full bg-blue-600 px-2 py-0.5 text-[11px] font-medium text-white">
+                        {form.requiredPlan === "pro" ? "Pro" : "Team"}
+                      </span>
+                    )}
+                  />
+                </div>
+              </section>
+            </div>
+
+            <section aria-labelledby="template-connection-heading" className="space-y-4 border-t border-zinc-200 pt-4 dark:border-zinc-800">
+              <h3 id="template-connection-heading" className="text-sm font-semibold text-zinc-900 dark:text-zinc-50">
+                Connection
+              </h3>
+              <Field label="Endpoint" required hint="full URL including port">
+                <input
+                  value={form.endpoint}
+                  onChange={(e) => updateForm({ endpoint: e.target.value })}
+                  required
+                  type="url"
+                  className={inputClass()}
+                  placeholder="https://agents.example.com/flight-finder"
+                />
+              </Field>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <Field
+                  label="Auth mode"
+                  hint={
+                    form.authMode === "jwt"
+                      ? "Runtime mints a short-lived JWT per run, signed with the secret below"
+                      : "No auth — user id is forwarded via forwardedProps.user_id"
+                  }
+                >
+                  <select
+                    value={form.authMode}
+                    onChange={(e) => {
+                      const authMode = e.target.value as TemplateAuthMode;
+                      updateForm({ authMode, jwtSecret: "", jwtScopes: "" });
+                    }}
+                    className={inputClass()}
+                  >
+                    <option value="none">None (anonymous)</option>
+                    <option value="jwt">JWT (HS256)</option>
+                  </select>
+                </Field>
+                {form.authMode === "jwt" && (
+                  <>
+                    <Field
+                      label="JWT secret"
+                      hint={
+                        editingTemplate?.hasJwtSecret
+                          ? "Key set ✓ — leave blank to keep existing, type a new value to replace"
+                          : "Shared HS256 secret (≥32 chars) — same value as the backend's JWT verification key."
+                      }
+                    >
+                      <input
+                        value={form.jwtSecret}
+                        onChange={(e) => updateForm({ jwtSecret: e.target.value })}
+                        type="password"
+                        minLength={32}
+                        className={inputClass()}
+                        placeholder={
+                          editingTemplate?.hasJwtSecret ? "(unchanged)" : "at least 32 characters"
+                        }
+                      />
+                    </Field>
+                    <Field
+                      label="JWT scopes"
+                      hint="Comma-separated. Only when the backend has authorization=True."
+                    >
+                      <input
+                        value={form.jwtScopes}
+                        onChange={(e) => updateForm({ jwtScopes: e.target.value })}
+                        className={inputClass()}
+                        placeholder="agents:run"
+                      />
+                    </Field>
+                  </>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => runFormTest(form.endpoint)}
+                  disabled={formTest.status === "loading" || !form.endpoint}
+                  className="rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                  title="Checks whether the endpoint responds."
+                >
+                  {formTest.status === "loading" ? "Testing…" : "Test connection"}
+                </button>
+                <TestBadge result={formTest} successLabel="Endpoint reachable" />
+              </div>
+            </section>
+
+            <details
+              className="border-t border-zinc-200 pt-4 dark:border-zinc-800"
+              onInvalid={(e) => {
+                e.currentTarget.open = true;
+              }}
+            >
+              <summary className="w-fit cursor-pointer text-sm font-semibold text-zinc-900 dark:text-zinc-50">
+                Advanced
+              </summary>
+              <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <Field label="Required plan" hint="Gate the agent to a paid tier">
+                  <select
+                    value={form.requiredPlan}
+                    onChange={(e) =>
+                      // Picking a plan gate means there's no free tier — clear
+                      // the quota field visually so a stale value can't be
+                      // misread as "kept" (the payload clears it either way).
+                      updateForm({
+                        requiredPlan: e.target.value as FormState["requiredPlan"],
+                        freeDailyQuota: "",
+                      })
+                    }
+                    className={inputClass()}
+                  >
+                    <option value="">All plans</option>
+                    <option value="pro">Pro and up</option>
+                    <option value="team">Team only</option>
+                  </select>
+                </Field>
+                <Field
+                  label="Free daily quota"
+                  hint={
+                    form.requiredPlan
+                      ? "Not applicable — plan-gated agents have no free tier"
+                      : "Runs per user per rolling 24h on the Free plan (SaaS). Blank = unlimited."
+                  }
+                >
+                  <input
+                    value={form.freeDailyQuota}
+                    onChange={(e) => updateForm({ freeDailyQuota: e.target.value })}
+                    type="number"
+                    min={1}
+                    disabled={!!form.requiredPlan}
+                    className={inputClass(!!form.requiredPlan)}
+                    placeholder="unlimited"
+                  />
+                </Field>
+                <Field
+                  label="Paid daily quota"
+                  hint="Runs per user per rolling 24h on Pro/Team (SaaS). Blank = unlimited. Applies to plan-gated agents too."
+                >
+                  <input
+                    value={form.paidDailyQuota}
+                    onChange={(e) => updateForm({ paidDailyQuota: e.target.value })}
+                    type="number"
+                    min={1}
+                    className={inputClass()}
+                    placeholder="e.g. 100"
+                  />
+                </Field>
+                <Field label="Sort order" hint="Lower numbers appear first">
+                  <input
+                    value={form.sortOrder}
+                    onChange={(e) => updateForm({ sortOrder: e.target.value })}
+                    type="number"
+                    min={0}
+                    className={inputClass()}
+                  />
+                </Field>
+              </div>
+            </details>
+
+            <label className="flex items-center gap-2 border-t border-zinc-200 pt-4 text-sm text-zinc-700 dark:border-zinc-800 dark:text-zinc-300">
+              <input
+                type="checkbox"
+                checked={form.isActive}
+                onChange={(e) => updateForm({ isActive: e.target.checked })}
+                className="h-4 w-4 rounded border-zinc-300"
+              />
+              Published in the catalog
+            </label>
+
+            <div className="flex flex-wrap items-center gap-2 pt-2">
+              <button
+                type="submit"
+                disabled={submitting}
+                className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
+              >
+                {submitting ? "Saving…" : submitLabel}
+              </button>
               <button
                 type="button"
-                onClick={toggleForm}
-                className="mt-3 rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                onClick={resetForm}
+                className="rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
               >
-                Publish your first template
+                Cancel
               </button>
-            )}
-          </div>
-        )
-      ) : (
-        <>
-          {/* Desktop table — hidden below `md`, where the card list below
-              takes over. Same breakpoint and same pair as the agents page
-              (#633). The accessible name keeps the row actions scoped: in
-              jsdom both surfaces render, so tests target the table here. */}
-          <div className="hidden overflow-x-auto rounded-xl border border-zinc-200 lg:block dark:border-zinc-800">
-            <table aria-label="Catalog templates" className="w-full text-left text-sm">
-              <thead className="bg-zinc-100 text-xs uppercase tracking-wide text-zinc-500 dark:bg-zinc-900 dark:text-zinc-400">
-                <tr>
-                  <th className="px-3 py-2">Slug</th>
-                  <th className="px-3 py-2">Name</th>
-                  <th className="px-3 py-2">Endpoint</th>
-                  <th className="px-3 py-2">Gate</th>
-                  <th className="px-3 py-2">Status</th>
-                  <th className="px-3 py-2 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800">
-                {templates.map((template) => {
-                  const rowTest = rowTests[template.id] ?? { status: "idle" as TestStatus };
-                  return (
-                    <tr key={template.id} className="bg-white dark:bg-zinc-950">
-                      <td className="whitespace-nowrap px-3 py-3 font-mono text-xs text-zinc-600 dark:text-zinc-400">
-                        {template.slug}
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-3 font-medium text-zinc-900 dark:text-zinc-50">
-                        {template.icon && <span className="mr-1">{template.icon}</span>}
-                        {template.name}
-                      </td>
-                      <td
-                        className="max-w-[200px] truncate px-3 py-3 font-mono text-xs text-zinc-600 dark:text-zinc-400"
-                        title={template.endpoint}
-                      >
-                        {template.endpoint}
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-3 text-xs text-zinc-600 dark:text-zinc-400">
-                        {gateLabel(template)}
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-3 text-xs">
+            </div>
+          </form>
+        )}
+
+        {loading ? (
+          <p className="text-sm text-zinc-400">Loading...</p>
+        ) : templates.length === 0 ? (
+          // A failed load must never render the "No templates yet" claim
+          // (the templates may exist) — the list-error band above owns the
+          // failure and its Retry. Same no-false-empty rule as
+          // app/agents/page.tsx:321-325, though that page swaps in a
+          // dedicated error pane rather than keeping a band above the list.
+          !listError &&
+          // With the form open, "No templates yet — publish one" is both
+          // redundant and odd next to a create error; the form is the
+          // publish affordance (#582).
+          !formOpen && (
+            <div className="rounded-xl border border-dashed border-zinc-200 px-6 py-8 text-center dark:border-zinc-800">
+              <p className="text-sm text-zinc-400">
+                No templates yet. Create a draft to start a catalog listing.
+              </p>
+              {!formOpen && (
+                <button
+                  type="button"
+                  onClick={toggleForm}
+                  className="mt-3 rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                >
+                  Create your first template
+                </button>
+              )}
+            </div>
+          )
+        ) : (
+          <>
+            {/* Desktop table — hidden below `md`, where the card list below
+                takes over. Same breakpoint and same pair as the agents page
+                (#633). The accessible name keeps the row actions scoped: in
+                jsdom both surfaces render, so tests target the table here. */}
+            <div className="hidden overflow-x-auto rounded-xl border border-zinc-200 lg:block dark:border-zinc-800">
+              <table aria-label="Catalog templates" className="w-full text-left text-sm">
+                <thead className="bg-zinc-100 text-xs uppercase tracking-wide text-zinc-500 dark:bg-zinc-900 dark:text-zinc-400">
+                  <tr>
+                    <th className="px-3 py-2">Slug</th>
+                    <th className="px-3 py-2">Name</th>
+                    <th className="px-3 py-2">Endpoint</th>
+                    <th className="px-3 py-2">Gate</th>
+                    <th className="px-3 py-2">Status</th>
+                    <th className="px-3 py-2 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800">
+                  {templates.map((template) => {
+                    const rowTest = rowTests[template.id] ?? { status: "idle" as TestStatus };
+                    return (
+                      <tr key={template.id} className="bg-white dark:bg-zinc-950">
+                        <td className="whitespace-nowrap px-3 py-3 font-mono text-xs text-zinc-600 dark:text-zinc-400">
+                          {template.slug}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-3 font-medium text-zinc-900 dark:text-zinc-50">
+                          {template.icon && <span className="mr-1">{template.icon}</span>}
+                          {template.name}
+                        </td>
+                        <td
+                          className="max-w-[200px] truncate px-3 py-3 font-mono text-xs text-zinc-600 dark:text-zinc-400"
+                          title={template.endpoint}
+                        >
+                          {template.endpoint}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-3 text-xs text-zinc-600 dark:text-zinc-400">
+                          {gateLabel(template)}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-3 text-xs">
+                          {template.isActive ? (
+                            <span className="text-green-600 dark:text-green-400">published</span>
+                          ) : (
+                            <span className="text-zinc-400">unpublished</span>
+                          )}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-3 text-right">
+                          <TemplateActions
+                            template={template}
+                            rowTest={rowTest}
+                            togglingId={togglingId}
+                            onEdit={() => startEdit(template)}
+                            onToggleActive={() => requestToggleActive(template)}
+                            onTest={() => runRowTest(template.id, template.endpoint)}
+                            onDelete={() => void requestDelete(template)}
+                          />
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Mobile cards — one card per template, mirroring the agents
+                page's list. The action cluster is the SAME component as the
+                table's, so labels and the in-flight locks can't drift. */}
+            <ul aria-label="Catalog template cards" className="space-y-3 lg:hidden">
+              {templates.map((template) => {
+                const rowTest = rowTests[template.id] ?? { status: "idle" as TestStatus };
+                return (
+                  <li
+                    key={template.id}
+                    className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="font-medium text-zinc-900 dark:text-zinc-50">
+                          {template.icon && <span className="mr-1">{template.icon}</span>}
+                          {template.name}
+                        </p>
+                        <p className="mt-0.5 font-mono text-xs text-zinc-600 dark:text-zinc-400">
+                          {template.slug}
+                        </p>
+                      </div>
+                      <span className="shrink-0 text-xs">
                         {template.isActive ? (
                           <span className="text-green-600 dark:text-green-400">published</span>
                         ) : (
                           <span className="text-zinc-400">unpublished</span>
                         )}
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-3 text-right">
-                        <TemplateActions
-                          template={template}
-                          rowTest={rowTest}
-                          togglingId={togglingId}
-                          onEdit={() => startEdit(template)}
-                          onToggleActive={() => handleToggleActive(template)}
-                          onTest={() => runRowTest(template.id, template.endpoint)}
-                          onDelete={() => void requestDelete(template)}
-                        />
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-
-          {/* Mobile cards — one card per template, mirroring the agents
-              page's list. The action cluster is the SAME component as the
-              table's, so labels and the in-flight locks can't drift. */}
-          <ul aria-label="Catalog template cards" className="space-y-3 lg:hidden">
-            {templates.map((template) => {
-              const rowTest = rowTests[template.id] ?? { status: "idle" as TestStatus };
-              return (
-                <li
-                  key={template.id}
-                  className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="font-medium text-zinc-900 dark:text-zinc-50">
-                        {template.icon && <span className="mr-1">{template.icon}</span>}
-                        {template.name}
-                      </p>
-                      <p className="mt-0.5 font-mono text-xs text-zinc-600 dark:text-zinc-400">
-                        {template.slug}
-                      </p>
+                      </span>
                     </div>
-                    <span className="shrink-0 text-xs">
-                      {template.isActive ? (
-                        <span className="text-green-600 dark:text-green-400">published</span>
-                      ) : (
-                        <span className="text-zinc-400">unpublished</span>
-                      )}
-                    </span>
-                  </div>
-                  <p className="mt-2 truncate font-mono text-xs text-zinc-600 dark:text-zinc-400">
-                    {template.endpoint}
-                  </p>
-                  <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
-                    Gate: {gateLabel(template)}
-                  </p>
-                  <div className="mt-3 border-t border-zinc-100 pt-3 dark:border-zinc-800">
-                    <TemplateActions
-                      template={template}
-                      rowTest={rowTest}
-                      togglingId={togglingId}
-                      onEdit={() => startEdit(template)}
-                      onToggleActive={() => handleToggleActive(template)}
-                      onTest={() => runRowTest(template.id, template.endpoint)}
-                      onDelete={() => void requestDelete(template)}
-                    />
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        </>
-      )}
+                    <p className="mt-2 truncate font-mono text-xs text-zinc-600 dark:text-zinc-400">
+                      {template.endpoint}
+                    </p>
+                    <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
+                      Gate: {gateLabel(template)}
+                    </p>
+                    <div className="mt-3 border-t border-zinc-100 pt-3 dark:border-zinc-800">
+                      <TemplateActions
+                        template={template}
+                        rowTest={rowTest}
+                        togglingId={togglingId}
+                        onEdit={() => startEdit(template)}
+                        onToggleActive={() => requestToggleActive(template)}
+                        onTest={() => runRowTest(template.id, template.endpoint)}
+                        onDelete={() => void requestDelete(template)}
+                      />
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          </>
+        )}
+      </section>
 
       {/* The template delete confirm (#518) — the shared styled dialog
           instead of the native `confirm()`: names the victim and, when
@@ -1111,6 +1208,18 @@ export function CatalogAdmin() {
           busy={deleting}
           onConfirm={() => void confirmDelete()}
           onCancel={cancelDelete}
+        />
+      )}
+
+      {pendingUnpublish && (
+        <ConfirmDialog
+          label={`Unpublish "${pendingUnpublish.template.name}"`}
+          message={`Unpublish "${pendingUnpublish.template.name}"? This hides the listing and stops new installs. Installed copies keep their past chats, and their runs pause until you publish the template again.`}
+          confirmLabel={pendingUnpublish.source === "form" ? "Unpublish and save" : "Unpublish"}
+          confirmingLabel="Unpublishing…"
+          busy={unpublishing}
+          onConfirm={() => void confirmUnpublish()}
+          onCancel={() => setPendingUnpublish(null)}
         />
       )}
 
@@ -1203,7 +1312,7 @@ function TemplateActions({
         onClick={onTest}
         disabled={rowTest.status === "loading"}
         className="text-xs font-medium text-zinc-600 hover:underline disabled:opacity-50 dark:text-zinc-400"
-        title={TEST_HELP}
+        title="Checks whether the endpoint responds."
       >
         {rowTest.status === "loading" ? "Testing..." : "Test"}
       </button>
@@ -1213,7 +1322,7 @@ function TemplateActions({
       >
         Delete
       </button>
-      <TestBadge result={rowTest} inline />
+      <TestBadge result={rowTest} successLabel="Endpoint reachable" inline />
     </div>
   );
 }

@@ -126,7 +126,7 @@ const ENDPOINT_PLACEHOLDER = "https://agents.example.com/flight-finder";
 
 /** The probe's success badge (the mock agent answers GET with 405 — the
  * probe accepts any response: reachability, not protocol compliance). */
-const REACHABLE_BADGE = /✓ Server reachable \(HTTP \d+\)/;
+const REACHABLE_BADGE = "✓ Endpoint reachable";
 /** The probe's failure badge for the dead endpoint: connection refused
  * is not a timeout, and the route masks the raw error as "unreachable". */
 const UNREACHABLE_BADGE = "✗ Cannot reach server: unreachable";
@@ -294,7 +294,7 @@ test("the installed copy follows the template — pointing it at the mock agent 
   await page.goto("/admin");
   await expect(
     page.getByRole("heading", {
-      name: "Catalog templates (platform admin)",
+      name: /^Platform templates/,
     }),
   ).toBeVisible();
   const row = templateRow(page, TEMPLATE_NAME);
@@ -312,7 +312,7 @@ test("the installed copy follows the template — pointing it at the mock agent 
   await expect(endpointField).toHaveValue(DEAD_ENDPOINT);
   await endpointField.fill(MOCK_ENDPOINT);
   await page
-    .getByRole("button", { name: "Update template", exact: true })
+    .getByRole("button", { name: "Save changes", exact: true })
     .click();
   // The form closes on success and the row reflects the new endpoint.
   await expect(endpointField).toHaveCount(0);

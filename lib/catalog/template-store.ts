@@ -119,7 +119,7 @@ const fieldShapes = {
   category: z.string().max(50).nullable().optional(),
   icon: iconSchema.nullable().optional(),
   endpoint: z.url(),
-  authMode: templateAuthModeSchema.default("none"),
+  authMode: templateAuthModeSchema,
   // HS256 needs ≥256 bits = 32 chars. Only validated when present
   // (blank submit on PATCH preserves the existing value).
   jwtSecret: z.string().min(32).optional(),
@@ -127,8 +127,17 @@ const fieldShapes = {
   requiredPlan: requiredPlanSchema.nullable().optional(),
   freeDailyQuota: z.number().int().min(1).max(100000).nullable().optional(),
   paidDailyQuota: z.number().int().min(1).max(100000).nullable().optional(),
-  sortOrder: z.number().int().min(0).max(10000).default(0),
-  isActive: z.boolean().default(true),
+  sortOrder: z.number().int().min(0).max(10000),
+  isActive: z.boolean(),
+};
+
+// Keep defaults out of the PATCH field shapes. Zod applies defaults
+// inside .partial(), which would publish drafts and reset settings on edits.
+const createFields = {
+  ...fieldShapes,
+  authMode: fieldShapes.authMode.default("none"),
+  sortOrder: fieldShapes.sortOrder.default(0),
+  isActive: fieldShapes.isActive.default(true),
 };
 
 /**
@@ -241,7 +250,7 @@ function refineQuotaConsistencyPartial(
  * client — the server generates it.
  */
 export const createTemplateBodySchema = z
-  .object(fieldShapes)
+  .object(createFields)
   .superRefine(refineQuotaConsistency);
 export type CreateTemplateInput = z.infer<typeof createTemplateBodySchema>;
 
@@ -261,7 +270,7 @@ export type UpdateTemplateInput = z.infer<typeof updateTemplateBodySchema>;
  * existing row — never from client input.
  */
 const templateRowSchema = z
-  .object({ id: z.string().min(1).max(64), ...fieldShapes })
+  .object({ id: z.string().min(1).max(64), ...createFields })
   .superRefine(refineQuotaConsistency);
 
 interface TemplateRow {

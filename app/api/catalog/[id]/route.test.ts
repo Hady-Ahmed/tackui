@@ -182,6 +182,31 @@ describe("PATCH /api/catalog/[id]", () => {
     expect(data.isActive).toBe(false);
   });
 
+  it("preserves a draft's publication state, authentication, and ordering when editing copy", async () => {
+    const tpl = await createTemplate({
+      ...validInput,
+      authMode: "jwt",
+      jwtSecret: "test-only-secret-for-template-routing",
+      sortOrder: 12,
+      isActive: false,
+    });
+    const res = await PATCH(
+      new Request("http://localhost/api/catalog/x", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "Renamed draft" }),
+      }),
+      ctx(tpl.id),
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      name: "Renamed draft",
+      isActive: false,
+      authMode: "jwt",
+      sortOrder: 12,
+    });
+  });
+
   it("returns 404 for a missing template", async () => {
     const res = await PATCH(
       new Request("http://localhost/api/catalog/x", {

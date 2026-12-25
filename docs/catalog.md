@@ -174,6 +174,16 @@ can't stretch cards into giant uneven rows. The `/admin` template form
 surfaces the zod limits in-field (`maxLength` + live `n/200` and
 `n/2000` counters in the hints).
 
+The **Platform templates** editor starts a new template as an unpublished
+draft and shows a live catalog card preview. **Connection** contains the
+endpoint and authentication. Its check reports **Endpoint reachable** when
+the host responds, with the HTTP status available in the result's tooltip.
+**Advanced** contains plan access, usage limits, and sort order. Unpublishing
+from the list or editor requires confirmation. This hides the listing and
+pauses runs for installed copies until the template is published again.
+Editing copy preserves publication state, authentication, and ordering when
+those fields are omitted from the update.
+
 ## Builder-origin installs (owned copies, #412)
 
 Installing a builder-origin listing through the same
@@ -709,6 +719,8 @@ Builder-origin listings are user-published, so the catalog needs the
 minimal flag-and-kill-switch: a report affordance and takedown with
 three authorities. No automod, no emails, no queue worker — the
 platform-admin list of open reports IS the queue.
+In Admin Catalog, select **Reports** to review this queue of
+workspace-published listings.
 
 - **Filing a report** — any authenticated member reports a builder-origin
   listing from its in-app catalog card: `POST /api/catalog/[id]/report`

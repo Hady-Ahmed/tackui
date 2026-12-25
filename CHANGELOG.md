@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: Make Admin Catalog easier to manage.** Save unpublished drafts,
+  preview listing cards, and check endpoint reachability in Connection.
+  Advanced holds plan limits and ordering. Unpublishing asks for confirmation,
+  and Reports has its own view for workspace listings.
+
 - **Changed: Make Admin toolkits easier to find and configure.** Search by
   name or capability, filter enabled toolkits, and see what setup each needs.
   Function names live in **Details**. Pending changes and the impact of
