@@ -471,7 +471,10 @@ an alphabetical list searchable by name and description.
 **Add agent** opens links to create an agent or browse the catalog, and
 The **Workspace** control above the view tabs names the active workspace,
 switches workspaces, and opens **Members**. The Members page can show a
-different workspace's roster while chat keeps its active workspace.
+different workspace's roster while chat keeps its active workspace. When
+billing is configured the switcher also offers workspace creation and
+billing. The account menu opens **Account settings** for personal details,
+API keys, and connections.
 **Knowledge bases** opens the workspace's document library.
 
 Conversations start with the 25 most recent for the selected agent. **Load
@@ -615,7 +618,7 @@ children) — render through one shared stack,
 `components/notice-stack.tsx` (#512): each wraps its card in
 `<NoticeSlot>`, which portals it into a single module-scoped host div
 appended to `document.body` on first use (the one DOM node both subtrees
-already share; the same target the account-menu dialogs portal to). The
+already share; the same target the workspace switcher dialogs portal to). The
 subtree split is why the host is plain DOM rather than a rendered
 component: there is no common React parent that owns the notices'
 content, portals need no shared one, and nothing depends on render

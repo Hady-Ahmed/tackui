@@ -270,7 +270,8 @@ badge linking to `/app/connections`.
 
 ## UI
 
-- **`/app/connections`** (`components/connections-page.tsx`) renders one card
+- **`/app/connections`** (`components/connections-page.tsx`) is linked from
+  Account settings and renders one card
   per registered provider from server metadata. Register and save the app
   first, then authorize the account. A connected card leads with the account
   name, status, and **Check connection**. **Manage** contains the app

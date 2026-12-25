@@ -90,6 +90,20 @@ describe("POST /api/billing/checkout", () => {
     expect(res.status).toBe(403);
   });
 
+  it("does not start checkout for a different workspace after a session switch", async () => {
+    const { POST } = await loadSaaS();
+    mockGetCurrentUser.mockResolvedValue(user());
+    mockCanManageAgents.mockResolvedValue(true);
+
+    const res = await POST(new Request("http://localhost/api/billing/checkout", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Workspace-Id": "another-workspace" },
+      body: JSON.stringify({ plan: "pro" }),
+    }));
+    expect(res.status).toBe(409);
+    expect(mockCreateCheckoutSession).not.toHaveBeenCalled();
+  });
+
   it("returns 400 when user has no email", async () => {
     const { POST } = await loadSaaS();
     mockGetCurrentUser.mockResolvedValue(user({ email: null }));

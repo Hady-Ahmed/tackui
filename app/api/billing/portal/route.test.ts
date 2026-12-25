@@ -29,6 +29,13 @@ const user = () => ({
   orgId: "org-1",
 });
 
+function request(expectedOrgId?: string) {
+  return new Request("http://localhost/api/billing/portal", {
+    method: "POST",
+    headers: expectedOrgId ? { "X-Workspace-Id": expectedOrgId } : undefined,
+  });
+}
+
 async function loadSaaS() {
   process.env.SAAS_MODE = "true";
   process.env.STRIPE_SECRET_KEY = "sk_test_xxx";
@@ -50,14 +57,14 @@ describe("POST /api/billing/portal", () => {
   });
 
   it("returns 404 when billing is not configured", async () => {
-    const res = await POST();
+    const res = await POST(request());
     expect(res.status).toBe(404);
   });
 
   it("returns 401 when not authenticated", async () => {
     const { POST } = await loadSaaS();
     mockGetCurrentUser.mockResolvedValue(null);
-    const res = await POST();
+    const res = await POST(request());
     expect(res.status).toBe(401);
   });
 
@@ -65,8 +72,18 @@ describe("POST /api/billing/portal", () => {
     const { POST } = await loadSaaS();
     mockGetCurrentUser.mockResolvedValue(user());
     mockCanManageAgents.mockResolvedValue(false);
-    const res = await POST();
+    const res = await POST(request());
     expect(res.status).toBe(403);
+  });
+
+  it("does not open the portal for a different workspace after a session switch", async () => {
+    const { POST } = await loadSaaS();
+    mockGetCurrentUser.mockResolvedValue(user());
+    mockCanManageAgents.mockResolvedValue(true);
+
+    const res = await POST(request("org-2"));
+    expect(res.status).toBe(409);
+    expect(mockCreatePortalSession).not.toHaveBeenCalled();
   });
 
   it("returns 404 when there is no subscription to manage", async () => {
@@ -74,7 +91,7 @@ describe("POST /api/billing/portal", () => {
     mockGetCurrentUser.mockResolvedValue(user());
     mockCanManageAgents.mockResolvedValue(true);
     mockCreatePortalSession.mockResolvedValue({ error: "No active subscription to manage." });
-    const res = await POST();
+    const res = await POST(request());
     expect(res.status).toBe(404);
   });
 
@@ -83,7 +100,7 @@ describe("POST /api/billing/portal", () => {
     mockGetCurrentUser.mockResolvedValue(user());
     mockCanManageAgents.mockResolvedValue(true);
     mockCreatePortalSession.mockResolvedValue({ url: "https://billing.stripe.com/portal" });
-    const res = await POST();
+    const res = await POST(request("org-1"));
     expect(res.status).toBe(200);
     expect((await res.json()).url).toBe("https://billing.stripe.com/portal");
     expect(mockCreatePortalSession).toHaveBeenCalledWith("org-1");
@@ -96,7 +113,7 @@ describe("POST /api/billing/portal", () => {
     mockCheckUserLimit.mockReturnValueOnce(
       new Response("Rate limited", { status: 429 }) as never,
     );
-    const res = await POST();
+    const res = await POST(request());
     expect(res.status).toBe(429);
     expect(mockCheckUserLimit).toHaveBeenCalledWith("u1", "billingMutate");
     expect(mockCreatePortalSession).not.toHaveBeenCalled();

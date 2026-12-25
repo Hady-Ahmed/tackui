@@ -7,8 +7,10 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { OrgSwitcher } from "./org-switcher";
+import type { BillingState } from "@/lib/billing/use-billing";
 
 /**
  * Org switcher's transport handling (#603): a failed switch keeps the
@@ -41,6 +43,7 @@ const { setActive, routerRefresh, orgs, singleWorkspace } = vi.hoisted(() => ({
     { id: "org-2", name: "Tack UI", slug: "tack-ui" },
   ],
 }));
+const permissions = vi.hoisted(() => ({ canManage: true }));
 
 vi.mock("@/lib/auth/auth-client", () => ({
   authClient: { organization: { setActive } },
@@ -48,6 +51,9 @@ vi.mock("@/lib/auth/auth-client", () => ({
 
 vi.mock("@/lib/auth/use-auth-config", () => ({
   useAuthConfig: () => ({ config: { authDisabled: false } }),
+}));
+vi.mock("@/lib/auth/use-can-manage-agents", () => ({
+  useCanManageAgents: () => ({ canManage: permissions.canManage }),
 }));
 
 vi.mock("@/lib/billing/use-orgs", () => ({
@@ -60,12 +66,33 @@ vi.mock("@/lib/billing/use-orgs", () => ({
       memberCount: 1,
     })),
     activeOrgId: "org-1",
+    canCreateOrg: true,
   }),
 }));
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ refresh: routerRefresh }),
 }));
+
+vi.mock("./new-workspace-dialog", () => ({
+  NewWorkspaceDialog: ({ onClose }: { onClose: () => void }) => (
+    <div role="dialog" aria-label="New workspace"><button onClick={onClose}>Cancel</button></div>
+  ),
+}));
+
+vi.mock("./upgrade-dialog", () => ({
+  UpgradeDialog: ({ onClose }: { onClose: () => void }) => (
+    <div role="dialog" aria-label="Upgrade plan"><button onClick={onClose}>Cancel</button></div>
+  ),
+}));
+
+const proBilling: BillingState = {
+  plan: "pro",
+  status: "active",
+  seats: 1,
+  currentPeriodEnd: null,
+  limits: { maxAgents: null, concurrentRuns: 3, runsPerMinute: 20, maxMembers: 1, canCreateOrg: false, label: "Pro" },
+};
 
 const TRANSPORT_ERROR = "Couldn't reach the server — please try again.";
 
@@ -212,6 +239,80 @@ describe("OrgSwitcher — transport failure and switching state (#603)", () => {
     });
   });
 
+  it("puts workspace creation and upgrades in the switcher for a single workspace", () => {
+    singleWorkspace.value = true;
+    try {
+      render(<OrgSwitcher billing={proBilling} compact />);
+      const trigger = openMenu();
+      fireEvent.click(screen.getByRole("button", { name: "New workspace" }));
+      expect(trigger.getAttribute("aria-expanded")).toBe("false");
+      const create = screen.getByRole("dialog", { name: "New workspace" });
+      fireEvent.click(within(create).getByRole("button", { name: "Cancel" }));
+      fireEvent.click(trigger);
+      const billing = screen.getByRole("region", { name: "Billing for Personal" });
+      fireEvent.click(within(billing).getByRole("button", { name: "Upgrade plan" }));
+      expect(screen.getByRole("dialog", { name: "Upgrade plan" })).toBeTruthy();
+    } finally {
+      singleWorkspace.value = false;
+    }
+  });
+
+  it("lets members create a workspace and keeps billing actions permission-gated", () => {
+    permissions.canManage = false;
+    try {
+      render(<OrgSwitcher billing={proBilling} />);
+      openMenu();
+      expect(screen.getByRole("link", { name: "Members" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "New workspace" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Upgrade plan" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Manage subscription" })).toBeNull();
+    } finally {
+      permissions.canManage = true;
+    }
+  });
+
+  it("opens the named workspace's portal and blocks another action while it loads", async () => {
+    const response = deferred<Response>();
+    const fetchPortal = vi.fn(() => response.promise);
+    vi.stubGlobal("fetch", fetchPortal);
+    render(<OrgSwitcher billing={proBilling} />);
+    openMenu();
+    const portal = screen.getByRole("button", { name: "Manage subscription" });
+    portal.focus();
+    fireEvent.click(portal);
+    expect(portal.getAttribute("aria-disabled")).toBe("true");
+    expect(document.activeElement).toBe(portal);
+    fireEvent.click(portal);
+    fireEvent.click(tackUiButton());
+    expect(setActive).not.toHaveBeenCalled();
+    expect(fetchPortal).toHaveBeenCalledExactlyOnceWith("/api/billing/portal", {
+      method: "POST",
+      headers: { "X-Workspace-Id": "org-1" },
+    });
+
+    response.resolve(Response.json({ url: "https://billing.stripe.com/session/test" }));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://billing.stripe.com/session/test"));
+  });
+
+  it("keeps portal failures in the switcher and explains a stale workspace", async () => {
+    const fetchPortal = vi.fn()
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockResolvedValueOnce(new Response(null, { status: 409 }))
+      .mockResolvedValueOnce(Response.json({}));
+    vi.stubGlobal("fetch", fetchPortal);
+    render(<OrgSwitcher billing={proBilling} />);
+    openMenu();
+    const portal = screen.getByRole("button", { name: "Manage subscription" });
+    fireEvent.click(portal);
+    expect((await screen.findByRole("alert")).textContent).toBe(TRANSPORT_ERROR);
+    expect(portal.getAttribute("aria-disabled")).toBeNull();
+    fireEvent.click(portal);
+    await screen.findByText("Your active workspace changed. Reload the page and try again.");
+    fireEvent.click(portal);
+    await screen.findByText("Couldn't open the billing portal — please try again.");
+    expect(assign).not.toHaveBeenCalled();
+  });
+
   it("a retried switch clears the stale transport copy while the retry is pending", async () => {
     setActive.mockRejectedValueOnce(new Error("offline"));
     render(<OrgSwitcher />);
@@ -261,6 +362,7 @@ describe("OrgSwitcher — keyboard dismissal and trigger state (#606)", () => {
       expect(screen.getByRole("link", { name: "Members" }).getAttribute("href")).toBe("/app/members");
       expect(screen.getByRole("button", { name: /^Personal\s*Active$/ }).getAttribute("aria-current")).toBe("true");
       expect(screen.queryByText("Free")).toBeNull();
+      expect(screen.queryByRole("button", { name: "New workspace" })).toBeNull();
     } finally {
       singleWorkspace.value = false;
     }

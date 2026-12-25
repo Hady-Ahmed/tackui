@@ -13,7 +13,7 @@ import { checkUserLimit } from "@/lib/ratelimit/middleware";
  * Returns 404 when billing isn't configured (self-host / SaaS-without-Stripe)
  * and 404 when the org has no subscription to manage.
  */
-export async function POST() {
+export async function POST(request: Request) {
   if (!BILLING_ENABLED) {
     return NextResponse.json({ error: "Not available" }, { status: 404 });
   }
@@ -23,6 +23,11 @@ export async function POST() {
   }
   if (!(await canManageAgents(user))) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
+
+  const expectedOrgId = request.headers.get("X-Workspace-Id");
+  if (expectedOrgId !== null && expectedOrgId !== user.orgId) {
+    return NextResponse.json({ error: "Your active workspace changed. Reload the page and try again." }, { status: 409 });
   }
 
   const limited = checkUserLimit(user.id, "billingMutate");

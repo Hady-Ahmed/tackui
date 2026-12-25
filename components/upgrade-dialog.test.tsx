@@ -272,9 +272,9 @@ describe("UpgradeDialog — a checkout completion after dismissal is ignored (#5
   }
 
   function armFetch(response: ReturnType<typeof deferred<CheckoutResponse>>) {
-    const fetchMock = vi.fn(() => response.promise);
-    vi.stubGlobal("fetch", (url: string) => url === "/api/billing/checkout"
-      ? fetchMock()
+    const fetchMock = vi.fn<(init?: RequestInit) => Promise<CheckoutResponse>>(() => response.promise);
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) => url === "/api/billing/checkout"
+      ? fetchMock(init)
       : Promise.resolve(new Response(null, { status: 503 })));
     return fetchMock;
   }
@@ -285,7 +285,11 @@ describe("UpgradeDialog — a checkout completion after dismissal is ignored (#5
     renderDialog();
 
     fireEvent.click(screen.getByRole("button", { name: /upgrade to pro/i }));
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledExactlyOnceWith({
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Workspace-Id": "org-1" },
+      body: JSON.stringify({ plan: "pro" }),
+    }));
 
     await act(async () => {
       checkout.resolve({

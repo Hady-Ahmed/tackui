@@ -4,20 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { createAuthClient } from "better-auth/react";
 import { AccountMenu } from "./account-menu";
 
-/**
- * Component-level wiring of the account menu's inline action failures
- * (#583). "Manage subscription" and "Sign out" used to fail silently: a
- * rejected fetch was an unhandled rejection with no surface, and the
- * menu had no error line at all. Both now show a retryable inline
- * message, keep the menu open, and never navigate on failure.
- *
- * The fetch global is stubbed per test; the auth client, router and the
- * data hooks are mocked at the module boundary (the menu is a client
- * component; the sidebar/page owns the real hooks). RTL cleanup runs in
- * afterEach (vitest's `globals: false` disables auto-cleanup). Follows the
- * repo's component-test template (components/catalog-admin.test.tsx).
- */
-
+// The auth client and data hooks are mocked at the module boundary.
 const { signOut, push, refresh, sessionState, authConfig } =
   vi.hoisted(() => ({
     signOut: vi.fn(
@@ -63,51 +50,12 @@ vi.mock("@/lib/auth/use-auth-config", () => ({
   }),
 }));
 
-vi.mock("@/lib/auth/use-can-manage-agents", () => ({
-  useCanManageAgents: () => ({ canManage: true, loading: false }),
-}));
-
-vi.mock("@/lib/billing/use-billing", () => ({
-  useBilling: () => ({
-    billing: {
-      plan: "pro",
-      status: "active",
-      seats: 1,
-      currentPeriodEnd: null,
-      limits: {
-        maxAgents: 10,
-        concurrentRuns: 3,
-        runsPerMinute: 20,
-        maxMembers: 5,
-        canCreateOrg: true,
-        label: "Pro",
-      },
-    },
-    loading: false,
-  }),
-}));
-
 vi.mock("@/lib/billing/use-invitations", () => ({
   useInvitations: () => ({ count: 0, invitations: [], refresh: () => {} }),
 }));
 
-vi.mock("@/components/upgrade-dialog", () => ({ UpgradeDialog: () => null }));
-vi.mock("@/components/new-workspace-dialog", () => ({
-  NewWorkspaceDialog: () => null,
-}));
-
 const TRANSPORT_COPY = "Couldn't reach the server — please try again.";
-const PORTAL_COPY = "Couldn't open the billing portal — please try again.";
 const SIGNOUT_COPY = "Couldn't sign out — please try again.";
-
-function response(body: unknown, init: { ok?: boolean; status?: number } = {}) {
-  const ok = init.ok ?? true;
-  return {
-    ok,
-    status: init.status ?? (ok ? 200 : 500),
-    json: async () => body,
-  } as Response;
-}
 
 function renderMenu() {
   render(<AccountMenu collapsed />);
@@ -115,13 +63,6 @@ function renderMenu() {
 }
 
 describe("AccountMenu — inline action failures (#583)", () => {
-  // The component calls `window.location.assign`, so the stub needs only
-  // that. Same delete/reassign pattern as the invite suite: vitest's
-  // jsdom worker installs `location` on the global with `configurable:
-  // true`.
-  const originalLocation = window.location;
-  let assign: ReturnType<typeof vi.fn>;
-
   beforeEach(() => {
     signOut.mockReset();
     signOut.mockResolvedValue({ error: null });
@@ -132,211 +73,39 @@ describe("AccountMenu — inline action failures (#583)", () => {
     };
     authConfig.authDisabled = false;
     authConfig.user = null;
-    assign = vi.fn();
-    delete (window as { location?: Location }).location;
-    (window as { location?: Location }).location = {
-      assign,
-    } as unknown as Location;
   });
 
-  afterEach(() => {
-    cleanup();
-    vi.unstubAllGlobals();
-    delete (window as { location?: Location }).location;
-    (window as { location?: Location }).location = originalLocation;
-  });
+  afterEach(cleanup);
 
-  it("portal transport failure shows the shared copy, keeps the menu open, and retries", async () => {
-    const fetchMock = vi.fn(async () => {
-      throw new TypeError("Failed to fetch");
-    });
-    vi.stubGlobal("fetch", fetchMock);
-
+  it("keeps Sign out focusable and stops a second activation while it is pending", async () => {
+    signOut.mockImplementationOnce(() => new Promise(() => {}));
     renderMenu();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Manage subscription" }),
-    );
+    const button = screen.getByRole("button", { name: "Sign out" }) as HTMLButtonElement;
 
-    expect((await screen.findByRole("alert")).textContent).toBe(
-      TRANSPORT_COPY,
-    );
-    // Menu stays open: the other items are still rendered.
-    expect(screen.getByRole("button", { name: "Sign out" })).toBeTruthy();
-    expect(assign).not.toHaveBeenCalled();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-
-    // Clicking the item again retries the portal request.
-    fireEvent.click(
-      screen.getByRole("button", { name: "Manage subscription" }),
-    );
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    button.focus();
+    fireEvent.click(button);
+    await waitFor(() => expect(button.getAttribute("aria-disabled")).toBe("true"));
+    expect(button.disabled).toBe(false);
+    expect(document.activeElement).toBe(button);
+    fireEvent.click(button);
+    expect(signOut).toHaveBeenCalledTimes(1);
   });
 
-  it("an in-flight action marks both items aria-disabled and a second activation cannot double-fire", async () => {
-    // A never-resolving request is the only way to observe the lock: the
-    // handler's `if (actionBusy) return` and the aria-disabled state are
-    // both load-bearing — deleting the guard double-fires the fetch, and
-    // deleting the state drops the attributes asserted here.
-    const fetchMock = vi.fn(() => new Promise<Response>(() => {}));
-    vi.stubGlobal("fetch", fetchMock);
-
+  it("clears the previous error on retry and keeps focus on Sign out", async () => {
+    signOut
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockImplementationOnce(() => new Promise(() => {}));
     renderMenu();
-    const portal = screen.getByRole("button", {
-      name: "Manage subscription",
-    }) as HTMLButtonElement;
-    const signOutButton = screen.getByRole("button", {
-      name: "Sign out",
-    }) as HTMLButtonElement;
+    const button = screen.getByRole("button", { name: "Sign out" });
+    button.focus();
 
-    portal.focus();
-    fireEvent.click(portal);
-    await waitFor(() =>
-      expect(portal.getAttribute("aria-disabled")).toBe("true"),
-    );
-    expect(signOutButton.getAttribute("aria-disabled")).toBe("true");
-    // Both items stay natively enabled and keep the old muted look while
-    // in flight (#593). jsdom only blurs natively disabled elements, so
-    // the activeElement check is a proxy — the browser check is manual.
-    expect(portal.disabled).toBe(false);
-    expect(signOutButton.disabled).toBe(false);
-    expect(portal.className).toContain("opacity-50");
-    expect(document.activeElement).toBe(portal);
-
-    fireEvent.click(portal);
-    fireEvent.click(signOutButton);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(signOut).not.toHaveBeenCalled();
-    // No error line for a request that is still in flight.
+    fireEvent.click(button);
+    expect((await screen.findByRole("alert")).textContent).toBe(TRANSPORT_COPY);
+    expect(button.getAttribute("aria-disabled")).toBeNull();
+    fireEvent.click(button);
     expect(screen.queryByRole("alert")).toBeNull();
-  });
-
-  it("a failed action clears aria-disabled and one more activation retries without tabbing away", async () => {
-    let calls = 0;
-    const fetchMock = vi.fn(() => {
-      calls += 1;
-      return calls === 1
-        ? Promise.reject(new TypeError("Failed to fetch"))
-        : new Promise<Response>(() => {});
-    });
-    vi.stubGlobal("fetch", fetchMock);
-
-    renderMenu();
-    const portal = screen.getByRole("button", {
-      name: "Manage subscription",
-    }) as HTMLButtonElement;
-
-    portal.focus();
-    fireEvent.click(portal);
-    expect((await screen.findByRole("alert")).textContent).toBe(
-      TRANSPORT_COPY,
-    );
-    expect(portal.getAttribute("aria-disabled")).toBeNull();
-    // jsdom does not blur an aria-disabled element, so this is a proxy
-    // for browser focus retention, not proof of it.
-    expect(document.activeElement).toBe(portal);
-
-    // One activation (what Enter on a focused button dispatches) retries
-    // without tabbing back through the page.
-    fireEvent.click(portal);
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
-    expect(portal.getAttribute("aria-disabled")).toBe("true");
-    expect(document.activeElement).toBe(portal);
-  });
-
-  it("a retry clears the previous error before the new attempt settles", async () => {
-    let calls = 0;
-    const fetchMock = vi.fn(() => {
-      calls += 1;
-      return calls === 1
-        ? Promise.reject(new TypeError("Failed to fetch"))
-        : new Promise<Response>(() => {});
-    });
-    vi.stubGlobal("fetch", fetchMock);
-
-    renderMenu();
-    const portal = screen.getByRole("button", {
-      name: "Manage subscription",
-    });
-    fireEvent.click(portal);
-    expect((await screen.findByRole("alert")).textContent).toBe(
-      TRANSPORT_COPY,
-    );
-
-    fireEvent.click(portal);
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
-    // The stale copy is gone while the retry is in flight.
-    expect(screen.queryByRole("alert")).toBeNull();
-  });
-
-  it("closing and reopening the menu drops a stale failure message", async () => {
-    const fetchMock = vi.fn(async () => {
-      throw new TypeError("Failed to fetch");
-    });
-    vi.stubGlobal("fetch", fetchMock);
-
-    renderMenu();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Manage subscription" }),
-    );
-    expect((await screen.findByRole("alert")).textContent).toBe(
-      TRANSPORT_COPY,
-    );
-
-    // Close via the trigger, then reopen: the failure belonged to the
-    // previous open and must not reappear without a new attempt.
-    fireEvent.click(screen.getByRole("button", { name: "Ada Lovelace" }));
-    fireEvent.click(screen.getByRole("button", { name: "Ada Lovelace" }));
-    expect(screen.queryByRole("alert")).toBeNull();
-  });
-
-  it("portal non-ok response shows the friendly copy and never redirects", async () => {
-    const fetchMock = vi.fn(async () =>
-      response({ error: "Billing not configured" }, { ok: false, status: 500 }),
-    );
-    vi.stubGlobal("fetch", fetchMock);
-
-    renderMenu();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Manage subscription" }),
-    );
-
-    expect((await screen.findByRole("alert")).textContent).toBe(PORTAL_COPY);
-    expect(assign).not.toHaveBeenCalled();
-    // Pin the request shape: a method/URL change must not slip through.
-    expect(fetchMock).toHaveBeenCalledWith("/api/billing/portal", {
-      method: "POST",
-    });
-  });
-
-  it("portal success without a URL shows the friendly copy instead of doing nothing", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => response({})),
-    );
-
-    renderMenu();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Manage subscription" }),
-    );
-
-    expect((await screen.findByRole("alert")).textContent).toBe(PORTAL_COPY);
-    expect(assign).not.toHaveBeenCalled();
-  });
-
-  it("portal success with a URL assigns the portal location", async () => {
-    const url = "https://billing.stripe.com/session/test";
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => response({ url })),
-    );
-
-    renderMenu();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Manage subscription" }),
-    );
-
-    await waitFor(() => expect(assign).toHaveBeenCalledWith(url));
-    expect(screen.queryByRole("alert")).toBeNull();
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    expect(document.activeElement).toBe(button);
   });
 
   it("sign-out transport failure shows the shared copy and never navigates", async () => {
@@ -520,7 +289,7 @@ describe("AccountMenu — keyboard dismissal and trigger state (#606)", () => {
     renderMenu();
 
     fireEvent.focusOut(
-      screen.getByRole("button", { name: "Manage subscription" }),
+      screen.getByRole("link", { name: "Account settings" }),
       { relatedTarget: screen.getByRole("button", { name: "Sign out" }) },
     );
 
@@ -533,25 +302,17 @@ describe("AccountMenu — keyboard dismissal and trigger state (#606)", () => {
   });
 
   it("a pointer press inside the popup with a null blur target keeps the menu and its error", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => {
-        throw new TypeError("Failed to fetch");
-      }),
-    );
+    signOut.mockRejectedValueOnce(new TypeError("Failed to fetch"));
 
     renderMenu();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Manage subscription" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
     expect((await screen.findByRole("alert")).textContent).toBe(
       TRANSPORT_COPY,
     );
     const trigger = screen.getByRole("button", { name: "Ada Lovelace" });
 
-    // A press on inert content (the plan label) moves focus to body in a
-    // browser; that is not a departure from the popup.
-    fireEvent.pointerDown(screen.getByText("Plan"));
+    // A pointer press on the error can move focus to body in a browser.
+    fireEvent.pointerDown(screen.getByRole("alert"));
     fireEvent.focusOut(screen.getByRole("button", { name: "Sign out" }), {
       relatedTarget: null,
     });
@@ -636,17 +397,10 @@ describe("AccountMenu — keyboard dismissal and trigger state (#606)", () => {
   });
 
   it("Escape after a failed action closes the popup and clears the stale inline error", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => {
-        throw new TypeError("Failed to fetch");
-      }),
-    );
+    signOut.mockRejectedValueOnce(new TypeError("Failed to fetch"));
 
     renderMenu();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Manage subscription" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
     expect((await screen.findByRole("alert")).textContent).toBe(
       TRANSPORT_COPY,
     );
@@ -662,11 +416,14 @@ describe("AccountMenu — keyboard dismissal and trigger state (#606)", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("leaves workspace switching and member management to the workspace control", () => {
+  it("links to Account settings and leaves workspace actions in the switcher", () => {
     renderMenu();
+    expect(screen.getByRole("link", { name: "Account settings" }).getAttribute("href")).toBe("/app/account");
     expect(screen.queryByRole("button", { name: /Workspace:/ })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Invite member" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Manage members" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "New workspace" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Manage subscription" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "API keys" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Connections" })).toBeNull();
   });
 });
 

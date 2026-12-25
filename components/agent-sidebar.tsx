@@ -210,7 +210,7 @@ export function AgentSidebar({
         </div>
 
         <div className="shrink-0 px-3 [&:has(>div)]:pb-3">
-          <OrgSwitcher showPlans={billing !== null} />
+          <OrgSwitcher billing={billing} />
         </div>
 
         {missionsEnabled && (
@@ -318,7 +318,7 @@ export function AgentSidebar({
             <span className="block rotate-180"><SidebarIcon name="back" /></span>
           </button>
           <div className="shrink-0 [&:has(>div)]:mb-2">
-            <OrgSwitcher compact showPlans={billing !== null} />
+            <OrgSwitcher compact billing={billing} />
           </div>
           {missionsEnabled && <SidebarTabs id={`${id}-rail`} tab={selectedTab} onChange={onTabChange} needsAttention={needsAttention} compact />}
           <div

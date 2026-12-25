@@ -147,20 +147,29 @@ configured external provider. Register the exact
   [security.md](./security.md#thread-visibility-cross-tenant-isolation)
   for the authoritative rule. No bypass for any role.
 
+## Account settings
+
+Open **Account settings** from the user menu in chat. `/app/account` shows
+the signed-in user's email, saves display-name edits through Better Auth's
+`updateUser`, and links to **API keys** and **Connections**. Better Auth
+updates the session user on save so the chat sidebar shows the new name.
+The user menu also offers pending invitations, instance admin settings when
+permitted, and sign-out. Solo mode keeps the local admin entry.
+
 ## Org switcher, invitations, member management
 
 (SaaS team plan + self-host multi-user.)
 
 - `components/org-switcher.tsx` — separate control in the chat sidebar.
   Shows the active workspace even for a single workspace, with a **Members**
-  link in the menu. Plan and seat labels appear when billing is enabled.
+  link in the menu. When billing is configured, the menu also offers **New
+  workspace**, plan and seat labels, and the active workspace's billing actions.
   Switching calls `authClient.organization.setActive` then hard-navigates
   to `/app`.
 - `components/new-workspace-dialog.tsx` — create-new-workspace modal,
-  always available on SaaS (rendered from the account menu's "New
-  workspace" button). Calls
+  opened from the switcher when billing is configured. Calls
   `authClient.organization.create`. New workspaces start on Free (3
-  agents, 1 member, no invites); upgrade to Team from the account menu
+  agents, 1 member, no invites); upgrade to Team from the switcher
   after switching to the new workspace.
 - `components/invite-dialog.tsx` — invite-by-email modal for org
   owners/admins. Calls `authClient.organization.inviteMember`. Shows a
@@ -218,10 +227,9 @@ configured external provider. Register the exact
   If the last seat fills, the other invitation stays pending. Redirects to `/app` under solo
   mode (no multi-user meaning). **Invite member** is available for self-host
   workspaces and Team plans. Billing buttons
-  (Upgrade plan + Manage subscription) in the account menu are
-  `canManage`-gated (owner/admin only) to match the server's
-  `canManageAgents` check — members no longer see dead buttons that
-  403.
+  (Upgrade plan + Manage subscription) in the switcher follow the server's
+  `canManageAgents` check. The menu names the active workspace and the server
+  rejects billing actions if that workspace changed in another tab.
 - `lib/org-members.ts` — typed wrappers around the better-auth
   organization client (`listMembers`, `removeMember`, `leaveWorkspace`,
   `updateMemberRole` (accepts `"owner"` for ownership transfer),

@@ -1292,7 +1292,7 @@ The builder page surfaces the key state as badges (model/tool rows) and
 inline connect forms — one password input per field of the provider's
 contract, save gated on every field being filled (a partial contract
 can't be saved). The dedicated **`/app/credentials` ("API keys") page**
-(`components/credentials-page.tsx`, linked from the account menu) is the
+(`components/credentials-page.tsx`, linked from Account settings) is the
 management surface: saved rows always render (multi-field rows show the
 field count) and carry an **Edit** button that opens the contract's form
 in place (one row edits at a time; blank inputs mean "keep the current

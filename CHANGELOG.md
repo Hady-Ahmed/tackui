@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Added: Account settings.** Edit your display name, see your sign-in email,
+  and open API keys and Connections from one page. Workspace creation and
+  billing now live in the workspace switcher.
+
 - **Changed: Clarify workspace joins and permission changes.** After accepting
   an invitation, open the workspace from its confirmation. Members explains
   role permissions and asks before changing a role or removing someone.

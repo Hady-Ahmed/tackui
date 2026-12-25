@@ -5,11 +5,19 @@ import type {
   FocusEvent as ReactFocusEvent,
   KeyboardEvent as ReactKeyboardEvent,
 } from "react";
+import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { authClient } from "@/lib/auth/auth-client";
 import { useAuthConfig } from "@/lib/auth/use-auth-config";
+import { useCanManageAgents } from "@/lib/auth/use-can-manage-agents";
+import type { BillingState } from "@/lib/billing/use-billing";
 import { useOrgs, type OrgMembership } from "@/lib/billing/use-orgs";
+import { NewWorkspaceDialog } from "@/components/new-workspace-dialog";
+import { UpgradeDialog } from "@/components/upgrade-dialog";
+
+const menuItem = "block w-full px-3 py-2 text-left text-sm text-zinc-700 hover:bg-zinc-100 aria-disabled:opacity-50 dark:text-zinc-300 dark:hover:bg-zinc-800";
+const PORTAL_ERROR = "Couldn't open the billing portal — please try again.";
 
 function workspacePlan(org: OrgMembership): string | null {
   if (org.plan === "team") return `Team · ${org.memberCount}/${org.seats ?? "?"} seats`;
@@ -18,14 +26,16 @@ function workspacePlan(org: OrgMembership): string | null {
 }
 
 /** Keep the active workspace and its Members link visible, even with one workspace. */
-export function OrgSwitcher({ compact = false, showPlans = false }: { compact?: boolean; showPlans?: boolean }) {
+export function OrgSwitcher({ compact = false, billing = null }: { compact?: boolean; billing?: BillingState | null }) {
   const TRANSPORT_ERROR = "Couldn't reach the server — please try again.";
-  const { orgs, activeOrgId } = useOrgs();
+  const { orgs, activeOrgId, canCreateOrg } = useOrgs();
   const { config } = useAuthConfig();
+  const { canManage } = useCanManageAgents();
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [switching, setSwitching] = useState(false);
+  const [action, setAction] = useState<"switch" | "portal" | null>(null);
+  const [dialog, setDialog] = useState<"new" | "upgrade" | null>(null);
   const [position, setPosition] = useState<{ left: number; top: number }>();
   const ref = useRef<HTMLDivElement>(null);
   const btnRef = useRef<HTMLButtonElement>(null);
@@ -102,16 +112,20 @@ export function OrgSwitcher({ compact = false, showPlans = false }: { compact?: 
 
   const activeOrg = orgs.find((org) => org.id === activeOrgId);
   if (config?.authDisabled || !activeOrg) return null;
+  const paidPlan = billing !== null && billing.plan !== "free";
+  const needsAttention = paidPlan && billing.status !== "active" && billing.status !== "trialing";
+  const canUpgrade = canManage && (billing?.plan === "free" || (billing?.plan === "pro" && !needsAttention));
+  const canManageSubscription = canManage && paidPlan;
 
   async function switchTo(orgId: string) {
     // aria-disabled does not block a second activation; this guard does.
-    if (switching) return;
+    if (action) return;
     if (orgId === activeOrgId) {
       setOpen(false);
       btnRef.current?.focus();
       return;
     }
-    setSwitching(true);
+    setAction("switch");
     setError(null);
     let result: Awaited<ReturnType<typeof authClient.organization.setActive>>;
     try {
@@ -124,7 +138,7 @@ export function OrgSwitcher({ compact = false, showPlans = false }: { compact?: 
       setError(TRANSPORT_ERROR);
       return;
     } finally {
-      setSwitching(false);
+      setAction(null);
     }
     if (result.error) {
       setError(result.error.message ?? "Failed to switch workspace");
@@ -138,6 +152,37 @@ export function OrgSwitcher({ compact = false, showPlans = false }: { compact?: 
     // stays non-static so the relative-destination lint rule does not flag it.
     router.refresh();
     window.location.assign(new URL("/app", window.location.origin).href);
+  }
+
+  function openDialog(kind: "new" | "upgrade") {
+    if (action) return;
+    setOpen(false);
+    setError(null);
+    btnRef.current?.focus();
+    setDialog(kind);
+  }
+
+  async function openBillingPortal() {
+    if (action) return;
+    setAction("portal");
+    setError(null);
+    try {
+      const response = await fetch("/api/billing/portal", {
+        method: "POST",
+        headers: { "X-Workspace-Id": activeOrgId },
+      });
+      if (!response.ok) {
+        setError(response.status === 409 ? "Your active workspace changed. Reload the page and try again." : PORTAL_ERROR);
+        return;
+      }
+      const data = (await response.json().catch(() => null)) as { url?: string } | null;
+      if (typeof data?.url === "string" && data.url) window.location.assign(data.url);
+      else setError(PORTAL_ERROR);
+    } catch {
+      setError(TRANSPORT_ERROR);
+    } finally {
+      setAction(null);
+    }
   }
 
   return (
@@ -180,11 +225,11 @@ export function OrgSwitcher({ compact = false, showPlans = false }: { compact?: 
 
       {open && (
         <div style={compact ? position : undefined}
-          className={`z-30 rounded-lg border border-zinc-200 bg-white py-1 shadow-lg dark:border-zinc-800 dark:bg-zinc-950 ${compact ? "fixed w-60" : "absolute inset-x-0 top-full mt-1"}`}>
-          <div className="max-h-60 overflow-y-auto">
+          className={`z-30 max-h-[calc(100dvh-7rem)] overflow-y-auto rounded-lg border border-zinc-200 bg-white py-1 shadow-lg dark:border-zinc-800 dark:bg-zinc-950 ${compact ? "fixed w-60" : "absolute inset-x-0 top-full mt-1"}`}>
+          <div className="max-h-48 overflow-y-auto">
             {/* Keep rows focusable while switching so failures stay visible. */}
             {orgs.map((org) => {
-              const plan = showPlans ? workspacePlan(org) : null;
+              const plan = billing ? workspacePlan(org) : null;
               const isActive = org.id === activeOrgId;
               return (
                 <button
@@ -192,8 +237,8 @@ export function OrgSwitcher({ compact = false, showPlans = false }: { compact?: 
                   type="button"
                   onClick={() => void switchTo(org.id)}
                   aria-current={isActive || undefined}
-                  aria-disabled={switching || undefined}
-                  className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800${switching ? " opacity-50" : ""}`}
+                  aria-disabled={action !== null || undefined}
+                  className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm text-zinc-700 hover:bg-zinc-100 aria-disabled:opacity-50 dark:text-zinc-300 dark:hover:bg-zinc-800"
                 >
                   <span className="min-w-0 flex-1">
                     <span className="block truncate">{org.name}</span>
@@ -205,21 +250,49 @@ export function OrgSwitcher({ compact = false, showPlans = false }: { compact?: 
             })}
           </div>
 
+          <div className="border-t border-zinc-200 pt-1 dark:border-zinc-800">
+            <Link href="/app/members" aria-disabled={action !== null || undefined} onClick={(event) => {
+              if (action) event.preventDefault();
+              else setOpen(false);
+            }} className={menuItem}>
+              Members
+            </Link>
+            {billing && canCreateOrg && (
+              <button type="button" onClick={() => openDialog("new")} aria-disabled={action !== null || undefined} className={menuItem}>
+                New workspace
+              </button>
+            )}
+          </div>
+
+          {(canUpgrade || canManageSubscription || needsAttention) && (
+            <section className="border-t border-zinc-200 pt-2 dark:border-zinc-800" aria-label={`Billing for ${activeOrg.name}`}>
+              <p className="px-3 pb-1 text-xs font-medium text-zinc-500 dark:text-zinc-400">Billing for {activeOrg.name}</p>
+              {needsAttention && <p className="px-3 pb-1 text-xs text-amber-700 dark:text-amber-400">Subscription needs attention</p>}
+              {canUpgrade && (
+                <button type="button" onClick={() => openDialog("upgrade")} aria-disabled={action !== null || undefined} className={menuItem}>
+                  Upgrade plan
+                </button>
+              )}
+              {canManageSubscription && (
+                <button type="button" onClick={() => void openBillingPortal()} aria-disabled={action !== null || undefined} className={menuItem}>
+                  {action === "portal" ? "Opening billing…" : "Manage subscription"}
+                </button>
+              )}
+            </section>
+          )}
+
           {error && (
             <p role="alert" className="border-t border-zinc-200 px-3 py-2 text-xs text-red-600 dark:border-zinc-800 dark:text-red-400">
               {error}
             </p>
           )}
-
-          <div className="border-t border-zinc-200 pt-1 dark:border-zinc-800">
-            <Link href="/app/members" aria-disabled={switching || undefined} onClick={(event) => {
-              if (switching) event.preventDefault();
-              else setOpen(false);
-            }} className="block px-3 py-2 text-sm text-zinc-700 hover:bg-zinc-100 aria-disabled:opacity-50 dark:text-zinc-300 dark:hover:bg-zinc-800">
-              Members
-            </Link>
-          </div>
         </div>
+      )}
+      {dialog && createPortal(
+        dialog === "new"
+          ? <NewWorkspaceDialog open onClose={() => setDialog(null)} />
+          : <UpgradeDialog open onClose={() => setDialog(null)} />,
+        document.body,
       )}
     </div>
   );

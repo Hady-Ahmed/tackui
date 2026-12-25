@@ -9,17 +9,16 @@ import { useDialogFocus } from "@/components/use-dialog-focus";
 
 /**
  * Upgrade dialog — lets a user start a Stripe Checkout session for a paid
- * plan. Opens from the account menu's "Upgrade plan" button.
+ * plan. Opens from the workspace switcher and in-app upgrade prompts.
  *
  * Shows the Pro + Team options. The user's current plan is marked as
  * "current" (greyed). Pro→ checkout with quantity 1; Team → checkout with
  * a seats input (defaults to 2, min 2 — Team is the collaboration tier,
  * so it starts at the owner + 1 invitee). On success the browser is sent
  * to the Stripe-hosted Checkout URL; the webhook then upserts the
- * subscription row and the account-menu badge updates on next load.
+ * subscription row and the workspace's plan label updates on next load.
  *
- * Only renders under SaaS mode with billing configured — the parent
- * (account-menu) gates on `billing` being non-null before mounting this.
+ * Callers show the upgrade action when billing is configured.
  *
  * The `open` prop gates a mount, not a visibility flag: the wrapper
  * renders the body only while open, so the dialog's lifetime is exactly
@@ -104,12 +103,13 @@ function UpgradeDialogBody({ onClose }: { onClose: () => void }) {
   const currentPlan = billing?.plan ?? "free";
 
   async function checkout(plan: "pro" | "team") {
+    if (!activeOrgId || submitting) return;
     setSubmitting(plan);
     setError(null);
     try {
       const res = await fetch("/api/billing/checkout", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "X-Workspace-Id": activeOrgId },
         body: JSON.stringify(
           plan === "team" ? { plan, seats: Math.max(2, seats) } : { plan },
         ),
@@ -204,7 +204,7 @@ function UpgradeDialogBody({ onClose }: { onClose: () => void }) {
                 ) : (
                   <button
                     onClick={() => checkout(tier.id)}
-                    disabled={submitting !== null}
+                    disabled={!activeOrgId || submitting !== null}
                     className="rounded-lg bg-blue-600 px-3 py-1.5 text-sm font-medium text-white disabled:opacity-50"
                   >
                     {submitting === tier.id ? "Redirecting…" : `Upgrade to ${tier.name}`}

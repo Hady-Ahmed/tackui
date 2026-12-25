@@ -358,7 +358,7 @@ function WorkspaceRoster({ workspace, isActive, refreshOrgs, onLeaveWorkspace }:
               This workspace is over the {limits.label} plan&apos;s{" "}
               {memberCap}-member limit. Remove {members.length - memberCap}{" "}
               member{members.length - memberCap === 1 ? "" : "s"} to get within the limit.
-              {billing && (isActive ? " You can also upgrade from the account menu." : " Make this workspace active in chat to upgrade from its account menu.")}
+              {billing && (isActive ? " You can also upgrade from the workspace switcher." : " Switch to this workspace in chat before upgrading its plan.")}
             </div>
           )}
 

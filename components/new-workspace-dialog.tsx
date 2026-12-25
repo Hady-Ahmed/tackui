@@ -10,16 +10,14 @@ import { useDialogFocus } from "@/components/use-dialog-focus";
  *
  * Creating workspaces is always available and free (Vercel/GitHub model).
  * A Free workspace has 3 agents max, 1 member, no invites — harmless.
- * Upgrade it to Team from the account menu's "Upgrade plan" button after
+ * Upgrade it to Team from the workspace switcher's "Upgrade plan" button after
  * switching to it.
  *
  * On success, better-auth makes the new org active and the dialog
  * hard-navigates to /app so server components + the runner re-scope.
  *
- * Reached from the account menu's "New workspace" button, which is shown
- * on SaaS mode (when billing is configured) so a user with only one
- * personal workspace can reach creation without the org switcher (which
- * self-hides at 1 org).
+ * Reached from the workspace switcher's "New workspace" button when
+ * billing is configured, including users who only have one workspace.
  *
  * The `open` prop gates a mount, not a visibility flag: the wrapper
  * renders the body only while open, so the dialog's lifetime is exactly

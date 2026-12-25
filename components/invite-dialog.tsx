@@ -135,7 +135,10 @@ function InviteDialogBody({ workspace, canManageSeats, onClose, onInvited }: Inv
     setManagingSeats(true);
     setSeatsError(null);
     try {
-      const res = await fetch("/api/billing/portal", { method: "POST" });
+      const res = await fetch("/api/billing/portal", {
+        method: "POST",
+        headers: { "X-Workspace-Id": organizationId },
+      });
       const data = (await res.json().catch(() => null)) as
         | { url?: string }
         | null;
@@ -143,7 +146,9 @@ function InviteDialogBody({ workspace, canManageSeats, onClose, onInvited }: Inv
         // One friendly, retryable copy for every non-ok outcome — the
         // route's own strings ("Forbidden", "Not available") are
         // developer text, not something to surface to the user.
-        setSeatsError("Couldn't open the billing portal — please try again.");
+        setSeatsError(res.status === 409
+          ? "Your active workspace changed. Reload the page and try again."
+          : "Couldn't open the billing portal — please try again.");
         return;
       }
       if (data?.url) {
@@ -211,7 +216,7 @@ function InviteDialogBody({ workspace, canManageSeats, onClose, onInvited }: Inv
           <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-700 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-300">
             All {seats} seat{seats === 1 ? " is" : "s are"} in use. {canManageSeats
               ? "Add seats in the customer portal to send more invitations."
-              : "Open this workspace in chat to manage seats from its account menu."}
+              : "Switch to this workspace in chat, then use the workspace switcher to manage seats."}
           </div>
           {seatsError && (
             <p

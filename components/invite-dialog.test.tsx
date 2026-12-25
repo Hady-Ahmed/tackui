@@ -519,6 +519,7 @@ describe("InviteDialog — the at-cap pane keeps an exit and a seat path (#551)"
     );
     expect(fetchMock).toHaveBeenCalledWith("/api/billing/portal", {
       method: "POST",
+      headers: { "X-Workspace-Id": "other-workspace" },
     });
   });
 

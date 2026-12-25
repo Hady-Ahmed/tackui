@@ -40,6 +40,10 @@ export async function POST(request: Request) {
   if (!(await canManageAgents(user))) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
+  const expectedOrgId = request.headers.get("X-Workspace-Id");
+  if (expectedOrgId !== null && expectedOrgId !== user.orgId) {
+    return NextResponse.json({ error: "Your active workspace changed. Reload the page and try again." }, { status: 409 });
+  }
   if (!user.email) {
     return NextResponse.json(
       { error: "An email is required to start a subscription." },
