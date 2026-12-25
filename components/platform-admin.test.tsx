@@ -210,6 +210,8 @@ describe("PlatformAdmin — toolkit browsing and setup", () => {
     expect(screen.getByRole("checkbox", { name: "Enable Tavily" })).toBeTruthy();
     expect(screen.getByRole("checkbox", { name: "Enable Web" })).toBeTruthy();
     expect(screen.queryByRole("checkbox", { name: "Enable Etsy" })).toBeNull();
+    expect(screen.getByText("web_search_using_tavily").closest("details")?.open).toBe(false);
+    expect(screen.queryByText("Web search", { exact: true })).toBeNull();
   });
 
   it("keeps the enabled count and filter tied to the saved state while editing", async () => {

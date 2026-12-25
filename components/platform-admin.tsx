@@ -1032,12 +1032,6 @@ function ToolRow({
   const pendingDisable = pending && !checked;
   const blocked = !tool.available || !tool.deliverable;
   const setup = toolkitSetup(tool, name);
-  const providerSuffix = `_using_${tool.slug}`;
-  const capabilityPreview = tool.functions.slice(0, 2).map((fn) => {
-    const capability = fn.endsWith(providerSuffix) ? fn.slice(0, -providerSuffix.length) : fn;
-    const label = prettifyFieldLabel(capability.replaceAll("_", " "));
-    return label.charAt(0).toUpperCase() + label.slice(1);
-  }).join(" · ");
 
   return (
     <div
@@ -1064,9 +1058,6 @@ function ToolRow({
         {pending && <Pill tone="amber">{checked ? "Will enable on save" : "Will disable on save"}</Pill>}
       </div>
 
-      {capabilityPreview && (
-        <p className="mt-1 break-words text-xs text-zinc-600 dark:text-zinc-400">{capabilityPreview}</p>
-      )}
       {blocked ? (
         <p className="mt-1.5 text-xs text-amber-800 dark:text-amber-300">
           {!tool.available
