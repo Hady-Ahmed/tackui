@@ -1,5 +1,11 @@
 import type { PublicAgent } from "./agents.config";
 
+export interface FirstAgentOptions {
+  canBrowseCatalog: boolean;
+  canBuild: boolean;
+  canConnect: boolean;
+}
+
 export function canEditOwnBuilderAgent(agent: PublicAgent, userId: string | null): boolean {
   return Boolean(userId) && agent.origin === "builder" && agent.authorUserId === userId && !agent.sourceTemplateId;
 }

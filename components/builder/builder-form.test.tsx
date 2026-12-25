@@ -25,7 +25,7 @@ import { buildAgentDeleteConfirmMessage } from "@/lib/catalog/delete-confirm";
 
 /**
  * Component-level wiring of the key-aware defaulting effect
- * (builder-form.tsx "The key-aware default (create mode)"). The pure
+ * in builder-form.tsx. The pure
  * `pickDefaultModel` cases live in builder-config.test.ts — this file
  * exercises what a pure-function call cannot: the effect's actual keying
  * on the (mode, models, credentials) props across rerenders, the
@@ -160,6 +160,30 @@ describe("BuilderForm — the key-aware defaulting effect (component wiring)", (
 
   it("no keys connected → the default never applies, the select keeps its placeholder", () => {
     render(<BuilderForm {...builderProps()} />);
+    expect(providerSelect().value).toBe("");
+    expect(modelSelect().value).toBe("");
+  });
+
+  it("prefills the starter agent and explains how to set up the only available model", async () => {
+    render(<BuilderForm {...builderProps({ startWithPreset: true, models: [MODELS[0]] })} />);
+    expect(screen.getByDisplayValue("General Assistant")).toBeTruthy();
+    expect(screen.getByLabelText(/^Description/)).toHaveProperty("value", "Helps you plan tasks, draft text, and answer questions.");
+    expect(screen.getByLabelText(/^Instructions/)).toHaveProperty("value", expect.stringContaining("Give clear, practical answers."));
+    await waitFor(() => expect(modelSelect().value).toBe("gpt-4o-mini"));
+    expect(screen.getByText("This model needs your OpenAI API key to chat.")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Get an API key from OpenAI" }).getAttribute("href"))
+      .toBe("https://platform.openai.com/api-keys");
+
+    fireEvent.click(screen.getByRole("button", { name: "Add OpenAI key" }));
+    expect(screen.getByLabelText("OpenAI Api key")).toBeTruthy();
+  });
+
+  it("fills blank fields from the preset and lets the user choose among multiple models", () => {
+    render(<BuilderForm {...builderProps()} />);
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "My assistant" } });
+    fireEvent.click(screen.getByRole("button", { name: "Use starter preset" }));
+    expect(screen.getByDisplayValue("My assistant")).toBeTruthy();
+    expect(screen.getByLabelText(/^Instructions/)).toHaveProperty("value", expect.stringContaining("Give clear, practical answers."));
     expect(providerSelect().value).toBe("");
     expect(modelSelect().value).toBe("");
   });
@@ -1504,7 +1528,7 @@ describe("BuilderForm — the Knowledge section", () => {
     await screen.findByText(/Needs your OpenAI key/);
     const badge = screen.getByText(/Needs your OpenAI key/);
     fireEvent.click(within(badge).getByText("connect one"));
-    await screen.findByText(/Connect a OpenAI key/);
+    await screen.findByText("Add OpenAI API key");
   });
 
   it("opening the KeyForm scrolls it into view and focuses the first field (#629)", async () => {

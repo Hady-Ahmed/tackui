@@ -137,6 +137,8 @@ function AgentsPageInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const addParam = searchParams.get("add");
+  const initialKind = searchParams.get("kind") === "custom" ? "custom" : "builder";
+  const starterParam = searchParams.get("preset") === "starter";
   const editParam = searchParams.get("edit");
   const knowledgeParam = searchParams.get("knowledge");
   const fromAgent = searchParams.get("fromAgent");
@@ -154,6 +156,7 @@ function AgentsPageInner() {
   // meaningful while !editing; admins can flip it, members see the
   // builder form only (custom agents are org-admin created).
   const [addKind, setAddKind] = useState<PanelKind>("builder");
+  const [startWithPreset, setStartWithPreset] = useState(false);
   const [editing, setEditing] = useState<Editing | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -171,7 +174,8 @@ function AgentsPageInner() {
   const [openedFromAddParam, setOpenedFromAddParam] = useState(false);
   if (addParam === "1" && !editParam && !openedFromAddParam) {
     setOpenedFromAddParam(true);
-    setAddKind("builder");
+    setAddKind(initialKind);
+    setStartWithPreset(starterParam && initialKind === "builder");
     setFormOpen(true);
   }
   const panelRef = useRef<HTMLDivElement>(null);
@@ -561,6 +565,7 @@ function AgentsPageInner() {
   const closePanel = () => {
     if (editing?.kind === "builder") focusListAfterClose.current = true;
     setForm(emptyForm);
+    setStartWithPreset(false);
     setEditing(null);
     setError(null);
     resetFormTest();
@@ -600,8 +605,9 @@ function AgentsPageInner() {
   // immediately — no second click — and discards whatever was typed in
   // the other form (both are short; a confirm dialog would be worse).
   const flipAddKind = () => {
-    const next: PanelKind = addKind === "builder" ? "custom" : "builder";
+    const next: PanelKind = panelIsBuilder ? "custom" : "builder";
     setAddKind(next);
+    setStartWithPreset(false);
     setForm(emptyForm);
     setError(null);
     resetFormTest();
@@ -740,7 +746,7 @@ function AgentsPageInner() {
   }
 
   const showPanel = formOpen;
-  const panelIsBuilder = editing ? editing.kind === "builder" : addKind === "builder";
+  const panelIsBuilder = editing ? editing.kind === "builder" : addKind === "builder" || !canManage;
   const editedBuilder = editing?.kind === "builder"
     ? agents.find((agent) => agent.id === editing.id && canEditOwnBuilderAgent(agent, currentUserId))
     : undefined;
@@ -804,10 +810,10 @@ function AgentsPageInner() {
                   <button
                     type="button"
                     role="tab"
-                    aria-selected={addKind === "builder"}
-                    onClick={addKind !== "builder" ? flipAddKind : undefined}
+                    aria-selected={panelIsBuilder}
+                    onClick={!panelIsBuilder ? flipAddKind : undefined}
                     className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
-                      addKind === "builder"
+                      panelIsBuilder
                         ? "bg-white text-zinc-900 shadow-sm dark:bg-zinc-950 dark:text-zinc-50"
                         : "text-zinc-500 hover:text-zinc-700 dark:text-zinc-400 dark:hover:text-zinc-200"
                     }`}
@@ -817,10 +823,10 @@ function AgentsPageInner() {
                   <button
                     type="button"
                     role="tab"
-                    aria-selected={addKind === "custom"}
-                    onClick={addKind !== "custom" ? flipAddKind : undefined}
+                    aria-selected={!panelIsBuilder}
+                    onClick={panelIsBuilder ? flipAddKind : undefined}
                     className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
-                      addKind === "custom"
+                      !panelIsBuilder
                         ? "bg-white text-zinc-900 shadow-sm dark:bg-zinc-950 dark:text-zinc-50"
                         : "text-zinc-500 hover:text-zinc-700 dark:text-zinc-400 dark:hover:text-zinc-200"
                     }`}
@@ -842,6 +848,7 @@ function AgentsPageInner() {
                 <BuilderForm
                   key={editing?.id ?? "create"}
                   mode={editing?.kind === "builder" ? "edit" : "create"}
+                  startWithPreset={startWithPreset}
                   agentId={editing?.kind === "builder" ? editing.id : undefined}
                   publishListing={
                     editing && editing.kind === "builder"

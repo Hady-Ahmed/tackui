@@ -127,9 +127,13 @@ configured external provider. Register the exact
   `lib/auth/context.ts` — returns true for platform admins (short-circuit) or
   org owners/admins (via `member` table lookup). Used by POST/PATCH/DELETE
   `/api/agents` routes. The client mirrors this via
-  `GET /api/auth/can-manage-agents` → `useCanManageAgents()` hook. The chat
-  empty-state CTA uses it too: owners/admins see "Add your first agent →",
-  others see "ask your administrator to add one". The builder publish-state
+  `GET /api/auth/can-manage-agents` → `useCanManageAgents()` hook. In an
+  empty chat workspace, `GET /api/agents/onboarding` checks available
+  setup paths. The first action is to browse if the viewer can install a
+  catalog listing on the current plan, or to build a starter agent if the
+  builder is available and has a model. Workspace managers can also connect
+  an existing AG-UI agent. Members with no available setup path are directed
+  to a workspace admin. The builder publish-state
   read (`GET /api/agents/builder/[id]/publish`) widens its gate the same
   way (#502): the author OR `canManageAgents` — the same set that can
   already delete the agent row — so an org admin deleting a member's

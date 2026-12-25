@@ -1430,11 +1430,20 @@ The admin UI is the Connectors section on `/agents`
   (author-only — the backend PATCH/DELETE 403 anyone else; org admins
   get no override). Custom agents, connector management, and deletes are
   org-admin gated.
-- The builder form: name/description/instructions + model picker
+- The builder form starts with name, description, and instructions. The
+  optional **General Assistant** preset fills these fields with editable
+  defaults. **Create a starter agent** in an empty chat workspace opens
+  the form with this preset applied.
+- The model picker
   (populated from `GET /api/models` — the server-side proxy to the
-  AgentOS `/platform/models` catalog, grouped by provider, defaulting to
-  the first model — builder runs are 100% BYOK, there is no
-  platform-key preference) + tool palette (loaded from `GET /api/tools`
+  AgentOS `/platform/models` catalog) groups models by provider. It
+  defaults to a model whose provider has a saved key when possible. The
+  starter preset also selects the model when the catalog offers only one.
+  When the selected model needs a key to chat, the picker explains how
+  to get one, links to the provider's key page where available, and lets
+  the user save their own key inline. The agent can be saved before the
+  key is set up.
+- The tool palette (loaded from `GET /api/tools`
   — the server-side proxy to the AgentOS `/platform/tools` catalog —
   with key-state badges) + connector palette. `GET /api/credentials`
   and `GET /api/connectors` feed the badges.

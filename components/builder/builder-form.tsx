@@ -88,8 +88,15 @@ import {
   type ToolkitGroup,
 } from "./builder-config";
 
+const starterPreset = {
+  name: "General Assistant",
+  description: "Helps you plan tasks, draft text, and answer questions.",
+  instructions: "Give clear, practical answers. Ask a focused question when the goal is unclear. Keep responses concise and say when you’re unsure.",
+};
+
 export function BuilderForm({
   mode,
+  startWithPreset = false,
   agentId,
   models,
   modelsError,
@@ -109,6 +116,7 @@ export function BuilderForm({
   onCancel,
 }: {
   mode: "create" | "edit";
+  startWithPreset?: boolean;
   agentId?: string;
   /**
    * The platform model/tool catalogs and the user-scoped badge/palette
@@ -181,14 +189,16 @@ export function BuilderForm({
   const [retryingCatalog, setRetryingCatalog] = useState(false);
   const [agent, setAgent] = useState<PublicAgent | null>(null);
   const [agentError, setAgentError] = useState<string | null>(null);
-  const [form, setForm] = useState<BuilderFormState>({
+  const [usingStarter, setUsingStarter] = useState(mode === "create" && startWithPreset);
+  const [form, setForm] = useState<BuilderFormState>(() => ({
     name: "",
     description: "",
     instructions: "",
     model: null,
     tools: [],
     connectors: [],
-  });
+    ...(mode === "create" && startWithPreset ? starterPreset : {}),
+  }));
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   const [planCap, setPlanCap] = useState(false);
@@ -285,28 +295,23 @@ export function BuilderForm({
     }
   }, [agentId]);
 
-  // The key-aware default (create mode) — once BOTH the catalog and the
-  // credentials have arrived, preselect the first model of the first
-  // connected provider (pickDefaultModel; no keys → no default, the
-  // select stays on its placeholder). Lives here, not in a loader: both
-  // are props now, and the default must react to a key connected inside
-  // the dialog (refreshCredentials updates the page state → new prop
-  // value) the same way the loader's version reacted to the catalog
-  // arriving. The setForm guard (prev.model ? prev) keeps user edits
-  // never overridden — the effect only fills an empty selection.
+  // Prefer a model whose provider is connected once its credentials arrive.
+  // With the starter preset, a catalog with only one model can also fill the
+  // selection. Preserve any choice the user has already made.
   useEffect(() => {
-    if (mode !== "create" || !models || !credentials) return;
+    if (mode !== "create" || !models) return;
     // Wrapper indirection satisfies react-hooks/set-state-in-effect (same
     // pattern as the loaders below).
     const apply = async () => {
-      const def = pickDefaultModel(models, credentials.hasKey);
+      const connected = credentials && pickDefaultModel(models, credentials.hasKey);
+      const def = connected || (usingStarter && models.length === 1 ? models[0] : null);
       if (def)
         setForm((prev) =>
           prev.model ? prev : { ...prev, model: { provider: def.provider, id: def.id } },
         );
     };
     void apply();
-  }, [mode, models, credentials]);
+  }, [mode, models, credentials, usingStarter]);
 
   useEffect(() => {
     if (isPending) return;
@@ -950,6 +955,33 @@ export function BuilderForm({
           </>
         )}
 
+        {mode === "create" && !builderDisabled && (usingStarter || Boolean(models?.length)) && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2.5 dark:border-zinc-800 dark:bg-zinc-900">
+            <div>
+              <p className="text-sm font-medium text-zinc-900 dark:text-zinc-50">General Assistant preset</p>
+              <p className="mt-0.5 text-xs text-zinc-600 dark:text-zinc-400">
+                {usingStarter ? "Review the details and choose a model for your first chat." : "Start with a name, description, and instructions you can edit."}
+              </p>
+            </div>
+            {!usingStarter && (
+              <button
+                type="button"
+                onClick={() => {
+                  setUsingStarter(true);
+                  updateForm({
+                    name: form.name.trim() ? form.name : starterPreset.name,
+                    description: form.description.trim() ? form.description : starterPreset.description,
+                    instructions: form.instructions.trim() ? form.instructions : starterPreset.instructions,
+                  });
+                }}
+                className="shrink-0 rounded-md border border-zinc-300 px-2.5 py-1.5 text-xs font-medium text-zinc-800 hover:bg-white dark:border-zinc-700 dark:text-zinc-100 dark:hover:bg-zinc-800"
+              >
+                Use starter preset
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Identity */}
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <Field label="Name" required error={errors.name}>
@@ -1117,7 +1149,7 @@ export function BuilderForm({
             </Field>
           </div>
           <div>
-            <ModelKeyBadge
+            <ModelKeySetup
               state={modelState}
               onConnect={() => {
                 // modelKeyState already resolved the credential provider
@@ -1126,7 +1158,7 @@ export function BuilderForm({
                 // credentials catalog collapses a vendor's doors into one
                 // entry, so opening the key form at the door slug misses
                 // the providerMeta lookup → KeyForm renders null (the
-                // "connect one" button that opens nothing).
+                // button that opens nothing).
                 if (modelState?.status === "missing" && modelState.provider) {
                   openKeyForm(modelState.provider);
                 }
@@ -1469,7 +1501,16 @@ export function BuilderForm({
  * run gate 402s on that). (TIER DORMANCY: the old "Runs on the platform
  * key" badge died with the builder BYOK-only rule — wakes at Phase 3.)
  */
-function ModelKeyBadge({
+const modelKeyPages = new Map([
+  ["openai", "https://platform.openai.com/api-keys"],
+  ["anthropic", "https://platform.claude.com/keys/api-keys"],
+  ["google", "https://aistudio.google.com/apikey"],
+  ["openrouter", "https://openrouter.ai/settings/keys"],
+  ["deepseek", "https://platform.deepseek.com/api_keys"],
+  ["groq", "https://console.groq.com/keys"],
+]);
+
+function ModelKeySetup({
   state,
   onConnect,
 }: {
@@ -1485,19 +1526,30 @@ function ModelKeyBadge({
       </span>
     );
   }
+  const keyPage = state.provider ? modelKeyPages.get(state.provider) : undefined;
   return (
-    <span className="text-[11px] text-amber-600 dark:text-amber-400">
-      Needs your {state.providerLabel} key —{" "}
-      {state.provider ? (
-        <button
-          type="button"
-          onClick={onConnect}
-          className="cursor-pointer underline underline-offset-2 hover:text-amber-800 dark:hover:text-amber-300 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-500"
-        >
-          connect one
-        </button>
-      ) : null}
-    </span>
+    <div className="rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2.5 text-xs dark:border-zinc-800 dark:bg-zinc-900">
+      <p className="font-medium text-zinc-900 dark:text-zinc-50">
+        This model needs your {state.providerLabel} API key to chat.
+      </p>
+      <p className="mt-1 text-zinc-600 dark:text-zinc-400">
+        {state.provider
+          ? "Create a key in your provider’s developer account, then add it to TackUI. You can save the agent while you set up the key."
+          : "Ask your platform admin how to set up a key for this model."}
+      </p>
+      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2">
+        {state.provider && (
+          <button type="button" onClick={onConnect} className="font-medium text-blue-700 hover:underline dark:text-blue-400">
+            Add {state.providerLabel} key
+          </button>
+        )}
+        {keyPage && (
+          <a href={keyPage} target="_blank" rel="noreferrer" className="font-medium text-blue-700 hover:underline dark:text-blue-400">
+            Get an API key from {state.providerLabel}
+          </a>
+        )}
+      </div>
+    </div>
   );
 }
 
@@ -1566,7 +1618,7 @@ function KeyForm({
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="text-sm font-medium text-zinc-900 dark:text-zinc-50">
-            Connect {fields.length > 1 ? `${meta.label} credentials` : `a ${meta.label} key`}
+            Add {meta.label} {fields.length > 1 ? "credentials" : "API key"}
           </p>
           <p className="text-xs text-zinc-500 dark:text-zinc-400">
             {meta.kind === "tool"
@@ -1625,7 +1677,7 @@ function KeyForm({
 
 /**
  * The knowledge section header's key badge — the same three states as
- * ModelKeyBadge (connected → the green "runs on" chip; missing → the
+ * ModelKeySetup (connected → the green "runs on" chip; missing → the
  * amber demand + connect shortcut), minus the null case (the badge is
  * computed only when the capability is available and only rendered when
  * `show` — the dedupe against the model's badge lives in

@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Added: Guided first-agent setup.** An empty workspace recommends a
+  setup path based on the available catalog, builder, and workspace role.
+  Create a General Assistant from an editable preset and see how to get
+  and add the selected model’s API key before the first chat.
+
 - **Changed: Make Admin Catalog easier to manage.** Save unpublished drafts,
   preview listing cards, and check endpoint reachability in Connection.
   Advanced holds plan limits and ordering. Unpublishing asks for confirmation,

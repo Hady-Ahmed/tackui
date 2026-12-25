@@ -2,9 +2,9 @@
 
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import Link from "next/link";
 import { CopilotChat, CopilotChatConfigurationProvider, useCopilotKit } from "@copilotkit/react-core/v2";
 import { AgentSidebar, type SidebarTab } from "./agent-sidebar";
+import { FirstAgent } from "./first-agent";
 import { MobileAwareTextArea } from "./mobile-aware-textarea";
 import { AttachmentConversationView } from "./attachment-conversation-view";
 import { HitlHandlers } from "./hitl/approval-card";
@@ -613,23 +613,7 @@ export function ChatShell() {
             </button>
           </div>
         ) : hasLoaded ? (
-          <div className="flex flex-1 flex-col items-center justify-center gap-4 text-center">
-            <div className="flex flex-1 flex-col items-center justify-center gap-4 text-center">
-              <p className="text-sm text-zinc-400">No agents yet.</p>
-              <Link
-                href="/agents?add=1"
-                className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700"
-              >
-                Add your first agent →
-              </Link>
-              <Link
-                href="/app/catalog"
-                className="text-sm text-blue-600 hover:underline dark:text-blue-400"
-              >
-                Browse the agent catalog →
-              </Link>
-            </div>
-          </div>
+          <FirstAgent />
         ) : (
           <div className="flex flex-1 items-center justify-center text-sm text-zinc-400">
             Loading agents...
