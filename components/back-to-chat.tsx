@@ -1,6 +1,10 @@
 import Link from "next/link";
 
-export function BackToChat({ href = "/app", label = "Back to chat" }: { href?: string; label?: string }) {
+export function BackToChat({ href = "/app", label = "Back to chat", showLabelOnMobile = false }: {
+  href?: string;
+  label?: string;
+  showLabelOnMobile?: boolean;
+}) {
   return (
     <Link
       href={href}
@@ -20,7 +24,7 @@ export function BackToChat({ href = "/app", label = "Back to chat" }: { href?: s
           clipRule="evenodd"
         />
       </svg>
-      <span className="hidden sm:inline">{label}</span>
+      <span className={showLabelOnMobile ? undefined : "hidden sm:inline"}>{label}</span>
     </Link>
   );
 }

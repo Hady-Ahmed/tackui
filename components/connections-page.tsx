@@ -197,7 +197,7 @@ function ConnectionAppForm({ card, values, busy, saving, copied, onFieldChange, 
   );
 }
 
-export function ConnectionsPage() {
+export function ConnectionsPage({ fromAccount = false }: { fromAccount?: boolean }) {
   const [providers, setProviders] = useState<ProviderCard[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [returnTo, setReturnTo] = useState<string>();
@@ -421,7 +421,11 @@ export function ConnectionsPage() {
               credentials are encrypted and never shown again.
             </p>
           </div>
-          <BackToChat href={returnTo} label={returnTo ? "Back to conversation" : undefined} />
+          {fromAccount ? (
+            <BackToChat href="/app/account" label="Back to settings" showLabelOnMobile />
+          ) : (
+            <BackToChat href={returnTo} label={returnTo ? "Back to conversation" : undefined} />
+          )}
         </header>
 
         {error && (
@@ -452,9 +456,12 @@ export function ConnectionsPage() {
               const cardBusy =
                 busy?.provider === card.provider ? busy.action : null;
               const anyBusy = busy !== null;
-              const afterConsent = returnTo
-                ? chatSetupHref({ page: "/app/connections", provider: card.provider }, returnTo)
-                : "/app/connections";
+              let afterConsent = "/app/connections";
+              if (fromAccount) {
+                afterConsent = `/app/connections?from=account#connection-${card.provider}`;
+              } else if (returnTo) {
+                afterConsent = chatSetupHref({ page: "/app/connections", provider: card.provider }, returnTo);
+              }
               const appSaved = connection.appConfigured;
               const showAccount = connection.connected || Boolean(connection.accountName);
               const appForm = (

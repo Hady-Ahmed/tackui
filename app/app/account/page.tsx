@@ -8,8 +8,8 @@ import { authClient } from "@/lib/auth/auth-client";
 import { useAuthConfig } from "@/lib/auth/use-auth-config";
 
 const accountLinks = [
-  { href: "/app/credentials", label: "API keys", description: "Manage the keys your agents use to run." },
-  { href: "/app/connections", label: "Connections", description: "Manage the accounts you’ve connected to your agents." },
+  { href: "/app/credentials?from=account", label: "API keys", description: "Provider keys your agents use to run." },
+  { href: "/app/connections?from=account", label: "Connections", description: "External accounts your agents can use." },
 ];
 
 export default function AccountSettingsPage() {
@@ -41,14 +41,12 @@ export default function AccountSettingsPage() {
             <ul className="mt-4 divide-y divide-zinc-200 rounded-xl border border-zinc-200 bg-white dark:divide-zinc-800 dark:border-zinc-800 dark:bg-zinc-950">
               {accountLinks.map(({ href, label, description }) => (
                 <li key={href}>
-                  <Link href={href} className="flex items-center justify-between gap-3 rounded-lg px-4 py-3.5 hover:bg-zinc-50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-500 dark:hover:bg-zinc-900">
+                  <Link href={href} className="group flex items-center justify-between gap-3 rounded-lg px-4 py-3.5 hover:bg-zinc-50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-500 dark:hover:bg-zinc-900">
                     <div>
                       <p className="text-sm font-medium">{label}</p>
                       <p className="mt-0.5 text-sm text-zinc-500 dark:text-zinc-400">{description}</p>
                     </div>
-                    <svg viewBox="0 0 20 20" fill="currentColor" className="size-4 shrink-0 text-zinc-400" aria-hidden="true">
-                      <path fillRule="evenodd" d="M7.22 14.78a.75.75 0 0 1 0-1.06L10.94 10 7.22 6.28a.75.75 0 1 1 1.06-1.06l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06 0Z" clipRule="evenodd" />
-                    </svg>
+                    <span className="shrink-0 text-sm font-medium text-blue-700 underline-offset-4 group-hover:underline dark:text-blue-400">Manage</span>
                   </Link>
                 </li>
               ))}

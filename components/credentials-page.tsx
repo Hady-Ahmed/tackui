@@ -2,7 +2,7 @@
 
 /**
  * The "API keys" page — the runner's BYOK credentials, reached from the
- * account menu (and linked from the builder's inline connect forms).
+ * Account settings (and linked from the builder's inline connect forms).
  *
  * Wire contract (app/api/credentials):
  *  - GET  → {credentials: [...saved...], catalog: {...} | null, catalogError?,
@@ -78,7 +78,7 @@ interface CredentialsResponse {
  * correcting prettifier (lib/credentials/label.ts), same function the
  * catalog derives its labels with. */
 
-export function CredentialsPage() {
+export function CredentialsPage({ fromAccount = false }: { fromAccount?: boolean }) {
   const [credentials, setCredentials] = useState<SavedCredential[] | null>(null);
   const [catalog, setCatalog] = useState<Record<string, CredentialMeta> | null>(null);
   const [catalogError, setCatalogError] = useState<string | null>(null);
@@ -302,7 +302,11 @@ export function CredentialsPage() {
               delivered to the agent runner per run — never shared.
             </p>
           </div>
-          <BackToChat href={returnTo} label={returnTo ? "Back to conversation" : undefined} />
+          {fromAccount ? (
+            <BackToChat href="/app/account" label="Back to settings" showLabelOnMobile />
+          ) : (
+            <BackToChat href={returnTo} label={returnTo ? "Back to conversation" : undefined} />
+          )}
         </header>
 
         {error && (

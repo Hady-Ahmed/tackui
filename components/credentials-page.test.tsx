@@ -52,7 +52,7 @@ const credentialsResponse = (knowledgeDegraded: boolean) => ({
   ...(knowledgeDegraded ? { knowledgeDegraded: true } : {}),
 });
 
-async function renderWith(body: unknown) {
+async function renderWith(body: unknown, fromAccount = false) {
   vi.stubGlobal(
     "fetch",
     vi.fn(async () => ({
@@ -61,7 +61,7 @@ async function renderWith(body: unknown) {
       json: async () => body,
     })),
   );
-  render(<CredentialsPage />);
+  render(<CredentialsPage fromAccount={fromAccount} />);
   // Gates every assertion below on the GET having loaded and the saved
   // row (from the local DB) actually rendering.
   await screen.findByText("Voyageai");
@@ -83,6 +83,12 @@ describe("CredentialsPage — the No longer supported badge vs the degraded know
     } finally {
       window.history.replaceState(null, "", "/");
     }
+  });
+
+  it("returns to Account settings when opened from there", async () => {
+    await renderWith(credentialsResponse(false), true);
+    expect(screen.getByRole("link", { name: "Back to settings" }).getAttribute("href")).toBe("/app/account");
+    expect(screen.queryByRole("link", { name: "Back to chat" })).toBeNull();
   });
 
   it("suppresses the badge on a saved row while the knowledge signal is degraded", async () => {

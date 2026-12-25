@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: Return from API keys and Connections to Account settings.**
+  Both pages show **Back to settings** when opened from Account settings.
+
 - **Added: Account settings.** Edit your display name, see your sign-in email,
   and open API keys and Connections from one page. Workspace creation and
   billing now live in the workspace switcher.

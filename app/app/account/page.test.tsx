@@ -31,8 +31,8 @@ describe("Account settings", () => {
     expect(screen.getByText("Sign-in email")).toBeTruthy();
     expect(screen.getByText("ada@example.com")).toBeTruthy();
     expect(screen.getAllByRole("textbox")).toHaveLength(1);
-    expect(screen.getByRole("link", { name: /^API keys/ }).getAttribute("href")).toBe("/app/credentials");
-    expect(screen.getByRole("link", { name: /^Connections/ }).getAttribute("href")).toBe("/app/connections");
+    expect(screen.getByRole("link", { name: /^API keys.*Manage/ }).getAttribute("href")).toBe("/app/credentials?from=account");
+    expect(screen.getByRole("link", { name: /^Connections.*Manage/ }).getAttribute("href")).toBe("/app/connections?from=account");
   });
 
   it("saves only the trimmed display name and leaves the email intact", async () => {

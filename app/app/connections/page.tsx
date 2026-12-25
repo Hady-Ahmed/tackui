@@ -6,6 +6,7 @@ import { ConnectionsPage } from "@/components/connections-page";
  * registered provider. Reached from Account settings; mission blocker cards
  * deep-link their provider's authorize route from here.
  */
-export default function ConnectionsRoute() {
-  return <ConnectionsPage />;
+export default async function ConnectionsRoute({ searchParams }: PageProps<"/app/connections">) {
+  const { from } = await searchParams;
+  return <ConnectionsPage fromAccount={from === "account"} />;
 }

@@ -225,6 +225,25 @@ describe("ConnectionsPage", () => {
     expect(window.location.pathname + window.location.search + window.location.hash).toBe(setupPath);
   });
 
+  it("keeps the settings return through OAuth", async () => {
+    const setupPath = "/app/connections?from=account#connection-etsy";
+    window.history.replaceState(null, "", setupPath);
+    const disconnected = providerCard({ connection: connection({ status: "disconnected", connected: false }) });
+    stubFetch(() => jsonResponse(providersResponse([disconnected])));
+    const { unmount } = render(<ConnectionsPage fromAccount />);
+    expect(screen.getByRole("link", { name: "Back to settings" }).getAttribute("href")).toBe("/app/account");
+    const authorize = await screen.findByRole("link", { name: "Connect Etsy shop" });
+    expect(new URL(authorize.getAttribute("href")!, window.location.origin).searchParams.get("return_to")).toBe(setupPath);
+    unmount();
+
+    window.history.replaceState(null, "", "/app/connections?from=account&connection=connected&provider=etsy#connection-etsy");
+    stubFetch(() => jsonResponse(providersResponse()));
+    render(<ConnectionsPage fromAccount />);
+    await screen.findByText("Etsy connected. Your agents can use the shop now.");
+    expect(screen.getByRole("link", { name: "Back to settings" }).getAttribute("href")).toBe("/app/account");
+    expect(window.location.pathname + window.location.search + window.location.hash).toBe(setupPath);
+  });
+
   it("maps a callback failure reason to provider copy", async () => {
     window.history.replaceState(
       null,
