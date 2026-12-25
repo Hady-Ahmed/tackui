@@ -8,7 +8,7 @@ import { getMission, hasBudgetHeadroom, transitionMissionTx, appendMissionEventT
 import { TERMINAL_MISSION_STATUSES, type Mission } from "./types";
 import {
   eventWake, MAX_PENDING_TRIGGER_EVENTS,
-  type MissionTriggerSource, type PublicMissionTrigger,
+  type MissionTriggerSource, type MissionTriggerUpdate, type PublicMissionTrigger,
 } from "./trigger-events";
 
 interface TriggerRow {
@@ -81,12 +81,19 @@ export async function createMissionTrigger(
 
 export async function updateMissionTrigger(
   missionId: string, triggerId: string, actor: OwnerScope,
-  input: { action: "rotate" } | { action: "set_etsy_secret"; secret: string },
+  input: MissionTriggerUpdate,
 ) {
   return withTransaction(async (client) => {
     const mission = await lockOwnedMission(client, missionId, actor);
     const trigger = await loadTrigger(triggerId, client);
     if (!trigger || trigger.mission_id !== mission.id) throw new TriggerError(404, "Trigger not found.");
+    if (input.action === "rename") {
+      const updated = await client.query<TriggerRow>(
+        `UPDATE mission_triggers SET label = $2 WHERE id = $1 RETURNING ${COLUMNS}`,
+        [triggerId, input.label],
+      );
+      return { trigger: publicTrigger(updated.rows[0]) };
+    }
     let secret: string;
     let shop = trigger.etsy_shop_id;
     let token: string | undefined;

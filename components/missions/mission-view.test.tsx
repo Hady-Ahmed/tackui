@@ -1549,7 +1549,7 @@ it("changes a sleeping mission to weekly without starting a run", async () => {
   fireEvent.keyDown(triggers, { key: "Tab" });
   expect(document.activeElement).toBe(close);
   fireEvent.click(triggers);
-  expect(await within(settings).findByRole("button", { name: "Add trigger" })).toBeTruthy();
+  expect(await within(settings).findByRole("button", { name: "Add webhook" })).toBeTruthy();
   fireEvent.click(within(settings).getByRole("button", { name: "Edit schedule" }));
   fireEvent.click(screen.getByRole("button", { name: "Weekly" }));
   fireEvent.change(screen.getByLabelText(/Day of week/), { target: { value: "3" } });

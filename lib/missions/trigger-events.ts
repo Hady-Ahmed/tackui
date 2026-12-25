@@ -4,17 +4,20 @@ import type { Mission } from "./types";
 import { computeWake } from "./wake";
 
 const triggerSource = z.enum(["webhook", "etsy_order_paid"]);
+const triggerLabel = z.string().trim().min(1).max(80);
 export type MissionTriggerSource = z.infer<typeof triggerSource>;
 
 export const missionTriggerCreateSchema = z.object({
   source: triggerSource,
-  label: z.string().trim().min(1).max(80),
+  label: triggerLabel,
 }).strict();
 
 export const missionTriggerUpdateSchema = z.union([
+  z.object({ action: z.literal("rename"), label: triggerLabel }).strict(),
   z.object({ action: z.literal("rotate") }).strict(),
   z.object({ action: z.literal("set_etsy_secret"), secret: z.string().trim().regex(/^whsec_[A-Za-z0-9+/]+={0,2}$/).min(28).max(256) }).strict(),
 ]);
+export type MissionTriggerUpdate = z.infer<typeof missionTriggerUpdateSchema>;
 
 export const deliveryKeySchema = z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/);
 export const webhookEventSchema = z.object({

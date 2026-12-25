@@ -59,8 +59,8 @@ test("launches a scheduled mission, wakes on a webhook, approves a tool, reviews
     await page.getByRole("button", { name: "Mission settings", exact: true }).click();
     const settings = page.getByRole("dialog", { name: "Mission settings" });
     await settings.getByText("Run when something happens", { exact: true }).click();
-    await settings.getByLabel("Trigger name", { exact: true }).fill("Listing review");
-    await settings.getByRole("button", { name: "Add trigger", exact: true }).click();
+    await settings.getByLabel("Name", { exact: true }).fill("Listing review");
+    await settings.getByRole("button", { name: "Add webhook", exact: true }).click();
     const token = settings.getByLabel("Bearer token. Copy it now.", { exact: true });
     await expect(token).toBeVisible();
     const endpoint = await settings.getByLabel("Webhook URL", { exact: true }).inputValue();

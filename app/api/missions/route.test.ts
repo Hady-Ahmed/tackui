@@ -49,6 +49,7 @@ import { POST as reopenPOST } from "./[id]/reopen/route";
 import { POST as retryPOST } from "./[id]/retry/route";
 import { POST as recoveryPOST } from "./[id]/recovery/route";
 import { POST as toolAttemptPOST } from "@/app/api/internal/missions/[id]/tool-attempts/route";
+import { POST as triggerDeliveryPOST } from "@/app/api/internal/mission-triggers/[triggerId]/route";
 import { createMissionCallbackToken } from "@/lib/missions/token";
 import { POST as budgetPOST } from "./[id]/budget/route";
 import { POST as resolvePOST } from "./[id]/blockers/[bid]/resolve/route";
@@ -1975,6 +1976,35 @@ describe("mission event trigger management", () => {
     expect(pending.rows).toEqual([]);
   });
 
+  itPg("renames a webhook without changing its URL, token, or delivery history", async () => {
+    const mission = await seedMission();
+    const created = await triggersPOST(post(url, { source: "webhook", label: "Orders" }), params(mission.id));
+    const { trigger, token } = await created.json();
+    const endpoint = `/api/internal/mission-triggers/${trigger.id}`;
+    const context = { params: Promise.resolve({ id: mission.id, triggerId: trigger.id }) };
+    const delivery = (key: string) => triggerDeliveryPOST(new Request(`http://localhost${endpoint}`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Idempotency-Key": key },
+      body: JSON.stringify({ type: "order.created", data: {} }),
+    }), context);
+    expect((await delivery("order-1")).status).toBe(202);
+
+    const renamed = await triggersPATCH(patch(url, { action: "rename", label: "  New orders  " }), context);
+    expect(renamed.status).toBe(200);
+    expect(await renamed.json()).toEqual({ trigger: {
+      ...trigger, label: "New orders", lastReceivedAt: expect.any(String),
+    } });
+    const duplicate = await delivery("order-1");
+    expect(duplicate.status).toBe(200);
+    expect(await duplicate.json()).toEqual({ accepted: false, duplicate: true });
+    expect((await delivery("order-2")).status).toBe(202);
+    expect((await query("SELECT label FROM mission_trigger_deliveries WHERE trigger_id = $1 ORDER BY id", [trigger.id])).rows)
+      .toEqual([{ label: "Orders" }, { label: "New orders" }]);
+
+    const listed = await triggersGET(new Request("http://localhost" + url), params(mission.id));
+    expect((await listed.json()).triggers).toEqual([expect.objectContaining({ id: trigger.id, label: "New orders" })]);
+  });
+
   itPg("rejects malformed forms, missing IDs, and another user's trigger access", async () => {
     const mission = await seedMission();
     const created = await triggersPOST(post(url, { source: "webhook", label: "Orders" }), params(mission.id));
@@ -1983,12 +2013,14 @@ describe("mission event trigger management", () => {
     const missing = { params: Promise.resolve({ id: mission.id, triggerId: randomUUID() }) };
     const request = new Request("http://localhost" + url);
     expect((await triggersPOST(post(url, { source: "unknown", label: "" }), params(mission.id))).status).toBe(400);
+    expect((await triggersPATCH(patch(url, { action: "rename", label: "  " }), context)).status).toBe(400);
     expect((await triggersPATCH(patch(url, { action: "set_etsy_secret", secret: "bad" }), context)).status).toBe(400);
     expect((await triggersPATCH(patch(url, { action: "rotate" }), missing)).status).toBe(404);
     expect((await triggersDELETE(request, missing)).status).toBe(404);
 
     vi.mocked(getCurrentUser).mockResolvedValue(OTHER);
     expect((await triggersGET(request, params(mission.id))).status).toBe(404);
+    expect((await triggersPATCH(patch(url, { action: "rename", label: "Other name" }), context)).status).toBe(404);
     expect((await triggersPOST(post(url, { source: "webhook", label: "Orders" }), params(mission.id))).status).toBe(404);
     expect((await triggersPATCH(patch(url, { action: "rotate" }), context)).status).toBe(404);
     expect((await triggersDELETE(request, context)).status).toBe(404);
@@ -2016,6 +2048,10 @@ describe("mission event trigger management", () => {
     const saved = await triggersPATCH(patch(url, { action: "set_etsy_secret", secret }), context);
     expect(saved.status).toBe(200);
     expect(await saved.json()).toEqual({ trigger: { ...trigger, configured: true } });
+
+    const renamed = await triggersPATCH(patch(url, { action: "rename", label: "My shop orders" }), context);
+    expect(renamed.status).toBe(200);
+    expect(await renamed.json()).toEqual({ trigger: { ...trigger, configured: true, label: "My shop orders" } });
 
     const incoming = (await findIncomingTrigger(trigger.id))!;
     await expect(enqueueTriggerEvent(incoming, "wrong-shop", "order.paid", { shopId: "99" }))

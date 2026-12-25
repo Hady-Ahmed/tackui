@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: Make named webhooks the default mission trigger.** Etsy setup
+  lives under Provider integrations. Triggers can be renamed while keeping
+  the same webhook URL and credentials.
+
 - **Changed: Clarify mission settings and permissions.** Timeline names work
   sessions and agent progress. Mission settings explains the schedule and
   includes early alerts. The tool picker labels bulk permission changes

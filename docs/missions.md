@@ -314,7 +314,7 @@ the surface instead of showing a list that can never progress.
 | GET | `/api/missions/:id/timeline` | journal events (`after`, `order=asc\|desc`) | `missionRead` |
 | GET | `/api/missions/:id/artifacts` | artifact metadata, newest first (no storage keys) | `missionRead` |
 | GET / POST | `/api/missions/:id/triggers` | list or create event triggers with `{source, label}` | `missionRead` / `missionMutate` |
-| PATCH / DELETE | `/api/missions/:id/triggers/:triggerId` | rotate a bearer token, save an Etsy signing secret, or remove the trigger | `missionMutate` |
+| PATCH / DELETE | `/api/missions/:id/triggers/:triggerId` | rename a trigger, rotate a bearer token, save an Etsy signing secret, or remove the trigger | `missionMutate` |
 | POST | `/api/internal/mission-triggers/:triggerId` | receive a signed Etsy webhook or a bearer-authenticated generic webhook | `missionTrigger` |
 | POST | `/api/missions/:id/steer` | `{message, interrupt?}` | `missionMutate` |
 | POST | `/api/missions/:id/pause` | pause now, or queue the command while running | `missionMutate` |
@@ -989,20 +989,26 @@ ten triggers. Use daily or weekly check-ins for an ongoing assignment.
 A finite mission accepts events while active and returns HTTP 410 for new
 deliveries after it ends.
 
-- **Generic webhook.** Save the endpoint URL and the bearer token shown on
-  creation. The trigger card includes an example request. Configure the sender to POST JSON with
+- **Generic webhook.** Enter a name and choose **Add webhook**. Save the endpoint
+  URL and bearer token shown on creation. The trigger card includes an example
+  request. Configure the sender to POST JSON with
   `Authorization: Bearer <token>` and an `Idempotency-Key` unique to the
   event. Reuse the same key when retrying. For example, send
   `{"type":"order.created","data":{"orderId":"123"}}`. The body limit is 8 KB.
   Rotate the token in mission settings if you lose it or need to replace it.
-- **Etsy paid order.** Connect your shop in **Connections**, then add an
-  **Etsy paid order** trigger. In the Etsy developer Webhook Portal, register
+- **Etsy paid order.** Connect your shop in **Connections**, then expand
+  **Provider integrations**, name the trigger and choose **Add Etsy trigger**.
+  In the Etsy developer Webhook Portal, register
   the public HTTPS endpoint for `order.paid` and paste its signing secret
   into mission settings. TackUI verifies the signature, timestamp, and
   connected shop.
   The agent receives the shop and receipt IDs. Fetching order details
   requires an attached tool with the appropriate Etsy permissions.
   [Etsy webhook documentation](https://developers.etsy.com/documentation/essentials/webhooks/)
+
+Use **Rename** on either kind of trigger to change its name. New deliveries
+carry the updated name. The webhook URL, credentials, and queued deliveries
+are preserved.
 
 A new delivery returns HTTP 202 and a duplicate returns HTTP 200. A full queue
 returns HTTP 429 with `Retry-After`. The worker takes up to eight events per
