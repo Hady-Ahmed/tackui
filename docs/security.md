@@ -185,6 +185,12 @@ intentionally attach a private MCP server set `ALLOW_PRIVATE_ENDPOINTS=true`
 on **both** TackUI and AgentOS. Set `SAAS_MODE=true` on both services for a
 hosted deployment so neither honors this opt-in.
 
+MCP connection tests and catalog setup use the same guarded, registered
+endpoint to list tools. Discovery never executes a tool. The schema
+comparison runs server-side, and the install screen receives tool names
+and workspace server choices without endpoint URLs or bearer tokens.
+Catalog copies bind only to MCP server IDs from their own workspace.
+
 ## Run-gate 402s (builder agents)
 
 Builder-agent runs are gated at the HTTP level in the copilotkit route

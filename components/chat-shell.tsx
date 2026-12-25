@@ -15,7 +15,7 @@ import { MissionView } from "./missions/mission-view";
 import { NewMissionDialog } from "./missions/new-mission-dialog";
 import { classifyRunFailure } from "@/lib/agents/run-failure-copy";
 import { chatSetupActions, chatSetupHref, type ChatSetupAction } from "@/lib/agents/chat-setup";
-import { canEditOwnBuilderAgent, chatHref } from "@/lib/agents/agent-navigation";
+import { canConfigureInstalledMcp, canEditOwnBuilderAgent, chatHref, installedMcpHref } from "@/lib/agents/agent-navigation";
 import { authClient } from "@/lib/auth/auth-client";
 import { useAuthConfig } from "@/lib/auth/use-auth-config";
 import type { PublicAgent } from "@/lib/agents/agents.config";
@@ -413,7 +413,10 @@ export function ChatShell() {
     try {
       await saveSetupDraft(draftKey, currentUserId, getComposerDraft() ?? { text: "", files: [] });
       window.history.replaceState(null, "", returnTo);
-      router.push(chatSetupHref(action, returnTo));
+      const href = action.page === "/app/mcp-servers" && canConfigureInstalledMcp(currentAgent, currentUserId)
+        ? installedMcpHref(activeAgent, activeThread.id)
+        : chatSetupHref(action, returnTo);
+      router.push(href);
     } catch {
       setSetupError(true);
       setSetupOpening(false);

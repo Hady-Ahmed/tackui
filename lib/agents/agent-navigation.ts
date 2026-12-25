@@ -19,6 +19,20 @@ export function installedKnowledgeHref(agentId: string): string {
   return `/agents?knowledge=${encodeURIComponent(agentId)}`;
 }
 
+export function canConfigureInstalledMcp(agent: PublicAgent, userId: string | null): boolean {
+  return Boolean(userId && agent.authorUserId === userId && agent.origin === "builder" &&
+    agent.sourceTemplateId && !agent.templateRemovedAt && !agent.templateUnpublished && agent.requirements?.connectors.length);
+}
+
+export function installedMcpHref(agentId: string, threadId?: string | null): string {
+  const params = new URLSearchParams({ mcp: agentId });
+  if (threadId) {
+    params.set("fromAgent", agentId);
+    params.set("fromThread", threadId);
+  }
+  return `/agents?${params}`;
+}
+
 export function chatHref(agentId: string, threadId?: string | null): string {
   const params = new URLSearchParams({ agent: agentId });
   if (threadId) params.set("thread", threadId);

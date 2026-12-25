@@ -294,14 +294,16 @@ affordance (#435)".
   `requirementsSchema` at the write boundary — a snapshot that wouldn't
   parse fails the install loudly, never writes an ungated row. The run
   gate therefore demands the same deps on the copy as on the source.
-- **Connectors do not transfer** — the snapshot carries the source
-  agent's connector ids verbatim, but the run gate resolves connectors
-  by id against the INSTALLING org: an installed copy of a
-  connector-using agent answers 402 until the installer's org admin
-  adds their own connector and the installer re-saves the copy selecting
-  it (the builder PATCH replaces the connector list wholesale, and a
-  re-created connector gets a new id). BYOK keys do not transfer — the
-  installer supplies their own for every dependency.
+- **MCP servers** — before installing an agent that uses MCP, choose a
+  server from your workspace for each required server. The setup screen
+  shows the author's server and tool names and links to workspace MCP
+  settings if you need to add one. The backend checks tool names and input
+  schemas before creating the copy. It stores the selected workspace server
+  IDs in the installed config and keeps the verified tool requirements
+  on the install for future repairs. The author's URLs, tokens, and keys
+  stay in their workspace. Use **Set up MCP servers** on the installed
+  agent to change a connection without updating its recipe. An update
+  reuses compatible mappings and asks for any new or incompatible ones.
 - **Response** — `201 { agent, installed: true, updated: false, kb,
   kbState, template }` (`200` on the already-installed answer; `kb` is the
   created `KbEntry` or null; `kbState` ∈ `copied | empty | none`). Errors:

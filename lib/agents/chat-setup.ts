@@ -2,7 +2,7 @@ import { chatHref } from "./agent-navigation";
 import { prettifyProviderLabel } from "@/lib/credentials/label";
 
 export type ChatSetupAction = {
-  page: "/app/credentials" | "/app/connections";
+  page: "/app/credentials" | "/app/connections" | "/app/mcp-servers";
   provider: string;
   label: string;
 };
@@ -13,6 +13,10 @@ export function chatSetupActions(payload: unknown): ChatSetupAction[] {
   if (!payload || typeof payload !== "object" || !("blockers" in payload) || !Array.isArray(payload.blockers)) return [];
   const actions = new Map<string, ChatSetupAction>();
   for (const blocker of payload.blockers as unknown[]) {
+    if (blocker && typeof blocker === "object" && "resolution" in blocker && blocker.resolution === "add_connector") {
+      actions.set("mcp", { page: "/app/mcp-servers", provider: "mcp", label: "Set up MCP servers" });
+      continue;
+    }
     if (!blocker || typeof blocker !== "object" || !("kind" in blocker) || !("provider" in blocker) ||
         typeof blocker.provider !== "string" || !/^[\w-]{1,100}$/.test(blocker.provider)) continue;
     const provider = blocker.provider;
@@ -30,6 +34,7 @@ export function chatSetupActions(payload: unknown): ChatSetupAction[] {
 
 export function chatSetupHref(action: Pick<ChatSetupAction, "page" | "provider">, returnTo: string): string {
   const params = new URLSearchParams({ return_to: returnTo });
+  if (action.page === "/app/mcp-servers") return `${action.page}?${params}`;
   const fragment = action.page === "/app/credentials" ? "key" : "connection";
   return `${action.page}?${params}#${fragment}-${action.provider}`;
 }

@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback, useRef, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import Link from "next/link";
 import type {
   PublicAgent,
   AgentAuthMode,
@@ -16,9 +17,9 @@ import {
   type CredentialsState,
   type PlatformModel,
 } from "@/components/builder/builder-config";
-import { canChangeInstalledKnowledge, canEditOwnBuilderAgent, chatHref } from "@/lib/agents/agent-navigation";
+import { canChangeInstalledKnowledge, canConfigureInstalledMcp, canEditOwnBuilderAgent, chatHref, installedMcpHref } from "@/lib/agents/agent-navigation";
 import { InstalledAgentKnowledgeDialog } from "@/components/installed-agent-knowledge-dialog";
-import { ConnectorsAdmin } from "@/components/connectors-admin";
+import { InstalledMcpDialog } from "@/components/installed-mcp-dialog";
 import { DeleteConfirmDialog } from "@/components/delete-confirm-dialog";
 import { UpgradeDialog } from "@/components/upgrade-dialog";
 import { PublishDialog } from "@/components/publish-dialog";
@@ -141,6 +142,7 @@ function AgentsPageInner() {
   const starterParam = searchParams.get("preset") === "starter";
   const editParam = searchParams.get("edit");
   const knowledgeParam = searchParams.get("knowledge");
+  const mcpParam = searchParams.get("mcp");
   const fromAgent = searchParams.get("fromAgent");
   const fromThread = searchParams.get("fromThread");
   const returnToChat = fromAgent ? chatHref(fromAgent, fromThread) : undefined;
@@ -750,6 +752,7 @@ function AgentsPageInner() {
   const editedBuilder = editing?.kind === "builder"
     ? agents.find((agent) => agent.id === editing.id && canEditOwnBuilderAgent(agent, currentUserId))
     : undefined;
+  const mcpAgent = agents.find((agent) => agent.id === mcpParam && canConfigureInstalledMcp(agent, currentUserId));
 
   return (
     <div className="min-h-screen bg-zinc-50 dark:bg-black">
@@ -1166,18 +1169,10 @@ function AgentsPageInner() {
           )}
         </section>
 
-        {/* Org MCP connectors — the builder's connector palette source.
-            Org-admin only: members reference connectors in the builder
-            form but can't add or change them (same gate the backend
-            enforces on PUT/DELETE /api/connectors). The list is the
-            page-level state shared with the builder form's palette —
-            mutations here refresh it for both. */}
-        {canManage && (
-          <ConnectorsAdmin
-            connectors={connectors}
-            connectorsError={connectorsError}
-            refresh={loadConnectors}
-          />
+        {config.authDisabled && canManage && (
+          <Link href="/app/mcp-servers" className="text-sm font-medium text-blue-700 hover:underline dark:text-blue-400">
+            Manage MCP servers
+          </Link>
         )}
         <UpgradeDialog open={upgradeOpen} onClose={() => setUpgradeOpen(false)} />
 
@@ -1210,6 +1205,14 @@ function AgentsPageInner() {
             onUnauthorized={() => router.push("/login")}
           />
         )}
+        {mcpAgent && (
+          <InstalledMcpDialog key={mcpAgent.id} agent={mcpAgent} canManage={canManage === true}
+            onClose={() => router.replace(returnToChat ?? "/agents")}
+            onSaved={() => {
+              void fetchAgents();
+              router.replace(returnToChat ?? "/agents");
+            }} />
+        )}
 
         {/* The sync dialog (#435) — the row's Update available affordance
             opens it; a confirmed sync refetches the list (the badge and
@@ -1227,6 +1230,7 @@ function AgentsPageInner() {
             onSynced={handleSynced}
             onRefresh={handleSyncRefused}
             onUnauthorized={() => router.push("/login")}
+            canManage={canManage === true}
           />
         )}
 
@@ -1368,6 +1372,11 @@ function AgentRow({
           <button onClick={() => onChangeKnowledge(agent)} className="mr-2 text-xs font-medium text-blue-600 hover:underline dark:text-blue-400">
             Change knowledge base
           </button>
+        )}
+        {canConfigureInstalledMcp(agent, currentUserId) && (
+          <Link href={installedMcpHref(agent.id)} className="mr-2 text-xs font-medium text-blue-600 hover:underline dark:text-blue-400">
+            Set up MCP servers
+          </Link>
         )}
         {canEdit && (
           <button
@@ -1549,6 +1558,11 @@ function AgentCard({
           <button onClick={() => onChangeKnowledge(agent)} className="text-xs font-medium text-blue-600 hover:underline dark:text-blue-400">
             Change knowledge base
           </button>
+        )}
+        {canConfigureInstalledMcp(agent, currentUserId) && (
+          <Link href={installedMcpHref(agent.id)} className="text-xs font-medium text-blue-600 hover:underline dark:text-blue-400">
+            Set up MCP servers
+          </Link>
         )}
         {canEdit && (
           <button

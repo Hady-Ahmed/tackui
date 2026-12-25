@@ -7,6 +7,7 @@
 // config fields.
 
 import type { RequiredPlan } from "@/lib/catalog/catalog.config";
+import type { McpServerContract } from "@/lib/connectors/mcp-contract";
 
 export type AgentAuthMode = "none" | "jwt";
 
@@ -114,7 +115,7 @@ export interface AgentRequirements {
    * delivering a token for a connector the config never declared. The
    * name is for gate copy and display only.
    */
-  connectors: { id: string; name: string }[];
+  connectors: { id: string; name: string; catalogMcp?: McpServerContract }[];
   /**
    * The knowledge/embedding contract — present ⇔ the agent's stored
    * config references a knowledge corpus (`{provider, model}` from the
@@ -182,6 +183,7 @@ export interface BuilderUpdatePreview {
   toolsAdded: string[];
   /** Tools the sync would drop, by NAME. */
   toolsRemoved: string[];
+  connectorsChanged?: boolean;
   /**
    * The author's knowledge contract differs from the copy's own. The
    * sync NEVER transplants knowledge (the copy keeps its own corpus ref

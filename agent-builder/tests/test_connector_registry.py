@@ -8,6 +8,8 @@ credentials are per-run deps, they never touch this service's storage).
 Auth is pinned exhaustively in test_auth_lockdown.py — not repeated here.
 """
 
+from types import SimpleNamespace
+
 from platform_test_helpers import admin_headers
 
 
@@ -18,6 +20,45 @@ def _listing(client):
 def _row(client, connector_id):
     matches = [r for r in _listing(client) if r["connectorId"] == connector_id]
     return matches[0] if matches else None
+
+
+def test_discovers_tool_input_contracts_without_calling_tools(client, monkeypatch):
+    name = "fixture-search"
+    endpoint = "https://mcp.example.test/mcp"
+    assert client.put(
+        f"/platform/connectors/{name}", headers=admin_headers(),
+        json={"url": endpoint, "label": "Search"},
+    ).status_code == 200
+    parameters = {"type": "object", "properties": {"query": {"type": "string"}}}
+
+    def must_not_run():
+        raise AssertionError("Discovery must never execute a tool")
+
+    class Toolkit:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            pass
+
+        def get_async_functions(self):
+            return {"search": SimpleNamespace(
+                name="search", parameters=parameters, entrypoint=must_not_run,
+                description="Search docs", external_execution=False, requires_user_input=False,
+            )}
+
+    def create_toolkit(url, headers):
+        assert url == endpoint
+        assert headers == {"Authorization": "Bearer demo-token"}
+        return Toolkit()
+
+    monkeypatch.setattr("connector_network.create_connector_toolkit", create_toolkit)
+    path = f"/platform/connectors/{name}/tools"
+    result = client.post(path, headers=admin_headers(), json={"token": "demo-token", "include_parameters": True})
+    assert result.status_code == 200
+    assert result.json() == {"tools": [{"name": "search", "parameters": parameters}]}
+    mission = client.post(path, headers=admin_headers(), json={"token": "demo-token"})
+    assert mission.json() == {"tools": [{"name": "search", "description": "Search docs"}]}
 
 
 def test_put_then_get_lists_the_entry(client):

@@ -1319,7 +1319,7 @@ suppressed — Edit stays hidden — instead (a row the incomplete catalog
 can't see is unreadable, not removed; the transient banner above the list
 carries that state), so the permanent-looking copy never contradicts it.
 
-## Connectors — `lib/connectors/connector-store.ts`
+## MCP servers — `lib/connectors/connector-store.ts`
 
 The org-level MCP server registry ("connect an MCP server"). Admins
 configure once per org; builder agents reference connectors **by stable
@@ -1381,8 +1381,18 @@ connector id the component's config doesn't declare is refused
   upgrade a deployment that predates the registry, re-publish
   (re-save) every builder agent that uses connectors.
 
-The admin UI is the Connectors section on `/agents`
-(`components/connectors-admin.tsx`).
+Manage MCP servers from the workspace switcher. In solo mode the Agents page
+links to the same workspace surface. Set a name and a Streamable HTTP
+endpoint URL, and add a bearer token if the server requires one. **Test
+connection** lists the tools exposed by the saved server. The builder's
+**MCP servers** picker links to that page in a new tab so an existing agent
+draft stays open. OAuth account connections such as Etsy stay in Account
+settings and are personal to each user.
+
+Removing a server may stop agents and missions that use it. A replacement
+has a new ID, so it must be selected in the affected builder agents or
+mission plans. For catalog copies, use **Set up MCP servers** to reconnect
+the existing recipe.
 
 ## Database (migrations `0013_agent_builder.sql` + `0014_credential_fields.sql`)
 

@@ -15,6 +15,9 @@ import { toPublicAgent } from "@/lib/agents/agent-store";
 import { logError } from "@/lib/log/error";
 import { getCurrentUser, canManageAgents } from "@/lib/auth/context";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
+import { CatalogMcpContractUnavailable, CatalogMcpSetupRequired } from "@/lib/catalog/mcp-setup";
+import { mcpSelectionsSchema } from "@/lib/connectors/mcp-contract";
+import { z } from "zod";
 import {
   checkAgentCountLimit,
   checkTemplateInstall,
@@ -48,8 +51,10 @@ import {
  *   3. checkAgentCountLimit — plan agent cap (SaaS). Skipped when the org
  *      already holds an install (no new row in either branch).
  */
+const installBodySchema = z.object({ mcpServers: mcpSelectionsSchema.optional() });
+
 export async function POST(
-  _request: Request,
+  request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
   const user = await getCurrentUser();
@@ -86,12 +91,19 @@ export async function POST(
   }
 
   if (template.origin === "builder") {
+    const body = await request.text();
+    const parsed = installBodySchema.safeParse(body.trim() ? parseInstallJson(body) : {});
+    if (!parsed.success) {
+      return NextResponse.json({ error: "The MCP server selection couldn’t be read." }, { status: 400 });
+    }
     // Owned-copy install (#412): snapshot the source agent at install
     // moment, resolve the three KB states, never re-sync. The KB state in
     // the response describes what THIS call created (null + "none" on the
     // already-installed answer and for the without-knowledge flavor).
     try {
-      const result = await installBuilderTemplate(template, user.orgId, user.id);
+      const result = parsed.data.mcpServers
+        ? await installBuilderTemplate(template, user.orgId, user.id, parsed.data.mcpServers)
+        : await installBuilderTemplate(template, user.orgId, user.id);
       return NextResponse.json(
         {
           agent: toPublicAgent(result.agent),
@@ -104,6 +116,12 @@ export async function POST(
         { status: result.installed ? 201 : 200 },
       );
     } catch (err) {
+      if (err instanceof CatalogMcpSetupRequired) {
+        return NextResponse.json({ code: "MCP_SETUP_REQUIRED", error: err.message, mcpSetup: err.setup }, { status: 409 });
+      }
+      if (err instanceof CatalogMcpContractUnavailable) {
+        return NextResponse.json({ error: err.message }, { status: 409 });
+      }
       // Same two transient conflicts as the platform path (a lost race
       // whose fallback couldn't see the winner's row; the installed row
       // vanishing mid-call) — 409, retryable.
@@ -167,5 +185,13 @@ export async function POST(
       { error: "Couldn't install the template — please try again." },
       { status: 500 },
     );
+  }
+}
+
+function parseInstallJson(body: string): unknown {
+  try {
+    return JSON.parse(body);
+  } catch {
+    return null;
   }
 }

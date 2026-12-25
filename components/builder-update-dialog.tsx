@@ -6,6 +6,8 @@ import type { PublicAgent } from "@/lib/agents/agents.config";
 import { extractErrorMessage } from "@/components/builder/builder-config";
 import { ModalShell } from "@/components/modal-shell";
 import { useDialogFocus } from "@/components/use-dialog-focus";
+import { McpSetupFields, mcpSetupSelections, setMcpSelection } from "@/components/mcp-setup-dialog";
+import type { McpSelections, McpSetup } from "@/lib/connectors/mcp-contract";
 
 /**
  * The sync-confirm dialog (#435) — the installer's one "Update available"
@@ -129,6 +131,7 @@ export function BuilderUpdateDialog({
   onSynced,
   onRefresh,
   onUnauthorized,
+  canManage = false,
 }: {
   agent: PublicAgent;
   onClose: () => void;
@@ -139,10 +142,13 @@ export function BuilderUpdateDialog({
    *  checkbox that is no longer offered disappears on the re-render. */
   onRefresh?: () => void;
   onUnauthorized: () => void;
+  canManage?: boolean;
 }) {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [mergeDocuments, setMergeDocuments] = useState(false);
+  const [mcpSetup, setMcpSetup] = useState<McpSetup | null>(null);
+  const [mcpSelections, setMcpSelections] = useState<McpSelections>([]);
   const panelRef = useRef<HTMLDivElement>(null);
   const cancelButtonRef = useRef<HTMLButtonElement>(null);
   useDialogFocus(panelRef, { initialFocus: () => cancelButtonRef.current });
@@ -190,10 +196,13 @@ export function BuilderUpdateDialog({
       // false — an old route sees an unchanged request).
       const res = await fetch(`/api/agents/builder/${agent.id}/sync`, {
         method: "POST",
-        ...(mergeDocuments
+        ...(mergeDocuments || mcpSetup
           ? {
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ mergeDocuments: true }),
+              body: JSON.stringify({
+                ...(mergeDocuments && { mergeDocuments: true }),
+                ...(mcpSetup && { mcpServers: mcpSelections }),
+              }),
             }
           : {}),
       });
@@ -203,6 +212,11 @@ export function BuilderUpdateDialog({
       }
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (data.code === "MCP_SETUP_REQUIRED" && data.mcpSetup) {
+          setMcpSetup(data.mcpSetup);
+          setMcpSelections(mcpSetupSelections(data.mcpSetup));
+          return;
+        }
         // #463 — a state-block 409 that DID reach the route with the flag
         // set (the #450 embedder refusals ride this path): uncheck before
         // surfacing the route's copy so the visible retry converges —
@@ -273,6 +287,7 @@ export function BuilderUpdateDialog({
           {preview.toolsRemoved.length > 0 && (
             <li>Removes tools: {preview.toolsRemoved.join(", ")}</li>
           )}
+          {preview.connectorsChanged && <li>MCP server requirements changed</li>}
           {preview.knowledgeContractChanged && (
             <li>
               The author&apos;s agent uses a different knowledge setup — your
@@ -280,6 +295,14 @@ export function BuilderUpdateDialog({
             </li>
           )}
         </ul>
+      )}
+
+      {mcpSetup && (
+        <div className="mt-4 space-y-2">
+          <h3 className="text-sm font-semibold">Set up MCP servers for this update</h3>
+          <McpSetupFields setup={mcpSetup} selections={mcpSelections} canManage={canManage} busy={submitting}
+            onChange={(id, server) => setMcpSelections((previous) => setMcpSelection(previous, id, server))} />
+        </div>
       )}
 
       {/* The optional author-documents merge (#436) — an ACTION, not a
@@ -347,10 +370,10 @@ export function BuilderUpdateDialog({
         <button
           type="button"
           onClick={sync}
-          disabled={submitting}
+          disabled={submitting || mcpSelections.some(({ serverId }) => !serverId)}
           className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
         >
-          {submitting ? "Updating…" : "Update now"}
+          {submitting ? "Updating…" : mcpSetup ? "Check and update" : "Update now"}
         </button>
       </div>
     </ModalShell>

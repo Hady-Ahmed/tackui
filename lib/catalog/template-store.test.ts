@@ -83,6 +83,10 @@ import {
   type KbEntry,
 } from "@/lib/agents/kb-store";
 import { AgentosError } from "@/lib/agents/builder";
+import { upsertConnector } from "@/lib/connectors/connector-store";
+import { discoverMcpTools } from "@/lib/connectors/mcp-discovery";
+
+vi.mock("@/lib/connectors/mcp-discovery", () => ({ discoverMcpTools: vi.fn() }));
 import type { CreateTemplateInput, BuilderInstallResult } from "./template-store";
 import { TemplateInstallConflictError, TemplateInstallVanishedError } from "./template-store";
 import type { AgentTemplate } from "./catalog.config";
@@ -1743,7 +1747,7 @@ describe("annotateAgentTemplateState — the builder sync preview (#435)", () =>
         platformFallback: false,
       },
     ],
-    connectors: [{ id: "conn-1", name: "Search" }],
+    connectors: [],
   };
 
   const sourceConfig: Record<string, unknown> = {
@@ -1845,7 +1849,7 @@ describe("annotateAgentTemplateState — the builder sync preview (#435)", () =>
           platformFallback: false,
         },
       ],
-      connectors: [{ id: "conn-1", name: "Search" }],
+      connectors: [],
     });
     const [pub] = await annotateAgentTemplateState(await listAgents(TEST_ORG));
     expect(pub.builderUpdateAvailable).toBe(true);
@@ -2989,8 +2993,34 @@ describe("installBuilderTemplate (owned-copy installs)", () => {
         credentials: [{ depKey: "tavily_api_key", label: "Tavily API Key" }],
       },
     ],
-    connectors: [{ id: "conn-1", name: "Team MCP" }],
+    connectors: [],
     ...(withKnowledge ? { knowledge: { provider: "openai", model: "text-embedding-3-old" } } : {}),
+  });
+
+  it("requires an MCP choice before writing and installs with the verified workspace server", async () => {
+    const author = await upsertConnector({
+      orgId: TEST_ORG, name: "author-docs", url: "https://author.test/mcp", token: "author-token",
+    });
+    const local = await upsertConnector({
+      orgId: OTHER_ORG, name: "workspace-docs", url: "https://workspace.test/mcp", token: "workspace-token",
+    });
+    vi.mocked(discoverMcpTools).mockResolvedValue([{ name: "search_docs", signature: "a".repeat(64) }]);
+    await seedSource({ requirements: { ...sourceRequirements(false), connectors: [{ id: author.id, name: author.name }] } });
+    builderMocks.getCurrentConfig.mockResolvedValue({ ...sourceConfig(), connectors: [author.id] });
+    const listing = await seedListing();
+
+    await expect(installBuilderTemplate(listing, OTHER_ORG, INSTALLER)).rejects.toMatchObject({
+      setup: { requirements: [{ name: author.name, tools: ["search_docs"] }], servers: [{ id: local.id, name: local.name }] },
+    });
+    expect(await findInstalledAgentId(listing.id, OTHER_ORG)).toBeNull();
+    expect(builderMocks.createComponent).not.toHaveBeenCalled();
+
+    const result = await installBuilderTemplate(listing, OTHER_ORG, INSTALLER, [{ requiredId: author.id, serverId: local.id }]);
+    expect(createdComponentCall().config.connectors).toEqual([local.id]);
+    expect(result.agent.requirements?.connectors).toEqual([{
+      id: local.id, name: local.name,
+      catalogMcp: { id: author.id, name: author.name, tools: [{ name: "search_docs", signature: "a".repeat(64) }] },
+    }]);
   });
 
   /** The author's stored config — the snapshot base. `knowledgeRef` names
@@ -3003,7 +3033,6 @@ describe("installBuilderTemplate (owned-copy installs)", () => {
     add_history_to_context: true,
     num_history_runs: 10,
     tools: [{ name: "tavily_search", parameters: { type: "object" } }],
-    connectors: ["conn-1"],
     ...(knowledgeRef ? { knowledge: { name: knowledgeRef } } : {}),
   });
 
@@ -3239,7 +3268,7 @@ describe("installBuilderTemplate (owned-copy installs)", () => {
     expect(call.config.model).toEqual({ id: "gpt-4o-mini", name: "OpenAIChat" });
     expect(call.config.instructions).toEqual(["Be helpful."]);
     expect(call.config.tools).toEqual([{ name: "tavily_search", parameters: { type: "object" } }]);
-    expect(call.config.connectors).toEqual(["conn-1"]);
+    expect(call.config.connectors).toBeUndefined();
     expect(call.config.add_history_to_context).toBe(true);
     expect(call.config.num_history_runs).toBe(10);
     expect(call.config.id).toBe(result.agent.remoteAgentId);

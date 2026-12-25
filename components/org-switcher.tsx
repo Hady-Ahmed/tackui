@@ -257,6 +257,14 @@ export function OrgSwitcher({ compact = false, billing = null }: { compact?: boo
             }} className={menuItem}>
               Members
             </Link>
+            {canManage && (
+              <Link href="/app/mcp-servers" aria-disabled={action !== null || undefined} onClick={(event) => {
+                if (action) event.preventDefault();
+                else setOpen(false);
+              }} className={menuItem}>
+                MCP servers
+              </Link>
+            )}
             {billing && canCreateOrg && (
               <button type="button" onClick={() => openDialog("new")} aria-disabled={action !== null || undefined} className={menuItem}>
                 New workspace

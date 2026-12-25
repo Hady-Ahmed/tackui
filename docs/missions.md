@@ -542,10 +542,10 @@ original task restrictions and the next cycle receives the answer. A user
 pause stays in effect when an answer arrives.
 
 The tool resolver checks the Mission’s current selection, the platform
-catalog and workspace MCP connectors. A blocked owner can select available
+catalog and workspace MCP servers. A blocked owner can select available
 functions in Plan and then choose **Check again** on the card. Admins
-manage toolkit enablement and workspace connector configuration. A
-recreated connector gets a new ID. Select functions from its new group
+manage built-in toolkit enablement and configure shared servers from
+**Workspace → MCP servers**. A recreated server gets a new ID. Select functions from its new group
 before checking again.
 
 ## Tool approvals

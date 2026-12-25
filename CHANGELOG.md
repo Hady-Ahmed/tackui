@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: Manage MCP servers at the workspace level.** Test connections
+  and see which tools they expose. Catalog installs guide you through
+  choosing and verifying your own MCP servers when the agent needs them.
+
 - **Added: Guided first-agent setup.** An empty workspace recommends the
   starter agent when the builder is available, with a catalog shortcut
   when there’s a listing you can install. Create a General Assistant from

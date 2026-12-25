@@ -21,6 +21,8 @@ import { useFocusFragment } from "@/components/use-focus-fragment";
 import { requiredCredentialFields } from "@/lib/agents/credential-requirements";
 import { ReportListingDialog } from "@/components/report-listing-dialog";
 import { ConfirmDialog } from "@/components/confirm-dialog";
+import { McpSetupDialog } from "@/components/mcp-setup-dialog";
+import type { McpSelections, McpSetup } from "@/lib/connectors/mcp-contract";
 import { buildTakedownConfirmMessage } from "@/lib/catalog/takedown-confirm";
 import { extractErrorMessage, prettySlug } from "@/components/builder/builder-config";
 
@@ -83,6 +85,8 @@ export default function CatalogPage() {
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [upgradeOpen, setUpgradeOpen] = useState(false);
+  const [mcpInstall, setMcpInstall] = useState<{ entry: CatalogSurfaceEntry; setup: McpSetup } | null>(null);
+  const [mcpError, setMcpError] = useState<string | null>(null);
   // The listing the report dialog is open for (builder cards only, #415).
   const [reportTarget, setReportTarget] = useState<{ id: string; name: string } | null>(null);
   // The styled takedown confirm's pending target (#518) — the card and
@@ -140,6 +144,10 @@ export default function CatalogPage() {
         fetch("/api/agents"),
       ]);
       if (tplRes.ok) setEntries(await tplRes.json());
+      else {
+        const data = await tplRes.json().catch(() => null);
+        setError(data?.error || "Couldn’t load the catalog. Refresh to try again.");
+      }
       if (agentRes.ok) setAgents(await agentRes.json());
     } catch {
       // A rejected list read (offline, reset connection) must not strand
@@ -161,29 +169,38 @@ export default function CatalogPage() {
     loadRef.current();
   }, []);
 
-  const install = async (entry: CatalogSurfaceEntry) => {
+  const install = async (entry: CatalogSurfaceEntry, mcpServers?: McpSelections) => {
     setBusyId(entry.id);
     setError(null);
+    setMcpError(null);
     setMessage(null);
     try {
       const res = await fetch(`/api/catalog/${entry.id}/install`, {
         method: "POST",
+        ...(mcpServers && {
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mcpServers }),
+        }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         // Plan-blocked → open the upgrade dialog (the 402 copy explains
         // the gate; the dialog is the upgrade path).
-        if (data.code === "PLAN_AGENT_LOCKED" || data.code === "PLAN_AGENT_LIMIT") {
+        if (data.code === "MCP_SETUP_REQUIRED" && data.mcpSetup) {
+          setMcpInstall({ entry, setup: data.mcpSetup });
+        } else if (data.code === "PLAN_AGENT_LOCKED" || data.code === "PLAN_AGENT_LIMIT") {
+          setMcpInstall(null);
           setError(typeof data.error === "string" ? data.error : null);
           setUpgradeOpen(true);
         } else {
-          setError(
+          (mcpServers ? setMcpError : setError)(
             (typeof data.error === "string" && data.error) ||
               `Install failed (${res.status})`,
           );
         }
         return;
       }
+      setMcpInstall(null);
       // Key off `installed` — the builder branch's already-installed
       // answer is a no-op (installed: false) and owned copies are never
       // re-synced, so "up to date" would be a false promise there.
@@ -203,7 +220,7 @@ export default function CatalogPage() {
       }
       await load();
     } catch {
-      setError("Network error — please try again.");
+      (mcpServers ? setMcpError : setError)("Network error — please try again.");
     } finally {
       setBusyId(null);
     }
@@ -276,8 +293,7 @@ export default function CatalogPage() {
               Agent catalog
             </h1>
             <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
-              Ready-to-use agents, one click to add to your workspace. Cards
-              show what they need to run.
+              Add agents to your workspace. Cards show what each agent needs to run.
             </p>
           </div>
           <BackToChat />
@@ -295,7 +311,7 @@ export default function CatalogPage() {
         )}
 
         {entries.length === 0 ? (
-          <p className="text-sm text-zinc-400">
+          !error && <p className="text-sm text-zinc-400">
             The catalog is empty — no agents have been published yet.
           </p>
         ) : (
@@ -327,6 +343,11 @@ export default function CatalogPage() {
       </div>
 
       {isSaas && <UpgradeDialog open={upgradeOpen} onClose={() => setUpgradeOpen(false)} />}
+      {mcpInstall && (
+        <McpSetupDialog key={`${mcpInstall.entry.id}:${mcpInstall.setup.requirements.map(({ id }) => id).join(",")}`} name={mcpInstall.entry.name} setup={mcpInstall.setup}
+          canManage={canManage === true} busy={busyId === mcpInstall.entry.id} error={mcpError} submitLabel="Check and install"
+          onSubmit={(selections) => void install(mcpInstall.entry, selections)} onClose={() => setMcpInstall(null)} />
+      )}
       {reportTarget && (
         <ReportListingDialog
           listingId={reportTarget.id}
@@ -405,7 +426,8 @@ function CatalogCard({
   // plan-upgrade clause) and on the pricing page, never in the browsing
   // UI. Plan-gated cards state their gate instead (installability
   // info, not a usage limit).
-  const ctaLabel = isBuilder ? "Install your own copy" : "Add to workspace";
+  const mcpRequired = isBuilder && entry.requiresMcp === true;
+  const ctaLabel = mcpRequired ? "Set up and install" : isBuilder ? "Install your own copy" : "Add to workspace";
 
   return (
     <article
@@ -433,6 +455,9 @@ function CatalogCard({
           owned-copy framing — what installing actually creates. */}
       {isBuilder && !installed && (
         <BuilderKnowledgePreview listingId={entry.id} />
+      )}
+      {mcpRequired && !installed && (
+        <p className="mt-2 text-xs text-zinc-600 dark:text-zinc-400">Requires workspace MCP servers</p>
       )}
 
       <div className="mt-auto pt-4">
@@ -464,7 +489,7 @@ function CatalogCard({
               disabled={busy}
               className="w-full rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-50 active:scale-[0.99]"
             >
-              {busy ? (isBuilder ? "Installing..." : "Adding...") : ctaLabel}
+              {busy ? (mcpRequired ? "Checking setup…" : isBuilder ? "Installing..." : "Adding...") : ctaLabel}
             </button>
           )
         ) : (

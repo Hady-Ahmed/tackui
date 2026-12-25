@@ -666,6 +666,11 @@ function PublishFormPane({
             onLockChange={(checked) => update({ knowledgeLocked: checked })}
             onRetry={onRetryKb}
           />
+          {Boolean(agent.requirements?.connectors.length) && (
+            <p className="text-xs text-zinc-600 dark:text-zinc-400">
+              Installers will see the names of the required MCP servers and tools. They’ll choose their own workspace servers and credentials.
+            </p>
+          )}
         </div>
 
         <section aria-label="Catalog card preview" className="min-w-0">

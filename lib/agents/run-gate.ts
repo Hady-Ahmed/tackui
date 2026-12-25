@@ -179,12 +179,13 @@ export async function checkBuilderRunGate(
       blockers: staleBlockers,
     };
   }
-  return resolveBuilderRequirements(user, agent.requirements);
+  return resolveBuilderRequirements(user, agent.requirements, Boolean(agent.sourceTemplateId));
 }
 
 export async function resolveBuilderRequirements(
   user: RequestUser,
   requirements: AgentRequirements,
+  installedFromCatalog = false,
 ): Promise<BuilderRunResolution> {
 
   // The runner's saved credentials: provider → named field map (migration
@@ -416,7 +417,9 @@ export async function resolveBuilderRequirements(
       addBlocker({
         kind: "tool",
         code: "MCP_CONNECTOR_MISSING",
-        message: `This agent uses the ${names.join(" and ")} connector${missing.length === 1 ? "" : "s"} — an org admin needs to add it and re-save this agent in the agent builder before it can run.`,
+        message: `This agent needs these workspace MCP servers: ${names.join(", ")}. ${installedFromCatalog
+          ? "Choose a workspace server that provides the required tools."
+          : "Ask a workspace admin to add the missing servers, then select them in the agent builder."}`,
         resolution: "add_connector",
         meta: {
           connectors: missing.map((c) => ({ id: c.id, name: c.name })),
@@ -432,7 +435,7 @@ export async function resolveBuilderRequirements(
       addBlocker({
         kind: "tool",
         code: "MCP_CONNECTOR_UNREADABLE",
-        message: `The ${names.join(" and ")} connector${unreadable.length === 1 ? "'s saved token can't be read" : "s' saved tokens can't be read"} — an org admin needs to re-enter ${unreadable.length === 1 ? "it" : "them"} before the agent can run.`,
+        message: `A workspace admin needs to re-enter the saved MCP server token for ${names.join(", ")} before this agent can run.`,
         resolution: "add_connector",
         meta: {
           connectors: unreadable.map((c) => ({ id: c.id, name: c.name })),

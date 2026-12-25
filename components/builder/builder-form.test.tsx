@@ -798,7 +798,7 @@ describe("BuilderForm — the Tools palette name spans (#483, #619)", () => {
         })}
       />,
     );
-    const summary = screen.getByText("Connectors", { selector: "summary span" }).closest("summary")!;
+    const summary = screen.getByText("MCP servers", { selector: "summary span" }).closest("summary")!;
     expect(summary.closest("details")?.open).toBe(false);
     expect(summary.textContent).toContain("0 selected");
     fireEvent.click(summary);

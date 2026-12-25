@@ -87,6 +87,7 @@ type StubOptions = {
   detailByListing?: Record<string, { status: number; body: unknown }>;
   /** POST install results, by template id. */
   installResults?: Record<string, { status: number; body: unknown }>;
+  installWithMcp?: (body: unknown) => { status: number; body: unknown };
   /** DELETE takedown results (#415), keyed by the AGENT id the route is
    *  addressed by (/api/agents/builder/[id]/publish). */
   takedownResults?: Record<string, { status: number; body: unknown }>;
@@ -128,7 +129,9 @@ function stubFetch(options: StubOptions) {
     const install = url.match(/^\/api\/catalog\/([^/]+)\/install$/);
     if (install && method === "POST") {
       calls.installs.push(install[1]!);
-      const r = options.installResults?.[install[1]!];
+      const r = init?.body && options.installWithMcp
+        ? options.installWithMcp(JSON.parse(String(init.body)))
+        : options.installResults?.[install[1]!];
       if (!r) return json({ error: "unexpected install in this test" }, 500);
       return json(r.body, r.status);
     }
@@ -184,9 +187,36 @@ describe("CatalogPage — builder-origin cards (#414)", () => {
     // (BYOK key, knowledge-base copy) to contradict on first run.
     expect(
       screen.getByText(
-        "Ready-to-use agents, one click to add to your workspace. Cards show what they need to run.",
+        "Add agents to your workspace. Cards show what each agent needs to run.",
       ),
     ).toBeTruthy();
+  });
+
+  it("shows what an MCP listing needs and installs after the user chooses a workspace server", async () => {
+    const installWithMcp = vi.fn(() => ({ status: 201, body: { installed: true } }));
+    const { calls } = stubFetch({
+      catalog: [builderEntry({ requiresMcp: true })],
+      installResults: { "tpl-builder": { status: 409, body: {
+        code: "MCP_SETUP_REQUIRED",
+        mcpSetup: {
+          requirements: [{ id: "author-server", name: "Docs search", tools: ["find_doc"] }],
+          servers: [{ id: "local-server", name: "Workspace docs" }],
+        },
+      } } },
+      installWithMcp,
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Set up and install" }));
+    const dialog = await screen.findByRole("dialog", { name: "Set up MCP servers" });
+    expect(within(dialog).getByText("Docs search")).toBeTruthy();
+    expect(within(dialog).getByText("1 required tool")).toBeTruthy();
+    const submit = within(dialog).getByRole("button", { name: "Check and install" });
+    expect(submit).toHaveProperty("disabled", true);
+    expect(calls.installs).toHaveLength(1);
+    fireEvent.change(within(dialog).getByRole("combobox", { name: "Workspace server for Docs search" }), { target: { value: "local-server" } });
+    fireEvent.click(submit);
+    expect(await screen.findByText("Weather Bot was added to your workspace.")).toBeTruthy();
+    expect(installWithMcp).toHaveBeenCalledWith({ mcpServers: [{ requiredId: "author-server", serverId: "local-server" }] });
   });
 
   it("null attribution falls back to the honest collective — never a raw id or an empty by", async () => {

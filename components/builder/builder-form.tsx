@@ -1270,12 +1270,25 @@ export function BuilderForm({
         </BuilderDisclosure>
 
         <BuilderDisclosure
-          title="Connectors"
+          title="MCP servers"
           selected={form.connectors.length}
           error={errors.connectors}
           unavailable={Boolean(connectorsError)}
         >
           <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <p className="text-zinc-500 dark:text-zinc-400">Give this agent access to tools from shared workspace servers.</p>
+              {canManage && (
+                <div className="flex flex-wrap gap-3">
+                  <Link href="/app/mcp-servers" target="_blank" rel="noreferrer" className="font-medium text-blue-700 hover:underline dark:text-blue-400">
+                    Manage MCP servers
+                  </Link>
+                  <button type="button" onClick={retryConnectors} className="font-medium text-blue-700 hover:underline dark:text-blue-400">
+                    Refresh servers
+                  </button>
+                </div>
+              )}
+            </div>
             {connectorsError ? (
               // Error ≠ empty: a failed fetch must not claim "No connectors
               // yet" — the org's connectors may exist, the page just can't
@@ -1292,29 +1305,9 @@ export function BuilderForm({
               </div>
             ) : (connectors ?? []).length === 0 ? (
               <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                No connectors yet.{" "}
-                {canManage ? (
-                  // Same page — the Connectors section is right below this
-                  // form; the link just brings it into view. Intercepted so
-                  // it GLIDES there (scrollIntoView) instead of the raw
-                  // anchor's instant teleport — the same smooth motion the
-                  // panel uses when it opens. The href stays for semantics
-                  // (middle-click, no-JS fallbacks).
-                  <a
-                    href="#connectors"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      document
-                        .getElementById("connectors")
-                        ?.scrollIntoView({ behavior: "smooth", block: "start" });
-                    }}
-                    className="text-blue-600 hover:underline dark:text-blue-400"
-                  >
-                    Add one below ↓
-                  </a>
-                ) : (
-                  "An org admin needs to add connectors before the agent can run."
-                )}
+                {canManage
+                  ? "No MCP servers in this workspace yet."
+                  : "A workspace owner or admin can add MCP servers for you to use."}
               </p>
             ) : (
               (connectors ?? []).map((c) => (
@@ -1338,8 +1331,8 @@ export function BuilderForm({
                         {c.name}
                       </span>
                       {c.hasToken ? (
-                        <span className="shrink-0 rounded-full bg-green-100 px-1.5 py-0.5 text-[10px] font-medium text-green-700 dark:bg-green-950 dark:text-green-300">
-                          token ✓
+                        <span className="shrink-0 rounded-full bg-zinc-100 px-1.5 py-0.5 text-[10px] font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+                          Token saved
                         </span>
                       ) : null}
                     </span>
@@ -1352,12 +1345,12 @@ export function BuilderForm({
             )}
             {(connectors ?? []).length > 0 && !canManage && (
               <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                Missing a connector? An org admin needs to add it before the agent can run.
+                Ask a workspace owner or admin if you need another server.
               </p>
             )}
             {(connectors ?? []).length > 0 && (
               <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                Up to {BUILDER_CONNECTORS_MAX} connectors per agent.
+                Up to {BUILDER_CONNECTORS_MAX} MCP servers per agent.
               </p>
             )}
           </div>

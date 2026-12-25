@@ -12,6 +12,7 @@ import type {
 } from "./agents.config";
 import { AGENT_ORIGINS } from "./agents.config";
 import { logError, logWarn } from "@/lib/log/error";
+import { mcpServerContractSchema } from "@/lib/connectors/mcp-contract";
 
 const agentAuthModeSchema = z.enum(["none", "jwt"]);
 const agentOriginSchema = z.enum(AGENT_ORIGINS);
@@ -81,7 +82,7 @@ export const requirementsSchema = z.object({
   // copy. Pre-id snapshots (bare name strings) fail this schema and drop
   // the whole blob — fail-closed, the run gate then demands a re-save.
   connectors: z.array(
-    z.object({ id: z.string().min(1), name: z.string().min(1) }),
+    z.object({ id: z.string().min(1), name: z.string().min(1), catalogMcp: mcpServerContractSchema.optional() }),
   ),
   // The knowledge/embedding contract — present ⇔ the stored config
   // references a knowledge corpus. OPTIONAL WITHOUT A DEFAULT: an

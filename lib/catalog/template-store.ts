@@ -42,6 +42,8 @@ import { builderEndpoint } from "@/lib/config/agentos";
 import { providerForDepKey } from "@/lib/credentials/catalog";
 import { prettifyProviderLabel } from "@/lib/credentials/label";
 import { resolveOpenReportsForListingIn } from "./report-store";
+import { bindCatalogMcp, readMcpContracts, setConfigMcpServers } from "./mcp-setup";
+import type { McpSelections } from "@/lib/connectors/mcp-contract";
 import { z } from "zod";
 import type {
   AgentTemplate,
@@ -938,7 +940,7 @@ export function computeBuilderUpdatePreview(
     ),
   ];
   const connectorIdsMatch =
-    installerRequirements.connectors.map((c) => c.id).join(",") ===
+    installerRequirements.connectors.map((c) => c.catalogMcp?.id ?? c.id).join(",") ===
     sourceRequirements.connectors.map((c) => c.id).join(",");
   const knowledgeContractChanged =
     installerRequirements.knowledge?.provider !==
@@ -988,6 +990,7 @@ export function computeBuilderUpdatePreview(
       : {}),
     toolsAdded,
     toolsRemoved,
+    ...(!connectorIdsMatch && { connectorsChanged: true }),
     knowledgeContractChanged,
     knowledgeMergeAvailable,
     newCredentialNeeds,
@@ -1739,10 +1742,11 @@ export async function copyListingKnowledgeIfShared(
 
 /**
  * The active builder listings for the catalog cards, with server-derived
- * attribution display names (see PublicBuilderCatalogListing). Two batched
- * lookups per call regardless of listing count; a listing whose author or
+ * attribution display names (see PublicBuilderCatalogListing). Batched
+ * lookups cover display names and signed-in viewers' MCP setup hints.
+ * A listing whose author or
  * org has no resolvable record carries null and the card renders its
- * fallback. Nothing secret: card copy + display names only.
+ * fallback. The MCP hint is presence-only.
  *
  * When a `viewer` is in scope, each entry also carries the moderation
  * takedown bit (#415): `canUnpublish(viewer, listing)` VERBATIM — the
@@ -1761,14 +1765,21 @@ export async function listActiveBuilderListings(
   viewer?: RequestUser,
 ): Promise<PublicBuilderCatalogListing[]> {
   const listings = await listTemplates({ origin: "builder", activeOnly: true });
-  const [userNames, orgNames] = await Promise.all([
+  const ids = listings.flatMap(({ sourceAgentId }) => sourceAgentId ? [sourceAgentId] : []);
+  const [userNames, orgNames, sources] = await Promise.all([
     resolveUserDisplayNames(
       listings.map((l) => l.authorUserId).filter((v): v is string => Boolean(v)),
     ),
     resolveOrgDisplayNames(
       listings.map((l) => l.authorOrgId).filter((v): v is string => Boolean(v)),
     ),
+    viewer && ids.length ? query<{ id: string; org_id: string; requirements: AgentRequirements | null }>(
+      `SELECT id, org_id, requirements FROM agents WHERE origin = 'builder' AND id = ANY($1::text[])`,
+      [ids],
+    ) : null,
   ]);
+  const needsMcp = new Set(sources?.rows.filter(({ requirements }) => requirements?.connectors?.length)
+    .map(({ id, org_id }) => JSON.stringify([id, org_id])));
   return Promise.all(
     listings.map(async (l) => {
       const canTakedown = viewer ? await canUnpublish(l, viewer) : false;
@@ -1780,6 +1791,7 @@ export async function listActiveBuilderListings(
         description: l.description,
         ...(l.icon !== undefined ? { icon: l.icon } : {}),
         origin: "builder" as const,
+        ...(needsMcp.has(JSON.stringify([l.sourceAgentId, l.authorOrgId])) && { requiresMcp: true }),
         authorName: l.authorUserId ? (userNames.get(l.authorUserId) ?? null) : null,
         authorOrgName: l.authorOrgId ? (orgNames.get(l.authorOrgId) ?? null) : null,
         ...(canTakedown && l.sourceAgentId
@@ -1910,7 +1922,7 @@ async function readBuilderSourceSnapshot(
     throw new BuilderSourceUnavailableError(listing.id);
   }
   const source = await getAgent(listing.sourceAgentId, listing.authorOrgId);
-  if (!source || source.origin !== "builder" || !source.remoteAgentId) {
+  if (!source || source.origin !== "builder" || !source.remoteAgentId || source.authorUserId !== listing.authorUserId) {
     throw new BuilderSourceUnavailableError(listing.id);
   }
   // The publish gate requires a requirements snapshot; installing without
@@ -2044,6 +2056,7 @@ export async function installBuilderTemplate(
   listing: AgentTemplate,
   orgId: string,
   installerUserId: string,
+  mcpSelections?: McpSelections,
 ): Promise<BuilderInstallResult> {
   const noop = (agent: AgentEntry): BuilderInstallResult => ({
     agent,
@@ -2066,6 +2079,17 @@ export async function installBuilderTemplate(
   // ---- READS (nothing written yet) ----
   const snapshot = await readBuilderSourceSnapshot(listing);
   const { ref } = snapshot;
+  const sourceRequirements = snapshot.source.requirements!;
+  const requirements = sourceRequirements.connectors.length
+    ? {
+        ...sourceRequirements,
+        connectors: await bindCatalogMcp(
+          await readMcpContracts(sourceRequirements.connectors, snapshot.source.orgId),
+          orgId,
+          { selections: mcpSelections, requireChoice: true },
+        ),
+      }
+    : sourceRequirements;
 
   // The capability signal is read ONLY when the config references a corpus
   // — flavor "none" never pays the read. Disabled/unsupported degrades to
@@ -2139,7 +2163,7 @@ export async function installBuilderTemplate(
       const knowledgeLocked = current.knowledge_locked;
       const kbState = sourceKb && (!knowledgeLocked || current.shared_knowledge_base_id === sourceKb.id)
         ? "empty" : "none";
-      const nextRequirements = installRequirementsSnapshot(snapshot.source.requirements!, kbState, contract);
+      const nextRequirements = installRequirementsSnapshot(requirements, kbState, contract);
       await client.query(
         `INSERT INTO agents
            (id, name, description, endpoint, org_id, auth_mode, jwt_scopes,
@@ -2238,7 +2262,7 @@ export async function installBuilderTemplate(
         kbState = "none";
         await query(
           "UPDATE agents SET requirements = $1 WHERE id = $2 AND org_id = $3",
-          [JSON.stringify(installRequirementsSnapshot(snapshot.source.requirements!, "none", undefined)), id, orgId],
+          [JSON.stringify(installRequirementsSnapshot(requirements, "none", undefined)), id, orgId],
         );
       } else {
         kb = await createKnowledgeBase(
@@ -2260,6 +2284,7 @@ export async function installBuilderTemplate(
       id: remoteAgentId,
       name: listing.name,
     };
+    setConfigMcpServers(config, requirements.connectors);
     if (kbState === "none") {
       delete config.knowledge;
     } else {

@@ -85,6 +85,14 @@ import { canCurateKb } from "../../../../kb/kb-authz";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import { listConnectors } from "@/lib/connectors/connector-store";
 import { logError } from "@/lib/log/error";
+import { mcpSelectionsSchema, type McpSelections } from "@/lib/connectors/mcp-contract";
+import {
+  bindCatalogMcp,
+  CatalogMcpContractUnavailable,
+  CatalogMcpSetupRequired,
+  readMcpContracts,
+  setConfigMcpServers,
+} from "@/lib/catalog/mcp-setup";
 
 /** The gate copy for every "the source can't be synced" state — the
  *  issue's "no update available", as 409 (the house posture for
@@ -122,7 +130,9 @@ const MERGE_FAILED_COPY =
  *  `{"mergeDocuments": true}`. */
 const syncMergeSchema = z.object({
   mergeDocuments: z.boolean().optional(),
-});
+  repairMcp: z.boolean().optional(),
+  mcpServers: mcpSelectionsSchema.optional(),
+}).refine((body) => !(body.mergeDocuments && body.repairMcp));
 
 export async function POST(
   _request: Request,
@@ -146,6 +156,8 @@ export async function POST(
   // nothing or exactly `{ mergeDocuments: true }`); a body that isn't
   // valid JSON, or whose `mergeDocuments` fails validation, answers 400.
   let mergeDocuments = false;
+  let repairMcp = false;
+  let mcpServers: McpSelections | undefined;
   const rawBody = await _request.text();
   if (rawBody.trim().length > 0) {
     let candidate: unknown;
@@ -162,6 +174,8 @@ export async function POST(
       );
     }
     mergeDocuments = parsedMerge.data.mergeDocuments === true;
+    repairMcp = parsedMerge.data.repairMcp === true;
+    mcpServers = parsedMerge.data.mcpServers;
   }
 
   const row = await getAgent(id, user.orgId);
@@ -185,6 +199,9 @@ export async function POST(
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
   if (mergeDocuments && row.knowledgeLocked) return lockedKnowledgeResponse();
+  if (repairMcp && !row.requirements?.connectors.length) {
+    return NextResponse.json({ error: "This agent doesn’t need MCP servers." }, { status: 409 });
+  }
 
   // ---- Source-side reads (no writes) ----
   const listing = await getTemplate(row.sourceTemplateId);
@@ -237,11 +254,11 @@ export async function POST(
   // the installer's problem to answer.
   const sourceVersion = source.componentVersion;
   const recordedVersion = row.installedSourceVersion;
-  if (
+  if (!repairMcp && (
     sourceVersion === undefined ||
     recordedVersion === undefined ||
     recordedVersion >= sourceVersion
-  ) {
+  )) {
     return NextResponse.json({
       updated: false,
       agent: toPublicAgent(row),
@@ -252,13 +269,8 @@ export async function POST(
   // the sync transplants THEIR model, so a model that left the catalog
   // can't be pulled. NOT "pick it in the builder" — the installer cannot
   // edit a sealed copy; only the author can resolve this.
-  let models;
-  try {
-    models = await fetchAgentosModels();
-  } catch (err) {
-    return agentosErrorResponse(err);
-  }
-  if (!source.requirements) {
+  const recipe = repairMcp ? row.requirements : source.requirements;
+  if (!recipe) {
     // The publish gate's invariant: every live builder agent carries a
     // requirements snapshot (the sync transplants it — a snapshot-less
     // source would write an ungated copy).
@@ -270,19 +282,19 @@ export async function POST(
       { status: 409 },
     );
   }
-  try {
-    resolveBuilderModel(source.requirements.model, models);
-  } catch (err) {
-    if (err instanceof BuilderValidationError) {
-      return NextResponse.json(
-        {
-          error:
-            "The author's latest version uses a model that's no longer available — ask the author to update the listing.",
-        },
-        { status: 409 },
-      );
+  if (!repairMcp) {
+    try {
+      resolveBuilderModel(recipe.model, await fetchAgentosModels());
+    } catch (err) {
+      if (err instanceof BuilderValidationError) {
+        return NextResponse.json(
+          { error: "The author's latest version uses a model that's no longer available — ask the author to update the listing." },
+          { status: 409 },
+        );
+      }
+      if (err instanceof AgentosError) return agentosErrorResponse(err);
+      throw err;
     }
-    throw err;
   }
 
   // ---- Transplant reads + build ----
@@ -290,11 +302,11 @@ export async function POST(
   // uses for the author's own edits. This is the sync's transplant base.
   let sourceConfig: Record<string, unknown> | undefined;
   try {
-    sourceConfig = await getAgentosCurrentConfig(source.remoteAgentId);
+    if (!repairMcp) sourceConfig = await getAgentosCurrentConfig(source.remoteAgentId);
   } catch (err) {
     return agentosErrorResponse(err);
   }
-  if (!sourceConfig) {
+  if (!repairMcp && !sourceConfig) {
     return NextResponse.json({ error: NO_UPDATE_AVAILABLE }, { status: 409 });
   }
 
@@ -317,6 +329,9 @@ export async function POST(
   } catch (err) {
     return agentosErrorResponse(err);
   }
+  if (repairMcp && !installerConfig) {
+    return NextResponse.json({ error: "Couldn’t read this agent’s saved configuration." }, { status: 409 });
+  }
   const installerRef = knowledgeRefOf(installerConfig ?? {});
   // The AUTHOR's corpus ref — their config's run-truth knowledge name.
   // The merge's SOURCE corpus (the sync itself never transplants it: the
@@ -329,13 +344,13 @@ export async function POST(
   // REWRITTEN to the installer's own (the author's ref would point the
   // copy at the AUTHOR's corpus — a cross-org leak).
   const nextConfig: Record<string, unknown> = {
-    ...sourceConfig,
+    ...(repairMcp ? installerConfig : sourceConfig),
     id: row.remoteAgentId,
     name: row.name,
   };
-  delete nextConfig.knowledge;
-  if (installerRef) {
-    nextConfig.knowledge = installerRef;
+  if (!repairMcp) {
+    delete nextConfig.knowledge;
+    if (installerRef) nextConfig.knowledge = installerRef;
   }
 
   // The knowledge contract rides the snapshot: the installer's existing
@@ -358,8 +373,24 @@ export async function POST(
   }
   let nextRequirements;
   try {
-    nextRequirements = syncRequirementsSnapshot(source.requirements, knowledge);
+    const connectors = recipe.connectors.length
+      ? await bindCatalogMcp(
+          await readMcpContracts(recipe.connectors, listing.authorOrgId),
+          user.orgId,
+          { current: row.requirements?.connectors, selections: mcpServers, requireChoice: repairMcp },
+        )
+      : [];
+    setConfigMcpServers(nextConfig, connectors);
+    nextRequirements = repairMcp
+      ? { ...recipe, connectors }
+      : syncRequirementsSnapshot({ ...recipe, connectors }, knowledge);
   } catch (err) {
+    if (err instanceof CatalogMcpSetupRequired) {
+      return NextResponse.json({ code: "MCP_SETUP_REQUIRED", error: err.message, mcpSetup: err.setup }, { status: 409 });
+    }
+    if (err instanceof CatalogMcpContractUnavailable) {
+      return NextResponse.json({ error: err.message }, { status: 409 });
+    }
     logError("[builder] sync snapshot validation failed", err, {
       agentId: id,
       orgId: user.orgId,
@@ -478,9 +509,9 @@ export async function POST(
 
   // ---- Writes: local first, platform second (the builder PATCH's
   //      posture — the local projection never leads the AgentOS) ----
-  const nextStamp = source.updatedAt
-    ? new Date(source.updatedAt)
-    : new Date(listing.updatedAt);
+  const nextStamp = repairMcp
+    ? row.installedTemplateUpdatedAt ? new Date(row.installedTemplateUpdatedAt) : null
+    : new Date(source.updatedAt ?? listing.updatedAt);
   // The recorded source version (#446): the source component's
   // current_version as read at the top of this request — the value the
   // badge comparison will clear against. A live component reporting no
@@ -489,7 +520,7 @@ export async function POST(
   // position forever (the badge could never clear), so the sync refuses
   // before any write and the retry re-reads. (The 0 floor is correct
   // only where nothing is recorded yet — the install-time default.)
-  if (sourceComponent.current_version == null) {
+  if (!repairMcp && sourceComponent.current_version == null) {
     return NextResponse.json(
       {
         error:
@@ -498,7 +529,7 @@ export async function POST(
       { status: 502 },
     );
   }
-  const nextRecordedVersion = sourceComponent.current_version;
+  const nextRecordedVersion = repairMcp ? recordedVersion ?? null : sourceComponent.current_version;
   let synced: boolean;
   try {
     synced = await applyBuilderInstallSync(
@@ -569,6 +600,8 @@ export async function POST(
           row.requirements?.knowledge,
         );
         if (rederived) {
+          const previous = new Map(row.requirements?.connectors.map((item) => [item.id, item]));
+          rederived.connectors = rederived.connectors.map((item) => previous.get(item.id) ?? item);
           revertRequirements = rederived;
         }
       } catch (rederiveErr) {

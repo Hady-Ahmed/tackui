@@ -58,6 +58,7 @@ class ModelTestRequest(BaseModel):
 
 class ConnectorDiscovery(BaseModel):
     token: str = ""
+    include_parameters: bool = False
 
 
 class ConnectorUpsert(BaseModel):
@@ -487,9 +488,16 @@ def attach_admin_routes(app: FastAPI) -> None:
         try:
             with anyio.fail_after(8):
                 async with create_connector_toolkit(registered[0], headers) as toolkit:
+                    functions = toolkit.get_async_functions().values()
+                    if body.include_parameters:
+                        return {"tools": [
+                            {"name": fn.name, "parameters": fn.parameters}
+                            for fn in functions
+                            if fn.entrypoint is not None
+                        ]}
                     return {"tools": [
                         {"name": fn.name, "description": (fn.description or "")[:2000]}
-                        for fn in toolkit.get_async_functions().values()
+                        for fn in functions
                         if TOOL_NAME.fullmatch(fn.name)
                         and fn.entrypoint is not None and not fn.external_execution and not fn.requires_user_input
                     ]}

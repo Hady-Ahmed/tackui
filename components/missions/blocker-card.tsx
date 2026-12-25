@@ -33,7 +33,7 @@ const KIND_GLYPHS: Record<PublicMissionBlocker["kind"], string> = {
 const ACTION_LABELS: Record<ToolBlockerResolutionKind, string> = {
   add_to_agent: "Select tools in Plan",
   enable_toolkit: "Enable it on the platform",
-  add_connector: "Add the connector",
+  add_connector: "Set up an MCP server",
   build_integration: "Build the integration",
 };
 
@@ -47,7 +47,7 @@ const ACTION_LINKS: Partial<
   Record<ToolBlockerResolutionKind, { href: string; label: string }>
 > = {
   enable_toolkit: { href: "/admin/platform", label: "Open platform tools" },
-  add_connector: { href: "/agents", label: "Manage workspace connectors" },
+  add_connector: { href: "/app/mcp-servers", label: "Manage MCP servers" },
 };
 
 interface ConnectionAppField {

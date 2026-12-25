@@ -605,7 +605,7 @@ describe("lib/agents/run-gate", () => {
     expect(result.response?.status).toBe(402);
     const body = await result.response!.json();
     expect(body.error).toContain("github");
-    expect(body.error).toContain("re-save");
+    expect(body.error).toContain("select them in the agent builder");
   });
 
   it("402s a connector whose stored token can't be decrypted (not treated as no-auth)", async () => {
@@ -628,7 +628,7 @@ describe("lib/agents/run-gate", () => {
     );
     expect(result.response?.status).toBe(402);
     const body = await result.response!.json();
-    expect(body.error).toContain("can't be read");
+    expect(body.error).toContain("re-enter the saved MCP server token");
     // No mcp_connectors delivery — an empty bearer token would fail the
     // run mid-stream against an authed MCP server.
     expect(result.contextItems).toHaveLength(0);
@@ -1342,7 +1342,7 @@ describe("lib/agents/run-gate — structured blockers", () => {
         ],
       },
     });
-    expect(result.blockers[0].message).toContain("github and linear");
+    expect(result.blockers[0].message).toContain("github, linear");
   });
 
   it("undecryptable connector → a tool blocker resolved by re-entering it", async () => {
@@ -1385,7 +1385,7 @@ describe("lib/agents/run-gate — structured blockers", () => {
     expect(body.error).toBe(
       "This agent runs on gpt-5 — add your own OpenAI key to run it. " +
         "This agent uses unknown_tool — add your own Tavily key to run it. " +
-        "This agent uses the github connector — an org admin needs to add it and re-save this agent in the agent builder before it can run.",
+        "This agent needs these workspace MCP servers: github. Ask a workspace admin to add the missing servers, then select them in the agent builder.",
     );
     expect(body.error).toBe(result.blockers.map((b) => b.message).join(" "));
     expect(body.blockers.map((b: { code: string }) => b.code)).toEqual([

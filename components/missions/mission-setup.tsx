@@ -158,7 +158,7 @@ export function MissionSetupFields({
           value={query} onChange={(event) => setQuery(event.target.value)} />
         <p className="text-xs text-zinc-500 dark:text-zinc-400">New selections start with Ask first.</p>
         {catalog.error && <CatalogError message="Could not load toolkits." retry={catalog.retry} />}
-        {connectors.error && <CatalogError message="Could not load connectors." retry={connectors.retry} />}
+        {connectors.error && <CatalogError message="Could not load MCP servers." retry={connectors.retry} />}
         {[...toolkitGroups, ...connectorGroups].map((group) => {
           const groupKey = JSON.stringify([group.kind, group.toolkit]);
           const inGroup = (tool: MissionTool) => tool.kind === group.kind && tool.source === group.toolkit;
