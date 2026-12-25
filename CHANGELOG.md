@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: Clarify workspace joins and permission changes.** After accepting
+  an invitation, open the workspace from its confirmation. Members explains
+  role permissions and asks before changing a role or removing someone.
+
 - **Changed: Browse workspaces from Members.** The page opens on the active
   workspace. Use its workspace tabs to view rosters and send invitations
   while keeping your chat workspace active.

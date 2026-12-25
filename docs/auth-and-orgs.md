@@ -180,8 +180,9 @@ configured external provider. Register the exact
   (`authClient.organization.listUserInvitations` +
   `acceptInvitation`/`rejectInvitation`). Reads `organizationName`
   (top-level string in better-auth's response, not a nested object).
-  Refreshes the `useInvitations` cache on accept/reject so the
-  account-menu badge updates immediately.
+  Acceptance confirms the workspace by name. **Open workspace** activates
+  it and reloads chat with that workspace's data. Accept and reject both
+  refresh the account-menu badge and clear the handled invitation.
 - `app/app/members/page.tsx` — roster and workspace member management.
   Starts on the active workspace and offers tabs for two to four workspaces
   or a picker for five or more. The selection applies to this page. It
@@ -193,8 +194,9 @@ configured external provider. Register the exact
   only workspace owners and admins can request. Roster via `listMembers` — one role indicator per
   row: the role select for viewers who can change the role, a static
   badge otherwise (read-only viewers, self rows, owner rows seen by
-  non-owner managers). Remove a member (inline confirm) via
-  `removeMember`; change a member's role
+  non-owner managers). **What can each role do?** explains permissions.
+  Role changes and removals require confirmation that names the member
+  and workspace. Remove a member via `removeMember`; change a member's role
   (member↔admin↔owner) via `updateMemberRole` — the Owner option
   appears in the dropdown only when the viewer is an owner, enabling
   ownership transfer: promote someone to owner, then Leave (the Leave

@@ -9,6 +9,7 @@ import { getPlanLimits } from "@/lib/billing/plans";
 import { resetInvitationsCache } from "@/lib/billing/use-invitations";
 import { authClient } from "@/lib/auth/auth-client";
 import { BackToChat } from "@/components/back-to-chat";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { InviteDialog } from "@/components/invite-dialog";
 import {
   listMembers,
@@ -36,6 +37,16 @@ import {
  * multi-user meaning when everyone is the single synthetic admin.
  */
 const ONLY_OWNER_CODE = "YOU_CANNOT_LEAVE_THE_ORGANIZATION_AS_THE_ONLY_OWNER";
+
+const WORKSPACE_ROLES = {
+  member: { label: "Member", access: "use workspace agents and view the roster" },
+  admin: { label: "Admin", access: "manage agents, send invitations, and change roles for members and admins" },
+  owner: { label: "Owner", access: "manage the workspace and grant ownership to others" },
+} as const;
+type WorkspaceRole = keyof typeof WORKSPACE_ROLES;
+type MemberChange =
+  | { type: "role"; member: OrgMember; from: WorkspaceRole; to: WorkspaceRole }
+  | { type: "remove"; member: OrgMember };
 
 export default function MembersPage() {
   const { config, loading: configLoading } = useAuthConfig();
@@ -157,7 +168,7 @@ function WorkspaceRoster({ workspace, isActive, refreshOrgs, onLeaveWorkspace }:
   const [inviteOpen, setInviteOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [actioning, setActioning] = useState<string | null>(null);
-  const [confirming, setConfirming] = useState<string | null>(null);
+  const [memberChange, setMemberChange] = useState<MemberChange | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   const myId = session?.user?.id;
@@ -218,22 +229,30 @@ function WorkspaceRoster({ workspace, isActive, refreshOrgs, onLeaveWorkspace }:
     return err.message ?? fallback;
   }
 
-  async function onRemove(member: OrgMember) {
-    if (confirming !== member.id) {
-      setConfirming(member.id);
-      return;
-    }
+  async function confirmMemberChange() {
+    if (!memberChange || actioning) return;
+    const { member } = memberChange;
+    const removing = memberChange.type === "remove";
     setActioning(member.id);
-    setConfirming(null);
-    const res = await removeMember(member.id, organizationId);
-    setActioning(null);
-    if (res.error) {
-      setError(messageFor(res.error, "Failed to remove member"));
-      return;
+    setError(null);
+    setNotice(null);
+    try {
+      const result = memberChange.type === "remove"
+        ? await removeMember(member.id, organizationId)
+        : await updateMemberRole(member.id, memberChange.to, organizationId);
+      if (result.error) {
+        setError(messageFor(result.error, removing ? "Failed to remove member" : "Failed to update role"));
+        return;
+      }
+      setNotice(removing ? "Member removed." : "Role updated.");
+      if (removing) refreshOrgs();
+      await loadRoster();
+    } catch {
+      setError("Couldn't reach the server. Try again.");
+    } finally {
+      setActioning(null);
+      setMemberChange(null);
     }
-    setNotice("Member removed.");
-    refreshOrgs();
-    await loadRoster();
   }
 
   async function onLeave(member: OrgMember) {
@@ -245,18 +264,6 @@ function WorkspaceRoster({ workspace, isActive, refreshOrgs, onLeaveWorkspace }:
       return;
     }
     onLeaveWorkspace();
-  }
-
-  async function onRoleChange(member: OrgMember, role: "member" | "admin" | "owner") {
-    setActioning(member.id);
-    const res = await updateMemberRole(member.id, role, organizationId);
-    setActioning(null);
-    if (res.error) {
-      setError(messageFor(res.error, "Failed to update role"));
-      return;
-    }
-    setNotice("Role updated.");
-    await loadRoster();
   }
 
   async function onCancel(inv: SentInvitation) {
@@ -273,6 +280,12 @@ function WorkspaceRoster({ workspace, isActive, refreshOrgs, onLeaveWorkspace }:
     await loadPendingInvitations();
   }
 
+  const removing = memberChange?.type === "remove";
+  const affectedPerson = memberChange?.member.name || memberChange?.member.email || "this member";
+  const confirmationMessage = memberChange?.type === "role"
+    ? `Change ${affectedPerson}’s role in ${workspace.name} from ${WORKSPACE_ROLES[memberChange.from].label} to ${WORKSPACE_ROLES[memberChange.to].label}? They’ll be able to ${WORKSPACE_ROLES[memberChange.to].access}.`
+    : `Remove ${affectedPerson} from ${workspace.name}? They’ll lose access to this workspace.`;
+
   return (
     <>
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 pb-3 dark:border-zinc-800">
@@ -287,14 +300,14 @@ function WorkspaceRoster({ workspace, isActive, refreshOrgs, onLeaveWorkspace }:
           )}
         </div>
         {canInvite && (
-          <button type="button" onClick={() => setInviteOpen(true)}
-            className="rounded-lg bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700">
+          <button type="button" onClick={() => setInviteOpen(true)} disabled={actioning !== null}
+            className="rounded-lg bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50">
             Invite member
           </button>
         )}
       </div>
 
-      {canInvite && (
+      {canInvite && !memberChange && (
         <InviteDialog
           open={inviteOpen}
           workspace={workspace}
@@ -307,13 +320,26 @@ function WorkspaceRoster({ workspace, isActive, refreshOrgs, onLeaveWorkspace }:
         />
       )}
 
+      {memberChange && (
+        <ConfirmDialog
+          label={removing ? "Remove member" : "Change member role"}
+          message={confirmationMessage}
+          confirmLabel={removing ? "Remove member" : "Change role"}
+          confirmingLabel={removing ? "Removing…" : "Saving…"}
+          tone={removing ? "danger" : "primary"}
+          busy={actioning !== null}
+          onCancel={() => setMemberChange(null)}
+          onConfirm={() => void confirmMemberChange()}
+        />
+      )}
+
       {error && (
-        <div className="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
+        <div role="alert" className="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
           {error}
         </div>
       )}
       {notice && (
-        <div className="mt-4 rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-700 dark:border-green-900 dark:bg-green-950 dark:text-green-300">
+        <div role="status" className="mt-4 rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-700 dark:border-green-900 dark:bg-green-950 dark:text-green-300">
           {notice}
         </div>
       )}
@@ -338,6 +364,19 @@ function WorkspaceRoster({ workspace, isActive, refreshOrgs, onLeaveWorkspace }:
 
           {/* Members roster */}
           <h3 className="sr-only">Workspace roster</h3>
+          {canManage && !rosterError && (
+            <details className="my-2 text-sm text-zinc-600 dark:text-zinc-400">
+              <summary className="w-fit cursor-pointer rounded px-1 py-1 font-medium">What can each role do?</summary>
+              <dl className="mt-1 space-y-1.5 rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+                {Object.values(WORKSPACE_ROLES).map(({ label, access }) => (
+                  <div key={label} className="grid grid-cols-[4.5rem_1fr] gap-2">
+                    <dt className="font-medium text-zinc-900 dark:text-zinc-100">{label}</dt>
+                    <dd className="first-letter:uppercase">{access}.</dd>
+                  </div>
+                ))}
+              </dl>
+            </details>
+          )}
           {rosterError ? (
             <div className="mt-2 flex flex-wrap items-center gap-3">
               <p role="alert" className="text-sm text-red-700 dark:text-red-300">{rosterError}</p>
@@ -349,10 +388,9 @@ function WorkspaceRoster({ workspace, isActive, refreshOrgs, onLeaveWorkspace }:
             <ul className="mt-2 divide-y divide-zinc-200 dark:divide-zinc-800">
               {members.map((m) => {
                 const isMe = m.userId === myId;
-                const isOwner = m.role
-                  .split(",")
-                  .map((r) => r.trim())
-                  .includes("owner");
+                const memberRoles = m.role.split(",").map((role) => role.trim());
+                const isOwner = memberRoles.includes("owner");
+                const currentRole = isOwner ? "owner" : memberRoles.includes("admin") ? "admin" : "member";
                 // Exactly when the viewer may change this member's role:
                 // a manager, not the member themself, and on owner rows
                 // another owner (the server blocks admins from touching
@@ -393,20 +431,13 @@ function WorkspaceRoster({ workspace, isActive, refreshOrgs, onLeaveWorkspace }:
                           ownerCount > 1). */}
                       {canChangeRole && (
                         <select
-                          value={
-                            m.role.split(",").includes("owner")
-                              ? "owner"
-                              : m.role.split(",").includes("admin")
-                                ? "admin"
-                                : "member"
-                          }
-                          onChange={(e) =>
-                            onRoleChange(
-                              m,
-                              e.target.value as "member" | "admin" | "owner",
-                            )
-                          }
-                          disabled={actioning === m.id}
+                          value={currentRole}
+                          aria-label={`Role for ${m.name || m.email}`}
+                          onChange={(event) => {
+                            const to = event.target.value as WorkspaceRole;
+                            if (currentRole !== to) setMemberChange({ type: "role", member: m, from: currentRole, to });
+                          }}
+                          disabled={actioning !== null}
                           className="rounded-lg border border-zinc-300 px-2 py-1 text-xs dark:border-zinc-700 dark:bg-zinc-900"
                         >
                           <option value="member">Member</option>
@@ -421,7 +452,7 @@ function WorkspaceRoster({ workspace, isActive, refreshOrgs, onLeaveWorkspace }:
                       {isMe && !(isOwner && ownerCount <= 1) && (
                         <button
                           onClick={() => onLeave(m)}
-                          disabled={actioning === m.id}
+                          disabled={actioning !== null}
                           className="rounded-lg border border-zinc-300 px-3 py-1.5 text-xs font-medium text-zinc-700 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300"
                         >
                           {actioning === m.id ? "Leaving…" : "Leave"}
@@ -433,19 +464,11 @@ function WorkspaceRoster({ workspace, isActive, refreshOrgs, onLeaveWorkspace }:
                           blocks admins from removing owners). */}
                       {canManage && !isMe && (!isOwner || amOwner) && (
                         <button
-                          onClick={() => onRemove(m)}
-                          disabled={actioning === m.id}
-                          className={`rounded-lg border px-3 py-1.5 text-xs font-medium disabled:opacity-50 ${
-                            confirming === m.id
-                              ? "border-red-500 bg-red-600 text-white"
-                              : "border-red-300 text-red-600 dark:border-red-800 dark:text-red-400"
-                          }`}
+                          onClick={() => setMemberChange({ type: "remove", member: m })}
+                          disabled={actioning !== null}
+                          className="rounded-lg border border-red-300 px-3 py-1.5 text-xs font-medium text-red-600 disabled:opacity-50 dark:border-red-800 dark:text-red-400"
                         >
-                          {confirming === m.id
-                            ? "Confirm remove"
-                            : actioning === m.id
-                              ? "Removing…"
-                              : "Remove"}
+                          Remove
                         </button>
                       )}
                     </div>
@@ -485,7 +508,7 @@ function WorkspaceRoster({ workspace, isActive, refreshOrgs, onLeaveWorkspace }:
                       </span>
                       <button
                         onClick={() => onCancel(inv)}
-                        disabled={actioning === inv.id}
+                        disabled={actioning !== null}
                         className="rounded-lg border border-zinc-300 px-3 py-1.5 text-xs font-medium text-zinc-700 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300"
                       >
                         {actioning === inv.id ? "Cancelling…" : "Cancel invite"}

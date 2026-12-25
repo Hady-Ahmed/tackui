@@ -46,6 +46,8 @@ const h = vi.hoisted(() => ({
   listInvitations: vi.fn(),
   listMembers: vi.fn(),
   leaveWorkspace: vi.fn(),
+  removeMember: vi.fn(),
+  updateMemberRole: vi.fn(),
   otherWorkspaces: [] as OrgMembership[],
 }));
 
@@ -147,12 +149,8 @@ vi.mock("@/lib/org-members", () => ({
   listMembers: h.listMembers,
   listInvitations: h.listInvitations,
   leaveWorkspace: h.leaveWorkspace,
-  removeMember: vi.fn(() =>
-    Promise.resolve({ data: { memberId: "" }, error: null }),
-  ),
-  updateMemberRole: vi.fn(() =>
-    Promise.resolve({ data: { memberId: "" }, error: null }),
-  ),
+  removeMember: h.removeMember,
+  updateMemberRole: h.updateMemberRole,
   cancelInvitation: vi.fn(() =>
     Promise.resolve({ data: { invitationId: "" }, error: null }),
   ),
@@ -194,6 +192,8 @@ describe("MembersPage — one role indicator per row (#491)", () => {
     h.listMembers.mockReset().mockImplementation(async () => ({ data: h.members.value, error: null }));
     h.listInvitations.mockReset().mockImplementation(async () => ({ data: h.invitations.value, error: null }));
     h.leaveWorkspace.mockReset().mockResolvedValue({ data: null, error: null });
+    h.removeMember.mockReset().mockResolvedValue({ data: { memberId: "" }, error: null });
+    h.updateMemberRole.mockReset().mockResolvedValue({ data: { memberId: "" }, error: null });
     vi.clearAllMocks();
   });
 
@@ -382,6 +382,53 @@ describe("MembersPage — one role indicator per row (#491)", () => {
     await screen.findByText("No members found.");
     expect(h.listMembers).toHaveBeenLastCalledWith("org-5");
     expect(screen.queryByRole("button", { name: "Invite member" })).toBeNull();
+  });
+
+  it("describes role access and waits for confirmation before promoting a member", async () => {
+    const alice = member({ name: "Alice" });
+    h.members.value = [alice];
+    renderPage();
+    const role = within(await rowFor(alice.email)).getByRole("combobox", { name: "Role for Alice" }) as HTMLSelectElement;
+    expect(screen.getByText("What can each role do?")).toBeTruthy();
+
+    fireEvent.change(role, { target: { value: "admin" } });
+    const dialog = screen.getByRole("dialog", { name: "Change member role" });
+    expect(within(dialog).getByText(/Change Alice’s role in Acme from Member to Admin/)).toBeTruthy();
+    expect(h.updateMemberRole).not.toHaveBeenCalled();
+    expect(role.value).toBe("member");
+    const cancel = within(dialog).getByRole("button", { name: "Cancel" });
+    expect(document.activeElement).toBe(cancel);
+    fireEvent.click(cancel);
+    expect(h.updateMemberRole).not.toHaveBeenCalled();
+
+    fireEvent.change(role, { target: { value: "admin" } });
+    h.members.value = [{ ...alice, role: "admin" }];
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Change role" }));
+    await screen.findByText("Role updated.");
+    await waitFor(() => expect(role.value).toBe("admin"));
+    expect(h.updateMemberRole).toHaveBeenCalledExactlyOnceWith(alice.id, "admin", "org-1");
+  });
+
+  it("names the person and selected workspace before removing a member", async () => {
+    const alice = member({ name: "Alice" });
+    h.members.value = [alice];
+    h.otherWorkspaces = [{ id: "org-2", name: "Studio", slug: "studio", role: "owner", plan: "self-host", seats: null, memberCount: 2 }];
+    renderPage();
+    fireEvent.click(screen.getByRole("tab", { name: "Studio" }));
+    const aliceRow = await rowFor(alice.email);
+    fireEvent.click(within(aliceRow).getByRole("button", { name: "Remove" }));
+    const dialog = screen.getByRole("dialog", { name: "Remove member" });
+    expect(within(dialog).getByText(/Remove Alice from Studio/)).toBeTruthy();
+    expect(h.removeMember).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(h.removeMember).not.toHaveBeenCalled();
+
+    fireEvent.click(within(aliceRow).getByRole("button", { name: "Remove" }));
+    h.members.value = [];
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Remove member" }));
+    await waitFor(() => expect(screen.queryByText(alice.email)).toBeNull());
+    expect(screen.getByRole("status").textContent).toBe("Member removed.");
+    expect(h.removeMember).toHaveBeenCalledExactlyOnceWith(alice.id, "org-2");
   });
 
   it("the viewer's own row shows the badge — no select on self", async () => {

@@ -336,19 +336,10 @@ test("the member accepts the invitation and joins the owner's workspace", async 
   ).toBeVisible();
   await invite.getByRole("button", { name: "Accept", exact: true }).click();
 
-  // Accepted → the pending list empties. Not exact: the empty-state
-  // paragraph also contains the "Back to chat" link text.
+  // Acceptance names the joined workspace and opens its chat from here.
   await expect(invite).toHaveCount(0);
-  await expect(page.getByText("No pending invitations.")).toBeVisible();
-
-  // better-auth's acceptance auto-activates the invited workspace — the
-  // sidebar switcher already names it, so joining needs no extra step.
-  // Scoped to the header: the empty state renders its own second
-  // "Back to chat" link (both target /app).
-  await page
-    .getByRole("banner")
-    .getByRole("link", { name: "Back to chat" })
-    .click();
+  await expect(page.getByText(`You joined ${OWNER_ORG_NAME}.`, { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Open workspace", exact: true }).click();
   await expect(workspaceButton(page, OWNER_ORG_NAME)).toBeVisible();
 
   // The workspace agent is now visible in the member's session — org
@@ -455,7 +446,9 @@ test("removing a member re-scopes their existing session to their own workspace"
   await owner.goto("/app/members");
   const memberRow = owner.locator("ul li").filter({ hasText: "E2E Member" });
   await memberRow.getByRole("button", { name: "Remove", exact: true }).click();
-  await memberRow.getByRole("button", { name: "Confirm remove", exact: true }).click();
+  const removal = owner.getByRole("dialog", { name: "Remove member", exact: true });
+  await expect(removal.getByText(`Remove E2E Member from ${OWNER_ORG_NAME}? They’ll lose access to this workspace.`)).toBeVisible();
+  await removal.getByRole("button", { name: "Remove member", exact: true }).click();
   await expect(owner.getByText("Member removed.", { exact: true })).toBeVisible();
 
   const memberContext = await browser.newContext({ storageState: memberSession });

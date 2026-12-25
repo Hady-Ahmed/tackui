@@ -33,12 +33,14 @@ const {
   listUserInvitations,
   acceptInvitation,
   rejectInvitation,
+  setActive,
   refreshOrgs,
   refreshInvites,
 } = vi.hoisted(() => ({
   listUserInvitations: vi.fn(),
   acceptInvitation: vi.fn(),
   rejectInvitation: vi.fn(),
+  setActive: vi.fn(),
   refreshOrgs: vi.fn(),
   refreshInvites: vi.fn(),
 }));
@@ -49,6 +51,7 @@ vi.mock("@/lib/auth/auth-client", () => ({
       listUserInvitations,
       acceptInvitation,
       rejectInvitation,
+      setActive,
     },
   },
 }));
@@ -102,12 +105,14 @@ describe("InvitationsPage — transport failures (#603)", () => {
     listUserInvitations.mockReset();
     acceptInvitation.mockReset();
     rejectInvitation.mockReset();
+    setActive.mockReset().mockResolvedValue({ error: null });
     refreshOrgs.mockReset();
     refreshInvites.mockReset();
   });
 
   afterEach(() => {
     cleanup();
+    vi.unstubAllGlobals();
   });
 
   it("explains the verified email requirement without suggesting a blind retry", async () => {
@@ -356,9 +361,11 @@ describe("InvitationsPage — transport failures (#603)", () => {
     expect(screen.queryByText("Invited as member")).toBeNull();
     expect(screen.getByText("Invited as admin")).toBeTruthy();
     expect(screen.queryByText(TRANSPORT_COPY)).toBeNull();
+    expect(screen.getByText("You joined Acme.")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Back to chat" })).toBeNull();
   });
 
-  it("a failed refresh after a successful accept keeps the stale list and shows the refresh copy", async () => {
+  it("a failed refresh after a successful accept keeps the other rows and confirms the workspace joined", async () => {
     listUserInvitations
       .mockResolvedValueOnce({
         data: [ACME_INVITE, GLOBEX_INVITE],
@@ -373,12 +380,10 @@ describe("InvitationsPage — transport failures (#603)", () => {
     const acmeRow = rowFor("Acme");
     fireEvent.click(within(acmeRow).getByRole("button", { name: "Accept" }));
 
-    // The accept succeeded but the follow-up reload failed: the stale list
-    // must stay mounted — never a false "No pending invitations" — and the
-    // copy must say the change was saved, not blame the action.
     expect(await screen.findByText(REFRESH_COPY)).toBeTruthy();
     expect(screen.queryByText(TRANSPORT_COPY)).toBeNull();
-    expect(screen.getByText("Acme")).toBeTruthy();
+    expect(screen.queryByText("Acme")).toBeNull();
+    expect(screen.getByText("You joined Acme.")).toBeTruthy();
     expect(screen.getByText("Globex")).toBeTruthy();
     expect(screen.queryByText(/No pending invitations/)).toBeNull();
   });
@@ -438,10 +443,11 @@ describe("InvitationsPage — transport failures (#603)", () => {
     // the pinned copy is the useful one here.
     expect(screen.queryByText("Invitations are unavailable")).toBeNull();
     expect(screen.queryByText(TRANSPORT_COPY)).toBeNull();
-    expect(screen.getByText("Acme")).toBeTruthy();
+    expect(screen.getByText("You joined Acme.")).toBeTruthy();
+    expect(screen.queryByText("Acme")).toBeNull();
   });
 
-  it("keeps focus on Accept and only aria-disables its row through the refresh", async () => {
+  it("keeps focus on Accept through the refresh and moves it to Open workspace", async () => {
     const refresh = deferred<{ data: unknown[]; error: null }>();
     listUserInvitations
       .mockResolvedValueOnce({ data: [ACME_INVITE], error: null })
@@ -469,7 +475,31 @@ describe("InvitationsPage — transport failures (#603)", () => {
 
     refresh.resolve({ data: [], error: null });
     await waitFor(() => expect(screen.queryByText("Acme")).toBeNull());
-    expect(await screen.findByText(/No pending invitations/)).toBeTruthy();
+    const open = await screen.findByRole("button", { name: "Open workspace" });
+    expect(screen.queryByText(/No pending invitations/)).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(open));
+  });
+
+  it("opens the workspace named in the confirmation and allows retry when it fails", async () => {
+    const assign = vi.fn();
+    vi.stubGlobal("location", { origin: "http://localhost:4540", assign });
+    listUserInvitations
+      .mockResolvedValueOnce({ data: [ACME_INVITE], error: null })
+      .mockResolvedValueOnce({ data: [], error: null });
+    acceptInvitation.mockResolvedValueOnce({ error: null });
+    setActive.mockResolvedValueOnce({ error: { message: "Couldn't open Acme" } });
+
+    render(<InvitationsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Accept" }));
+    const open = await screen.findByRole("button", { name: "Open workspace" });
+    await waitFor(() => expect((open as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(open);
+    expect(await screen.findByText("Couldn't open Acme")).toBeTruthy();
+    expect(assign).not.toHaveBeenCalled();
+
+    fireEvent.click(open);
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("http://localhost:4540/app"));
+    expect(setActive.mock.calls).toEqual([[{ organizationId: "org-acme" }], [{ organizationId: "org-acme" }]]);
   });
 
   it("a successful reject refreshes the invitations and reloads without refreshing orgs", async () => {

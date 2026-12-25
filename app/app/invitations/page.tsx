@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useState, useRef } from "react";
-import Link from "next/link";
 import { authClient } from "@/lib/auth/auth-client";
 import { useOrgs } from "@/lib/billing/use-orgs";
 import { useInvitations } from "@/lib/billing/use-invitations";
@@ -42,8 +41,12 @@ export default function InvitationsPage() {
   const [error, setError] = useState<string | null>(null);
   const [verificationRequired, setVerificationRequired] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
+  const [joinedWorkspace, setJoinedWorkspace] = useState<{ id: string; name: string } | null>(null);
+  const [openingWorkspace, setOpeningWorkspace] = useState(false);
+  const openWorkspaceRef = useRef<HTMLButtonElement>(null);
+  const busy = actioning !== null || openingWorkspace;
 
-  async function load(mode: "initial" | "refresh") {
+  async function load(mode: "initial" | "refresh", completedId?: string) {
     if (mode === "initial") {
       setInitialLoading(true);
     } else {
@@ -80,7 +83,10 @@ export default function InvitationsPage() {
       setRefreshError(null);
     } finally {
       if (mode === "initial") setInitialLoading(false);
-      else setRefreshing(false);
+      else {
+        setInvitations((pending) => pending.filter((invitation) => invitation.id !== completedId));
+        setRefreshing(false);
+      }
     }
   }
 
@@ -95,8 +101,15 @@ export default function InvitationsPage() {
     loadRef.current("initial");
   }, []);
 
-  async function accept(id: string) {
-    if (actioning === id) return;
+  useEffect(() => {
+    if (joinedWorkspace && !busy && document.activeElement === document.body) {
+      openWorkspaceRef.current?.focus();
+    }
+  }, [joinedWorkspace, busy]);
+
+  async function accept(invitation: Invitation) {
+    if (busy) return;
+    const { id, organizationId, organizationName } = invitation;
     setActioning(id);
     setError(null);
     setRefreshError(null);
@@ -118,17 +131,18 @@ export default function InvitationsPage() {
           : result.error.message ?? "Failed to accept");
         return;
       }
+      setJoinedWorkspace({ id: organizationId, name: organizationName ?? "your new workspace" });
       refreshOrgs();
       refreshInvites();
       // The row stays busy until the follow-up refresh settles.
-      await load("refresh");
+      await load("refresh", id);
     } finally {
       setActioning(null);
     }
   }
 
   async function reject(id: string) {
-    if (actioning === id) return;
+    if (busy) return;
     setActioning(id);
     setError(null);
     setRefreshError(null);
@@ -150,9 +164,28 @@ export default function InvitationsPage() {
       }
       refreshInvites();
       // The row stays busy until the follow-up refresh settles.
-      await load("refresh");
+      await load("refresh", id);
     } finally {
       setActioning(null);
+    }
+  }
+
+  async function openWorkspace() {
+    if (busy || !joinedWorkspace) return;
+    setOpeningWorkspace(true);
+    setError(null);
+    try {
+      const result = await authClient.organization.setActive({ organizationId: joinedWorkspace.id });
+      if (result.error) {
+        setError(result.error.message ?? "Couldn't open the workspace. Try again.");
+        return;
+      }
+      // Reload chat so its workspace-scoped caches use the new active workspace.
+      window.location.assign(new URL("/app", window.location.origin).href);
+    } catch {
+      setError(TRANSPORT_ERROR);
+    } finally {
+      setOpeningWorkspace(false);
     }
   }
 
@@ -160,16 +193,28 @@ export default function InvitationsPage() {
     <div className="min-h-screen bg-zinc-50 dark:bg-black">
       <div className="mx-auto max-w-xl px-4 py-6 md:px-6 md:py-10 text-zinc-900 dark:text-zinc-100">
         <header className="mb-8 flex items-center justify-between gap-3">
-          <div>
-            <h1 className="text-2xl font-semibold text-zinc-900 dark:text-zinc-50">
-              Invitations
-            </h1>
-            <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
-              Workspace invitations waiting for your response.
-            </p>
-          </div>
-          <BackToChat />
+          <h1 className="text-2xl font-semibold text-zinc-900 dark:text-zinc-50">
+            Invitations
+          </h1>
+          {!joinedWorkspace && <BackToChat />}
         </header>
+
+      {joinedWorkspace && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-green-200 bg-green-50 p-4 dark:border-green-900 dark:bg-green-950/50">
+          <p role="status" className="min-w-0 break-words text-sm font-medium text-green-800 dark:text-green-200">
+            You joined {joinedWorkspace.name}.
+          </p>
+          <button
+            ref={openWorkspaceRef}
+            type="button"
+            disabled={busy}
+            onClick={() => void openWorkspace()}
+            className="rounded-lg bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+          >
+            {openingWorkspace ? "Opening…" : "Open workspace"}
+          </button>
+        </div>
+      )}
 
       {error && (
         <div role="alert" className="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
@@ -228,16 +273,16 @@ export default function InvitationsPage() {
                     </div>
                     <div className="flex shrink-0 flex-wrap gap-2">
                       <button
-                        onClick={() => accept(inv.id)}
-                        aria-disabled={actioning === inv.id || undefined}
-                        className={`rounded-lg bg-blue-600 px-3 py-1.5 text-sm font-medium text-white${actioning === inv.id ? " opacity-50" : ""}`}
+                        onClick={() => accept(inv)}
+                        aria-disabled={busy || undefined}
+                        className="rounded-lg bg-blue-600 px-3 py-1.5 text-sm font-medium text-white aria-disabled:opacity-50"
                       >
                         Accept
                       </button>
                       <button
                         onClick={() => reject(inv.id)}
-                        aria-disabled={actioning === inv.id || undefined}
-                        className={`rounded-lg border border-zinc-300 px-3 py-1.5 text-sm font-medium text-zinc-700 dark:border-zinc-700 dark:text-zinc-300${actioning === inv.id ? " opacity-50" : ""}`}
+                        aria-disabled={busy || undefined}
+                        className="rounded-lg border border-zinc-300 px-3 py-1.5 text-sm font-medium text-zinc-700 aria-disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300"
                       >
                         Reject
                       </button>
@@ -246,13 +291,8 @@ export default function InvitationsPage() {
                 </li>
               ))}
             </ul>
-          ) : listLoaded ? (
-            <p className="mt-8 text-sm text-zinc-500">
-              No pending invitations.{" "}
-              <Link href="/app" className="text-blue-600 hover:underline dark:text-blue-400">
-                Back to chat
-              </Link>
-            </p>
+          ) : listLoaded && !joinedWorkspace ? (
+            <p className="mt-8 text-sm text-zinc-500">No pending invitations.</p>
           ) : null}
         </>
       )}
