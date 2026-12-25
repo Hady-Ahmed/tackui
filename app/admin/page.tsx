@@ -130,7 +130,7 @@ function AdminPageContent() {
           <div className="max-w-3xl">
             <p className="mb-6 text-sm text-zinc-500 dark:text-zinc-400">
               {tab === "models"
-                ? "What the agent builder offers. List model ids under each provider — a provider is enabled exactly when it lists at least one, and everything else (credential contracts) is derived automatically."
+                ? "Choose which models the agent builder offers. Browse supported providers or enter a model ID. A provider is enabled once you save at least one model."
                 : "What the agent builder offers. Tick the toolkits the builder may attach — function lists and credential chips are derived from the platform's discovery scan."}{" "}
               Models and Tools save together, without a restart.
             </p>

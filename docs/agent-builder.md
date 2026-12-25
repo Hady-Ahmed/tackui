@@ -265,15 +265,21 @@ The expanded provider shows any server key needed for Test. Builder runs
 use the runner's own credentials, so model configuration can be saved
 even when the server key is missing.
 
-- ** tackui never talks to the AgentOS admin API from the browser** —
-  the page goes through tackui's proxy routes (`GET/PUT
-  /api/admin/platform/catalog`, `POST /api/admin/platform/test-model`),
+- **TackUI proxies the AgentOS admin API** — the page uses
+  `GET/PUT /api/admin/platform/catalog`, `GET /api/admin/platform/model-lookup`,
+  and `POST /api/admin/platform/test-model`,
   which mint the service token server-side. The AgentOS JWT secret
   never reaches the browser.
-- **Model editing is a per-provider row editor** — choose a model by name
-  from the suggestions available for some providers, or use `+ Add custom ID`
-  to enter an ID directly. Suggestions are examples from provider docs,
-  and account access can vary. Each ID is an editable input with inline
+- **Model editing is a per-provider row editor** — **Browse models** loads
+  the provider’s live list on demand and lets an admin search by name or ID.
+  It supports OpenAI, Anthropic, Gemini, DeepSeek, Groq, and OpenRouter using
+  the agent builder's server key. OpenRouter also offers its public catalog
+  without a key. OpenAI, Anthropic, and Groq respect their server-side base
+  URL overrides. A listing is discovery information. Use Test to check a
+  specific model ID and API variant. **Add custom ID** is available for
+  every available provider, including private models and Azure deployments.
+  Provider documentation links are available independently of live lookup.
+  Each ID is an editable input with inline
   Test/remove, multi-line pastes split into rows, and `Clear all` empties a provider's
   rows in one click (rendered only when ids exist, no confirmation —
   nothing persists until Save). Grammar
@@ -297,9 +303,9 @@ even when the server key is missing.
 - **Test button** — one "hi" completion straight to the provider through
   the platform's own env key. The provider panel says which server
   variable enables Test, or whether Admin testing is unavailable for the
-  provider. The result shows reply text (including text extracted from
-  structured content), a response without text, or the provider error.
-  Try the model in an agent to verify the full chat flow.
+  provider. **Passed** means the provider accepted the model request, and
+  failures show the reason. Try the model in an agent to verify the full
+  chat flow.
 - **Full-state replace:** PUT sends every provider/toolkit row; writes
   bump the AgentOS catalog revision and the registry rebuilds on the
   next request — changes go live without a restart. Disabling an

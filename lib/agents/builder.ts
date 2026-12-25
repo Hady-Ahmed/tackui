@@ -1202,6 +1202,7 @@ export interface PlatformCatalogProvider {
   requires_key: boolean;
   platform_env_key: string | null;
   env_key_set: boolean;
+  model_lookup?: "ready" | "missing_key" | null;
   models: Array<{ id: string; attrs: Record<string, unknown>; tier: boolean }>;
 }
 
@@ -1267,10 +1268,14 @@ export async function putPlatformCatalogTools(
 }
 
 /** POST /platform/test/model — one "hi" completion via the platform key. */
-export async function testPlatformModel(
-  entry: string,
-): Promise<{ ok: boolean; reply: string }> {
-  return agentosRequest<{ ok: boolean; reply: string }>("POST", "/platform/test/model", {
+export async function testPlatformModel(entry: string): Promise<{ ok: boolean }> {
+  return agentosRequest<{ ok: boolean }>("POST", "/platform/test/model", {
     entry,
   });
+}
+
+export async function lookupPlatformModels(provider: string): Promise<{
+  models: Array<{ id: string; name: string }>;
+}> {
+  return agentosRequest("GET", `/platform/catalog/models/${encodeURIComponent(provider)}/lookup`);
 }

@@ -1639,16 +1639,9 @@ def test_model_test_rejects_invalid_entries(bare_client, bare_app):
 
 
 @pytest.mark.parametrize(
-    ("content", "expected"),
-    [
-        (" echo:gpt-4o-mini ", "echo:gpt-4o-mini"),
-        ([{"type": "text", "text": "Hello"}, {"type": "output_text", "text": " world"}], "Hello world"),
-        ([{"type": "thinking", "text": "not a reply"}, {"type": "tool_use", "text": "also not a reply"}], ""),
-        (None, ""),
-        ("x" * 220, "x" * 200),
-    ],
+    "content", ["Hello", [{"type": "text", "text": "Hello"}], None],
 )
-def test_model_test_happy_path(bare_client, monkeypatch, content, expected):
+def test_model_test_happy_path(bare_client, monkeypatch, content):
     """The green path: the platform key is set and the model answers the one
     'hi' completion. The wrapper construction is stubbed — no network."""
     from types import SimpleNamespace
@@ -1679,8 +1672,30 @@ def test_model_test_happy_path(bare_client, monkeypatch, content, expected):
         json={"entry": "openai-chat:gpt-4o-mini"},
     )
     assert res.status_code == 200, res.text
-    assert res.json() == {"ok": True, "reply": expected}
+    assert res.json() == {"ok": True}
     assert captured["id"] == "gpt-4o-mini"
+
+
+def test_model_lookup_route(bare_client, monkeypatch):
+    headers = admin_headers(sub="frontend-service")
+    path = "/platform/catalog/models"
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    result = bare_client.get(f"{path}/openai-chat/lookup", headers=headers)
+    assert result.status_code == 400
+    assert bare_client.get(f"{path}/missing-provider/lookup", headers=headers).status_code == 404
+
+    async def lookup(entry, env):
+        assert entry.slug == "openai-chat"
+        assert env["OPENAI_API_KEY"] == "sk-test"
+        return [{"id": "recent-model", "name": "Recent Model"}]
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setattr("admin_api.lookup_models", lookup)
+    providers = bare_client.get(path, headers=headers).json()["providers"]
+    assert next(row for row in providers if row["slug"] == "openai-chat")["model_lookup"] == "ready"
+    result = bare_client.get(f"{path}/openai-chat/lookup", headers=headers)
+    assert result.status_code == 200
+    assert result.json() == {"models": [{"id": "recent-model", "name": "Recent Model"}]}
 
 
 def test_model_test_caps_timeout_and_max_tokens(bare_client, monkeypatch):

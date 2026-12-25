@@ -71,6 +71,10 @@ cloud-metadata endpoints.
   (fetch failed)". The upstream validation text rides in a separate `detail`
   field that only admin-gated routes (`/api/admin/platform/*`) surface; see
   docs/agent-builder.md for the contract tests.
+- **Admin model lookup** accepts a discovered provider slug. The upstream
+  destination comes from a provider definition or the deployment operator's
+  base URL configuration. The service uses server credentials, disables
+  redirects, bounds upstream responses, and omits upstream error bodies.
 
 ## Credentials & connectors stores (builder subsystem)
 

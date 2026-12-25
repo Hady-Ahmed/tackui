@@ -43,10 +43,10 @@ beforeEach(() => {
 });
 
 describe("POST /api/admin/platform/test-model", () => {
-  it("proxies the entry to the AgentOS test endpoint", async () => {
+  it("proxies the entry and returns only the pass status from a legacy AgentOS reply", async () => {
     const res = await post({ entry: "openai:gpt-4o-mini" });
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true, reply: "Hi there!" });
+    expect(await res.json()).toEqual({ ok: true });
     expect(mockTestPlatformModel).toHaveBeenCalledWith("openai:gpt-4o-mini");
   });
 

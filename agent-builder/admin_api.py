@@ -19,13 +19,14 @@ import os
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from agno.models.message import Message
 
 from catalog import ModelRow
 from catalog_state import CatalogState, effective_model_name, parse_model_entry
+from model_lookup import lookup_models, model_lookup_state
 
 
 class ProviderUpdate(BaseModel):
@@ -100,6 +101,7 @@ def _model_providers_payload(state: CatalogState, env: Dict[str, str]) -> dict:
                 # "openai-responses" shares the "openai_api_key" key).
                 "dep_key": entry.dep_key if entry else None,
                 "env_key_set": bool(entry and entry.platform_env_key and env.get(entry.platform_env_key)),
+                "model_lookup": model_lookup_state(entry, env),
                 "models": [
                     {"id": r.id, "attrs": r.attrs, "tier": r.tier} for r in rows
                 ],
@@ -323,23 +325,6 @@ def _apply_tools_update(state: CatalogState, update: ToolsUpdate, request: Reque
     return {"ok": True, "revision": state.revision, "warnings": []}
 
 
-def _test_reply_text(content: Any) -> str:
-    """Extract visible text from Agno's normalized response content."""
-    if isinstance(content, str):
-        return content.strip()[:200]
-    if not isinstance(content, (list, tuple)):
-        return ""
-    parts = []
-    for block in content:
-        if isinstance(block, dict):
-            kind, value = block.get("type"), block.get("text")
-        else:
-            kind, value = getattr(block, "type", None), getattr(block, "text", None)
-        if kind in ("text", "output_text") and isinstance(value, str):
-            parts.append(value)
-    return "".join(parts).strip()[:200]
-
-
 def _test_model(state: CatalogState, env: Dict[str, str], entry: str) -> Dict[str, Any]:
     """One 'hi' completion straight to the provider — the model object only.
 
@@ -389,15 +374,16 @@ def _test_model(state: CatalogState, env: Dict[str, str], entry: str) -> Dict[st
             test_attrs.setdefault(cap, value)
     try:
         model = _wrapper_probe(state, provider, model_id, test_attrs)
-        response = model.response(messages=[Message(role="user", content="hi")])
+        model.response(messages=[Message(role="user", content="hi")])
     except HTTPException:
         # Same rule as the PUT's probe caller: deliberate 4xx HTTPExceptions
         # pass through — the broad wrapper below is for genuine unexpected
         # errors only ("test failed: HTTPException: 400: …" helps nobody).
         raise
     except Exception as e:
-        raise HTTPException(status_code=400, detail=f"test failed: {str(e)[:300]}")
-    return {"ok": True, "reply": _test_reply_text(response.content)}
+        detail = str(e).replace(env[env_key], "[redacted]")[:300]
+        raise HTTPException(status_code=400, detail=detail)
+    return {"ok": True}
 
 
 def attach_admin_routes(app: FastAPI) -> None:
@@ -448,6 +434,13 @@ def attach_admin_routes(app: FastAPI) -> None:
     @app.get("/platform/catalog/models", name="platform_catalog_models_get")
     def get_catalog_models(request: Request):
         return _model_providers_payload(_state(request), dict(os.environ))
+
+    @app.get("/platform/catalog/models/{provider}/lookup", name="platform_model_lookup")
+    async def get_model_lookup(provider: str, state: CatalogState = Depends(_state)):
+        entry = state.discovery.model_provider(provider)
+        if entry is None:
+            raise HTTPException(404, "This model provider is unavailable.")
+        return {"models": await lookup_models(entry, dict(os.environ))}
 
     @app.put("/platform/catalog/models", name="platform_catalog_models_put")
     def put_catalog_models(update: ModelsUpdate, request: Request):

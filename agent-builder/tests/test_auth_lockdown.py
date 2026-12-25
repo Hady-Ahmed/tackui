@@ -17,6 +17,7 @@ PLATFORM_ADMIN_REQUESTS = [
     ("PUT", "/platform/catalog", {"providers": [], "tools": []}),
     ("GET", "/platform/catalog/models", None),
     ("PUT", "/platform/catalog/models", {"providers": []}),
+    ("GET", "/platform/catalog/models/{provider}/lookup", None),
     ("GET", "/platform/catalog/tools", None),
     ("PUT", "/platform/catalog/tools", {"tools": []}),
     ("POST", "/platform/test/model", {"entry": "openai-chat:gpt-4o-mini"}),
@@ -87,6 +88,7 @@ def test_user_token_cannot_touch_crud_or_admin_routes(client):
     assert client.post("/components", headers=h, json={}).status_code == 403
     assert client.get("/components", headers=h).status_code == 403
     assert client.get("/sessions", headers=h).status_code == 403
+    assert client.get("/platform/catalog/models/openai-chat/lookup", headers=h).status_code == 403
 
 
 def test_user_token_reaches_the_dispatcher(client):
