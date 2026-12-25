@@ -29,20 +29,20 @@ import { InviteDialog } from "./invite-dialog";
  * confirmation kept above it) and **Done** (close), with initial focus
  * on Done — the safe action after a completed invite.
  *
- * The auth client and the orgs hook are mocked at the module boundary
- * (the dialog is a client component; the page owns the real hooks). RTL
+ * The auth client is mocked. The dialog receives its target workspace
+ * and seat information from the page. RTL
  * cleanup runs in afterEach (vitest's `globals: false` disables
  * auto-cleanup). Follows the repo's component-test template
  * (components/publish-dialog.test.tsx).
  */
 
-const { inviteMember, refreshOrgs, orgState } = vi.hoisted(() => ({
+const { inviteMember, onInvited, orgState } = vi.hoisted(() => ({
   inviteMember: vi.fn(
     async (): Promise<{
       error: { code?: string; message?: string } | null;
     }> => ({ error: null }),
   ),
-  refreshOrgs: vi.fn(),
+  onInvited: vi.fn(),
   // Mutable per-test seat shape: self-host (null) by default, at-cap when
   // a test sets seats === memberCount.
   orgState: { seats: null as number | null, memberCount: 3 },
@@ -50,27 +50,6 @@ const { inviteMember, refreshOrgs, orgState } = vi.hoisted(() => ({
 
 vi.mock("@/lib/auth/auth-client", () => ({
   authClient: { organization: { inviteMember } },
-}));
-
-vi.mock("@/lib/billing/use-orgs", () => ({
-  useOrgs: () => ({
-    orgs: [
-      {
-        id: "org-1",
-        name: "Tack UI",
-        slug: "tack-ui",
-        role: "owner",
-        plan: "self-host",
-        seats: orgState.seats,
-        memberCount: orgState.memberCount,
-      },
-    ],
-    activeOrgId: "org-1",
-    canCreateOrg: true,
-    seats: orgState.seats,
-    memberCount: orgState.memberCount,
-    refresh: refreshOrgs,
-  }),
 }));
 
 // Runs before each describe's own beforeEach: every test starts on the
@@ -82,10 +61,19 @@ beforeEach(() => {
 
 type DialogProps = Parameters<typeof InviteDialog>[0];
 
+function TestInviteDialog(props: Pick<DialogProps, "open" | "onClose"> & Partial<DialogProps>) {
+  return <InviteDialog
+    workspace={{ id: "other-workspace", name: "Tack UI", ...orgState }}
+    canManageSeats
+    onInvited={onInvited}
+    {...props}
+  />;
+}
+
 function renderDialog(overrides: Partial<DialogProps> = {}) {
   const onClose = vi.fn();
   const renderResult = render(
-    <InviteDialog open onClose={onClose} {...overrides} />,
+    <TestInviteDialog open onClose={onClose} {...overrides} />,
   );
   return { renderResult, onClose };
 }
@@ -120,7 +108,7 @@ describe("InviteDialog — focus management (#539)", () => {
   });
   beforeEach(() => {
     inviteMember.mockClear();
-    refreshOrgs.mockClear();
+    onInvited.mockClear();
   });
 
   /** A focusable element OUTSIDE the dialog — the background page Tab
@@ -224,7 +212,7 @@ describe("InviteDialog — the success banner names the recipient (#539)", () =>
   });
   beforeEach(() => {
     inviteMember.mockClear();
-    refreshOrgs.mockClear();
+    onInvited.mockClear();
   });
 
   it("a successful invite renders the address it sent to — not “the invitee”", async () => {
@@ -242,8 +230,9 @@ describe("InviteDialog — the success banner names the recipient (#539)", () =>
     expect(inviteMember).toHaveBeenCalledWith({
       email: "ada@test.dev",
       role: "member",
+      organizationId: "other-workspace",
     });
-    expect(refreshOrgs).toHaveBeenCalled();
+    expect(onInvited).toHaveBeenCalled();
     // The banner replaces the form; the dialog stays open (dismissal is
     // the user's Cancel / backdrop).
     expect(screen.queryByRole("button", { name: /send invite/i })).toBeNull();
@@ -260,9 +249,9 @@ describe("InviteDialog — the success banner names the recipient (#539)", () =>
     // Close, then reopen: the body remounts — the stale banner must not
     // come back, and the form must be fresh (this used to strand the
     // dialog on the old banner until a page reload).
-    renderResult.rerender(<InviteDialog open={false} onClose={onClose} />);
+    renderResult.rerender(<TestInviteDialog open={false} onClose={onClose} />);
     expect(screen.queryByRole("dialog")).toBeNull();
-    renderResult.rerender(<InviteDialog open onClose={onClose} />);
+    renderResult.rerender(<TestInviteDialog open onClose={onClose} />);
 
     expect(screen.queryByText(/invitation sent/i)).toBeNull();
     expect(emailInput().value).toBe("");
@@ -272,6 +261,7 @@ describe("InviteDialog — the success banner names the recipient (#539)", () =>
     expect(inviteMember).toHaveBeenLastCalledWith({
       email: "grace@test.dev",
       role: "member",
+      organizationId: "other-workspace",
     });
   });
 });
@@ -282,7 +272,7 @@ describe("InviteDialog — the success pane keeps an exit (#576)", () => {
   });
   beforeEach(() => {
     inviteMember.mockClear();
-    refreshOrgs.mockClear();
+    onInvited.mockClear();
   });
 
   async function sendTo(address: string) {
@@ -340,6 +330,7 @@ describe("InviteDialog — the success pane keeps an exit (#576)", () => {
     expect(inviteMember).toHaveBeenLastCalledWith({
       email: "grace@test.dev",
       role: "member",
+      organizationId: "other-workspace",
     });
     // The success pane is back for the new recipient.
     expect(screen.queryByRole("button", { name: "Send invite" })).toBeNull();
@@ -361,7 +352,7 @@ describe("InviteDialog — the success pane keeps an exit (#576)", () => {
     expect(screen.getByRole("button", { name: "Done" })).toBeTruthy();
 
     orgState.seats = 3;
-    renderResult.rerender(<InviteDialog open onClose={onClose} />);
+    renderResult.rerender(<TestInviteDialog open onClose={onClose} />);
 
     expect(screen.queryByRole("button", { name: "Done" })).toBeNull();
     expect(screen.getByRole("button", { name: "Manage seats" })).toBeTruthy();
@@ -409,7 +400,7 @@ describe("InviteDialog — the at-cap pane keeps an exit and a seat path (#551)"
 
   beforeEach(() => {
     inviteMember.mockClear();
-    refreshOrgs.mockClear();
+    onInvited.mockClear();
     orgState.seats = 3;
     orgState.memberCount = 3;
     // `delete window.location` works because vitest's jsdom worker
@@ -424,6 +415,18 @@ describe("InviteDialog — the at-cap pane keeps an exit and a seat path (#551)"
     (window as { location?: Location }).location = {
       assign,
     } as unknown as Location;
+  });
+
+  it("shows the selected workspace's seats without opening another workspace's billing portal", () => {
+    renderDialog({
+      workspace: { id: "another-team", name: "Another Team", seats: 5, memberCount: 5 },
+      canManageSeats: false,
+    });
+    expect(screen.getByText("Invite someone to Another Team.")).toBeTruthy();
+    expect(screen.getByText("Team seats: 5/5 used")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Manage seats" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Send invite" })).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Cancel" }));
   });
 
   afterEach(() => {
@@ -446,7 +449,7 @@ describe("InviteDialog — the at-cap pane keeps an exit and a seat path (#551)"
   it("renders the cap banner, Manage seats and Cancel — focus lands on Cancel", () => {
     renderDialog();
 
-    expect(screen.getByText(/You've used all 3 seats\./)).toBeTruthy();
+    expect(screen.getByText(/All 3 seats are in use/)).toBeTruthy();
     expect(screen.queryByPlaceholderText("teammate@example.com")).toBeNull();
     const manage = screen.getByRole("button", {
       name: "Manage seats",
@@ -486,7 +489,7 @@ describe("InviteDialog — the at-cap pane keeps an exit and a seat path (#551)"
 
     orgState.seats = 3;
     orgState.memberCount = 3;
-    renderResult.rerender(<InviteDialog open onClose={onClose} />);
+    renderResult.rerender(<TestInviteDialog open onClose={onClose} />);
 
     await waitFor(() =>
       expect(document.activeElement).toBe(
@@ -544,7 +547,7 @@ describe("InviteDialog — the at-cap pane keeps an exit and a seat path (#551)"
     // #551 keeps Cancel enabled at the cap — including mid-portal-call.
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(onClose).toHaveBeenCalledTimes(1);
-    renderResult.rerender(<InviteDialog open={false} onClose={onClose} />);
+    renderResult.rerender(<TestInviteDialog open={false} onClose={onClose} />);
     expect(screen.queryByRole("dialog")).toBeNull();
 
     await act(async () => {
@@ -696,7 +699,7 @@ describe("InviteDialog — transport failures (#603)", () => {
   });
   beforeEach(() => {
     inviteMember.mockClear();
-    refreshOrgs.mockClear();
+    onInvited.mockClear();
   });
 
   type InviteResponse = {
@@ -733,7 +736,7 @@ describe("InviteDialog — transport failures (#603)", () => {
     }) as HTMLButtonElement;
     expect(send.disabled).toBe(false);
     expect(emailInput().value).toBe("ada@test.dev");
-    expect(refreshOrgs).not.toHaveBeenCalled();
+    expect(onInvited).not.toHaveBeenCalled();
     expect(
       screen.getByRole("dialog", { name: "Invite member" }),
     ).toBeTruthy();
@@ -791,7 +794,7 @@ describe("InviteDialog — transport failures (#603)", () => {
     });
 
     await screen.findByText("Invitation sent to ada@test.dev.");
-    expect(refreshOrgs).toHaveBeenCalledTimes(1);
+    expect(onInvited).toHaveBeenCalledTimes(1);
     expect(inviteMember).toHaveBeenCalledTimes(2);
   });
 });

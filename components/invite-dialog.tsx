@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { authClient } from "@/lib/auth/auth-client";
-import { useOrgs } from "@/lib/billing/use-orgs";
+import type { OrgMembership } from "@/lib/billing/use-orgs";
 import { ModalShell } from "@/components/modal-shell";
 import { useDialogFocus } from "@/components/use-dialog-focus";
 
@@ -41,22 +41,21 @@ import { useDialogFocus } from "@/components/use-dialog-focus";
  * is gated on the body still being mounted, so no late navigation
  * surprises the user (#578).
  */
-export function InviteDialog({
-  open,
-  onClose,
-  onInvited,
-}: {
-  open: boolean;
+interface InviteDialogBodyProps {
+  workspace: Pick<OrgMembership, "id" | "name" | "seats" | "memberCount">;
+  canManageSeats: boolean;
   onClose: () => void;
-  onInvited?: () => void;
-}) {
-  if (!open) return null;
-  return <InviteDialogBody onClose={onClose} onInvited={onInvited} />;
+  onInvited: () => void;
 }
 
-function InviteDialogBody({ onClose, onInvited }: { onClose: () => void; onInvited?: () => void }) {
+export function InviteDialog({ open, ...props }: InviteDialogBodyProps & { open: boolean }) {
+  if (!open) return null;
+  return <InviteDialogBody {...props} />;
+}
+
+function InviteDialogBody({ workspace, canManageSeats, onClose, onInvited }: InviteDialogBodyProps) {
   const TRANSPORT_ERROR = "Couldn't reach the server — please try again.";
-  const { seats, memberCount, refresh } = useOrgs();
+  const { id: organizationId, seats, memberCount } = workspace;
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<"member" | "admin">("member");
   const [submitting, setSubmitting] = useState(false);
@@ -132,7 +131,7 @@ function InviteDialogBody({ onClose, onInvited }: { onClose: () => void; onInvit
   }, [busy, onClose]);
 
   async function manageSeats() {
-    if (managingSeats) return;
+    if (managingSeats || !canManageSeats) return;
     setManagingSeats(true);
     setSeatsError(null);
     try {
@@ -169,6 +168,7 @@ function InviteDialogBody({ onClose, onInvited }: { onClose: () => void; onInvit
       result = await authClient.organization.inviteMember({
         email: email.trim(),
         role,
+        organizationId,
       });
     } catch {
       setError(TRANSPORT_ERROR);
@@ -188,8 +188,7 @@ function InviteDialogBody({ onClose, onInvited }: { onClose: () => void; onInvit
     setSentTo(email.trim());
     setInvitingAnother(false);
     setEmail("");
-    refresh();
-    onInvited?.();
+    onInvited();
   }
 
   return (
@@ -203,16 +202,16 @@ function InviteDialogBody({ onClose, onInvited }: { onClose: () => void; onInvit
         Invite member
       </h2>
       <p className="mt-1 text-sm text-zinc-500">
-        {seats === null
-          ? "Anyone invited will join this workspace."
-          : `Team seats: ${memberCount}/${seats} used`}
+        Invite someone to {workspace.name}.
       </p>
+      {seats !== null && <p className="mt-1 text-sm text-zinc-500">Team seats: {memberCount}/{seats} used</p>}
 
       {atCap ? (
         <div className="mt-4 space-y-3">
           <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-700 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-300">
-            You&apos;ve used all {seats} seat{seats === 1 ? "" : "s"}. Add more
-            in the customer portal to invite additional members.
+            All {seats} seat{seats === 1 ? " is" : "s are"} in use. {canManageSeats
+              ? "Add seats in the customer portal to send more invitations."
+              : "Open this workspace in chat to manage seats from its account menu."}
           </div>
           {seatsError && (
             <p
@@ -223,14 +222,16 @@ function InviteDialogBody({ onClose, onInvited }: { onClose: () => void; onInvit
             </p>
           )}
           <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={manageSeats}
-              disabled={managingSeats}
-              className="flex-1 rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white disabled:opacity-50"
-            >
-              {managingSeats ? "Opening…" : "Manage seats"}
-            </button>
+            {canManageSeats && (
+              <button
+                type="button"
+                onClick={manageSeats}
+                disabled={managingSeats}
+                className="flex-1 rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white disabled:opacity-50"
+              >
+                {managingSeats ? "Opening…" : "Manage seats"}
+              </button>
+            )}
             <button
               type="button"
               ref={cancelRef}

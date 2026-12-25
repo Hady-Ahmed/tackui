@@ -59,9 +59,9 @@ function toError(err: unknown): OrgMemberError {
   return { code: "UNKNOWN", message: "Request failed" };
 }
 
-/** List members of the active org. */
-export async function listMembers(): Promise<OrgMemberResult<OrgMember[]>> {
-  const { data, error } = await authClient.organization.listMembers({});
+/** List members of the specified workspace. */
+export async function listMembers(organizationId: string): Promise<OrgMemberResult<OrgMember[]>> {
+  const { data, error } = await authClient.organization.listMembers({ query: { organizationId } });
   if (error) return { data: null, error: toError(error) };
   // better-auth returns { members: [...], total } (see crud-members.mjs),
   // not a bare array.
@@ -88,14 +88,15 @@ export async function listMembers(): Promise<OrgMemberResult<OrgMember[]>> {
 /**
  * Remove a member by id or email. The underlying handler branches on the
  * `@` character: emails resolve via `findMemberByEmail`, ids via
- * `findMemberById`. Self-removal is permitted (leaving the workspace)
- * unless the caller is the only owner.
+ * `findMemberById`.
  */
 export async function removeMember(
   memberIdOrEmail: string,
+  organizationId: string,
 ): Promise<OrgMemberResult<{ memberId: string }>> {
   const { data, error } = await authClient.organization.removeMember({
     memberIdOrEmail,
+    organizationId,
   });
   if (error) return { data: null, error: toError(error) };
   const memberId = String(
@@ -104,14 +105,22 @@ export async function removeMember(
   return { data: { memberId }, error: null };
 }
 
-/** Change a member's role within the active org (member <-> admin <-> owner). */
+/** Leave as the signed-in user, including users with the member role. */
+export async function leaveWorkspace(organizationId: string): Promise<OrgMemberResult<null>> {
+  const { error } = await authClient.organization.leave({ organizationId });
+  return { data: null, error: error ? toError(error) : null };
+}
+
+/** Change a member's role within the specified workspace. */
 export async function updateMemberRole(
   memberId: string,
   role: "member" | "admin" | "owner",
+  organizationId: string,
 ): Promise<OrgMemberResult<{ memberId: string }>> {
   const { data, error } = await authClient.organization.updateMemberRole({
     memberId,
     role,
+    organizationId,
   });
   if (error) return { data: null, error: toError(error) };
   // better-auth returns the updated member object directly (no wrapper).
@@ -120,16 +129,16 @@ export async function updateMemberRole(
 }
 
 /**
- * List sent invitations for the active org. Better-auth returns ALL
+ * List sent invitations for the specified workspace. Better-auth returns ALL
  * invitations (pending, accepted, rejected, cancelled) without deleting
  * rows — it only flips `status`. This wrapper filters to `pending` only,
  * matching the page's "Pending invitations" section (accepted/rejected/
  * cancelled invites are no longer actionable and shouldn't render).
  */
-export async function listInvitations(): Promise<
+export async function listInvitations(organizationId: string): Promise<
   OrgMemberResult<SentInvitation[]>
 > {
-  const { data, error } = await authClient.organization.listInvitations({});
+  const { data, error } = await authClient.organization.listInvitations({ query: { organizationId } });
   if (error) return { data: null, error: toError(error) };
   const list = ((data ?? []) as unknown as Array<Record<string, unknown>>)
     .map((inv) => ({

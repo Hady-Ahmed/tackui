@@ -238,7 +238,7 @@ test("the owner invites the member by email from the Members page", async ({
     dialog.getByRole("heading", { name: "Invite member", exact: true }),
   ).toBeVisible();
   await expect(
-    dialog.getByText("Anyone invited will join this workspace.", {
+    dialog.getByText(`Invite someone to ${OWNER_ORG_NAME}.`, {
       exact: true,
     }),
   ).toBeVisible();

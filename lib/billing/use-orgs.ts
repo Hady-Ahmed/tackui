@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import type { PlanId } from "./plans";
 
 export interface OrgMembership {
   id: string;
@@ -8,7 +9,7 @@ export interface OrgMembership {
   slug: string;
   role: string;
   /** The org's plan: "free" | "pro" | "team" (or "self-host" under self-host). */
-  plan: string;
+  plan: PlanId;
   /** Seat cap for Team orgs. null = unlimited (self-host) or free/pro. */
   seats: number | null;
   /** Current member count in this org. */
@@ -47,23 +48,26 @@ async function fetchOrgs(): Promise<OrgsState | null> {
  * Call `refreshOrgs()` after an org switch / create / invite to reload
  * seat counts.
  */
-export function useOrgs(): OrgsState & { refresh: () => void } {
+export function useOrgs(): OrgsState & { loading: boolean; refresh: () => void } {
   const [state, setState] = useState<OrgsState>(
     cached ?? { orgs: [], activeOrgId: "", canCreateOrg: false, seats: null, memberCount: 0 },
   );
+  const [loading, setLoading] = useState(cached === null);
 
   useEffect(() => {
-    if (cached) return;
     let cancelled = false;
-    if (!inflight) inflight = fetchOrgs();
-    inflight
+    const request = cached ? Promise.resolve(cached) : (inflight ??= fetchOrgs());
+    request
       .then((o) => {
-        if (cancelled || !o) return;
-        cached = o;
-        setState(o);
+        if (cancelled) return;
+        if (o) {
+          cached = o;
+          setState(o);
+        }
+        setLoading(false);
       })
       .finally(() => {
-        inflight = null;
+        if (inflight === request) inflight = null;
       });
     return () => {
       cancelled = true;
@@ -71,16 +75,20 @@ export function useOrgs(): OrgsState & { refresh: () => void } {
   }, []);
 
   function refresh() {
-    inflight = fetchOrgs().then((o) => {
+    setLoading(true);
+    const request = fetchOrgs();
+    inflight = request;
+    void request.then((o) => {
+      if (inflight === request) inflight = null;
       if (o) {
         cached = o;
         setState(o);
       }
-      return o;
+      setLoading(false);
     });
   }
 
-  return { ...state, refresh };
+  return { ...state, loading, refresh };
 }
 
 /** Reset the cache — used after sign-out / org switch to force a refetch. */

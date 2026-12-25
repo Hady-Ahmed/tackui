@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { OrgMember } from "@/lib/org-members";
+import type { OrgMembership } from "@/lib/billing/use-orgs";
 import MembersPage from "./page";
 
 /**
@@ -43,6 +44,9 @@ const h = vi.hoisted(() => ({
     }>,
   },
   listInvitations: vi.fn(),
+  listMembers: vi.fn(),
+  leaveWorkspace: vi.fn(),
+  otherWorkspaces: [] as OrgMembership[],
 }));
 
 // The router payload is hoisted once (the app/agents/page.test.tsx
@@ -86,23 +90,17 @@ const authConfigHook = vi.hoisted(() =>
 const orgsHook = vi.hoisted(() =>
   vi.fn<
     () => {
-      orgs: Array<{
-        id: string;
-        name: string;
-        slug: string;
-        role: string;
-        plan: string;
-        seats: number | null;
-        memberCount: number;
-      }>;
+      orgs: OrgMembership[];
       activeOrgId: string;
       canCreateOrg: boolean;
       seats: number | null;
       memberCount: number;
+      loading: boolean;
       refresh: () => void;
     }
   >(() => ({
     orgs: [
+      ...h.otherWorkspaces,
       {
         id: "org-1",
         name: "Acme",
@@ -117,6 +115,7 @@ const orgsHook = vi.hoisted(() =>
     canCreateOrg: false,
     seats: null,
     memberCount: 0,
+    loading: false,
     refresh: () => {},
   })),
 );
@@ -140,13 +139,14 @@ vi.mock("@/lib/billing/use-billing", () => ({
 vi.mock("@/components/back-to-chat", () => ({ BackToChat: () => null }));
 
 vi.mock("@/components/invite-dialog", () => ({
-  InviteDialog: ({ open, onInvited }: { open: boolean; onInvited: () => void }) => open
-    ? <button type="button" onClick={onInvited}>Send test invite</button> : null,
+  InviteDialog: ({ open, onInvited, workspace }: { open: boolean; onInvited: () => void; workspace: OrgMembership }) => open
+    ? <button type="button" onClick={onInvited} data-workspace-id={workspace.id}>Send test invite</button> : null,
 }));
 
 vi.mock("@/lib/org-members", () => ({
-  listMembers: () => Promise.resolve({ data: h.members.value, error: null }),
+  listMembers: h.listMembers,
   listInvitations: h.listInvitations,
+  leaveWorkspace: h.leaveWorkspace,
   removeMember: vi.fn(() =>
     Promise.resolve({ data: { memberId: "" }, error: null }),
   ),
@@ -190,7 +190,11 @@ describe("MembersPage — one role indicator per row (#491)", () => {
     h.sessionUserId.value = "user-me";
     h.members.value = [];
     h.invitations.value = [];
+    h.otherWorkspaces = [];
+    h.listMembers.mockReset().mockImplementation(async () => ({ data: h.members.value, error: null }));
     h.listInvitations.mockReset().mockImplementation(async () => ({ data: h.invitations.value, error: null }));
+    h.leaveWorkspace.mockReset().mockResolvedValue({ data: null, error: null });
+    vi.clearAllMocks();
   });
 
   afterEach(() => {
@@ -322,6 +326,62 @@ describe("MembersPage — one role indicator per row (#491)", () => {
     h.invitations.value = [{ id: "invite-1", email: "teammate@example.com", role: "member", status: "pending" }];
     fireEvent.click(screen.getByRole("button", { name: "Send test invite" }));
     expect(await screen.findByText("teammate@example.com")).toBeTruthy();
+  });
+
+  it("starts on the active workspace and scopes invites to the workspace being viewed", async () => {
+    h.role.value = "member";
+    h.otherWorkspaces = [{ id: "org-2", name: "Studio", slug: "studio", role: "owner", plan: "team", seats: 5, memberCount: 1 }];
+    h.listMembers.mockImplementation(async (organizationId: string) => ({
+      data: [member({ name: organizationId === "org-2" ? "Studio teammate" : "Acme teammate" })], error: null,
+    }));
+    renderPage();
+
+    const activeTab = screen.getByRole("tab", { name: "Acme", selected: true });
+    await screen.findByText("Acme teammate");
+    expect(h.listMembers).toHaveBeenCalledWith("org-1");
+    expect(h.listInvitations).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Invite member" })).toBeNull();
+
+    fireEvent.keyDown(activeTab, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(screen.getByRole("tab", { name: "Studio", selected: true }));
+    expect(screen.queryByText("Acme teammate")).toBeNull();
+    await screen.findByText("Studio teammate");
+    expect(h.listMembers).toHaveBeenLastCalledWith("org-2");
+    expect(h.listInvitations).toHaveBeenCalledWith("org-2");
+    fireEvent.click(screen.getByRole("button", { name: "Invite member" }));
+    const send = screen.getByRole("button", { name: "Send test invite" });
+    expect(send.getAttribute("data-workspace-id")).toBe("org-2");
+    h.invitations.value = [{ id: "invite-2", email: "studio@example.com", role: "member", status: "pending" }];
+    fireEvent.click(send);
+    await screen.findByText("studio@example.com");
+    expect(h.listInvitations.mock.calls).toEqual([["org-2"], ["org-2"]]);
+    expect(stableRouter.push).not.toHaveBeenCalled();
+    expect(stableRouter.refresh).not.toHaveBeenCalled();
+  });
+
+  it("keeps the active workspace when a member leaves another workspace", async () => {
+    h.otherWorkspaces = [{ id: "org-2", name: "Studio", slug: "studio", role: "member", plan: "self-host", seats: null, memberCount: 2 }];
+    h.members.value = [member({ userId: "user-me", role: "member" })];
+    renderPage();
+    fireEvent.click(screen.getByRole("tab", { name: "Studio" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Leave" }));
+    await waitFor(() => expect(screen.getByRole("tab", { name: "Acme", selected: true })).toBeTruthy());
+    expect(h.leaveWorkspace).toHaveBeenCalledWith("org-2");
+    expect(stableRouter.push).not.toHaveBeenCalled();
+  });
+
+  it("uses a workspace picker for more than four workspaces", async () => {
+    h.otherWorkspaces = [2, 3, 4, 5].map((index) => ({
+      id: `org-${index}`, name: `Team ${index}`, slug: `team-${index}`, role: "owner", plan: "free", seats: null, memberCount: 1,
+    }));
+    renderPage();
+    expect(screen.queryByRole("tablist")).toBeNull();
+    const picker = screen.getByRole("combobox", { name: "Workspace" });
+    expect((picker as HTMLSelectElement).value).toBe("org-1");
+    fireEvent.change(picker, { target: { value: "org-5" } });
+    await screen.findByText("No members found.");
+    expect(h.listMembers).toHaveBeenLastCalledWith("org-5");
+    expect(screen.queryByRole("button", { name: "Invite member" })).toBeNull();
   });
 
   it("the viewer's own row shows the badge — no select on self", async () => {

@@ -4,6 +4,7 @@ const { mockOrg } = vi.hoisted(() => {
   const mockOrg = {
     listMembers: vi.fn(),
     removeMember: vi.fn(),
+    leave: vi.fn(),
     updateMemberRole: vi.fn(),
     listInvitations: vi.fn(),
     cancelInvitation: vi.fn(),
@@ -18,6 +19,7 @@ vi.mock("@/lib/auth/auth-client", () => ({
 import {
   listMembers,
   removeMember,
+  leaveWorkspace,
   updateMemberRole,
   listInvitations,
   cancelInvitation,
@@ -52,7 +54,8 @@ describe("listMembers", () => {
       },
       error: null,
     });
-    const res = await listMembers();
+    const res = await listMembers("org-2");
+    expect(mockOrg.listMembers).toHaveBeenCalledWith({ query: { organizationId: "org-2" } });
     expect(res.error).toBeNull();
     expect(res.data).toHaveLength(2);
     expect(res.data![0]).toMatchObject({
@@ -71,7 +74,7 @@ describe("listMembers", () => {
       data: null,
       error: { code: "NO_ACTIVE_ORGANIZATION", message: "no active org" },
     });
-    const res = await listMembers();
+    const res = await listMembers("org-2");
     expect(res.data).toBeNull();
     expect(res.error).toMatchObject({
       code: "NO_ACTIVE_ORGANIZATION",
@@ -81,7 +84,7 @@ describe("listMembers", () => {
 
   it("returns an empty list when data is null", async () => {
     mockOrg.listMembers.mockResolvedValue({ data: null, error: null });
-    const res = await listMembers();
+    const res = await listMembers("org-2");
     expect(res.error).toBeNull();
     expect(res.data).toEqual([]);
   });
@@ -91,7 +94,7 @@ describe("listMembers", () => {
       data: { total: 0 },
       error: null,
     });
-    const res = await listMembers();
+    const res = await listMembers("org-2");
     expect(res.error).toBeNull();
     expect(res.data).toEqual([]);
   });
@@ -103,9 +106,10 @@ describe("removeMember", () => {
       data: { member: { id: "m2" } },
       error: null,
     });
-    const res = await removeMember("m2");
+    const res = await removeMember("m2", "org-2");
     expect(mockOrg.removeMember).toHaveBeenCalledWith({
       memberIdOrEmail: "m2",
+      organizationId: "org-2",
     });
     expect(res.data).toEqual({ memberId: "m2" });
     expect(res.error).toBeNull();
@@ -116,9 +120,10 @@ describe("removeMember", () => {
       data: { member: { id: "m3" } },
       error: null,
     });
-    await removeMember("bob@e.com");
+    await removeMember("bob@e.com", "org-2");
     expect(mockOrg.removeMember).toHaveBeenCalledWith({
       memberIdOrEmail: "bob@e.com",
+      organizationId: "org-2",
     });
   });
 
@@ -130,7 +135,7 @@ describe("removeMember", () => {
         message: "cannot leave",
       },
     });
-    const res = await removeMember("m1");
+    const res = await removeMember("m1", "org-2");
     expect(res.data).toBeNull();
     expect(res.error?.code).toBe(
       "YOU_CANNOT_LEAVE_THE_ORGANIZATION_AS_THE_ONLY_OWNER",
@@ -145,8 +150,22 @@ describe("removeMember", () => {
         message: "not allowed",
       },
     });
-    const res = await removeMember("m2");
+    const res = await removeMember("m2", "org-2");
     expect(res.error?.code).toBe("YOU_ARE_NOT_ALLOWED_TO_DELETE_THIS_MEMBER");
+  });
+});
+
+describe("leaveWorkspace", () => {
+  it("uses the dedicated leave action for the specified workspace", async () => {
+    mockOrg.leave.mockResolvedValue({ error: null });
+    expect(await leaveWorkspace("org-2")).toEqual({ data: null, error: null });
+    expect(mockOrg.leave).toHaveBeenCalledWith({ organizationId: "org-2" });
+  });
+
+  it("preserves the sole-owner guard", async () => {
+    const error = { code: "YOU_CANNOT_LEAVE_THE_ORGANIZATION_AS_THE_ONLY_OWNER", message: "Cannot leave" };
+    mockOrg.leave.mockResolvedValue({ error });
+    expect(await leaveWorkspace("org-2")).toEqual({ data: null, error });
   });
 });
 
@@ -156,10 +175,11 @@ describe("updateMemberRole", () => {
       data: { id: "m2", userId: "u2", role: "admin" },
       error: null,
     });
-    const res = await updateMemberRole("m2", "admin");
+    const res = await updateMemberRole("m2", "admin", "org-2");
     expect(mockOrg.updateMemberRole).toHaveBeenCalledWith({
       memberId: "m2",
       role: "admin",
+      organizationId: "org-2",
     });
     expect(res.data).toEqual({ memberId: "m2" });
     expect(res.error).toBeNull();
@@ -170,10 +190,11 @@ describe("updateMemberRole", () => {
       data: { id: "m2", userId: "u2", role: "owner" },
       error: null,
     });
-    const res = await updateMemberRole("m2", "owner");
+    const res = await updateMemberRole("m2", "owner", "org-2");
     expect(mockOrg.updateMemberRole).toHaveBeenCalledWith({
       memberId: "m2",
       role: "owner",
+      organizationId: "org-2",
     });
     expect(res.data).toEqual({ memberId: "m2" });
   });
@@ -183,7 +204,7 @@ describe("updateMemberRole", () => {
       data: null,
       error: { code: "UNAUTHORIZED", message: "nope" },
     });
-    const res = await updateMemberRole("m2", "member");
+    const res = await updateMemberRole("m2", "member", "org-2");
     expect(res.error?.code).toBe("UNAUTHORIZED");
   });
 });
@@ -203,7 +224,8 @@ describe("listInvitations", () => {
       ],
       error: null,
     });
-    const res = await listInvitations();
+    const res = await listInvitations("org-1");
+    expect(mockOrg.listInvitations).toHaveBeenCalledWith({ query: { organizationId: "org-1" } });
     expect(res.error).toBeNull();
     expect(res.data).toHaveLength(1);
     expect(res.data![0]).toMatchObject({
@@ -219,7 +241,7 @@ describe("listInvitations", () => {
       data: null,
       error: { code: "FAILED", message: "oops" },
     });
-    const res = await listInvitations();
+    const res = await listInvitations("org-1");
     expect(res.error?.code).toBe("FAILED");
   });
 
@@ -233,7 +255,7 @@ describe("listInvitations", () => {
       ],
       error: null,
     });
-    const res = await listInvitations();
+    const res = await listInvitations("org-1");
     expect(res.error).toBeNull();
     expect(res.data).toHaveLength(1);
     expect(res.data![0].id).toBe("inv1");

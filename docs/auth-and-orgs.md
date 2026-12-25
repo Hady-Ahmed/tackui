@@ -183,10 +183,14 @@ configured external provider. Register the exact
   Refreshes the `useInvitations` cache on accept/reject so the
   account-menu badge updates immediately.
 - `app/app/members/page.tsx` — roster and workspace member management.
-  Owners and admins can **Invite member** from this page when the plan
-  supports invitations. The pending list refreshes after sending. The
-  roster loads independently of pending invitations, which only workspace
-  owners and admins can request. Roster via `listMembers` — one role indicator per
+  Starts on the active workspace and offers tabs for two to four workspaces
+  or a picker for five or more. The selection applies to this page. It
+  leaves the active chat workspace in place. Owners and admins can **Invite
+  member** when the selected workspace's effective plan supports invitations.
+  The dialog names the destination and the pending list refreshes after sending.
+  The billing portal is available from the invitation dialog for the active
+  workspace. The roster loads independently of pending invitations, which
+  only workspace owners and admins can request. Roster via `listMembers` — one role indicator per
   row: the role select for viewers who can change the role, a static
   badge otherwise (read-only viewers, self rows, owner rows seen by
   non-owner managers). Remove a member (inline confirm) via
@@ -197,14 +201,13 @@ configured external provider. Register the exact
   button appears once `ownerCount > 1`). Cancel a pending invitation
   via `cancelInvitation` + `resetInvitationsCache`. Non-admins see
   only the roster + a **Leave** button on their own row (self-removal
-  via `removeMember` — better-auth guards the sole-owner case with
+  via `leaveWorkspace` — better-auth guards the sole-owner case with
   `YOU_CANNOT_LEAVE_THE_ORGANIZATION_AS_THE_ONLY_OWNER`; the UI hides
   the Leave button entirely when the viewer is the sole owner rather
   than offering a dead button). The Remove button hides when the
   target is an owner and the viewer isn't (server blocks admins from
-  removing owners). After every mutation the page calls
-  `useOrgs().refresh()` so the invite dialog's live seats counter +
-  the account-menu member count update everywhere. An **over-limit
+  removing owners). The page refreshes the workspace data after membership
+  and invitation changes so the invite dialog uses current seat counts. An **over-limit
   banner** (amber) surfaces the post-cancellation state where a
   downgraded Team org has more members than the Free 1-member cap —
   informational only. The invitation hook blocks new invites and
@@ -218,11 +221,13 @@ configured external provider. Register the exact
   `canManageAgents` check — members no longer see dead buttons that
   403.
 - `lib/org-members.ts` — typed wrappers around the better-auth
-  organization client (`listMembers`, `removeMember`,
+  organization client (`listMembers`, `removeMember`, `leaveWorkspace`,
   `updateMemberRole` (accepts `"owner"` for ownership transfer),
   `listInvitations` (filters to `status === "pending"` — better-auth
   returns all invitations incl. accepted/rejected/cancelled, never
-  deleting rows), `cancelInvitation`). Pure API mapping — returns
+  deleting rows), `cancelInvitation`). Reads and member mutations carry
+  the selected workspace ID. Cancellation uses the invitation ID and
+  Better Auth authorizes it against the invitation's workspace. These helpers return
   `{data, error}` with the error `code` preserved so the UI can map
   `YOU_CANNOT_LEAVE_THE_ORGANIZATION_AS_THE_ONLY_OWNER` and
   `YOU_ARE_NOT_ALLOWED_TO_DELETE_THIS_MEMBER` to friendly messages.

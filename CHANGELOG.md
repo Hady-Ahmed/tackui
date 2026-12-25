@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: Browse workspaces from Members.** The page opens on the active
+  workspace. Use its workspace tabs to view rosters and send invitations
+  while keeping your chat workspace active.
+
 - **Changed: Put workspace switching and members in the sidebar.** The
   active workspace is visible above Chat and Missions. Members can open
   the roster without loading pending invitations. Owners and admins can

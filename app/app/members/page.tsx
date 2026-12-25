@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useState, useRef, useCallback } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useAuthConfig } from "@/lib/auth/use-auth-config";
-import { useOrgs } from "@/lib/billing/use-orgs";
+import { useOrgs, type OrgMembership } from "@/lib/billing/use-orgs";
 import { useBilling } from "@/lib/billing/use-billing";
+import { getPlanLimits } from "@/lib/billing/plans";
 import { resetInvitationsCache } from "@/lib/billing/use-invitations";
 import { authClient } from "@/lib/auth/auth-client";
 import { BackToChat } from "@/components/back-to-chat";
@@ -12,6 +13,7 @@ import { InviteDialog } from "@/components/invite-dialog";
 import {
   listMembers,
   removeMember,
+  leaveWorkspace,
   updateMemberRole,
   listInvitations,
   cancelInvitation,
@@ -37,10 +39,115 @@ const ONLY_OWNER_CODE = "YOU_CANNOT_LEAVE_THE_ORGANIZATION_AS_THE_ONLY_OWNER";
 
 export default function MembersPage() {
   const { config, loading: configLoading } = useAuthConfig();
-  const { orgs, activeOrgId, refresh: refreshOrgs } = useOrgs();
+  const { orgs, activeOrgId, loading: orgsLoading, refresh: refreshOrgs } = useOrgs();
+  const router = useRouter();
+  const [viewedOrgId, setViewedOrgId] = useState<string>();
+  const id = useId();
+  const activeOrg = orgs.find((org) => org.id === activeOrgId);
+  const viewedOrg = orgs.find((org) => org.id === viewedOrgId) ?? activeOrg ?? orgs[0];
+  const workspaces = activeOrg ? [activeOrg, ...orgs.filter((org) => org.id !== activeOrgId)] : orgs;
+  const useTabs = workspaces.length > 1 && workspaces.length <= 4;
+
+  useEffect(() => {
+    if (!configLoading && config?.authDisabled) router.replace("/app");
+  }, [configLoading, config?.authDisabled, router]);
+
+  if (config?.authDisabled) return null;
+
+  return (
+    <div className="min-h-screen bg-zinc-50 dark:bg-black">
+      <div className="mx-auto max-w-2xl px-4 py-6 text-zinc-900 md:px-6 md:py-10 dark:text-zinc-100">
+        <header className="mb-6 flex items-center justify-between gap-3">
+          <h1 className="text-2xl font-semibold">Members</h1>
+          <BackToChat />
+        </header>
+
+        {configLoading || (!viewedOrg && orgsLoading) ? (
+          <p role="status" className="text-sm text-zinc-500">Loading workspaces…</p>
+        ) : !viewedOrg ? (
+          <div className="flex flex-wrap items-center gap-3">
+            <p role="alert" className="text-sm text-zinc-500">Couldn&apos;t load your workspaces.</p>
+            <button type="button" className="text-sm underline" onClick={refreshOrgs}>Retry</button>
+          </div>
+        ) : (
+          <>
+            {useTabs ? (
+              <div role="tablist" aria-label="Workspaces" className="mb-5 flex gap-1 overflow-x-auto rounded-lg bg-zinc-100 p-1 dark:bg-zinc-900">
+                {workspaces.map((org, index) => {
+                  const selected = org.id === viewedOrg.id;
+                  return (
+                    <button
+                      key={org.id}
+                      id={`${id}-${org.id}`}
+                      type="button"
+                      role="tab"
+                      aria-selected={selected}
+                      aria-controls={`${id}-roster`}
+                      tabIndex={selected ? 0 : -1}
+                      onClick={() => setViewedOrgId(org.id)}
+                      onKeyDown={(event) => {
+                        const { key } = event;
+                        if (key !== "Home" && key !== "End" && key !== "ArrowLeft" && key !== "ArrowRight") return;
+                        event.preventDefault();
+                        let next = 0;
+                        if (key === "End") next = workspaces.length - 1;
+                        if (key === "ArrowLeft") next = (index + workspaces.length - 1) % workspaces.length;
+                        if (key === "ArrowRight") next = (index + 1) % workspaces.length;
+                        setViewedOrgId(workspaces[next].id);
+                        event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>("[role=tab]")[next]?.focus();
+                      }}
+                      className="min-h-9 max-w-60 shrink-0 truncate rounded-md px-3 text-sm font-medium text-zinc-600 hover:text-zinc-950 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-500 aria-selected:bg-white aria-selected:text-zinc-950 aria-selected:shadow-xs dark:text-zinc-400 dark:hover:text-zinc-100 dark:aria-selected:bg-zinc-800 dark:aria-selected:text-zinc-50"
+                      title={org.name}
+                    >
+                      {org.name}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : workspaces.length > 1 && (
+              <label className="mb-5 block max-w-sm text-sm font-medium">
+                Workspace
+                <select value={viewedOrg.id} onChange={(event) => setViewedOrgId(event.target.value)}
+                  className="mt-1 block w-full rounded-lg border border-zinc-300 px-3 py-2 dark:border-zinc-700 dark:bg-zinc-900">
+                  {workspaces.map((org) => <option key={org.id} value={org.id}>{org.name}</option>)}
+                </select>
+              </label>
+            )}
+
+            <div id={useTabs ? `${id}-roster` : undefined} role={useTabs ? "tabpanel" : undefined}
+              aria-labelledby={useTabs ? `${id}-${viewedOrg.id}` : undefined} tabIndex={useTabs ? 0 : undefined}>
+              <WorkspaceRoster
+                key={viewedOrg.id}
+                workspace={viewedOrg}
+                isActive={viewedOrg.id === activeOrgId}
+                refreshOrgs={refreshOrgs}
+                onLeaveWorkspace={() => {
+                  refreshOrgs();
+                  if (viewedOrg.id === activeOrgId) {
+                    router.push("/app");
+                    router.refresh();
+                  } else {
+                    setViewedOrgId((selected) => selected === viewedOrg.id ? activeOrgId : selected);
+                  }
+                }}
+              />
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function WorkspaceRoster({ workspace, isActive, refreshOrgs, onLeaveWorkspace }: {
+  workspace: OrgMembership;
+  isActive: boolean;
+  refreshOrgs: () => void;
+  onLeaveWorkspace: () => void;
+}) {
   const { billing, loading: billingLoading } = useBilling();
   const { data: session } = authClient.useSession();
-  const router = useRouter();
+  const organizationId = workspace.id;
 
   const [members, setMembers] = useState<OrgMember[]>([]);
   const [invitations, setInvitations] = useState<SentInvitation[]>([]);
@@ -53,72 +160,50 @@ export default function MembersPage() {
   const [confirming, setConfirming] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const activeOrg = orgs.find((o) => o.id === activeOrgId);
   const myId = session?.user?.id;
-  const roles = activeOrg?.role.split(",").map((role) => role.trim()) ?? [];
+  const roles = workspace.role.split(",").map((role) => role.trim());
   const amOwner = roles.includes("owner");
   const canManage = amOwner || roles.includes("admin");
-  const canInvite = canManage && !billingLoading && (billing === null || billing.limits.maxMembers === null);
+  const limits = getPlanLimits(workspace.plan);
+  const canInvite = canManage && limits.maxMembers === null;
   const ownerCount = members.filter((m) =>
     m.role.split(",").map((r) => r.trim()).includes("owner"),
   ).length;
-  // Effective member cap for the active org — null = unlimited
-  // (self-host, or team per-seat uses billing.seats). Used by the
-  // over-limit banner: surfaces the post-cancellation state where a
-  // downgraded Team org has more members than the Free 1-member cap.
-  const memberCap =
-    billing === null
-      ? null
-      : (billing.limits.maxMembers ?? billing.seats);
+  const memberCap = limits.maxMembers ?? workspace.seats;
   const overMemberCap =
     canManage && memberCap !== null && members.length > memberCap;
 
-  const loadRoster = useCallback(async () => {
-    setLoading(true);
-    setRosterError(null);
-    try {
-      const result = await listMembers();
-      if (result.error) setRosterError(result.error.message);
-      else setMembers(result.data ?? []);
-    } catch {
-      setRosterError("Couldn't load workspace members. Try again.");
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const loadRoster = useCallback(() => {
+    return listMembers(organizationId).then(
+      (result) => {
+        setRosterError(result.error?.message ?? null);
+        if (!result.error) setMembers(result.data ?? []);
+      },
+      () => setRosterError("Couldn't load workspace members. Try again."),
+    ).finally(() => setLoading(false));
+  }, [organizationId]);
 
-  const loadPendingInvitations = useCallback(async () => {
-    setInvitationError(null);
-    try {
-      const result = await listInvitations();
-      if (result.error) setInvitationError(result.error.message);
-      else setInvitations(result.data ?? []);
-    } catch {
-      setInvitationError("Couldn't load pending invitations. Try again.");
-    }
-  }, []);
+  const latestInvitationRequest = useRef(0);
+  const loadPendingInvitations = useCallback(() => {
+    const request = ++latestInvitationRequest.current;
+    return listInvitations(organizationId).then(
+      (result) => {
+        if (request !== latestInvitationRequest.current) return;
+        setInvitationError(result.error?.message ?? null);
+        if (!result.error) setInvitations(result.data ?? []);
+      },
+      () => {
+        if (request === latestInvitationRequest.current) setInvitationError("Couldn't load pending invitations. Try again.");
+      },
+    );
+  }, [organizationId]);
 
-  // Redirect in solo mode (no multi-user meaning). Mirrors the account
-  // menu's gating — the link to this page is hidden in solo mode, but a
-  // direct navigation should bounce.
   useEffect(() => {
-    if (!configLoading && config?.authDisabled) {
-      router.replace("/app");
-    }
-  }, [configLoading, config?.authDisabled, router]);
-
-  const rosterLoader = useRef(loadRoster);
-  const invitationLoader = useRef(loadPendingInvitations);
+    void loadRoster();
+  }, [loadRoster]);
   useEffect(() => {
-    rosterLoader.current = loadRoster;
-    invitationLoader.current = loadPendingInvitations;
-  }, [loadRoster, loadPendingInvitations]);
-  useEffect(() => {
-    if (!configLoading && !config?.authDisabled) void rosterLoader.current();
-  }, [configLoading, config?.authDisabled]);
-  useEffect(() => {
-    if (!configLoading && !config?.authDisabled && canManage) void invitationLoader.current();
-  }, [activeOrgId, canManage, configLoading, config?.authDisabled]);
+    if (canManage) void loadPendingInvitations();
+  }, [canManage, loadPendingInvitations]);
 
   function messageFor(err: OrgMemberError, fallback: string): string {
     if (err.code === ONLY_OWNER_CODE) {
@@ -140,7 +225,7 @@ export default function MembersPage() {
     }
     setActioning(member.id);
     setConfirming(null);
-    const res = await removeMember(member.id);
+    const res = await removeMember(member.id, organizationId);
     setActioning(null);
     if (res.error) {
       setError(messageFor(res.error, "Failed to remove member"));
@@ -153,22 +238,18 @@ export default function MembersPage() {
 
   async function onLeave(member: OrgMember) {
     setActioning(member.id);
-    const res = await removeMember(member.id);
+    const res = await leaveWorkspace(organizationId);
     setActioning(null);
     if (res.error) {
       setError(messageFor(res.error, "Failed to leave workspace"));
       return;
     }
-    // Leaving clears the active org server-side; reload orgs + bounce
-    // to /app so the active-org context rehydrates.
-    refreshOrgs();
-    router.push("/app");
-    router.refresh();
+    onLeaveWorkspace();
   }
 
   async function onRoleChange(member: OrgMember, role: "member" | "admin" | "owner") {
     setActioning(member.id);
-    const res = await updateMemberRole(member.id, role);
+    const res = await updateMemberRole(member.id, role, organizationId);
     setActioning(null);
     if (res.error) {
       setError(messageFor(res.error, "Failed to update role"));
@@ -192,45 +273,39 @@ export default function MembersPage() {
     await loadPendingInvitations();
   }
 
-  if (configLoading) {
-    return (
-      <div className="min-h-screen bg-zinc-50 dark:bg-black">
-        <div className="mx-auto max-w-2xl px-4 py-6 md:px-6 md:py-10 text-sm text-zinc-500">
-          Loading…
-        </div>
-      </div>
-    );
-  }
-  if (config?.authDisabled) {
-    return null;
-  }
-
   return (
-    <div className="min-h-screen bg-zinc-50 dark:bg-black">
-      <div className="mx-auto max-w-2xl px-4 py-6 md:px-6 md:py-10 text-zinc-900 dark:text-zinc-100">
-        <header className="mb-8 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="text-2xl font-semibold text-zinc-900 dark:text-zinc-50">
-              Members
-            </h1>
-            <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
-              {activeOrg
-                ? `${activeOrg.name}${activeOrg.seats !== null ? ` · ${activeOrg.memberCount}/${activeOrg.seats} seats` : ""}`
-                : "Workspace members."}
+    <>
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 pb-3 dark:border-zinc-800">
+        <div className="min-w-0">
+          <h2 className="break-words text-lg font-semibold">{workspace.name}</h2>
+          {(isActive || workspace.seats !== null) && (
+            <p className="mt-0.5 text-sm text-zinc-500 dark:text-zinc-400">
+              {isActive && "Active in chat"}
+              {isActive && workspace.seats !== null && " · "}
+              {workspace.seats !== null && `${workspace.memberCount}/${workspace.seats} seats`}
             </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {canInvite && (
-              <button type="button" onClick={() => setInviteOpen(true)}
-                className="rounded-lg bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700">
-                Invite member
-              </button>
-            )}
-            <BackToChat />
-          </div>
-        </header>
+          )}
+        </div>
+        {canInvite && (
+          <button type="button" onClick={() => setInviteOpen(true)}
+            className="rounded-lg bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700">
+            Invite member
+          </button>
+        )}
+      </div>
 
-        {canInvite && <InviteDialog open={inviteOpen} onClose={() => setInviteOpen(false)} onInvited={loadPendingInvitations} />}
+      {canInvite && (
+        <InviteDialog
+          open={inviteOpen}
+          workspace={workspace}
+          canManageSeats={isActive && !billingLoading && billing !== null}
+          onClose={() => setInviteOpen(false)}
+          onInvited={() => {
+            refreshOrgs();
+            void loadPendingInvitations();
+          }}
+        />
+      )}
 
       {error && (
         <div className="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
@@ -254,15 +329,15 @@ export default function MembersPage() {
               members or upgrades. */}
           {overMemberCap && (
             <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-700 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-300">
-              Your workspace is over the {billing!.limits.label} plan&apos;s{" "}
+              This workspace is over the {limits.label} plan&apos;s{" "}
               {memberCap}-member limit. Remove {members.length - memberCap}{" "}
-              member{members.length - memberCap === 1 ? "" : "s"} or upgrade in
-              the account menu.
+              member{members.length - memberCap === 1 ? "" : "s"} to get within the limit.
+              {billing && (isActive ? " You can also upgrade from the account menu." : " Make this workspace active in chat to upgrade from its account menu.")}
             </div>
           )}
 
           {/* Members roster */}
-          <h2 className="sr-only">Workspace members</h2>
+          <h3 className="sr-only">Workspace roster</h3>
           {rosterError ? (
             <div className="mt-2 flex flex-wrap items-center gap-3">
               <p role="alert" className="text-sm text-red-700 dark:text-red-300">{rosterError}</p>
@@ -383,9 +458,9 @@ export default function MembersPage() {
           {/* Pending invitations */}
           {canManage && (invitations.length > 0 || invitationError) && (
             <>
-              <h2 className="mt-8 text-sm font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+              <h3 className="mt-8 text-sm font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
                 Pending invitations
-              </h2>
+              </h3>
               {invitationError && (
                 <div className="mt-2 flex flex-wrap items-center gap-3">
                   <p role="alert" className="text-sm text-red-700 dark:text-red-300">{invitationError}</p>
@@ -423,7 +498,6 @@ export default function MembersPage() {
           )}
         </>
       )}
-      </div>
-    </div>
+    </>
   );
 }
