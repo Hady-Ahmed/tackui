@@ -35,9 +35,9 @@ const catalog = {
       available: true,
       enabled: false,
       class_name: "TavilyTools",
-      label: "Tavily",
-      functions: ["web_search"],
-      credentials: [],
+      label: "Tavily tools",
+      functions: ["web_search_using_tavily"],
+      credentials: [{ arg: "api_key", dep_key: "tavily_api_key", env: "TAVILY_API_KEY", label: "Api key" }],
       deliverable: true,
     },
     {
@@ -46,9 +46,20 @@ const catalog = {
       enabled: true,
       class_name: "WebTools",
       label: "Web",
-      functions: ["web_search"],
+      functions: ["search_web"],
       credentials: [],
       deliverable: true,
+    },
+    {
+      slug: "etsy",
+      available: true,
+      enabled: false,
+      class_name: "EtsyTools",
+      label: "Etsy",
+      functions: ["get_shop"],
+      credentials: [{ arg: "keystring", dep_key: "etsy_keystring", env: "ETSY_KEYSTRING", label: "Keystring" }],
+      deliverable: true,
+      connection: "etsy",
     },
   ],
 };
@@ -74,7 +85,7 @@ function stubCatalogFetch(put: { ok: boolean; status?: number; body?: unknown })
 async function renderLoaded(section: "models" | "tools" = "tools") {
   render(<PlatformAdmin section={section} />);
   // The first toolkit checkbox only exists once the GET has landed.
-  await screen.findByLabelText("Enable TavilyTools");
+  await screen.findByLabelText("Enable Tavily");
 }
 
 /** The card that owns a toolkit checkbox — the ToolRow root. */
@@ -112,7 +123,7 @@ describe("PlatformAdmin — save feedback is brought into view (#631)", () => {
     await renderLoaded();
     expect(scrollIntoViewMock).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByLabelText("Enable TavilyTools"));
+    fireEvent.click(screen.getByLabelText("Enable Tavily"));
     fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
 
     await screen.findByText("Catalog saved.");
@@ -133,7 +144,7 @@ describe("PlatformAdmin — save feedback is brought into view (#631)", () => {
     });
     await renderLoaded();
 
-    fireEvent.click(screen.getByLabelText("Enable TavilyTools"));
+    fireEvent.click(screen.getByLabelText("Enable Tavily"));
     fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
 
     await screen.findByText("The platform rejected the catalog.");
@@ -145,19 +156,20 @@ describe("PlatformAdmin — save feedback is brought into view (#631)", () => {
   });
 });
 
-const DISABLE_NOTE = "Disabling this toolkit stops agents that use it.";
+const DISABLE_NOTE = "After you save, agents that use Web will lose access to its tools.";
 
 describe("PlatformAdmin — the toolkit disable warning follows the saved state (#632)", () => {
   it("does not warn when a saved-off toolkit is ticked", async () => {
     stubCatalogFetch({ ok: true });
     await renderLoaded();
-    const toggle = screen.getByLabelText("Enable TavilyTools");
+    const toggle = screen.getByLabelText("Enable Tavily");
     const row = toolRow(toggle);
     expect(within(row).queryByText(DISABLE_NOTE)).toBeNull();
 
     fireEvent.click(toggle);
 
     expect((toggle as HTMLInputElement).checked).toBe(true);
+    expect(within(row).getByText("Will enable on save")).toBeTruthy();
     // Enabling stops nothing — the warning belongs to the saved-on state.
     expect(within(row).queryByText(DISABLE_NOTE)).toBeNull();
   });
@@ -165,7 +177,7 @@ describe("PlatformAdmin — the toolkit disable warning follows the saved state 
   it("warns only while a saved-on toolkit is unticked, before Save", async () => {
     stubCatalogFetch({ ok: true });
     await renderLoaded();
-    const toggle = screen.getByLabelText("Enable WebTools");
+    const toggle = screen.getByLabelText("Enable Web");
     const row = toolRow(toggle);
     // An enabled row at rest is quiet — the note belongs to the pending
     // disable, not to the enabled state.
@@ -174,6 +186,7 @@ describe("PlatformAdmin — the toolkit disable warning follows the saved state 
     fireEvent.click(toggle);
 
     expect((toggle as HTMLInputElement).checked).toBe(false);
+    expect(within(row).getByText("Will disable on save")).toBeTruthy();
     // The pending disable is exactly when the consequence matters, so the
     // note appears until the save lands and the row refreshes as off.
     expect(within(row).getByText(DISABLE_NOTE)).toBeTruthy();
@@ -183,6 +196,46 @@ describe("PlatformAdmin — the toolkit disable warning follows the saved state 
 
     expect((toggle as HTMLInputElement).checked).toBe(true);
     expect(within(row).queryByText(DISABLE_NOTE)).toBeNull();
+    expect(within(row).queryByText("Will disable on save")).toBeNull();
+  });
+});
+
+describe("PlatformAdmin — toolkit browsing and setup", () => {
+  it("matches plain-language searches against toolkit functions in either word order", async () => {
+    stubCatalogFetch({ ok: true });
+    await renderLoaded();
+
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search toolkits" }), { target: { value: "Web search" } });
+
+    expect(screen.getByRole("checkbox", { name: "Enable Tavily" })).toBeTruthy();
+    expect(screen.getByRole("checkbox", { name: "Enable Web" })).toBeTruthy();
+    expect(screen.queryByRole("checkbox", { name: "Enable Etsy" })).toBeNull();
+  });
+
+  it("keeps the enabled count and filter tied to the saved state while editing", async () => {
+    stubCatalogFetch({ ok: true });
+    await renderLoaded();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Enable Tavily" }));
+    fireEvent.click(screen.getByRole("button", { name: "Enabled" }));
+
+    expect(screen.queryByRole("checkbox", { name: "Enable Tavily" })).toBeNull();
+    const web = screen.getByRole("checkbox", { name: "Enable Web" });
+    fireEvent.click(web);
+
+    expect(screen.getByRole("heading", { name: /1 of 3 enabled/ })).toBeTruthy();
+    expect(screen.getByRole("checkbox", { name: "Enable Web" })).toBe(web);
+    expect(within(toolRow(web)).getByText("Will disable on save")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "All" }));
+    expect(screen.getByText("Will enable on save")).toBeTruthy();
+  });
+
+  it("explains keys and connected accounts and keeps raw fields in Details", async () => {
+    stubCatalogFetch({ ok: true });
+    await renderLoaded();
+    expect(screen.getByText("Requires Tavily API key")).toBeTruthy();
+    expect(screen.getByText("Requires Etsy connection")).toBeTruthy();
+    expect(screen.getByText("TAVILY_API_KEY").closest("details")?.open).toBe(false);
+    expect(screen.getByText("etsy_keystring").closest("details")?.open).toBe(false);
   });
 });
 
@@ -219,7 +272,7 @@ describe("PlatformAdmin — one catalog section per admin tab (#635)", () => {
     stubCatalogFetch({ ok: true });
     const { rerender } = render(<PlatformAdmin section="tools" />);
 
-    const toggle = await screen.findByLabelText("Enable TavilyTools");
+    const toggle = await screen.findByLabelText("Enable Tavily");
     fireEvent.click(toggle);
     expect((toggle as HTMLInputElement).checked).toBe(true);
     expect(screen.getByRole("button", { name: "Save 1 change" })).toBeTruthy();
@@ -228,17 +281,17 @@ describe("PlatformAdmin — one catalog section per admin tab (#635)", () => {
     // the toolkit change — the same component instance owns both drafts.
     rerender(<PlatformAdmin section="models" />);
     expect(
-      screen.getByLabelText("Enable TavilyTools").closest("section")?.hidden,
+      screen.getByLabelText("Enable Tavily").closest("section")?.hidden,
     ).toBe(true);
     expect(screen.getByRole("button", { name: "Save 1 change" })).toBeTruthy();
 
     // Back on Tools, the unsaved tick is still there.
     rerender(<PlatformAdmin section="tools" />);
     expect(
-      screen.getByLabelText("Enable TavilyTools").closest("section")?.hidden,
+      screen.getByLabelText("Enable Tavily").closest("section")?.hidden,
     ).toBe(false);
     expect(
-      (screen.getByLabelText("Enable TavilyTools") as HTMLInputElement).checked,
+      (screen.getByLabelText("Enable Tavily") as HTMLInputElement).checked,
     ).toBe(true);
     expect(screen.getByRole("button", { name: "Save 1 change" })).toBeTruthy();
   });

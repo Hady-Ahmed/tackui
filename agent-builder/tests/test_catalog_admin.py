@@ -433,6 +433,15 @@ def test_admin_routes_reject_user_tokens(bare_client):
     )
 
 
+def test_admin_tool_catalog_declares_connection_setup(bare_client):
+    response = bare_client.get("/platform/catalog/tools", headers=admin_headers(sub="frontend-service"))
+    assert response.status_code == 200
+    tools = {tool["slug"]: tool for tool in response.json()["tools"]}
+    assert tools["etsy"]["connection"] == "etsy"
+    assert tools["tavily"]["connection"] is None
+    assert tools["tavily"]["credentials"][0]["env"] == "TAVILY_API_KEY"
+
+
 def test_combined_catalog_validates_both_halves_before_saving(bare_client, bare_app):
     admin = admin_headers(sub="frontend-service")
     db = bare_app.state.catalog.db

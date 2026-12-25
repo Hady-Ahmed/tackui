@@ -1215,6 +1215,7 @@ export interface PlatformCatalogTool {
   label: string;
   functions: string[];
   credentials: Array<{ dep_key: string; env: string; arg: string; label: string }>;
+  connection?: string | null;
   /** false = has credential-shaped env vars with no delivery path. */
   deliverable: boolean;
 }

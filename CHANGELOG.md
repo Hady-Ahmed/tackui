@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: Make Admin toolkits easier to find and configure.** Search by
+  name or capability, filter enabled toolkits, and see what setup each needs.
+  Pending changes and the impact of disabling a toolkit are visible before saving.
+
 - **Changed: Make Admin model setup easier to use.** Browse live model lists
   from supported providers, follow provider documentation, or enter a custom
   ID. Model tests explain missing server keys and show Passed or a failure reason.

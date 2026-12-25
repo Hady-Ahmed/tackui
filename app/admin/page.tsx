@@ -131,8 +131,8 @@ function AdminPageContent() {
             <p className="mb-6 text-sm text-zinc-500 dark:text-zinc-400">
               {tab === "models"
                 ? "Choose which models the agent builder offers. Browse supported providers or enter a model ID. A provider is enabled once you save at least one model."
-                : "What the agent builder offers. Tick the toolkits the builder may attach — function lists and credential chips are derived from the platform's discovery scan."}{" "}
-              Models and Tools save together, without a restart.
+                : "Choose which toolkits are available in the agent builder across workspaces. People using them supply any required keys or connect their accounts."}
+              {tab === "models" && " Models and Tools save together, without a restart."}
             </p>
             <PlatformAdmin section={tab} />
           </div>

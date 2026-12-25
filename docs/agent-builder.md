@@ -326,11 +326,14 @@ even when the server key is missing.
   view when it appears: the Save bar is sticky at the bottom, so a save
   from deep in the catalog must not strand the confirmation above the
   fold while the green notice's 8s clock runs (#631).
-- **The disable warning tracks a pending disable** — "Disabling this
-  toolkit stops agents that use it" appears only while a saved-on
-  toolkit is unticked (nothing persists until Save): enabled rows are
-  quiet at rest, re-ticking clears it, and the post-save refresh — now
-  off — removes it. Ticking a saved-off toolkit never shows it (#632).
+- **Toolkit availability takes effect on Save.** The **Enabled** filter
+  and count use the saved catalog. A changed row shows **Will enable on
+  save** or **Will disable on save**. The disable warning explains that
+  agents using the toolkit will lose access to its tools after saving.
+- **Toolkit search matches names and capabilities.** Cards use readable
+  names and indicate when a toolkit needs an API key, other credentials,
+  or a connected account. **Details** keeps the toolkit ID, function names,
+  and credential fields available for troubleshooting.
 - **Tool gating is deliverable-gated:** a toolkit whose credential envs
   have no delivery path (a cred-shaped env with no matching constructor
   arg) stays visible but can't be enabled.

@@ -131,6 +131,7 @@ def _tools_payload(state: CatalogState) -> dict:
                     "label": slug,
                     "functions": [],
                     "credentials": [],
+                    "connection": None,
                     "deliverable": False,
                 }
             )
@@ -147,6 +148,7 @@ def _tools_payload(state: CatalogState) -> dict:
                     {"dep_key": c.dep_key, "env": c.env, "arg": c.arg, "label": c.label}
                     for c in entry.credentials
                 ],
+                "connection": entry.connection,
                 "deliverable": entry.deliverable,
             }
         )
