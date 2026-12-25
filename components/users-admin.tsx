@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback, useRef } from "react";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { authClient } from "@/lib/auth/auth-client";
 
 interface UserRow {
@@ -12,6 +13,12 @@ interface UserRow {
   createdAt: Date | null;
 }
 
+type ConfirmableChange =
+  | { type: "role"; user: UserRow; role: "user" | "admin" }
+  | { type: "ban"; user: UserRow };
+
+type AccessChange = ConfirmableChange | { type: "unban"; user: UserRow };
+
 export function UsersAdmin() {
   const TRANSPORT_ERROR = "Couldn't reach the server — please try again.";
   const REFRESH_ERROR = "Couldn't refresh the list — the change was saved.";
@@ -20,6 +27,7 @@ export function UsersAdmin() {
   const [initialLoading, setInitialLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [actioning, setActioning] = useState<string | null>(null);
+  const [confirmation, setConfirmation] = useState<ConfirmableChange | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [refreshError, setRefreshError] = useState<string | null>(null);
   // A failed list load must never render "Users (0)" / "No users found."
@@ -114,59 +122,83 @@ export function UsersAdmin() {
   if (!session || session.user.role !== "admin") {
     return null;
   }
+  const currentUserId = session.user.id;
 
-  const handleSetRole = async (userId: string, role: "user" | "admin") => {
-    if (actioning === userId) return;
+  async function applyChange(change: AccessChange) {
+    const { type, user: { id: userId } } = change;
+    if (actioning !== null || userId === currentUserId) return;
     setActioning(userId);
     setError(null);
     setRefreshError(null);
     try {
-      let result: Awaited<ReturnType<typeof authClient.admin.setRole>>;
-      try {
-        result = await authClient.admin.setRole({ userId, role });
-      } catch {
-        setError(TRANSPORT_ERROR);
-        return;
-      }
+      const result = type === "role"
+        ? await authClient.admin.setRole({ userId, role: change.role })
+        : type === "ban"
+          ? await authClient.admin.banUser({ userId })
+          : await authClient.admin.unbanUser({ userId });
       if (result.error) {
-        setError(result.error.message ?? "Failed to set role");
+        setError(result.error.message ?? (type === "role" ? "Failed to set role" : `Failed to ${type} user`));
         return;
       }
       // The row stays busy until the follow-up refresh settles.
       await loadUsers("refresh");
+    } catch {
+      setError(TRANSPORT_ERROR);
     } finally {
       setActioning(null);
+      setConfirmation(null);
     }
-  };
+  }
 
-  const handleToggleBan = async (userId: string, currentlyBanned: boolean) => {
-    if (actioning === userId) return;
-    setActioning(userId);
-    setError(null);
-    setRefreshError(null);
-    try {
-      let result: Awaited<ReturnType<typeof authClient.admin.banUser>>;
-      try {
-        result = currentlyBanned
-          ? await authClient.admin.unbanUser({ userId })
-          : await authClient.admin.banUser({ userId });
-      } catch {
-        setError(TRANSPORT_ERROR);
-        return;
-      }
-      if (result.error) {
-        setError(
-          result.error.message ??
-            (currentlyBanned ? "Failed to unban user" : "Failed to ban user"),
-        );
-        return;
-      }
-      // The row stays busy until the follow-up refresh settles.
-      await loadUsers("refresh");
-    } finally {
-      setActioning(null);
+  function roleSelect(user: UserRow) {
+    return (
+      <select
+        value={user.role}
+        aria-label={`Platform role for ${user.name || user.email}`}
+        onChange={(event) => {
+          const role = event.target.value;
+          if (actioning !== null || confirmation || user.id === currentUserId || user.role === role) return;
+          if (role === "user" || role === "admin") setConfirmation({ type: "role", user, role });
+        }}
+        disabled={user.id === currentUserId}
+        aria-disabled={actioning !== null || undefined}
+        className="rounded border border-zinc-200 px-2 py-1 text-xs dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-50 disabled:opacity-50"
+      >
+        {user.role !== "user" && user.role !== "admin" && <option value={user.role} disabled>{user.role}</option>}
+        <option value="user">User</option>
+        <option value="admin">Platform admin</option>
+      </select>
+    );
+  }
+
+  function banButton(user: UserRow) {
+    return (
+      <button
+        type="button"
+        onClick={() => {
+          if (actioning !== null || confirmation || user.id === currentUserId) return;
+          if (user.banned) void applyChange({ type: "unban", user });
+          else setConfirmation({ type: "ban", user });
+        }}
+        disabled={user.id === currentUserId}
+        aria-disabled={actioning !== null || undefined}
+        className="text-xs font-medium text-zinc-600 hover:underline disabled:opacity-50 dark:text-zinc-400"
+      >
+        {user.banned ? "Unban" : "Ban"}
+      </button>
+    );
+  }
+
+  function changeMessage(change: ConfirmableChange) {
+    const { name, email } = change.user;
+    const person = name ? `${name} (${email})` : email;
+    if (change.type === "role") {
+      return change.role === "admin"
+        ? `Make ${person} a platform admin? They’ll be able to manage users, catalog listings, models, and tools across this deployment.`
+        : `Change the platform role for ${person} to User? This removes their platform admin permissions.`;
     }
-  };
+    return `Ban ${person}? They’ll be signed out and blocked from signing in to this deployment until you unban them.`;
+  }
 
   if (initialLoading) {
     return (
@@ -189,8 +221,23 @@ export function UsersAdmin() {
           <span className="text-xs text-zinc-400">Refreshing…</span>
         )}
       </div>
+      <p className="mb-4 text-sm text-zinc-500 dark:text-zinc-400">
+        Platform roles and bans apply across all workspaces in this deployment.
+      </p>
+      {confirmation && (
+        <ConfirmDialog
+          label={confirmation.type === "role" ? "Change platform role" : "Ban user"}
+          message={changeMessage(confirmation)}
+          confirmLabel={confirmation.type === "role" ? "Change role" : "Ban user"}
+          confirmingLabel={confirmation.type === "role" ? "Saving…" : "Banning…"}
+          tone={confirmation.type === "role" ? "primary" : "danger"}
+          busy={actioning !== null}
+          onCancel={() => setConfirmation(null)}
+          onConfirm={() => void applyChange(confirmation)}
+        />
+      )}
       {error && (
-        <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
+        <div role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
           {error}
         </div>
       )}
@@ -218,7 +265,7 @@ export function UsersAdmin() {
                 <tr>
                   <th className="px-4 py-2">Name</th>
                   <th className="px-4 py-2">Email</th>
-                  <th className="px-4 py-2">Role</th>
+                  <th className="px-4 py-2">Platform role</th>
                   <th className="px-4 py-2">Status</th>
                   <th className="px-4 py-2 text-right">Actions</th>
                 </tr>
@@ -240,16 +287,7 @@ export function UsersAdmin() {
                       {user.email}
                     </td>
                     <td className="px-4 py-3">
-                      <select
-                        value={user.role}
-                        onChange={(e) => handleSetRole(user.id, e.target.value as "user" | "admin")}
-                        disabled={user.id === session.user.id}
-                        aria-disabled={actioning === user.id || undefined}
-                        className="rounded border border-zinc-200 px-2 py-1 text-xs dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-50 disabled:opacity-50"
-                      >
-                        <option value="user">user</option>
-                        <option value="admin">admin</option>
-                      </select>
+                      {roleSelect(user)}
                     </td>
                     <td className="px-4 py-3">
                       {user.banned ? (
@@ -263,14 +301,7 @@ export function UsersAdmin() {
                       )}
                     </td>
                     <td className="px-4 py-3 text-right">
-                      <button
-                        onClick={() => handleToggleBan(user.id, user.banned)}
-                        disabled={user.id === session.user.id}
-                        aria-disabled={actioning === user.id || undefined}
-                        className="text-xs font-medium text-zinc-600 hover:underline disabled:opacity-50 dark:text-zinc-400"
-                      >
-                        {user.banned ? "Unban" : "Ban"}
-                      </button>
+                      {banButton(user)}
                     </td>
                   </tr>
                 ))}
@@ -309,24 +340,10 @@ export function UsersAdmin() {
                   )}
                 </div>
                 <div className="mt-3 flex flex-wrap items-center gap-3">
-                  <select
-                    value={user.role}
-                    onChange={(e) => handleSetRole(user.id, e.target.value as "user" | "admin")}
-                    disabled={user.id === session.user.id}
-                    aria-disabled={actioning === user.id || undefined}
-                    className="rounded border border-zinc-200 px-2 py-1 text-xs dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-50 disabled:opacity-50"
-                  >
-                    <option value="user">user</option>
-                    <option value="admin">admin</option>
-                  </select>
-                  <button
-                    onClick={() => handleToggleBan(user.id, user.banned)}
-                    disabled={user.id === session.user.id}
-                    aria-disabled={actioning === user.id || undefined}
-                    className="text-xs font-medium text-zinc-600 hover:underline disabled:opacity-50 dark:text-zinc-400"
-                  >
-                    {user.banned ? "Unban" : "Ban"}
-                  </button>
+                  <label className="flex flex-wrap items-center gap-2 text-xs font-medium text-zinc-600 dark:text-zinc-400">
+                    Platform role {roleSelect(user)}
+                  </label>
+                  {banButton(user)}
                 </div>
               </li>
             ))}

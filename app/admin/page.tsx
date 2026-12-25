@@ -12,11 +12,12 @@ import { authClient } from "@/lib/auth/auth-client";
 import { useAuthConfig } from "@/lib/auth/use-auth-config";
 
 /**
- * Platform admin — one page with three tabs (#634, split in #635):
+ * Platform admin — one page with four tabs:
  *
- * - Catalog & users (`/admin`) — global catalog templates + user management
+ * - Catalog (`/admin`) — global catalog templates
  * - Models (`/admin?tab=models`) — the agent builder's model providers
  * - Tools (`/admin?tab=tools`) — the toolkits the builder may attach
+ * - Users (`/admin?tab=users`) — platform roles and account access
  *
  * Every surface is cross-org and gated to platform admins
  * (role === "admin") — org owners/admins are NOT platform admins. Solo
@@ -30,7 +31,7 @@ function tabFromSearch(searchParams: {
   get(name: string): string | null;
 }): AdminTab {
   const tab = searchParams.get("tab");
-  return tab === "models" || tab === "tools" ? tab : "catalog";
+  return tab === "models" || tab === "tools" || tab === "users" ? tab : "catalog";
 }
 
 function LoadingScreen() {
@@ -111,12 +112,16 @@ function AdminPageContent() {
 
         <AdminNav active={tab} />
 
-        {tab === "catalog" ? (
-          <>
-            <CatalogAdmin />
-            <UsersAdmin />
-          </>
-        ) : (
+        {tab === "catalog" && <CatalogAdmin />}
+
+        {tab === "users" && (authDisabled ? (
+          <section>
+            <h2 className="text-lg font-semibold">Users</h2>
+            <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">User management is available when sign-in is enabled.</p>
+          </section>
+        ) : <UsersAdmin />)}
+
+        {(tab === "models" || tab === "tools") && (
           // Models and Tools mount the SAME PlatformAdmin instance at this
           // position, so switching between those two tabs keeps every draft
           // (and the unsaved-changes guard) alive — the tab only chooses

@@ -125,6 +125,20 @@ function selectFor(name: string): HTMLSelectElement {
   return within(rowFor(name)).getByRole("combobox") as HTMLSelectElement;
 }
 
+function confirm(label: "Change role" | "Ban user") {
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: label }));
+}
+
+function changeRole(select: HTMLSelectElement, role: "user" | "admin") {
+  fireEvent.change(select, { target: { value: role } });
+  confirm("Change role");
+}
+
+function ban(name: string) {
+  fireEvent.click(within(rowFor(name)).getByRole("button", { name: "Ban" }));
+  confirm("Ban user");
+}
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((r) => {
@@ -227,6 +241,55 @@ describe("UsersAdmin — transport failures (#603)", () => {
     expect(screen.queryByText(TRANSPORT_COPY)).toBeNull();
   });
 
+  it("names the user and explains both platform role changes before any request", async () => {
+    stubConfig();
+    listUsers.mockResolvedValueOnce({
+      data: { users: [SELF, ADA, { ...BOB, role: "admin" }] },
+      error: null,
+    });
+    render(<UsersAdmin />);
+
+    const promote = await waitFor(() => selectFor(ADA.name));
+    expect(within(table()).getByRole("columnheader", { name: "Platform role" })).toBeTruthy();
+    expect(promote.getAttribute("aria-label")).toBe(`Platform role for ${ADA.name}`);
+    promote.focus();
+    fireEvent.change(promote, { target: { value: "admin" } });
+    const dialog = screen.getByRole("dialog", { name: "Change platform role" });
+    expect(within(dialog).getByText(/Make Ada Lovelace \(ada@example.com\) a platform admin/)).toBeTruthy();
+    expect(within(dialog).getByText(/manage users, catalog listings, models, and tools/)).toBeTruthy();
+    expect(setRole).not.toHaveBeenCalled();
+    expect(promote.value).toBe("user");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(document.activeElement).toBe(promote);
+
+    fireEvent.change(selectFor(BOB.name), { target: { value: "user" } });
+    const demotion = screen.getByRole("dialog", { name: "Change platform role" });
+    expect(within(demotion).getByText(/Bob Stone \(bob@example.com\) to User/)).toBeTruthy();
+    expect(within(demotion).getByText(/removes their platform admin permissions/)).toBeTruthy();
+    fireEvent.keyDown(within(demotion).getByRole("button", { name: "Cancel" }), { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(setRole).not.toHaveBeenCalled();
+  });
+
+  it("names the account and explains that a ban ends access until unbanned", async () => {
+    stubConfig();
+    listUsers.mockResolvedValueOnce({ data: { users: [SELF, ADA] }, error: null });
+    render(<UsersAdmin />);
+
+    await screen.findByText("Users (2)");
+    const button = within(rowFor(ADA.name)).getByRole("button", { name: "Ban" });
+    button.focus();
+    fireEvent.click(button);
+    const dialog = screen.getByRole("dialog", { name: "Ban user" });
+    expect(within(dialog).getByText(/Ban Ada Lovelace \(ada@example.com\)/)).toBeTruthy();
+    expect(within(dialog).getByText(/signed out and blocked from signing in to this deployment until you unban them/)).toBeTruthy();
+    expect(banUser).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(banUser).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(button);
+  });
+
   it("a setRole rejection shows the transport copy, keeps the row, and does not reload", async () => {
     stubConfig();
     listUsers.mockResolvedValueOnce({
@@ -238,7 +301,7 @@ describe("UsersAdmin — transport failures (#603)", () => {
     render(<UsersAdmin />);
 
     const select = await waitFor(() => selectFor("Ada Lovelace"));
-    fireEvent.change(select, { target: { value: "admin" } });
+    changeRole(select, "admin");
 
     expect(await screen.findByText(TRANSPORT_COPY)).toBeTruthy();
     expect(setRole).toHaveBeenCalledWith({ userId: ADA.id, role: "admin" });
@@ -262,7 +325,7 @@ describe("UsersAdmin — transport failures (#603)", () => {
     render(<UsersAdmin />);
 
     const select = await waitFor(() => selectFor("Ada Lovelace"));
-    fireEvent.change(select, { target: { value: "admin" } });
+    changeRole(select, "admin");
 
     expect(await screen.findByText("Admins can't be demoted here")).toBeTruthy();
     expect(screen.queryByText(TRANSPORT_COPY)).toBeNull();
@@ -280,7 +343,7 @@ describe("UsersAdmin — transport failures (#603)", () => {
     render(<UsersAdmin />);
 
     await screen.findByText("Users (2)");
-    fireEvent.click(within(rowFor("Ada Lovelace")).getByRole("button", { name: "Ban" }));
+    ban("Ada Lovelace");
 
     expect(await screen.findByText(TRANSPORT_COPY)).toBeTruthy();
     expect(banUser).toHaveBeenCalledWith({ userId: ADA.id });
@@ -325,10 +388,10 @@ describe("UsersAdmin — transport failures (#603)", () => {
     render(<UsersAdmin />);
 
     const select = await waitFor(() => selectFor("Ada Lovelace"));
-    fireEvent.change(select, { target: { value: "admin" } });
+    changeRole(select, "admin");
     expect(await screen.findByText(TRANSPORT_COPY)).toBeTruthy();
 
-    fireEvent.change(select, { target: { value: "admin" } });
+    changeRole(select, "admin");
     // The handler clears the prior error before its request, so the banner
     // is gone while the retry is still in flight.
     await waitFor(() => expect(screen.queryByText(TRANSPORT_COPY)).toBeNull());
@@ -350,7 +413,7 @@ describe("UsersAdmin — transport failures (#603)", () => {
     render(<UsersAdmin />);
 
     const select = await waitFor(() => selectFor("Ada Lovelace"));
-    fireEvent.change(select, { target: { value: "admin" } });
+    changeRole(select, "admin");
 
     await waitFor(() => expect(listUsers).toHaveBeenCalledTimes(2));
     expect(setRole).toHaveBeenCalledWith({ userId: ADA.id, role: "admin" });
@@ -370,7 +433,7 @@ describe("UsersAdmin — transport failures (#603)", () => {
     render(<UsersAdmin />);
 
     await screen.findByText("Users (2)");
-    fireEvent.click(within(rowFor("Ada Lovelace")).getByRole("button", { name: "Ban" }));
+    ban("Ada Lovelace");
 
     await waitFor(() => expect(listUsers).toHaveBeenCalledTimes(2));
     expect(banUser).toHaveBeenCalledWith({ userId: ADA.id });
@@ -397,14 +460,10 @@ describe("UsersAdmin — transport failures (#603)", () => {
     render(<UsersAdmin />);
 
     await screen.findByText("Users (2)");
-    fireEvent.click(
-      within(rowFor("Ada Lovelace")).getByRole("button", { name: "Ban" }),
-    );
+    ban("Ada Lovelace");
     expect(await screen.findByText(TRANSPORT_COPY)).toBeTruthy();
 
-    fireEvent.click(
-      within(rowFor("Ada Lovelace")).getByRole("button", { name: "Ban" }),
-    );
+    ban("Ada Lovelace");
     await waitFor(() => expect(screen.queryByText(TRANSPORT_COPY)).toBeNull());
 
     retry.resolve({ error: null });
@@ -423,9 +482,7 @@ describe("UsersAdmin — transport failures (#603)", () => {
     render(<UsersAdmin />);
 
     await screen.findByText("Users (2)");
-    fireEvent.click(
-      within(rowFor("Ada Lovelace")).getByRole("button", { name: "Ban" }),
-    );
+    ban("Ada Lovelace");
 
     expect(await screen.findByText(REFRESH_COPY)).toBeTruthy();
     // The succeeded action's reload failed: the loaded table must stay,
@@ -448,7 +505,7 @@ describe("UsersAdmin — transport failures (#603)", () => {
     render(<UsersAdmin />);
 
     const select = await waitFor(() => selectFor("Ada Lovelace"));
-    fireEvent.change(select, { target: { value: "admin" } });
+    changeRole(select, "admin");
 
     await waitFor(() => expect(listUsers).toHaveBeenCalledTimes(2));
     // The old rows and count stay put; only the small inline indicator and
@@ -479,9 +536,7 @@ describe("UsersAdmin — transport failures (#603)", () => {
     render(<UsersAdmin />);
 
     await screen.findByText("Users (2)");
-    fireEvent.click(
-      within(rowFor("Ada Lovelace")).getByRole("button", { name: "Ban" }),
-    );
+    ban("Ada Lovelace");
     await waitFor(() => expect(listUsers).toHaveBeenCalledTimes(2));
 
     const configCalls = fetchMock.mock.calls.filter(
@@ -503,9 +558,7 @@ describe("UsersAdmin — transport failures (#603)", () => {
     render(<UsersAdmin />);
 
     await screen.findByText("Users (2)");
-    fireEvent.click(
-      within(rowFor("Ada Lovelace")).getByRole("button", { name: "Ban" }),
-    );
+    ban("Ada Lovelace");
 
     expect(await screen.findByText(REFRESH_COPY)).toBeTruthy();
     // The list's server message describes the refresh, not the action —
@@ -515,7 +568,7 @@ describe("UsersAdmin — transport failures (#603)", () => {
     expect(within(table()).getByText("Ada Lovelace")).toBeTruthy();
   });
 
-  it("keeps focus on the Ban button and only aria-disables its row through the refresh", async () => {
+  it("locks the confirmation through the refresh and returns focus to the account action", async () => {
     stubConfig();
     const refresh = deferred<ListResult>();
     listUsers
@@ -526,19 +579,20 @@ describe("UsersAdmin — transport failures (#603)", () => {
     render(<UsersAdmin />);
 
     await screen.findByText("Users (2)");
-    const ban = within(rowFor("Ada Lovelace")).getByRole("button", {
+    const banTrigger = within(rowFor("Ada Lovelace")).getByRole("button", {
       name: "Ban",
     }) as HTMLButtonElement;
-    ban.focus();
-    fireEvent.click(ban);
+    banTrigger.focus();
+    fireEvent.click(banTrigger);
+    confirm("Ban user");
 
     await waitFor(() => expect(listUsers).toHaveBeenCalledTimes(2));
-    // aria-disabled carries the affordance without a native disable, so
-    // the focused control is never blurred away mid-action.
     expect(rowFor("Ada Lovelace").getAttribute("aria-busy")).toBe("true");
-    expect(ban.getAttribute("aria-disabled")).toBe("true");
-    expect(ban.disabled).toBe(false);
-    expect(document.activeElement).toBe(ban);
+    expect(banTrigger.getAttribute("aria-disabled")).toBe("true");
+    const dialog = screen.getByRole("dialog", { name: "Ban user" });
+    expect((within(dialog).getByRole("button", { name: "Cancel" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Banning…" }));
+    expect(banUser).toHaveBeenCalledTimes(1);
 
     refresh.resolve({
       data: { users: [SELF, { ...ADA, banned: true }] },
@@ -552,9 +606,11 @@ describe("UsersAdmin — transport failures (#603)", () => {
     await waitFor(() =>
       expect(rowFor("Ada Lovelace").getAttribute("aria-busy")).toBeNull(),
     );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(within(rowFor("Ada Lovelace")).getByRole("button", { name: "Unban" }));
   });
 
-  it("keeps focus on the role select while the change refreshes", async () => {
+  it("restores focus to the role select when the confirmed change refreshes", async () => {
     stubConfig();
     const refresh = deferred<ListResult>();
     listUsers
@@ -566,20 +622,21 @@ describe("UsersAdmin — transport failures (#603)", () => {
 
     const select = await waitFor(() => selectFor("Ada Lovelace"));
     select.focus();
-    fireEvent.change(select, { target: { value: "admin" } });
+    changeRole(select, "admin");
 
     await waitFor(() => expect(listUsers).toHaveBeenCalledTimes(2));
     expect(rowFor("Ada Lovelace").getAttribute("aria-busy")).toBe("true");
     expect(select.getAttribute("aria-disabled")).toBe("true");
     expect(select.disabled).toBe(false);
-    expect(document.activeElement).toBe(select);
+    expect(screen.getByRole("dialog", { name: "Change platform role" })).toBeTruthy();
 
     refresh.resolve({
       data: { users: [SELF, { ...ADA, role: "admin" }] },
       error: null,
     });
     await waitFor(() => expect(selectFor("Ada Lovelace").value).toBe("admin"));
-    expect(select.getAttribute("aria-disabled")).toBeNull();
+    await waitFor(() => expect(select.getAttribute("aria-disabled")).toBeNull());
+    expect(document.activeElement).toBe(select);
   });
 
   it("a later action clears a stale refresh-failure banner", async () => {
@@ -596,14 +653,10 @@ describe("UsersAdmin — transport failures (#603)", () => {
     render(<UsersAdmin />);
 
     await screen.findByText("Users (2)");
-    fireEvent.click(
-      within(rowFor("Ada Lovelace")).getByRole("button", { name: "Ban" }),
-    );
+    ban("Ada Lovelace");
     expect(await screen.findByText(REFRESH_COPY)).toBeTruthy();
 
-    fireEvent.click(
-      within(rowFor("Ada Lovelace")).getByRole("button", { name: "Ban" }),
-    );
+    ban("Ada Lovelace");
     // The handler clears both error lanes before its request, so the stale
     // refresh copy is gone while the retry is still in flight.
     await waitFor(() => expect(screen.queryByText(REFRESH_COPY)).toBeNull());
@@ -635,7 +688,7 @@ describe("UsersAdmin — transport failures (#603)", () => {
     render(<UsersAdmin />);
 
     const select = await waitFor(() => selectFor("Ada Lovelace"));
-    fireEvent.change(select, { target: { value: "admin" } });
+    changeRole(select, "admin");
 
     expect(await screen.findByText("Failed to set role")).toBeTruthy();
     expect(screen.queryByText(TRANSPORT_COPY)).toBeNull();
@@ -652,9 +705,7 @@ describe("UsersAdmin — transport failures (#603)", () => {
     render(<UsersAdmin />);
 
     await screen.findByText("Users (2)");
-    fireEvent.click(
-      within(rowFor("Ada Lovelace")).getByRole("button", { name: "Ban" }),
-    );
+    ban("Ada Lovelace");
 
     expect(await screen.findByText("Failed to ban user")).toBeTruthy();
     expect(screen.queryByText("Failed to unban user")).toBeNull();

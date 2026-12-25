@@ -243,8 +243,9 @@ OAuth callback URLs follow the pattern `{BETTER_AUTH_URL}/api/auth/callback/{pro
 - **Workspace member** can use the workspace's agents, manage their own
   conversations, and build and edit agents they authored.
 
-Use the **Catalog & users** tab in `/admin` to change platform roles or
-ban a user. To bootstrap a platform admin before the UI is accessible,
+Use the **Users** tab in `/admin` to change platform roles or ban a user.
+Confirm the change after checking the account name and its effect. To
+bootstrap a platform admin before the UI is accessible,
 run `npm run create-admin <email> <password> [name]`.
 
 ### Account linking

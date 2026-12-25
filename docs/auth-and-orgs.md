@@ -111,8 +111,10 @@ configured external provider. Register the exact
 ## Access control
 
 - **Platform admin** (`admin` role from the `admin` plugin): Superuser for
-  user management (ban/unban, set roles across all orgs — `users-admin.tsx`
-  on `/admin`). Can manage agents in their own org (same as org owners). Does
+  user management in the **Users** tab (`/admin?tab=users`). **Platform role**
+  changes and **Ban** require confirming the account name and effect. A ban
+  revokes the user's sessions and blocks sign-in until an admin unbans them.
+  Can manage agents in their own org (same as org owners). Does
   NOT bypass org scoping for threads or agents — sees only their own org's
   data.
 - **Org owner/admin** (from the `organization` plugin's `member` table): Can

@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: Give platform user management its own tab.** The Users tab
+  labels platform roles and confirms role changes and bans by account.
+
 - **Changed: Put Knowledge bases next to Agents.** The sidebar shortcut opens
   the workspace library from the Agents area.
 

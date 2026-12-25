@@ -4,7 +4,7 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import AdminPage from "./page";
 
 /**
- * /admin's tab wiring (#634/#635): the page is ONE surface with three
+ * /admin's tab wiring (#634/#635): the page is one surface with four
  * tabs, so `?tab=models` must render the model providers and
  * `?tab=tools` the toolkits — both through the same header/gate — while
  * an unknown/missing tab falls back to the catalog rather than render
@@ -19,6 +19,7 @@ const mockGet = vi.hoisted(() =>
   vi.fn<(name: string) => string | null>(() => null),
 );
 const mockPush = vi.hoisted(() => vi.fn());
+const auth = vi.hoisted(() => ({ solo: true }));
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: mockPush }),
@@ -29,14 +30,14 @@ vi.mock("next/navigation", () => ({
 // the branch the tunnel serves.
 vi.mock("@/lib/auth/auth-client", () => ({
   authClient: {
-    useSession: () => ({ data: null, isPending: false }),
+    useSession: () => ({ data: auth.solo ? null : { user: { role: "admin" } }, isPending: false }),
   },
 }));
 
 vi.mock("@/lib/auth/use-auth-config", () => ({
   useAuthConfig: () => ({
     config: {
-      authDisabled: true,
+      authDisabled: auth.solo,
       user: { id: "local", name: "Local Admin", role: "admin" },
     },
     loading: false,
@@ -66,6 +67,7 @@ afterEach(() => {
   mockGet.mockReset();
   mockGet.mockReturnValue(null);
   mockPush.mockReset();
+  auth.solo = true;
 });
 
 function tabLinks() {
@@ -77,17 +79,35 @@ function openTab(tab: string) {
   render(<AdminPage />);
 }
 
-describe("AdminPage — Catalog & users / Models / Tools are tabs (#634/#635)", () => {
+describe("AdminPage — Catalog, Models, Tools, and Users", () => {
   it("renders the catalog tab by default", () => {
     render(<AdminPage />);
 
     expect(screen.getByText("Catalog surface")).toBeTruthy();
-    expect(screen.getByText("Users surface")).toBeTruthy();
+    expect(screen.queryByText("Users surface")).toBeNull();
     expect(screen.queryByText("Models surface")).toBeNull();
     expect(screen.queryByText("Tools surface")).toBeNull();
     expect(
-      tabLinks().getByRole("link", { name: "Catalog & users" }).getAttribute("aria-current"),
+      tabLinks().getByRole("link", { name: "Catalog" }).getAttribute("aria-current"),
     ).toBe("page");
+  });
+
+  it("renders only Users on ?tab=users and marks that tab", () => {
+    auth.solo = false;
+    openTab("users");
+
+    expect(screen.getByText("Users surface")).toBeTruthy();
+    expect(screen.queryByText("Catalog surface")).toBeNull();
+    expect(screen.queryByText("Models surface")).toBeNull();
+    expect(screen.queryByText("Tools surface")).toBeNull();
+    expect(tabLinks().getByRole("link", { name: "Users" }).getAttribute("aria-current")).toBe("page");
+  });
+
+  it("explains the Users tab in solo mode", () => {
+    openTab("users");
+
+    expect(screen.getByText("User management is available when sign-in is enabled.")).toBeTruthy();
+    expect(screen.queryByText("Users surface")).toBeNull();
   });
 
   it("renders the Models body on ?tab=models and marks that tab", () => {

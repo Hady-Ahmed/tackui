@@ -1518,11 +1518,10 @@ The admin UI is the Connectors section on `/agents`
   **Close editor** returns focus to the Agents list. **Back to chat**
   preserves the original conversation even after closing the editor.
   **Open in chat** resumes it when editing that conversation's agent.
-- **`/admin`** (`app/admin/page.tsx`) — the platform admin page, one
-  surface with three tabs (`components/admin-nav.tsx`): "Catalog & users"
-  (`/admin`), "Models" (`/admin?tab=models`) and "Tools"
-  (`/admin?tab=tools`); the latter two render
-  `components/platform-admin.tsx` in place with one shared Save. The
+- **`/admin`** (`app/admin/page.tsx`) — the platform admin page with
+  **Catalog** (`/admin`), **Models** (`/admin?tab=models`), **Tools**
+  (`/admin?tab=tools`), and **Users** (`/admin?tab=users`). Models and Tools
+  render `components/platform-admin.tsx` in place with one shared Save. The
   active tab is URL state and the gate/loading branch is shared. The
   account menu's single Admin settings entry opens `/admin`; the builder's
   admin-only link opens the Models tab directly. See the section below.

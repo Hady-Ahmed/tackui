@@ -1,12 +1,12 @@
 import Link from "next/link";
 
-/** The admin page's three tabs (#634, split in #635). */
-export type AdminTab = "catalog" | "models" | "tools";
+export type AdminTab = "catalog" | "models" | "tools" | "users";
 
 const ADMIN_SECTIONS: { tab: AdminTab; href: string; label: string }[] = [
-  { tab: "catalog", href: "/admin", label: "Catalog & users" },
+  { tab: "catalog", href: "/admin", label: "Catalog" },
   { tab: "models", href: "/admin?tab=models", label: "Models" },
   { tab: "tools", href: "/admin?tab=tools", label: "Tools" },
+  { tab: "users", href: "/admin?tab=users", label: "Users" },
 ];
 
 /**
