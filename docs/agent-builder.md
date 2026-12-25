@@ -1440,9 +1440,9 @@ The admin UI is the Connectors section on `/agents`
   defaults to a model whose provider has a saved key when possible. The
   starter preset also selects the model when the catalog offers only one.
   When the selected model needs a key to chat, the picker explains how
-  to get one, links to the provider's key page where available, and lets
-  the user save their own key inline. The agent can be saved before the
-  key is set up.
+  to get one and links to the provider's key page where available. The
+  **Add key** button opens the inline form. The agent can be saved before
+  the key is set up.
 - The tool palette (loaded from `GET /api/tools`
   — the server-side proxy to the AgentOS `/platform/tools` catalog —
   with key-state badges) + connector palette. `GET /api/credentials`

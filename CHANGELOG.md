@@ -4,10 +4,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
-- **Added: Guided first-agent setup.** An empty workspace recommends a
-  setup path based on the available catalog, builder, and workspace role.
-  Create a General Assistant from an editable preset and see how to get
-  and add the selected model’s API key before the first chat.
+- **Added: Guided first-agent setup.** An empty workspace recommends the
+  starter agent when the builder is available, with a catalog shortcut
+  when there’s a listing you can install. Create a General Assistant from
+  an editable preset and use the model picker to get and add your API key.
 
 - **Changed: Make Admin Catalog easier to manage.** Save unpublished drafts,
   preview listing cards, and check endpoint reachability in Connection.

@@ -5,8 +5,8 @@ import { useEffect, useState } from "react";
 import type { FirstAgentOptions } from "@/lib/agents/agent-navigation";
 
 const actions = [
-  { option: "canBrowseCatalog", label: "Browse the agent catalog", href: "/app/catalog", detail: "Choose an agent that’s available to install in this workspace." },
   { option: "canBuild", label: "Create a starter agent", href: "/agents?add=1&preset=starter", detail: "Start with a preset, then choose a model for your first chat." },
+  { option: "canBrowseCatalog", label: "Browse the agent catalog", href: "/app/catalog", detail: "Choose an agent that’s available to install in this workspace." },
   { option: "canConnect", label: "Connect an existing agent", href: "/agents?add=1&kind=custom", detail: "Enter the URL of an AG-UI agent your workspace can reach." },
 ] as const;
 
@@ -32,6 +32,8 @@ export function FirstAgent() {
 
   const available = options && options !== "error" ? actions.filter(({ option }) => options[option]) : [];
   const [primary, ...secondary] = available;
+  const catalog = secondary.find(({ option }) => option === "canBrowseCatalog");
+  const connect = secondary.find(({ option }) => option === "canConnect");
 
   return (
     <div className="flex flex-1 flex-col items-center justify-center gap-3 px-4 text-center">
@@ -58,19 +60,27 @@ export function FirstAgent() {
       {primary && (
         <>
           <p className="max-w-sm text-sm text-zinc-600 dark:text-zinc-400">{primary.detail}</p>
-          <Link
-            href={primary.href}
-            className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
-          >
-            {primary.label}
-          </Link>
-          <div className="flex flex-wrap justify-center gap-x-4 gap-y-2">
-            {secondary.map(({ href, label }) => (
-              <Link key={href} href={href} className="text-sm text-blue-700 hover:underline dark:text-blue-400">
-                {label}
+          <div className="flex flex-wrap justify-center gap-2">
+            <Link
+              href={primary.href}
+              className="rounded-lg border border-transparent bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
+            >
+              {primary.label}
+            </Link>
+            {catalog && (
+              <Link
+                href={catalog.href}
+                className="rounded-lg border border-zinc-300 px-4 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-900"
+              >
+                {catalog.label}
               </Link>
-            ))}
+            )}
           </div>
+          {connect && (
+            <Link href={connect.href} className="text-sm text-blue-700 hover:underline dark:text-blue-400">
+              {connect.label}
+            </Link>
+          )}
         </>
       )}
     </div>

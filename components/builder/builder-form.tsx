@@ -1537,9 +1537,13 @@ function ModelKeySetup({
           ? "Create a key in your provider’s developer account, then add it to TackUI. You can save the agent while you set up the key."
           : "Ask your platform admin how to set up a key for this model."}
       </p>
-      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2">
+      <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2">
         {state.provider && (
-          <button type="button" onClick={onConnect} className="font-medium text-blue-700 hover:underline dark:text-blue-400">
+          <button
+            type="button"
+            onClick={onConnect}
+            className="inline-flex min-h-9 items-center rounded-md bg-blue-600 px-3 py-2 font-medium text-white hover:bg-blue-700"
+          >
             Add {state.providerLabel} key
           </button>
         )}
