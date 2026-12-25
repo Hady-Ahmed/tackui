@@ -291,8 +291,10 @@ badge linking to `/app/connections`.
   `{ [field.key]: value }` PUT; the adapter validates and maps it.
 - The OAuth callback returns to the validated path with
   `?connection=connected|error&reason=...&provider=<slug>`; the page turns
-  that into provider-aware copy and strips it from the URL so a reload
-  cannot replay stale copy.
+  that into provider-aware copy and strips the result parameters from the
+  URL. When Chat opens setup, the connection card is focused and the
+  conversation return survives consent. **Back to conversation** opens the
+  original thread and restores the draft in the same tab.
 
 ## Etsy specifics
 

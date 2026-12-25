@@ -10,6 +10,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { ChatShell } from "./chat-shell";
+import { loadSetupDraft, saveSetupDraft, setupDraftKey } from "./chat-setup-draft";
 import { MobileAwareTextArea } from "./mobile-aware-textarea";
 import type { PublicAgent } from "@/lib/agents/agents.config";
 import type { PublicMission } from "@/lib/missions/public";
@@ -26,9 +27,11 @@ import type { PublicMission } from "@/lib/missions/public";
  * shrinks the viewport.
  */
 
-vi.mock("next/navigation", () => ({
-  useRouter: () => ({ push: vi.fn() }),
-}));
+const { push } = vi.hoisted(() => ({ push: vi.fn() }));
+vi.mock("next/navigation", () => {
+  const router = { push };
+  return { useRouter: () => router };
+});
 
 vi.mock("@/lib/auth/auth-client", () => ({
   authClient: { useSession: () => ({ data: { user: { id: "author" } } }) },
@@ -43,6 +46,7 @@ const { chatProps, chatConfigurations } = vi.hoisted(() => ({
     className?: string;
     input?: { textArea?: unknown };
     threadId?: string;
+    onError?: (event: { error: Error }) => void;
   }>,
   chatConfigurations: [] as Array<{ threadId: string; hasExplicitThreadId: boolean }>,
 }));
@@ -54,6 +58,7 @@ vi.mock("@copilotkit/react-core/v2", () => ({
     input?: { textArea?: unknown };
     threadId?: string;
     welcomeScreen?: { welcomeMessage: ComponentType };
+    onError?: (event: { error: Error }) => void;
   }) => {
     chatProps.push(props);
     const WelcomeMessage = props.welcomeScreen?.welcomeMessage;
@@ -283,6 +288,8 @@ describe("ChatShell — mobile viewport contract", () => {
     vi.unstubAllGlobals();
     vi.useRealTimers();
     localStorage.clear();
+    sessionStorage.clear();
+    push.mockClear();
     chatProps.length = 0;
     chatConfigurations.length = 0;
     window.history.replaceState(null, "", "/app");
@@ -375,6 +382,37 @@ describe("ChatShell — mobile viewport contract", () => {
     fireEvent.click(newChat);
     expect(chatConfigurations.at(-1)?.hasExplicitThreadId).toBe(false);
     expect(chatProps.every((props) => props.threadId === undefined)).toBe(true);
+  });
+
+  it("offers separate key and connection setup and includes the active conversation", async () => {
+    stubShellFetch();
+    render(<ChatShell />);
+    await screen.findByTestId("copilot-chat");
+    fireEvent.click(screen.getByTestId("select-thread"));
+    const failure = Object.assign(new Error("Blocked"), { status: 402, payload: {
+      code: "AGENT_REQUIREMENTS_MISSING",
+      error: "Setup required.",
+      blockers: [{ kind: "secret", provider: "openai" }, { kind: "connection", provider: "etsy", stage: "app_credentials" }],
+    } });
+    act(() => chatProps.at(-1)?.onError?.({ error: failure }));
+    expect(screen.getByRole("button", { name: "Add OpenAI key" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Connect Etsy" }));
+    await waitFor(() => expect(push).toHaveBeenCalledWith(
+      "/app/connections?return_to=%2Fapp%3Fagent%3Dagent-1%26thread%3Dthread-2#connection-etsy",
+    ));
+    expect(window.location.search).toBe("?agent=agent-1&thread=thread-2");
+  });
+
+  it("resumes the same unsaved thread after setup without requesting history replay", async () => {
+    const key = setupDraftKey("org-1", "agent-1", "new-thread");
+    await saveSetupDraft(key, "author", { text: "Draft to retry", files: [] });
+    expect(await loadSetupDraft(key, "different-user")).toBeNull();
+    expect(await loadSetupDraft(key, "author")).toEqual({ text: "Draft to retry", files: [] });
+    window.history.replaceState(null, "", "/app?agent=agent-1&thread=new-thread");
+    stubShellFetch();
+    render(<ChatShell />);
+    await screen.findByTestId("copilot-chat");
+    expect(chatConfigurations.at(-1)).toMatchObject({ threadId: "new-thread", hasExplicitThreadId: false });
   });
 
   it.each([true, false])("replays the conversation from the editor only if the exact lookup succeeds (%s)", async (found) => {

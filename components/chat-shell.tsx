@@ -14,11 +14,13 @@ import { UpgradeDialog } from "./upgrade-dialog";
 import { MissionView } from "./missions/mission-view";
 import { NewMissionDialog } from "./missions/new-mission-dialog";
 import { classifyRunFailure } from "@/lib/agents/run-failure-copy";
+import { chatSetupActions, chatSetupHref, type ChatSetupAction } from "@/lib/agents/chat-setup";
 import { canEditOwnBuilderAgent, chatHref } from "@/lib/agents/agent-navigation";
 import { authClient } from "@/lib/auth/auth-client";
 import { useAuthConfig } from "@/lib/auth/use-auth-config";
 import type { PublicAgent } from "@/lib/agents/agents.config";
 import type { PublicMission } from "@/lib/missions/public";
+import { ChatSetupDraftContext, hasSetupDraft, saveSetupDraft, setupDraftKey, type ChatSetupDraft } from "./chat-setup-draft";
 
 /** Stable slot identity so CopilotChat's memoized input slot doesn't churn
  *  on every ChatShell render. */
@@ -134,7 +136,16 @@ export function ChatShell() {
   const [runError, setRunError] = useState<{
     msg: string;
     code: string | null;
+    actions: ChatSetupAction[];
   } | null>(null);
+  const readComposer = useRef<(() => ChatSetupDraft) | null>(null);
+  const registerComposer = useCallback((read: () => ChatSetupDraft) => {
+    readComposer.current = read;
+    return () => { if (readComposer.current === read) readComposer.current = null; };
+  }, []);
+  const getComposerDraft = useCallback(() => readComposer.current?.(), []);
+  const [setupOpening, setSetupOpening] = useState(false);
+  const [setupError, setSetupError] = useState(false);
   const [upgradeOpen, setUpgradeOpen] = useState(false);
   // null billing = billing not configured (self-host / SaaS-without-Stripe)
   // — the upgrade affordance only renders when checkout can actually run.
@@ -201,6 +212,10 @@ export function ChatShell() {
           const data = await response.json().catch(() => null);
           if (Array.isArray(data?.threads) && data.threads.some((thread: { id: string }) => thread.id === requestedThread)) {
             setActiveThread({ id: requestedThread, restoreHistory: true });
+          } else if (workspaceId && hasSetupDraft(setupDraftKey(workspaceId, linked, requestedThread))) {
+            // The gate can refuse the first message before there is any
+            // history. Resume only IDs already saved by this tab's composer.
+            setActiveThread({ id: requestedThread, restoreHistory: false });
           }
         }
       }
@@ -389,6 +404,21 @@ export function ChatShell() {
   };
 
   const currentAgent = agents.find((agent) => agent.id === activeAgent);
+  const draftKey = currentAgent ? setupDraftKey(currentAgent.orgId, activeAgent, activeThread.id) : "";
+  async function openSetup(action: ChatSetupAction) {
+    if (!currentAgent || setupOpening) return;
+    setSetupOpening(true);
+    setSetupError(false);
+    const returnTo = chatHref(activeAgent, activeThread.id);
+    try {
+      await saveSetupDraft(draftKey, currentUserId, getComposerDraft() ?? { text: "", files: [] });
+      window.history.replaceState(null, "", returnTo);
+      router.push(chatSetupHref(action, returnTo));
+    } catch {
+      setSetupError(true);
+      setSetupOpening(false);
+    }
+  }
   const activeAgentName = currentAgent?.name ?? "Chat";
   const activeMission = missions.find(
     (mission) => mission.id === activeMissionId,
@@ -504,25 +534,21 @@ export function ChatShell() {
                     : "border-red-200 bg-red-50 text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300"
                 }`}
               >
-                <span>
-                  {runError.msg}{" "}
-                  {runError.code === "AGENT_REQUIREMENTS_MISSING" &&
-                    runError.msg.includes("add your own") && (
-                    // The banner names what's missing; this closes the loop
-                    // with the fix. The link only fires on KEY blockers —
-                    // model/tool blockers are phrased "add your own … key"
-                    // — because the credentials page can only fix keys. A
-                    // missing-connector blocker ("an org admin needs to add
-                    // …") would strand the user on a page that can't help;
-                    // that fix lives with org admins on /agents#connectors.
-                    <Link
-                      href="/app/credentials"
-                      className="font-medium underline underline-offset-2 hover:opacity-80"
-                    >
-                      Manage keys →
-                    </Link>
+                <div className="min-w-0 space-y-2">
+                  <p>{runError.msg}</p>
+                  {runError.actions.length > 0 && (
+                    <div className="flex flex-wrap gap-2">
+                      {runError.actions.map((action) => (
+                        <button key={`${action.page}:${action.provider}`} type="button" disabled={setupOpening}
+                          onClick={() => void openSetup(action)}
+                          className="rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-semibold hover:bg-red-100 disabled:opacity-50 dark:border-red-800 dark:bg-red-950 dark:hover:bg-red-900">
+                          {action.label}
+                        </button>
+                      ))}
+                    </div>
                   )}
-                </span>
+                  {setupError && <p>Couldn&apos;t save your draft for setup. Please try again.</p>}
+                </div>
                 <div className="flex shrink-0 items-center gap-2">
                   {showRunUpgrade && (
                     <button
@@ -551,13 +577,22 @@ export function ChatShell() {
             <HitlHandlers agentId={activeAgent} />
             <ToolRenders agentId={activeAgent} />
             <ChatAgentContext.Provider value={currentAgent}>
-              <AgentChat
-                agentId={activeAgent}
-                thread={activeThread}
-                onRunError={(msg, code) =>
-                  setRunError(msg ? { msg, code: code ?? null } : null)
-                }
-              />
+              <ChatSetupDraftContext.Provider value={{
+                key: draftKey,
+                userId: currentUserId,
+                blocked: runError?.code === "AGENT_REQUIREMENTS_MISSING" ? runError : null,
+                onSubmit: () => { setRunError(null); setSetupError(false); setSetupOpening(false); },
+                registerComposer,
+                getComposerDraft,
+              }}>
+                <AgentChat
+                  agentId={activeAgent}
+                  thread={activeThread}
+                  onRunError={(msg, code, actions) =>
+                    setRunError(msg ? { msg, code: code ?? null, actions } : null)
+                  }
+                />
+              </ChatSetupDraftContext.Provider>
             </ChatAgentContext.Provider>
           </>
         ) : hasLoaded && loadError ? (
@@ -618,7 +653,7 @@ function AgentChat({
 }: {
   agentId: string;
   thread: ChatThread;
-  onRunError: (msg: string | null, code?: string) => void;
+  onRunError: (msg: string, code: string | undefined, actions: ChatSetupAction[]) => void;
 }) {
   const { copilotkit } = useCopilotKit();
 
@@ -689,7 +724,8 @@ function AgentChat({
             code,
             errorMessage: msg,
           });
-          onRunError(failure.message, failure.code);
+          onRunError(failure.message, failure.code,
+            failure.code === "AGENT_REQUIREMENTS_MISSING" ? chatSetupActions(payload) : []);
         }}
       />
     </CopilotChatConfigurationProvider>

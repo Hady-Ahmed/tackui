@@ -73,6 +73,18 @@ describe("CredentialsPage — the No longer supported badge vs the degraded know
     vi.unstubAllGlobals();
   });
 
+  it("returns to the conversation that opened the key setup", async () => {
+    const target = "/app?agent=agent-1&thread=thread-2";
+    window.history.replaceState(null, "", `/app/credentials?${new URLSearchParams({ return_to: target })}#key-openai`);
+    try {
+      await renderWith(credentialsResponse(false));
+      const back = await screen.findByRole("link", { name: "Back to conversation" });
+      expect(back.getAttribute("href")).toBe(target);
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
   it("suppresses the badge on a saved row while the knowledge signal is degraded", async () => {
     await renderWith(credentialsResponse(true));
 

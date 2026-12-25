@@ -5,7 +5,7 @@ import {
 } from "@copilotkit/react-core/v2";
 import type { InputContent } from "@ag-ui/core";
 import {
-  createContext, forwardRef, useContext, useEffect, useRef, useState, type ComponentProps,
+  createContext, forwardRef, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentProps,
 } from "react";
 import { attachmentPart } from "@/lib/attachments/parts";
 import {
@@ -15,6 +15,7 @@ import {
 import { hasCoarsePointer } from "@/lib/ui/pointer";
 import { ConversationChatView } from "./conversation-chat-view";
 import { MobileAwareTextArea } from "./mobile-aware-textarea";
+import { ChatSetupDraftContext, clearSetupDraft, loadSetupDraft } from "./chat-setup-draft";
 
 type DraftFile = { id: string; file: File; url: string };
 type ViewProps = ComponentProps<typeof CopilotChat.View>;
@@ -150,6 +151,7 @@ function AttachmentComposer(props: ComponentProps<typeof CopilotChatInput>) {
 export function AttachmentConversationView(props: ViewProps) {
   const { copilotkit } = useCopilotKit();
   const { agentId, threadId } = useCopilotChatConfiguration() ?? {};
+  const setup = useContext(ChatSetupDraftContext);
   const [policy, setPolicy] = useState<AttachmentPolicy>();
   const [draft, setDraft] = useState<DraftFile[]>([]);
   const [sending, setSending] = useState(false);
@@ -160,6 +162,62 @@ export function AttachmentConversationView(props: ViewProps) {
   const picker = useRef<HTMLInputElement>(null);
   const urls = useRef(new Set<string>());
   const transfer = useRef<AbortController>(null);
+  const submittedText = useRef<{ value: string; previousUserId?: string } | null>(null);
+  const registerComposer = setup?.registerComposer;
+  const getComposerDraft = setup?.getComposerDraft;
+  const setupKey = setup?.key;
+  const userId = setup?.userId ?? null;
+  const blocked = setup?.blocked;
+  const updateText = props.onInputChange;
+
+  const previewFiles = useCallback((files: File[]) => files.map((file) => {
+    const url = URL.createObjectURL(file);
+    urls.current.add(url);
+    return { id: crypto.randomUUID(), file, url };
+  }), []);
+
+  useLayoutEffect(() => {
+    return registerComposer?.(() => ({ text: props.inputValue ?? "", files: draft.map(({ file }) => file) }));
+  }, [registerComposer, props.inputValue, draft]);
+
+  useEffect(() => {
+    if (!setupKey || !updateText) return;
+    let active = true;
+    void loadSetupDraft(setupKey, userId).then((saved) => {
+      if (!saved || !active) return;
+      const current = getComposerDraft?.();
+      if (!current?.text) updateText(saved.text);
+      if (saved.files.length && !current?.files.length) setDraft(previewFiles(saved.files));
+      clearSetupDraft(setupKey);
+    }).catch(() => {
+      if (active) setError("Couldn't restore your setup draft. Reopen this conversation to try again.");
+    });
+    return () => { active = false; };
+  }, [setupKey, userId, updateText, previewFiles, getComposerDraft]);
+
+  useEffect(() => {
+    if (!agentId) return;
+    const subscription = copilotkit.getAgent(agentId)?.subscribe({
+      onRunStartedEvent: () => { submittedText.current = null; },
+    });
+    return () => subscription?.unsubscribe();
+  }, [copilotkit, agentId]);
+
+  useEffect(() => {
+    const pending = submittedText.current;
+    if (!blocked || !pending) return;
+    submittedText.current = null;
+    if (!props.inputValue) updateText?.(pending.value);
+
+    // The run gate can reject the send after CopilotKit adds its optimistic
+    // message. Remove only the matching new message from this thread.
+    const agent = agentId ? copilotkit.getAgent(agentId) : null;
+    if (agent?.threadId !== threadId) return;
+    const message = agent?.messages.findLast((entry) => entry.role === "user");
+    if (message && message.id !== pending.previousUserId && message.content === pending.value) {
+      agent?.setMessages(agent.messages.filter((entry) => entry.id !== message.id));
+    }
+  }, [blocked, agentId, threadId, copilotkit, props.inputValue, updateText]);
 
   useEffect(() => {
     if (!agentId) return;
@@ -188,12 +246,7 @@ export function AttachmentConversationView(props: ViewProps) {
     const invalid = validateAttachmentFiles([...draft.map((entry) => entry.file), ...files], policy);
     setError(invalid);
     if (invalid) return;
-    const selected = files.map((file) => {
-      const url = URL.createObjectURL(file);
-      urls.current.add(url);
-      return { id: crypto.randomUUID(), file, url };
-    });
-    setDraft([...draft, ...selected]);
+    setDraft([...draft, ...previewFiles(files)]);
   }
 
   function remove(id: string) {
@@ -208,13 +261,21 @@ export function AttachmentConversationView(props: ViewProps) {
 
   async function send(value: string) {
     if (!draft.length) {
-      props.onSubmitMessage?.(value);
+      if (!props.onSubmitMessage) return;
+      setup?.onSubmit();
+      const agent = agentId ? copilotkit.getAgent(agentId) : null;
+      submittedText.current = {
+        value,
+        previousUserId: agent?.messages.findLast((entry) => entry.role === "user")?.id,
+      };
+      props.onSubmitMessage(value);
       return;
     }
     if (!enabled || transfer.current || !agentId || !threadId || props.isRunning || !props.onSubmitMessage) return;
     const agent = copilotkit.getAgent(agentId);
     if (!agent || agent.isRunning || agent.threadId !== threadId) return;
 
+    setup?.onSubmit();
     const controller = new AbortController();
     transfer.current = controller;
     setSending(true);
@@ -292,6 +353,7 @@ export function AttachmentConversationView(props: ViewProps) {
         <ConversationChatView
           {...props}
           input={AttachmentComposer}
+          onSubmitMessage={props.onSubmitMessage ? send : undefined}
           onAddFile={enabled ? () => picker.current?.click() : undefined}
           dragOver={dragOver}
           onDragOver={(event) => {

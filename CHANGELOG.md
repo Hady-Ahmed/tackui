@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: Keep your chat draft during agent setup.** Chat offers separate
+  actions for missing keys and connections. Return to the same conversation
+  with the message and attachments ready to send.
+
 - **Changed: Make named webhooks the default mission trigger.** Etsy setup
   lives under Provider integrations. Triggers can be renamed while keeping
   the same webhook URL and credentials.

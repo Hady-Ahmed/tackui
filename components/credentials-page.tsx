@@ -45,6 +45,7 @@ import { BackToChat } from "@/components/back-to-chat";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { useFocusFragment } from "@/components/use-focus-fragment";
 import { prettifyProviderLabel } from "@/lib/credentials/label";
+import { setupChatReturn } from "@/lib/agents/chat-setup";
 
 /** One saved row from GET /api/credentials. */
 interface SavedCredential {
@@ -83,6 +84,7 @@ export function CredentialsPage() {
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [knowledgeDegraded, setKnowledgeDegraded] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [returnTo, setReturnTo] = useState<string>();
   useFocusFragment(!loading);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -116,6 +118,8 @@ export function CredentialsPage() {
     } catch {
       // Own-proxy failure — without this the page strands on "Loading…".
       setError("Couldn't reach the server — try again shortly.");
+    } finally {
+      setReturnTo(setupChatReturn(window.location.search));
     }
   }, []);
 
@@ -298,7 +302,7 @@ export function CredentialsPage() {
               delivered to the agent runner per run — never shared.
             </p>
           </div>
-          <BackToChat />
+          <BackToChat href={returnTo} label={returnTo ? "Back to conversation" : undefined} />
         </header>
 
         {error && (

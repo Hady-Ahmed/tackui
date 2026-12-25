@@ -10,6 +10,8 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { BackToChat } from "@/components/back-to-chat";
 import { ConfirmDialog } from "@/components/confirm-dialog";
+import { useFocusFragment } from "@/components/use-focus-fragment";
+import { chatSetupHref, setupChatReturn } from "@/lib/agents/chat-setup";
 import type {
   ConnectionStatus,
   PublicConnection,
@@ -117,6 +119,8 @@ function capitalize(value: string): string {
 export function ConnectionsPage() {
   const [providers, setProviders] = useState<ProviderCard[] | null>(null);
   const [loading, setLoading] = useState(true);
+  const [returnTo, setReturnTo] = useState<string>();
+  useFocusFragment(!loading);
   // Parse the callback query AFTER mount: a lazy initializer reads
   // window.location on the server too, so the server and client would
   // render different notices (a hydration mismatch).
@@ -156,6 +160,7 @@ export function ConnectionsPage() {
     const initial = readCallbackResult();
     const wrapper = async () => {
       const cards = await load();
+      setReturnTo(setupChatReturn(window.location.search));
       if (!initial || !cards) return;
       const card = cardForResult(cards, initial);
       if (initial.result === "connected") {
@@ -168,14 +173,15 @@ export function ConnectionsPage() {
     // The OAuth callback lands back here with a status query. The route
     // already consumed the state row and stored the grant. Strip the query
     // so a reload doesn't replay stale copy.
-    if (
-      typeof window !== "undefined" &&
-      new URLSearchParams(window.location.search).has("connection")
-    ) {
+    if (initial) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("connection");
+      url.searchParams.delete("reason");
+      url.searchParams.delete("provider");
       window.history.replaceState(
         null,
         "",
-        `${window.location.pathname}${window.location.hash}`,
+        `${url.pathname}${url.search}${url.hash}`,
       );
     }
   }, [load]);
@@ -338,7 +344,7 @@ export function ConnectionsPage() {
               credentials are encrypted and never shown again.
             </p>
           </div>
-          <BackToChat />
+          <BackToChat href={returnTo} label={returnTo ? "Back to conversation" : undefined} />
         </header>
 
         {error && (
@@ -369,10 +375,15 @@ export function ConnectionsPage() {
               const cardBusy =
                 busy?.provider === card.provider ? busy.action : null;
               const anyBusy = busy !== null;
+              const afterConsent = returnTo
+                ? chatSetupHref({ page: "/app/connections", provider: card.provider }, returnTo)
+                : "/app/connections";
               return (
                 <section
                   key={card.provider}
-                  className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950"
+                  id={`connection-${card.provider}`}
+                  tabIndex={-1}
+                  className="scroll-mt-6 rounded-xl border border-zinc-200 bg-white p-4 target:outline-2 target:outline-blue-500 dark:border-zinc-800 dark:bg-zinc-950"
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div>
@@ -545,9 +556,7 @@ export function ConnectionsPage() {
                         <p>{card.ui.connectCopy}</p>
                         {connection.appConfigured ? (
                           <a
-                            href={`${card.authorizePath}?return_to=${encodeURIComponent(
-                              "/app/connections",
-                            )}`}
+                            href={`${card.authorizePath}?return_to=${encodeURIComponent(afterConsent)}`}
                             className="inline-block rounded-lg bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white dark:bg-zinc-100 dark:text-zinc-900"
                           >
                             {card.ui.connectLabel}

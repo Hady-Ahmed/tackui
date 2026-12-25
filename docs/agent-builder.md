@@ -1031,6 +1031,10 @@ badge above.
 
 ## Run gate — `lib/agents/run-gate.ts`
 
+In Chat, missing credentials and connections have separate actions that
+open the relevant provider's setup. **Back to conversation** restores the
+same thread with the draft ready to send again.
+
 `checkBuilderRunGate(user, agentId)` is called by the copilotkit route
 for **every** run request, before anything reaches a backend. Only
 builder agents (`origin === "builder"` with a requirements snapshot) are

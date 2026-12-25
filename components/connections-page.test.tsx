@@ -149,6 +149,28 @@ describe("ConnectionsPage", () => {
     expect(window.location.search).toBe("");
   });
 
+  it("keeps the conversation return through OAuth and clears only the result parameters", async () => {
+    const target = "/app?agent=agent-1&thread=thread-2";
+    const search = new URLSearchParams({ return_to: target });
+    const setupPath = `/app/connections?${search}#connection-etsy`;
+    window.history.replaceState(null, "", setupPath);
+    const responses = [providerCard({ connection: connection({ status: "disconnected", connected: false }) })];
+    stubFetch(() => jsonResponse(providersResponse(responses)));
+    const { unmount } = render(<ConnectionsPage />);
+    const authorize = await screen.findByRole("link", { name: "Connect Etsy shop" });
+    expect(new URL(authorize.getAttribute("href")!, window.location.origin).searchParams.get("return_to")).toBe(setupPath);
+    unmount();
+
+    search.set("connection", "connected");
+    search.set("provider", "etsy");
+    window.history.replaceState(null, "", `/app/connections?${search}#connection-etsy`);
+    stubFetch(() => jsonResponse(providersResponse()));
+    render(<ConnectionsPage />);
+    const back = await screen.findByRole("link", { name: "Back to conversation" });
+    expect(back.getAttribute("href")).toBe(target);
+    expect(window.location.pathname + window.location.search + window.location.hash).toBe(setupPath);
+  });
+
   it("maps a callback failure reason to provider copy", async () => {
     window.history.replaceState(
       null,

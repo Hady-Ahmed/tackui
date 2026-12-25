@@ -11,6 +11,10 @@ its own. File-only messages show the attachments directly. Copy is available
 for a message that includes text. On a phone, swipe the attachment row to see
 the rest of the queued files.
 
+When a missing key or connection blocks a send, following a Chat setup action
+temporarily saves the draft text and selected files in the browser. **Back to
+conversation** restores them in that tab. The saved draft expires after 24 hours.
+
 ## Configuration
 
 Chat attachments use the existing private `STORAGE_*` configuration. The app
