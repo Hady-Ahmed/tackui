@@ -36,7 +36,3 @@ export async function catalogMcpEligibility(sources: Source[]): Promise<{
     return { blocked, approved: [...approved.values()] };
   });
 }
-
-export async function mcpPublishingBlocks(sources: Source[]): Promise<string[][]> {
-  return (await catalogMcpEligibility(sources)).map(({ blocked }) => blocked);
-}

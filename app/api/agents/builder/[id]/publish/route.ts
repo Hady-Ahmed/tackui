@@ -64,7 +64,7 @@
  * name/tagline/description/icon; the listing's endpoint column is a
  * platform-model concept builder rows never set).
  */
-import { mcpPublishingBlocks } from "@/lib/catalog/mcp-publication";
+import { catalogMcpEligibility } from "@/lib/catalog/mcp-publication";
 import { NextResponse } from "next/server";
 import { getAgent } from "@/lib/agents/agent-store";
 import {
@@ -167,12 +167,18 @@ export async function GET(
   }
 
   let listing;
-  let blockedMcpServers: string[] = [];
+  let blockedMcpServers: string[];
+  let catalogTokenServers: string[];
   try {
-    [listing, [blockedMcpServers]] = await Promise.all([
+    const [currentListing, [eligibility]] = await Promise.all([
       getBuilderTemplateBySourceAgentId(id),
-      mcpPublishingBlocks([{ orgId: existing.orgId, connectors: existing.requirements?.connectors ?? [] }]),
+      catalogMcpEligibility([{ orgId: existing.orgId, connectors: existing.requirements?.connectors ?? [] }]),
     ]);
+    listing = currentListing;
+    blockedMcpServers = eligibility.blocked;
+    catalogTokenServers = existing.authorUserId === user.id
+      ? eligibility.approved.filter(({ authMode }) => authMode === "bearer").map(({ name }) => name)
+      : [];
   } catch (err) {
     logError("[builder] publish state read failed", err, {
       agentId: id,
@@ -190,6 +196,7 @@ export async function GET(
   }
   return NextResponse.json({
     ...(blockedMcpServers.length && { blockedMcpServers }),
+    ...(catalogTokenServers.length && { catalogTokenServers }),
     listing: listing
       ? (existing.authorUserId === user.id ? toAuthorListing(listing) : toPublicBuilderListing(listing))
       : null,
@@ -341,7 +348,7 @@ export async function POST(
   }
 
   try {
-    const [blockedMcpServers] = await mcpPublishingBlocks([
+    const [{ blocked: blockedMcpServers }] = await catalogMcpEligibility([
       { orgId: existing.orgId, connectors: existing.requirements?.connectors ?? [] },
     ]);
     if (blockedMcpServers.length) {

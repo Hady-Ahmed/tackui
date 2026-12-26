@@ -297,6 +297,8 @@ affordance (#435)".
 - **MCP servers** — a builder author can publish only when all attached
   MCP endpoints are approved under **Admin settings → MCP servers**.
   The publish dialog names custom or unavailable servers before the form.
+  For eligible agents, the publish form names the approved servers that
+  will need a personal token from each catalog user.
   Catalog installs and recipe updates use the platform-approved endpoint
   directly. They do not create a workspace server, copy the author's token,
   or ask installers to map connections. Servers configured for personal

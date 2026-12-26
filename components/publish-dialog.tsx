@@ -89,7 +89,12 @@ const KB_SECTION_MALFORMED_ERROR =
 type PublishState =
   | { kind: "loading" }
   | { kind: "error"; error: string }
-  | { kind: "ready"; listing: PublicBuilderListing | null; blockedMcpServers?: string[] };
+  | {
+      kind: "ready";
+      listing: PublicBuilderListing | null;
+      blockedMcpServers?: string[];
+      catalogTokenServers?: string[];
+    };
 
 type Pane = "form" | "published" | "confirm" | "blocked";
 
@@ -160,7 +165,11 @@ export function PublishDialog({
         return;
       }
       const listing = (data as { listing?: PublicBuilderListing | null }).listing ?? null;
-      setState({ kind: "ready", listing, blockedMcpServers: data.blockedMcpServers });
+      setState({
+        kind: "ready", listing,
+        blockedMcpServers: data.blockedMcpServers,
+        catalogTokenServers: data.catalogTokenServers,
+      });
     } catch {
       setState({
         kind: "error",
@@ -237,6 +246,7 @@ export function PublishDialog({
   const ready = state.kind === "ready" ? state : null;
   const listing = ready?.listing ?? null;
   const blockedMcpServers = ready?.blockedMcpServers ?? [];
+  const catalogTokenServers = ready?.catalogTokenServers ?? [];
   const pane: Pane | null =
     !ready
       ? null
@@ -283,7 +293,7 @@ export function PublishDialog({
       }
       if (res.status === 409 && isListing(data?.listing)) {
         // A concurrent publish already made this listing live.
-        setState({ kind: "ready", listing: data.listing });
+        setState({ kind: "ready", listing: data.listing, catalogTokenServers });
         setPaneOverride("published");
         setError("This agent is already published.");
         return;
@@ -297,7 +307,7 @@ export function PublishDialog({
         return;
       }
       onStateChange(data);
-      setState({ kind: "ready", listing: data });
+      setState({ kind: "ready", listing: data, catalogTokenServers });
       setPaneOverride("published");
     } catch {
       setError("Couldn't reach the server — please try again.");
@@ -368,7 +378,7 @@ export function PublishDialog({
       }
       const unpublished = isListing(data?.listing) ? data.listing : { ...listing, isActive: false };
       onStateChange(unpublished);
-      setState({ kind: "ready", listing: unpublished, blockedMcpServers });
+      setState({ kind: "ready", listing: unpublished, blockedMcpServers, catalogTokenServers });
       // Onto the re-publish form, prefilled from the stored card copy —
       // unpublish is the reversible switch, and the next click is a tweak
       // + republish.
@@ -474,6 +484,7 @@ export function PublishDialog({
           authorName={authorName}
           orgName={orgName}
           kbState={kbState}
+          catalogTokenServers={catalogTokenServers}
           currentUserId={currentUserId}
           submitting={submitting}
           error={error}
@@ -550,6 +561,7 @@ function PublishFormPane({
   authorName,
   orgName,
   kbState,
+  catalogTokenServers,
   currentUserId,
   submitting,
   error,
@@ -566,6 +578,7 @@ function PublishFormPane({
   authorName: string | null;
   orgName: string | null;
   kbState: KbSectionState;
+  catalogTokenServers: string[];
   currentUserId: string | null;
   submitting: boolean;
   error: string | null;
@@ -612,6 +625,15 @@ function PublishFormPane({
           ? "Changes to the card appear in the catalog when you save."
           : "Installers get their own copy and use their own API keys. You manage the agent’s configuration."}
       </p>
+
+      {catalogTokenServers.length > 0 && (
+        <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-400">
+          Catalog users will need their own {catalogTokenServers.length === 1 ? "token" : "tokens"} for{" "}
+          <span className="font-medium text-zinc-900 dark:text-zinc-100">
+            {new Intl.ListFormat("en").format(catalogTokenServers)}
+          </span>.
+        </p>
+      )}
 
       {error && (
         <div className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">

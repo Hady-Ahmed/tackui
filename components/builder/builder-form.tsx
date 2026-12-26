@@ -1330,21 +1330,11 @@ export function BuilderForm({
                       <span className="min-w-0 break-all font-medium text-zinc-900 dark:text-zinc-50">
                         {c.name}
                       </span>
-                      {c.approvedName && (
-                        <span className="shrink-0 text-xs font-medium text-emerald-700 dark:text-emerald-400">
-                          Approved for catalog
-                        </span>
-                      )}
                       {c.hasToken ? (
                         <span className="shrink-0 rounded-full bg-zinc-100 px-1.5 py-0.5 text-[10px] font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
                           Workspace token saved
                         </span>
                       ) : null}
-                      {c.catalogRequiresToken && (
-                        <span className="text-xs font-medium text-amber-700 dark:text-amber-400">
-                          Catalog users need their own token
-                        </span>
-                      )}
                     </span>
                     <span className="mt-0.5 block truncate text-xs text-zinc-400">
                       {c.url}

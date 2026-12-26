@@ -168,14 +168,6 @@ function renderDialog(overrides: Partial<DialogProps> = {}) {
   return { renderResult, onStateChange, onClose, onUnauthorized };
 }
 
-it("explains which MCP servers block publishing before showing the form", async () => {
-  stubFetch({ publishState: { status: 200, body: { listing: null, blockedMcpServers: ["internal-docs"] } } });
-  renderDialog();
-  expect(await screen.findByRole("heading", { name: "Replace or remove custom MCP servers" })).toBeTruthy();
-  expect(screen.getByText("internal-docs")).toBeTruthy();
-  expect(screen.queryByLabelText("Listing name")).toBeNull();
-});
-
 describe("PublishDialog — the KB section (#414)", () => {
   beforeEach(() => {
     stubFetch({});
@@ -184,6 +176,21 @@ describe("PublishDialog — the KB section (#414)", () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+  });
+
+  it("explains which MCP servers block publishing before showing the form", async () => {
+    stubFetch({ publishState: { status: 200, body: { listing: null, blockedMcpServers: ["internal-docs"] } } });
+    renderDialog();
+    expect(await screen.findByRole("heading", { name: "Replace or remove custom MCP servers" })).toBeTruthy();
+    expect(screen.getByText("internal-docs")).toBeTruthy();
+    expect(screen.queryByLabelText("Listing name")).toBeNull();
+  });
+
+  it("explains personal server tokens when the author opens the listing form", async () => {
+    stubFetch({ publishState: { status: 200, body: { listing: null, catalogTokenServers: ["Protected Document Search"] } } });
+    renderDialog();
+    const server = await screen.findByText("Protected Document Search");
+    expect(server.closest("p")?.textContent).toBe("Catalog users will need their own token for Protected Document Search.");
   });
 
   it("starts private even if the base used to be shared globally, and only saves on Publish", async () => {

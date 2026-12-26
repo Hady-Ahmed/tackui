@@ -145,7 +145,9 @@ describe("MCP publishing eligibility", () => {
     expect(await blocked.json()).toMatchObject({ code: "CATALOG_MCP_NOT_APPROVED" });
     expect(await getBuilderTemplateBySourceAgentId(source.id)).toBeNull();
 
-    await addApprovedMcpServer({ url: connector.url, name: "Company docs", instructions: "" });
+    await addApprovedMcpServer({ url: connector.url, name: "Company docs", instructions: "", authMode: "bearer" });
+    const approved = await GET(new Request("http://localhost"), { params: Promise.resolve({ id: source.id }) });
+    expect(await approved.json()).toEqual({ listing: null, catalogTokenServers: ["Company docs"] });
     expect((await publish(source.id, card())).status).toBe(201);
   });
 });

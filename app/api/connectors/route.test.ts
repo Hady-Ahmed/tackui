@@ -88,7 +88,7 @@ describe("GET /api/connectors", () => {
     expect(res.status).toBe(401);
   });
 
-  it("returns catalog authentication separately from the workspace token status", async () => {
+  it("matches approved endpoints independently of saved workspace tokens", async () => {
     const protectedUrl = "https://mcp.example.com/protected";
     const publicUrl = "https://mcp.example.com/public";
     const protectedApproval = await addApprovedMcpServer({
@@ -106,10 +106,10 @@ describe("GET /api/connectors", () => {
     const { connectors } = await response.json();
     expect(connectors).toMatchObject([
       { name: "custom", hasToken: true },
-      { name: "protected", approvedName: "Protected search", hasToken: false, catalogRequiresToken: true },
-      { name: "public", approvedName: "Public search", hasToken: true, catalogRequiresToken: false },
+      { name: "protected", approvedName: "Protected search", hasToken: false },
+      { name: "public", approvedName: "Public search", hasToken: true },
     ]);
-    expect(connectors[0]).not.toHaveProperty("catalogRequiresToken");
+    expect(connectors[0]).not.toHaveProperty("approvedName");
     expect(JSON.stringify(connectors)).not.toContain("workspace-secret");
     await removeApprovedMcpServer(protectedApproval!.id);
     await removeApprovedMcpServer(publicApproval!.id);
