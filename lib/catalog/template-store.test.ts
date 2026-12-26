@@ -85,9 +85,9 @@ import {
 } from "@/lib/agents/kb-store";
 import { AgentosError } from "@/lib/agents/builder";
 import { upsertConnector } from "@/lib/connectors/connector-store";
-import { discoverMcpTools } from "@/lib/connectors/mcp-discovery";
+import { ensurePlatformConnectors } from "@/lib/connectors/platform-sync";
 
-vi.mock("@/lib/connectors/mcp-discovery", () => ({ discoverMcpTools: vi.fn() }));
+vi.mock("@/lib/connectors/platform-sync", () => ({ ensurePlatformConnectors: vi.fn() }));
 import type { CreateTemplateInput, BuilderInstallResult } from "./template-store";
 import { TemplateInstallConflictError, TemplateInstallVanishedError } from "./template-store";
 import type { AgentTemplate } from "./catalog.config";
@@ -2998,34 +2998,27 @@ describe("installBuilderTemplate (owned-copy installs)", () => {
     ...(withKnowledge ? { knowledge: { provider: "openai", model: "text-embedding-3-old" } } : {}),
   });
 
-  it("requires an MCP choice before writing and installs with the verified workspace server", async () => {
+  it("installs with the platform endpoint and refuses an unapproved author endpoint", async () => {
     const author = await upsertConnector({
       orgId: TEST_ORG, name: "author-docs", url: "https://author.test/mcp", token: "author-token",
     });
-    const local = await upsertConnector({
-      orgId: OTHER_ORG, name: "workspace-docs", url: "https://workspace.test/mcp", token: "workspace-token",
-    });
-    vi.mocked(discoverMcpTools).mockResolvedValue([{ name: "search_docs", signature: "a".repeat(64) }]);
     await seedSource({ requirements: { ...sourceRequirements(false), connectors: [{ id: author.id, name: author.name }] } });
     builderMocks.getCurrentConfig.mockResolvedValue({ ...sourceConfig(), connectors: [author.id] });
     const listing = await seedListing();
 
     await expect(installBuilderTemplate(listing, OTHER_ORG, INSTALLER)).rejects.toThrow("no longer approved");
-    expect(discoverMcpTools).not.toHaveBeenCalled();
-    const approval = await addApprovedMcpServer({ url: author.url, name: author.name, instructions: "" });
-
-    await expect(installBuilderTemplate(listing, OTHER_ORG, INSTALLER)).rejects.toMatchObject({
-      setup: { requirements: [{ name: author.name, tools: ["search_docs"] }], servers: [{ id: local.id, name: local.name }] },
-    });
     expect(await findInstalledAgentId(listing.id, OTHER_ORG)).toBeNull();
     expect(builderMocks.createComponent).not.toHaveBeenCalled();
+    const approval = await addApprovedMcpServer({ url: author.url, name: "Approved docs", instructions: "" });
 
-    const result = await installBuilderTemplate(listing, OTHER_ORG, INSTALLER, [{ requiredId: author.id, serverId: local.id }]);
-    expect(createdComponentCall().config.connectors).toEqual([local.id]);
+    const result = await installBuilderTemplate(listing, OTHER_ORG, INSTALLER);
+    const id = `approved-${approval!.id}`;
+    expect(createdComponentCall().config.connectors).toEqual([id]);
     expect(result.agent.requirements?.connectors).toEqual([{
-      id: local.id, name: local.name,
-      catalogMcp: { id: author.id, name: author.name, approvedServerId: approval!.id, tools: [{ name: "search_docs", signature: "a".repeat(64) }] },
+      id, name: "Approved docs", approvedMcp: { serverId: approval!.id, sourceConnectorId: author.id },
     }]);
+    expect(ensurePlatformConnectors).toHaveBeenCalledWith([expect.objectContaining({ id, url: author.url })]);
+    expect(JSON.stringify(vi.mocked(ensurePlatformConnectors).mock.calls)).not.toContain("author-token");
     await removeApprovedMcpServer(approval!.id);
     expect(await findInstalledAgentId(listing.id, OTHER_ORG)).toBe(result.agent.id);
   });

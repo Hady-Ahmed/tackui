@@ -38,6 +38,7 @@ import {
   prettifyProviderLabel,
   providerForDepKey,
 } from "@/lib/credentials/catalog";
+import { approvedMcpConnectorId, approvedMcpCredentialProvider, listApprovedMcpServers } from "@/lib/connectors/approved-mcp";
 import { getConnectorsByIds } from "@/lib/connectors/connector-store";
 import { resolveConnectionDeps } from "@/lib/integrations/connections";
 import { consumePlatformKeyQuota } from "@/lib/ratelimit/platform-quota";
@@ -88,6 +89,8 @@ export interface RunGateBlocker {
   message: string;
   /** Credential provider the missing fields belong to (secret blockers). */
   provider?: string;
+  /** Display label for a provider whose identifier is opaque. */
+  providerLabel?: string;
   /** Credential-store fields the user must fill (secret blockers). */
   fields?: RunGateBlockerField[];
   resolution?: RunGateBlockerResolution;
@@ -143,6 +146,7 @@ export function emptyBuilderRunResolution(): BuilderRunResolution {
 export async function checkBuilderRunGate(
   user: RequestUser,
   agentId: string,
+  checkOnly = false,
 ): Promise<BuilderRunResolution> {
   const agent: AgentEntry | null = await getAgent(agentId, user.orgId);
   if (!agent || agent.origin !== "builder") {
@@ -179,13 +183,14 @@ export async function checkBuilderRunGate(
       blockers: staleBlockers,
     };
   }
-  return resolveBuilderRequirements(user, agent.requirements, Boolean(agent.sourceTemplateId));
+  return resolveBuilderRequirements(user, agent.requirements, Boolean(agent.sourceTemplateId), checkOnly);
 }
 
 export async function resolveBuilderRequirements(
   user: RequestUser,
   requirements: AgentRequirements,
   installedFromCatalog = false,
+  checkOnly = false,
 ): Promise<BuilderRunResolution> {
 
   // The runner's saved credentials: provider → named field map (migration
@@ -343,7 +348,9 @@ export async function resolveBuilderRequirements(
     if (tool.connection) {
       let resolution = connectionResolutions.get(tool.connection);
       if (!resolution) {
-        resolution = await resolveConnectionDeps(user.id, tool.connection);
+        resolution = checkOnly
+          ? await resolveConnectionDeps(user.id, tool.connection, true)
+          : await resolveConnectionDeps(user.id, tool.connection);
         connectionResolutions.set(tool.connection, resolution);
       }
       if (resolution.ok) {
@@ -397,21 +404,44 @@ export async function resolveBuilderRequirements(
     }
   }
 
-  // --- Connectors: org-level MCP config; missing = always a blocker
-  // (there is no platform fallback for connector credentials in any mode).
-  // Resolution is BY ID: the snapshot carries {id, name} pairs captured at
-  // builder save time, and the stored platform config declares those same
-  // ids. A deleted-and-recreated connector keeps its NAME but gets a NEW
-  // id — a name lookup would silently satisfy the gate and deliver a
-  // token the dispatcher refuses (the stored config still declares the
-  // old id): a mid-run failure instead of the pre-run 402 this gate
-  // exists to produce.
-  if (requirements.connectors.length > 0) {
-    const connectors = await getConnectorsByIds(
-      user.orgId,
-      requirements.connectors.map((c) => c.id),
-    );
-    const missing = requirements.connectors.filter((c) => !connectors.has(c.id));
+  // Catalog IDs resolve only through the approved directory. Workspace and
+  // legacy bindings keep the existing org-scoped, stable-ID lookup.
+  const workspaceRefs = requirements.connectors.filter(({ approvedMcp }) => !approvedMcp);
+  const approvedRefs = requirements.connectors.filter(({ approvedMcp }) => approvedMcp);
+  const mcpPayload: Record<string, { token: string }> = {};
+  if (approvedRefs.length) {
+    const approved = installedFromCatalog ? await listApprovedMcpServers() : [];
+    const byId = new Map(approved.map((server) => [server.id, server]));
+    for (const ref of approvedRefs) {
+      const server = byId.get(ref.approvedMcp!.serverId);
+      if (!server || approvedMcpConnectorId(server.id) !== ref.id) {
+        addBlocker({
+          kind: "config",
+          code: "APPROVED_MCP_UNAVAILABLE",
+          message: `${ref.name} is no longer available. Ask the platform admin to restore access or contact the listing author.`,
+        });
+        continue;
+      }
+
+      const provider = approvedMcpCredentialProvider(server.id);
+      const token = server.authMode === "bearer" ? runnerFields[provider]?.token : "";
+      if (token === undefined || (server.authMode === "bearer" && !token)) {
+        addBlocker({
+          kind: "secret",
+          code: "APPROVED_MCP_TOKEN_MISSING",
+          message: `Add your ${server.name} token to use this connection.`,
+          provider, providerLabel: server.name,
+          fields: [{ key: "token", label: "Bearer token" }],
+          resolution: "add_to_agent",
+        });
+        continue;
+      }
+      mcpPayload[ref.id] = { token };
+    }
+  }
+  if (workspaceRefs.length) {
+    const connectors = await getConnectorsByIds(user.orgId, workspaceRefs.map(({ id }) => id));
+    const missing = workspaceRefs.filter(({ id }) => !connectors.has(id));
     if (missing.length > 0) {
       const names = missing.map((c) => c.name);
       addBlocker({
@@ -421,15 +451,10 @@ export async function resolveBuilderRequirements(
           ? "Choose a workspace server that provides the required tools."
           : "Ask a workspace admin to add the missing servers, then select them in the agent builder."}`,
         resolution: "add_connector",
-        meta: {
-          connectors: missing.map((c) => ({ id: c.id, name: c.name })),
-        },
+        meta: { connectors: missing.map(({ id, name }) => ({ id, name })) },
       });
     }
-    // An undecryptable stored token is NOT "no auth": the run would attach
-    // an empty bearer token and fail mid-run. 402 with the re-entry
-    // remedy instead.
-    const unreadable = [...connectors.values()].filter((c) => c.tokenUndecryptable);
+    const unreadable = [...connectors.values()].filter((connector) => connector.tokenUndecryptable);
     if (unreadable.length > 0) {
       const names = unreadable.map((c) => c.name);
       addBlocker({
@@ -437,26 +462,15 @@ export async function resolveBuilderRequirements(
         code: "MCP_CONNECTOR_UNREADABLE",
         message: `A workspace admin needs to re-enter the saved MCP server token for ${names.join(", ")} before this agent can run.`,
         resolution: "add_connector",
-        meta: {
-          connectors: unreadable.map((c) => ({ id: c.id, name: c.name })),
-        },
+        meta: { connectors: unreadable.map(({ id, name }) => ({ id, name })) },
       });
     }
-    if (connectors.size > 0 && unreadable.length === 0 && missing.length === 0) {
-      // Keyed by the connector's stable ID, and deliberately carrying NO
-      // URL: the platform resolves attach URLs from its connector registry
-      // (push-first-synced by this server at connector save) and ignores
-      // wire URLs outright — a wire URL would be an SSRF primitive. Only
-      // the token rides the wire, per run.
-      const payload: Record<string, { token: string }> = {};
-      for (const connector of connectors.values()) {
-        payload[connector.id] = { token: connector.token };
-      }
-      contextItems.push({
-        description: "mcp_connectors",
-        value: JSON.stringify(payload),
-      });
+    for (const connector of connectors.values()) {
+      if (!connector.tokenUndecryptable) mcpPayload[connector.id] = { token: connector.token };
     }
+  }
+  if (Object.keys(mcpPayload).length) {
+    contextItems.push({ description: "mcp_connectors", value: JSON.stringify(mcpPayload) });
   }
 
   // Aggregated 402 — every resolvable blocker in one response. This phase

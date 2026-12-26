@@ -7,6 +7,7 @@ import { assertSafeUrl, UnsafeUrlError } from "@/lib/net/safe-fetch";
 import {
   addApprovedMcpServer,
   approvedMcpFields,
+  approvedMcpAuthMode,
   approvedMcpUrlSchema,
   listApprovedMcpServers,
   removeApprovedMcpServer,
@@ -14,7 +15,7 @@ import {
 } from "@/lib/connectors/approved-mcp";
 
 const idBody = z.object({ id: z.uuid() });
-const createBody = approvedMcpFields.extend({ url: approvedMcpUrlSchema });
+const createBody = approvedMcpFields.extend({ url: approvedMcpUrlSchema, authMode: approvedMcpAuthMode.default("none") });
 const updateBody = approvedMcpFields.extend(idBody.shape);
 const notFound = () => NextResponse.json({ error: "Approved MCP server not found." }, { status: 404 });
 

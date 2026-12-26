@@ -90,7 +90,8 @@ import {
   bindCatalogMcp,
   CatalogMcpContractUnavailable,
   CatalogMcpSetupRequired,
-  readMcpContracts,
+  legacyMcpContracts,
+  resolveCatalogMcp,
   setConfigMcpServers,
 } from "@/lib/catalog/mcp-setup";
 
@@ -199,7 +200,7 @@ export async function POST(
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
   if (mergeDocuments && row.knowledgeLocked) return lockedKnowledgeResponse();
-  if (repairMcp && !row.requirements?.connectors.length) {
+  if (repairMcp && !row.requirements?.connectors.some(({ catalogMcp }) => catalogMcp)) {
     return NextResponse.json({ error: "This agent doesn’t need MCP servers." }, { status: 409 });
   }
 
@@ -373,13 +374,14 @@ export async function POST(
   }
   let nextRequirements;
   try {
-    const connectors = recipe.connectors.length
-      ? await bindCatalogMcp(
-          await readMcpContracts(recipe.connectors, listing.authorOrgId),
-          user.orgId,
-          { current: row.requirements?.connectors, selections: mcpServers, requireChoice: repairMcp },
-        )
-      : [];
+    const connectors = repairMcp
+      ? [
+          ...recipe.connectors.filter(({ catalogMcp }) => !catalogMcp),
+          ...await bindCatalogMcp(legacyMcpContracts(recipe.connectors), user.orgId, {
+            current: recipe.connectors, selections: mcpServers, requireChoice: true,
+          }),
+        ]
+      : await resolveCatalogMcp(recipe.connectors, listing.authorOrgId);
     setConfigMcpServers(nextConfig, connectors);
     nextRequirements = repairMcp
       ? { ...recipe, connectors }
@@ -391,6 +393,7 @@ export async function POST(
     if (err instanceof CatalogMcpContractUnavailable) {
       return NextResponse.json({ error: err.message }, { status: 409 });
     }
+    if (err instanceof AgentosError) return agentosErrorResponse(err);
     logError("[builder] sync snapshot validation failed", err, {
       agentId: id,
       orgId: user.orgId,

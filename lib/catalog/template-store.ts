@@ -39,12 +39,12 @@ import {
   type KbEntry,
 } from "@/lib/agents/kb-store";
 import { builderEndpoint } from "@/lib/config/agentos";
+import { requiredCredentialFields } from "@/lib/agents/credential-requirements";
 import { providerForDepKey } from "@/lib/credentials/catalog";
 import { prettifyProviderLabel } from "@/lib/credentials/label";
 import { resolveOpenReportsForListingIn } from "./report-store";
-import { mcpPublishingBlocks } from "./mcp-publication";
-import { bindCatalogMcp, readMcpContracts, setConfigMcpServers } from "./mcp-setup";
-import type { McpSelections } from "@/lib/connectors/mcp-contract";
+import { catalogMcpEligibility } from "./mcp-publication";
+import { resolveCatalogMcp, setConfigMcpServers } from "./mcp-setup";
 import { z } from "zod";
 import type {
   AgentTemplate,
@@ -941,7 +941,7 @@ export function computeBuilderUpdatePreview(
     ),
   ];
   const connectorIdsMatch =
-    installerRequirements.connectors.map((c) => c.catalogMcp?.id ?? c.id).join(",") ===
+    installerRequirements.connectors.map((c) => c.approvedMcp?.sourceConnectorId ?? c.catalogMcp?.id ?? c.id).join(",") ===
     sourceRequirements.connectors.map((c) => c.id).join(",");
   const knowledgeContractChanged =
     installerRequirements.knowledge?.provider !==
@@ -1779,16 +1779,30 @@ export async function listActiveBuilderListings(
       [ids],
     ) : null,
   ]);
-  const mcpSources = sources?.rows.filter(({ requirements }) => requirements?.connectors?.length) ?? [];
-  const blocks = await mcpPublishingBlocks(mcpSources.map(({ org_id, requirements }) =>
-    ({ orgId: org_id, connectors: requirements!.connectors }),
+  const sourceEntries = sources?.rows ?? [];
+  const checks = await catalogMcpEligibility(sourceEntries.map(({ org_id, requirements }) =>
+    ({ orgId: org_id, connectors: requirements?.connectors ?? [] }),
   ));
-  const sourcesByKey = new Map(mcpSources.map(({ id, org_id }, index) =>
-    [JSON.stringify([id, org_id]), blocks[index]] as const,
+  const sourcesByKey = new Map(sourceEntries.map(({ id, org_id, requirements }, index) =>
+    [JSON.stringify([id, org_id]), { ...checks[index], requirements }] as const,
   ));
+  const forListing = (listing: AgentTemplate) => sourcesByKey.get(JSON.stringify([listing.sourceAgentId, listing.authorOrgId]));
   return Promise.all(
-    listings.filter((listing) => !sourcesByKey.get(JSON.stringify([listing.sourceAgentId, listing.authorOrgId]))?.length)
-      .map(async (l) => {
+    listings.filter((listing) => !forListing(listing)?.blocked.length).map(async (l) => {
+      const source = forListing(l);
+      const requires = new Set<string>();
+      const parsed = requirementsSchema.safeParse(source?.requirements);
+      if (parsed.success) {
+        for (const [provider, fields] of requiredCredentialFields({ ...parsed.data, knowledge: undefined })) {
+          requires.add(`${prettifyProviderLabel(provider)} ${fields.size === 1 && fields.has("api_key") ? "API key" : "credentials"}`);
+        }
+        for (const tool of parsed.data.tools) {
+          if (tool.connection) requires.add(`${prettifyProviderLabel(tool.connection)} connection`);
+        }
+      }
+      for (const server of source?.approved ?? []) {
+        requires.add(server.authMode === "bearer" ? `${server.name} token` : server.name);
+      }
       const canTakedown = viewer ? await canUnpublish(l, viewer) : false;
       return {
         id: l.id,
@@ -1798,7 +1812,8 @@ export async function listActiveBuilderListings(
         description: l.description,
         ...(l.icon !== undefined ? { icon: l.icon } : {}),
         origin: "builder" as const,
-        ...(sourcesByKey.has(JSON.stringify([l.sourceAgentId, l.authorOrgId])) && { requiresMcp: true }),
+        ...(source?.approved.length && { requiresMcp: true }),
+        ...(requires.size > 0 && { setupRequirements: [...requires] }),
         authorName: l.authorUserId ? (userNames.get(l.authorUserId) ?? null) : null,
         authorOrgName: l.authorOrgId ? (orgNames.get(l.authorOrgId) ?? null) : null,
         ...(canTakedown && l.sourceAgentId
@@ -2063,7 +2078,6 @@ export async function installBuilderTemplate(
   listing: AgentTemplate,
   orgId: string,
   installerUserId: string,
-  mcpSelections?: McpSelections,
 ): Promise<BuilderInstallResult> {
   const noop = (agent: AgentEntry): BuilderInstallResult => ({
     agent,
@@ -2090,11 +2104,7 @@ export async function installBuilderTemplate(
   const requirements = sourceRequirements.connectors.length
     ? {
         ...sourceRequirements,
-        connectors: await bindCatalogMcp(
-          await readMcpContracts(sourceRequirements.connectors, snapshot.source.orgId),
-          orgId,
-          { selections: mcpSelections, requireChoice: true },
-        ),
+        connectors: await resolveCatalogMcp(sourceRequirements.connectors, snapshot.source.orgId),
       }
     : sourceRequirements;
 

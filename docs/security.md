@@ -185,18 +185,19 @@ intentionally attach a private MCP server set `ALLOW_PRIVATE_ENDPOINTS=true`
 on **both** TackUI and AgentOS. Set `SAAS_MODE=true` on both services for a
 hosted deployment so neither honors this opt-in.
 
-MCP connection tests and catalog setup use the same guarded, registered
-endpoint to list tools. Discovery never executes a tool. The schema
-comparison runs server-side, and the install screen receives tool names
-and workspace server choices without endpoint URLs or bearer tokens.
-The approved MCP directory is writable only by platform admins. Approved
-endpoint URLs go through the same SSRF check, and the directory does not
-accept credentials, query parameters, or fragments in endpoint URLs.
-Publication and new installs check the author's actual stored workspace
-endpoint against the directory. Workspace custom servers continue to use
-the existing workspace permission and runtime checks.
+Workspace MCP connection tests and legacy catalog binding repairs use the
+guarded MCP tool-discovery transport. The approved MCP directory is writable
+only by platform admins. Approved URLs go through the same SSRF check and
+cannot contain credentials, query parameters, or fragments. Publication and
+installation compare the author’s actual workspace endpoint to the directory.
 
-Catalog copies bind only to MCP server IDs from their own workspace.
+Catalog copies receive a dedicated registry ID for each approved endpoint.
+The run gate rechecks approval and delivers only the current runner’s
+personal bearer token, if required. No publisher token, workspace token, or
+endpoint URL is delivered for that reference. Revoked endpoints fail closed
+even if the previous registry entry is still present. The setup-status
+route is workspace scoped and returns only readiness blockers, with no
+credential values or provider requests.
 
 ## Run-gate 402s (builder agents)
 

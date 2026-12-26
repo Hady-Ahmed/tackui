@@ -115,6 +115,7 @@ export interface PublicBuilderCatalogListing {
   icon?: string;
   origin: "builder";
   requiresMcp?: boolean;
+  setupRequirements?: string[];
   /** Display name of the member who published (server-derived). */
   authorName: string | null;
   /** Display name of the org the listing was published from. */

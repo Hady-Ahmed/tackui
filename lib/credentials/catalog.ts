@@ -49,6 +49,7 @@ export interface CredentialCatalogEntry {
   label: string;
   /** The named fields this provider's connect form renders. */
   fields: CredentialField[];
+  setupInstructions?: string;
 }
 
 export type CredentialsCatalog = Record<string, CredentialCatalogEntry>;

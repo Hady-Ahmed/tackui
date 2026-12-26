@@ -82,12 +82,11 @@ type StubOptions = {
   /** The GET /api/catalog list answer. */
   catalog?: CatalogSurfaceEntry[];
   agents?: PublicAgent[];
-  credentials?: { provider: string; fields: string[] }[];
+  blockers?: unknown[];
   /** GET /api/catalog/[id] per builder card (the knowledge preview). */
   detailByListing?: Record<string, { status: number; body: unknown }>;
   /** POST install results, by template id. */
   installResults?: Record<string, { status: number; body: unknown }>;
-  installWithMcp?: (body: unknown) => { status: number; body: unknown };
   /** DELETE takedown results (#415), keyed by the AGENT id the route is
    *  addressed by (/api/agents/builder/[id]/publish). */
   takedownResults?: Record<string, { status: number; body: unknown }>;
@@ -117,8 +116,8 @@ function stubFetch(options: StubOptions) {
     if (url === "/api/agents" && method === "GET") {
       return json(options.agents ?? []);
     }
-    if (url === "/api/credentials" && method === "GET") {
-      return json({ credentials: options.credentials ?? [] });
+    if (url === "/api/agents/installed-agent/setup" && method === "GET") {
+      return json({ blockers: options.blockers ?? [] });
     }
     const detail = url.match(/^\/api\/catalog\/([^/]+)$/);
     if (detail && method === "GET") {
@@ -129,9 +128,7 @@ function stubFetch(options: StubOptions) {
     const install = url.match(/^\/api\/catalog\/([^/]+)\/install$/);
     if (install && method === "POST") {
       calls.installs.push(install[1]!);
-      const r = init?.body && options.installWithMcp
-        ? options.installWithMcp(JSON.parse(String(init.body)))
-        : options.installResults?.[install[1]!];
+      const r = options.installResults?.[install[1]!];
       if (!r) return json({ error: "unexpected install in this test" }, 500);
       return json(r.body, r.status);
     }
@@ -177,7 +174,7 @@ describe("CatalogPage — builder-origin cards (#414)", () => {
     // The byline: who published it, from which workspace.
     expect(screen.getByText("by Ada Lovelace · Tack UI")).toBeTruthy();
     // The owned-copy CTA (not the platform "Add to workspace").
-    expect(screen.getByRole("button", { name: "Install your own copy" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Install agent" })).toBeTruthy();
     // The platform card keeps its own framing right next to it.
     expect(screen.getByText("by Flight Finder".replace("by ", ""))).toBeTruthy();
     expect(screen.getByRole("button", { name: "Add to workspace" })).toBeTruthy();
@@ -192,31 +189,18 @@ describe("CatalogPage — builder-origin cards (#414)", () => {
     ).toBeTruthy();
   });
 
-  it("shows what an MCP listing needs and installs after the user chooses a workspace server", async () => {
-    const installWithMcp = vi.fn(() => ({ status: 201, body: { installed: true } }));
-    const { calls } = stubFetch({
-      catalog: [builderEntry({ requiresMcp: true })],
-      installResults: { "tpl-builder": { status: 409, body: {
-        code: "MCP_SETUP_REQUIRED",
-        mcpSetup: {
-          requirements: [{ id: "author-server", name: "Docs search", tools: ["find_doc"] }],
-          servers: [{ id: "local-server", name: "Workspace docs" }],
-        },
-      } } },
-      installWithMcp,
+  it("shows the requirements together and installs without mapping an MCP server", async () => {
+    const { calls, fetchMock } = stubFetch({
+      catalog: [builderEntry({ requiresMcp: true, setupRequirements: ["OpenAI API key", "Approved docs", "Etsy connection"] })],
+      installResults: { "tpl-builder": { status: 201, body: { installed: true } } },
     });
     renderPage();
-    fireEvent.click(await screen.findByRole("button", { name: "Set up and install" }));
-    const dialog = await screen.findByRole("dialog", { name: "Set up MCP servers" });
-    expect(within(dialog).getByText("Docs search")).toBeTruthy();
-    expect(within(dialog).getByText("1 required tool")).toBeTruthy();
-    const submit = within(dialog).getByRole("button", { name: "Check and install" });
-    expect(submit).toHaveProperty("disabled", true);
-    expect(calls.installs).toHaveLength(1);
-    fireEvent.change(within(dialog).getByRole("combobox", { name: "Workspace server for Docs search" }), { target: { value: "local-server" } });
-    fireEvent.click(submit);
+    expect(await screen.findByText("OpenAI API key · Approved docs · Etsy connection")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Install agent" }));
     expect(await screen.findByText("Weather Bot was added to your workspace.")).toBeTruthy();
-    expect(installWithMcp).toHaveBeenCalledWith({ mcpServers: [{ requiredId: "author-server", serverId: "local-server" }] });
+    expect(screen.queryByRole("dialog", { name: "Set up MCP servers" })).toBeNull();
+    expect(calls.installs).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledWith("/api/catalog/tpl-builder/install", { method: "POST" });
   });
 
   it("null attribution falls back to the honest collective — never a raw id or an empty by", async () => {
@@ -352,7 +336,7 @@ describe("CatalogPage — builder-origin cards (#414)", () => {
     });
     renderPage();
 
-    fireEvent.click(await screen.findByRole("button", { name: "Install your own copy" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Install agent" }));
     await screen.findByText(/your workspace already has its own copy of weather bot/i);
   });
 });
@@ -390,11 +374,12 @@ describe("CatalogPage — listing and chat handoffs", () => {
 
   const cardDetail = { "tpl-builder": { status: 200, body: { knowledge: { state: "none" } } } };
 
-  it("opens key setup for the model's vendor after installing a new copy", async () => {
+  it("links to the shared setup checklist after installing a new copy", async () => {
     stubFetch({
       catalog: [builderEntry()],
       detailByListing: cardDetail,
       installResults: { "tpl-builder": { status: 201, body: { installed: true, agent: INSTALLED_COPY } } },
+      blockers: [{ kind: "secret", provider: "openai", message: "Add your own OpenAI key." }],
     });
     // The returned agent is usable immediately if the list refresh fails.
     const fetchMock = vi.mocked(fetch);
@@ -408,10 +393,9 @@ describe("CatalogPage — listing and chat handoffs", () => {
     });
     renderPage();
 
-    fireEvent.click(await screen.findByRole("button", { name: "Install your own copy" }));
-    const addKey = await screen.findByRole("link", { name: "Add API key" });
-    expect(addKey.getAttribute("href")).toBe("/app/credentials#key-openai");
-    expect(screen.getByText("OpenAI API key required")).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: "Install agent" }));
+    const setup = await screen.findByRole("link", { name: "Finish setup" });
+    expect(setup.getAttribute("href")).toBe("/app?agent=installed-agent");
     expect(screen.getByText("Installed", { exact: true })).toBeTruthy();
   });
 
@@ -420,7 +404,7 @@ describe("CatalogPage — listing and chat handoffs", () => {
     stubFetch({
       catalog: [builderEntry()],
       agents: [INSTALLED_COPY],
-      credentials: [{ provider: "openai", fields: ["api_key"] }],
+      blockers: [],
       detailByListing: cardDetail,
     });
     renderPage();

@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ensurePlatformConnectors } from "@/lib/connectors/platform-sync";
 import { discoverMcpTools } from "@/lib/connectors/mcp-discovery";
 import { getConnectorsByIds, listConnectors, type Connector } from "@/lib/connectors/connector-store";
 import { listApprovedMcpServers } from "@/lib/connectors/approved-mcp";
-import { bindCatalogMcp, readMcpContracts, setConfigMcpServers } from "./mcp-setup";
+import { bindCatalogMcp, legacyMcpContracts, resolveCatalogMcp, setConfigMcpServers } from "./mcp-setup";
 
+vi.mock("@/lib/connectors/platform-sync", () => ({ ensurePlatformConnectors: vi.fn() }));
 vi.mock("@/lib/connectors/mcp-discovery", () => ({ discoverMcpTools: vi.fn() }));
 vi.mock("@/lib/connectors/connector-store", () => ({ getConnectorsByIds: vi.fn(), listConnectors: vi.fn() }));
 
@@ -17,7 +19,7 @@ const local: Connector = {
   id: "workspace-docs", name: "Our search", orgId: "target", url: "https://our-search.test/mcp",
   token: "target-token", tokenUndecryptable: false, createdAt: "", updatedAt: "",
 };
-const approval = { id: "curated-docs", name: required.name, url: local.url, instructions: "" };
+const approval = { id: "curated-docs", name: "Approved search", url: local.url, instructions: "", authMode: "none" as const };
 const author: Connector = { ...local, id: required.id, name: required.name, orgId: "author", token: "author-token" };
 
 beforeEach(() => {
@@ -29,23 +31,25 @@ beforeEach(() => {
 });
 
 describe("catalog MCP setup", () => {
-  it("discovers the author’s contract and exposes only the names needed to choose a server", async () => {
-    const contracts = await readMcpContracts([{ id: author.id, name: author.name }], "author");
-    expect(contracts).toEqual([{ ...required, approvedServerId: approval.id }]);
+  it("registers the curated endpoint and saves no workspace server or credentials from the publisher", async () => {
+    const refs = await resolveCatalogMcp([{ id: author.id, name: author.name }], "author");
+    expect(refs).toEqual([{
+      id: "approved-curated-docs", name: "Approved search",
+      approvedMcp: { serverId: "curated-docs", sourceConnectorId: author.id },
+    }]);
+    expect(ensurePlatformConnectors).toHaveBeenCalledWith([expect.objectContaining({
+      id: "approved-curated-docs", url: approval.url,
+    })]);
+    expect(JSON.stringify(vi.mocked(ensurePlatformConnectors).mock.calls)).not.toContain("author-token");
     expect(getConnectorsByIds).toHaveBeenCalledWith("author", [author.id]);
-    expect(discoverMcpTools).toHaveBeenCalledWith(author);
-    await expect(bindCatalogMcp(contracts, "target", { requireChoice: true })).rejects.toMatchObject({
-      setup: {
-        requirements: [{ id: required.id, name: required.name, tools: ["search_docs"], selectedId: local.id, approvedServerId: approval.id }],
-        servers: [{ id: local.id, name: local.name }],
-      },
-    });
+    expect(listConnectors).not.toHaveBeenCalled();
+    expect(discoverMcpTools).not.toHaveBeenCalled();
   });
 
-  it("rejects a custom publisher endpoint before looking up any tools", async () => {
+  it("rejects a custom publisher endpoint before it can be registered", async () => {
     vi.mocked(listApprovedMcpServers).mockResolvedValue([{ ...approval, url: "https://our-search.test/other" }]);
-    await expect(readMcpContracts([{ id: author.id, name: author.name }], "author")).rejects.toThrow("no longer approved");
-    expect(discoverMcpTools).not.toHaveBeenCalled();
+    await expect(resolveCatalogMcp([{ id: author.id, name: author.name }], "author")).rejects.toThrow("no longer approved");
+    expect(ensurePlatformConnectors).not.toHaveBeenCalled();
   });
 
   it("rejects an arbitrary or foreign ID and rejects different inputs", async () => {
@@ -74,7 +78,7 @@ describe("catalog MCP setup", () => {
 
   it("uses a stored contract when repairing a copy whose original server changed", async () => {
     const binding = { id: local.id, name: local.name, catalogMcp: required };
-    expect(await readMcpContracts([binding], "author")).toEqual([required]);
+    expect(legacyMcpContracts([binding])).toEqual([required]);
     expect(discoverMcpTools).not.toHaveBeenCalled();
   });
 });

@@ -115,7 +115,14 @@ export interface AgentRequirements {
    * delivering a token for a connector the config never declared. The
    * name is for gate copy and display only.
    */
-  connectors: { id: string; name: string; catalogMcp?: McpServerContract }[];
+  connectors: {
+    id: string;
+    name: string;
+    /** Catalog copies refer to the platform directory rather than an org connection. */
+    approvedMcp?: { serverId: string; sourceConnectorId: string };
+    /** Local binding on copies created before the curated runtime. */
+    catalogMcp?: McpServerContract;
+  }[];
   /**
    * The knowledge/embedding contract — present ⇔ the agent's stored
    * config references a knowledge corpus (`{provider, model}` from the

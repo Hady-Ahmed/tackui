@@ -1,7 +1,8 @@
 import type { AgentRequirements } from "@/lib/agents/agents.config";
 import { getConnectorsByIds, listConnectors } from "@/lib/connectors/connector-store";
 import type { McpSelections, McpServerContract, McpSetup, McpToolContract } from "@/lib/connectors/mcp-contract";
-import { approvedMcpForUrl, listApprovedMcpServers } from "@/lib/connectors/approved-mcp";
+import { approvedMcpConnectorId, approvedMcpForUrl, listApprovedMcpServers } from "@/lib/connectors/approved-mcp";
+import { ensurePlatformConnectors } from "@/lib/connectors/platform-sync";
 import { discoverMcpTools } from "@/lib/connectors/mcp-discovery";
 
 type ConnectorRefs = AgentRequirements["connectors"];
@@ -18,29 +19,30 @@ export class CatalogMcpContractUnavailable extends Error {
   }
 }
 
-export async function readMcpContracts(refs: ConnectorRefs, authorOrgId: string): Promise<McpServerContract[]> {
-  const unknown = refs.filter(({ catalogMcp }) => !catalogMcp);
+export async function resolveCatalogMcp(refs: ConnectorRefs, authorOrgId: string): Promise<ConnectorRefs> {
+  if (!refs.length) return [];
   const [sourceServers, curated] = await Promise.all([
-    getConnectorsByIds(authorOrgId, unknown.map(({ id }) => id)),
-    unknown.length ? listApprovedMcpServers() : [],
+    getConnectorsByIds(authorOrgId, refs.map(({ id }) => id)),
+    listApprovedMcpServers(),
   ]);
   const byUrl = new Map(curated.map((server) => [server.url, server]));
-  return Promise.all(refs.map(async ({ id, name, catalogMcp }) => {
-    if (catalogMcp) return catalogMcp;
-    const server = sourceServers.get(id);
-    const approved = approvedMcpForUrl(byUrl, server?.url);
-    if (!server || !approved) {
+  const approved = refs.map(({ id, name }) => {
+    const server = approvedMcpForUrl(byUrl, sourceServers.get(id)?.url);
+    if (!server) {
       throw new CatalogMcpContractUnavailable(name, "This listing needs an MCP server that is no longer approved for the catalog. Ask the author to update the listing.");
     }
-    let tools: McpToolContract[];
-    try {
-      tools = await discoverMcpTools(server);
-    } catch {
-      throw new CatalogMcpContractUnavailable(name);
-    }
-    if (!tools.length) throw new CatalogMcpContractUnavailable(name);
-    return { id, name: approved.name, approvedServerId: approved.id, tools };
+    return { ...server, id: approvedMcpConnectorId(server.id), serverId: server.id, sourceConnectorId: id };
+  });
+  const unique = [...new Map(approved.map((server) => [server.id, server])).values()];
+  await ensurePlatformConnectors(unique);
+  return unique.map(({ id, name, serverId, sourceConnectorId }) => ({
+    id, name, approvedMcp: { serverId, sourceConnectorId },
   }));
+}
+
+/** Previous installs can repair their saved workspace bindings without pulling a new recipe. */
+export function legacyMcpContracts(refs: ConnectorRefs): McpServerContract[] {
+  return refs.flatMap(({ catalogMcp }) => catalogMcp ? [catalogMcp] : []);
 }
 
 function compatibilityError(expected: McpToolContract[], available: McpToolContract[]): string | undefined {

@@ -297,20 +297,20 @@ affordance (#435)".
 - **MCP servers** — a builder author can publish only when all attached
   MCP endpoints are approved under **Admin settings → MCP servers**.
   The publish dialog names custom or unavailable servers before the form.
-  Existing listings with ineligible endpoints are hidden from browsing and
-  reject new installs and recipe updates until the author replaces the
-  endpoint or a platform admin approves it. Installed copies continue using
-  their own workspace connections and can repair those bindings.
-  Before installing, choose a workspace server for each requirement. The
-  setup shows the approved server name and required tools, suggests a match
-  already connected to that endpoint, and links directly to its workspace
-  setup if needed. The backend checks tool names and input
-  schemas before creating the copy. It stores the selected workspace server
-  IDs in the installed config and keeps the verified tool requirements
-  on the install for future repairs. The author's URLs, tokens, and keys
-  stay in their workspace. Use **Set up MCP servers** on the installed
-  agent to change a connection without updating its recipe. An update
-  reuses compatible mappings and asks for any new or incompatible ones.
+  Catalog installs and recipe updates use the platform-approved endpoint
+  directly. They do not create a workspace server, copy the author's token,
+  or ask installers to map connections. Servers configured for personal
+  authentication ask each user for a bearer token. Revoking approval hides
+  affected listings, prevents new installs and recipe updates, and pauses
+  copies that use the approved endpoint. Approving the same endpoint again
+  restores the reference. Older copies keep their original workspace
+  mappings until they update and can still repair those mappings.
+- **Setup checklist** — builder cards show which provider keys and services
+  the listing uses. You can install before connecting them. For installed
+  agents, **Finish setup** leads to chat, where missing provider keys,
+  personal tokens, and account connections appear together. The checklist
+  checks workspace and account state without contacting providers or
+  consuming run quota. The run gate rechecks readiness on send.
 - **Response** — `201 { agent, installed: true, updated: false, kb,
   kbState, template }` (`200` on the already-installed answer; `kb` is the
   created `KbEntry` or null; `kbState` ∈ `copied | empty | none`). Errors:

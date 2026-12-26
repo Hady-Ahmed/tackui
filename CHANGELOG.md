@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: Catalog agents use approved MCP endpoints directly.** Install
+  without choosing a workspace server. Catalog cards preview requirements,
+  and chat shows one setup checklist for missing keys, tokens, and account
+  connections before the first message.
+
 - **Added: Platform-approved MCP servers for catalog publishing.** Platform
   admins curate approved endpoints. Workspace admins can connect to them with
   their own credentials or keep custom servers for workspace agents. The publish

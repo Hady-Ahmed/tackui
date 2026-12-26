@@ -61,6 +61,7 @@ interface SavedCredential {
 interface CredentialMeta {
   kind: "llm" | "tool";
   keyName: string;
+  setupInstructions?: string;
   label: string;
   /** The named fields the connect form renders. */
   fields: { key: string; label: string }[];
@@ -392,7 +393,7 @@ export function CredentialsPage({ fromAccount = false }: { fromAccount?: boolean
                         <div className="min-w-0">
                           <p className="truncate text-sm font-medium">{label}</p>
                           <p className="truncate text-xs text-zinc-500 dark:text-zinc-400">
-                            {c.kind === "llm" ? "Model key" : "Tool key"}
+                            {c.provider.startsWith("mcp_") ? "Connection token" : c.kind === "llm" ? "Model key" : "Tool key"}
                             {c.fields.length > 1 ? ` · ${c.fields.length} fields` : ""} · saved{" "}
                             {new Date(c.updatedAt).toLocaleDateString()}
                           </p>
@@ -502,7 +503,7 @@ export function CredentialsPage({ fromAccount = false }: { fromAccount?: boolean
                               ? "Saving…"
                               : editInputs.length > 1
                                 ? "Save credentials"
-                                : "Save key"}
+                                : c.provider.startsWith("mcp_") ? "Save token" : "Save key"}
                           </button>
                         </div>
                       )}
@@ -562,6 +563,9 @@ export function CredentialsPage({ fromAccount = false }: { fromAccount?: boolean
                               moved to the one-line explainer above. */}
                         </div>
                       </div>
+                      {meta.setupInstructions && (
+                        <p className="mt-1 whitespace-pre-wrap text-xs text-zinc-600 dark:text-zinc-400">{meta.setupInstructions}</p>
+                      )}
                       <div className="mt-2 space-y-2">
                         {fields.map((field) => (
                           <input
@@ -593,7 +597,7 @@ export function CredentialsPage({ fromAccount = false }: { fromAccount?: boolean
                             ? "Saving…"
                             : fields.length > 1
                               ? "Save credentials"
-                              : "Save key"}
+                              : provider.startsWith("mcp_") ? "Save token" : "Save key"}
                         </button>
                       </div>
                     </li>

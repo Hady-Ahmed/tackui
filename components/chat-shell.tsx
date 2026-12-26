@@ -14,7 +14,8 @@ import { UpgradeDialog } from "./upgrade-dialog";
 import { MissionView } from "./missions/mission-view";
 import { NewMissionDialog } from "./missions/new-mission-dialog";
 import { classifyRunFailure } from "@/lib/agents/run-failure-copy";
-import { chatSetupActions, chatSetupHref, type ChatSetupAction } from "@/lib/agents/chat-setup";
+import { agentSetupItems, chatSetupHref, type AgentSetupItem, type ChatSetupAction } from "@/lib/agents/chat-setup";
+import { AgentSetupChecklist, useAgentSetup } from "./agent-setup-checklist";
 import { canConfigureInstalledMcp, canEditOwnBuilderAgent, chatHref, installedMcpHref } from "@/lib/agents/agent-navigation";
 import { authClient } from "@/lib/auth/auth-client";
 import { useAuthConfig } from "@/lib/auth/use-auth-config";
@@ -136,7 +137,7 @@ export function ChatShell() {
   const [runError, setRunError] = useState<{
     msg: string;
     code: string | null;
-    actions: ChatSetupAction[];
+    items: AgentSetupItem[];
   } | null>(null);
   const readComposer = useRef<(() => ChatSetupDraft) | null>(null);
   const registerComposer = useCallback((read: () => ChatSetupDraft) => {
@@ -404,6 +405,9 @@ export function ChatShell() {
   };
 
   const currentAgent = agents.find((agent) => agent.id === activeAgent);
+  const checkedSetup = useAgentSetup(currentAgent?.origin === "builder" && currentAgent.sourceTemplateId &&
+    !currentAgent.templateRemovedAt && !currentAgent.templateUnpublished ? currentAgent.id : undefined);
+  const setupItems = runError?.items.length ? runError.items : checkedSetup ?? [];
   const draftKey = currentAgent ? setupDraftKey(currentAgent.orgId, activeAgent, activeThread.id) : "";
   async function openSetup(action: ChatSetupAction) {
     if (!currentAgent || setupOpening) return;
@@ -525,7 +529,11 @@ export function ChatShell() {
           </div>
         ) : activeAgent ? (
           <>
-            {runError && (
+            {setupItems.length > 0 && (
+              <AgentSetupChecklist items={setupItems} onAction={(action) => void openSetup(action)}
+                opening={setupOpening} draftError={setupError} />
+            )}
+            {runError && !runError.items.length && (
               <div
                 role="alert"
                 className={`flex items-start justify-between gap-3 border-b px-4 py-2.5 text-sm ${
@@ -539,18 +547,6 @@ export function ChatShell() {
               >
                 <div className="min-w-0 space-y-2">
                   <p>{runError.msg}</p>
-                  {runError.actions.length > 0 && (
-                    <div className="flex flex-wrap gap-2">
-                      {runError.actions.map((action) => (
-                        <button key={`${action.page}:${action.provider}`} type="button" disabled={setupOpening}
-                          onClick={() => void openSetup(action)}
-                          className="rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-semibold hover:bg-red-100 disabled:opacity-50 dark:border-red-800 dark:bg-red-950 dark:hover:bg-red-900">
-                          {action.label}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                  {setupError && <p>Couldn&apos;t save your draft for setup. Please try again.</p>}
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
                   {showRunUpgrade && (
@@ -591,8 +587,8 @@ export function ChatShell() {
                 <AgentChat
                   agentId={activeAgent}
                   thread={activeThread}
-                  onRunError={(msg, code, actions) =>
-                    setRunError(msg ? { msg, code: code ?? null, actions } : null)
+                  onRunError={(msg, code, items) =>
+                    setRunError(msg ? { msg, code: code ?? null, items } : null)
                   }
                 />
               </ChatSetupDraftContext.Provider>
@@ -640,7 +636,7 @@ function AgentChat({
 }: {
   agentId: string;
   thread: ChatThread;
-  onRunError: (msg: string, code: string | undefined, actions: ChatSetupAction[]) => void;
+  onRunError: (msg: string, code: string | undefined, items: AgentSetupItem[]) => void;
 }) {
   const { copilotkit } = useCopilotKit();
 
@@ -712,7 +708,7 @@ function AgentChat({
             errorMessage: msg,
           });
           onRunError(failure.message, failure.code,
-            failure.code === "AGENT_REQUIREMENTS_MISSING" ? chatSetupActions(payload) : []);
+            failure.code === "AGENT_REQUIREMENTS_MISSING" ? agentSetupItems(payload) : []);
         }}
       />
     </CopilotChatConfigurationProvider>

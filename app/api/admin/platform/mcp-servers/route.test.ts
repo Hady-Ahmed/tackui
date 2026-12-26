@@ -45,6 +45,9 @@ describe("platform MCP approvals", () => {
     expect((await DELETE(body("DELETE", { id: entry.id }))).status).toBe(200);
     expect((await DELETE(body("DELETE", { id: entry.id }))).status).toBe(404);
     expect((await PATCH(body("PATCH", entry))).status).toBe(404);
+    const restored = await POST(body("POST", { ...fields, authMode: "bearer" }));
+    expect(restored.status).toBe(201);
+    expect(await restored.json()).toMatchObject({ id: entry.id, authMode: "bearer" });
   });
 
   it("requires a platform admin for each operation and applies the mutation rate limit", async () => {

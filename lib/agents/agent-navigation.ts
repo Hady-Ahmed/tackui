@@ -21,7 +21,7 @@ export function installedKnowledgeHref(agentId: string): string {
 
 export function canConfigureInstalledMcp(agent: PublicAgent, userId: string | null): boolean {
   return Boolean(userId && agent.authorUserId === userId && agent.origin === "builder" &&
-    agent.sourceTemplateId && !agent.templateRemovedAt && !agent.templateUnpublished && agent.requirements?.connectors.length);
+    agent.sourceTemplateId && !agent.templateRemovedAt && !agent.templateUnpublished && agent.requirements?.connectors.some(({ catalogMcp }) => catalogMcp));
 }
 
 export function installedMcpHref(agentId: string, threadId?: string | null): string {

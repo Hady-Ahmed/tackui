@@ -18,11 +18,9 @@ import { UpgradeDialog } from "@/components/upgrade-dialog";
 import { BackToChat } from "@/components/back-to-chat";
 import { CatalogCardCopy } from "@/components/catalog-card-copy";
 import { useFocusFragment } from "@/components/use-focus-fragment";
-import { requiredCredentialFields } from "@/lib/agents/credential-requirements";
+import { useAgentSetup } from "@/components/agent-setup-checklist";
 import { ReportListingDialog } from "@/components/report-listing-dialog";
 import { ConfirmDialog } from "@/components/confirm-dialog";
-import { McpSetupDialog } from "@/components/mcp-setup-dialog";
-import type { McpSelections, McpSetup } from "@/lib/connectors/mcp-contract";
 import { buildTakedownConfirmMessage } from "@/lib/catalog/takedown-confirm";
 import { extractErrorMessage, prettySlug } from "@/components/builder/builder-config";
 
@@ -68,8 +66,6 @@ import { extractErrorMessage, prettySlug } from "@/components/builder/builder-co
 /** The builder-arm shape of a surface entry (the moderation callbacks'). */
 type BuilderSurfaceEntry = Extract<CatalogSurfaceEntry, { origin: "builder" }>;
 
-type SavedCredential = { provider: string; fields: string[] };
-
 export default function CatalogPage() {
   const router = useRouter();
   const { data: session } = authClient.useSession();
@@ -79,14 +75,11 @@ export default function CatalogPage() {
   const { billing } = useBilling();
   const [entries, setEntries] = useState<CatalogSurfaceEntry[]>([]);
   const [agents, setAgents] = useState<PublicAgent[]>([]);
-  const [savedCredentials, setSavedCredentials] = useState<SavedCredential[] | null>();
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [upgradeOpen, setUpgradeOpen] = useState(false);
-  const [mcpInstall, setMcpInstall] = useState<{ entry: CatalogSurfaceEntry; setup: McpSetup } | null>(null);
-  const [mcpError, setMcpError] = useState<string | null>(null);
   // The listing the report dialog is open for (builder cards only, #415).
   const [reportTarget, setReportTarget] = useState<{ id: string; name: string } | null>(null);
   // The styled takedown confirm's pending target (#518) — the card and
@@ -108,34 +101,7 @@ export default function CatalogPage() {
   const maxAgents = isSaas ? (billing?.limits?.maxAgents ?? null) : null;
   const liveAgentCount = agents.filter((a) => !a.templateRemovedAt).length;
   const atCap = maxAgents !== null && liveAgentCount >= maxAgents;
-  const hasInstalledBuilder = agents.some(
-    (agent) => agent.sourceTemplateId && !agent.templateRemovedAt && agent.requirements,
-  );
   useFocusFragment(!canManageLoading && !loading);
-
-  useEffect(() => {
-    if (!hasInstalledBuilder) return;
-    let active = true;
-    async function loadCredentials() {
-      try {
-        const res = await fetch("/api/credentials");
-        const data = res.ok ? await res.json() : null;
-        if (active) setSavedCredentials(Array.isArray(data?.credentials) ? data.credentials : null);
-      } catch {
-        // Chat remains available if key status can't be checked.
-        if (active) setSavedCredentials(null);
-      }
-    }
-    function onPageShow(event: PageTransitionEvent) {
-      if (event.persisted) void loadCredentials();
-    }
-    void loadCredentials();
-    window.addEventListener("pageshow", onPageShow);
-    return () => {
-      active = false;
-      window.removeEventListener("pageshow", onPageShow);
-    };
-  }, [hasInstalledBuilder]);
 
   const load = useCallback(async () => {
     try {
@@ -169,38 +135,29 @@ export default function CatalogPage() {
     loadRef.current();
   }, []);
 
-  const install = async (entry: CatalogSurfaceEntry, mcpServers?: McpSelections) => {
+  const install = async (entry: CatalogSurfaceEntry) => {
     setBusyId(entry.id);
     setError(null);
-    setMcpError(null);
     setMessage(null);
     try {
       const res = await fetch(`/api/catalog/${entry.id}/install`, {
         method: "POST",
-        ...(mcpServers && {
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ mcpServers }),
-        }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         // Plan-blocked → open the upgrade dialog (the 402 copy explains
         // the gate; the dialog is the upgrade path).
-        if (data.code === "MCP_SETUP_REQUIRED" && data.mcpSetup) {
-          setMcpInstall({ entry, setup: data.mcpSetup });
-        } else if (data.code === "PLAN_AGENT_LOCKED" || data.code === "PLAN_AGENT_LIMIT") {
-          setMcpInstall(null);
+        if (data.code === "PLAN_AGENT_LOCKED" || data.code === "PLAN_AGENT_LIMIT") {
           setError(typeof data.error === "string" ? data.error : null);
           setUpgradeOpen(true);
         } else {
-          (mcpServers ? setMcpError : setError)(
+          setError(
             (typeof data.error === "string" && data.error) ||
               `Install failed (${res.status})`,
           );
         }
         return;
       }
-      setMcpInstall(null);
       // Key off `installed` — the builder branch's already-installed
       // answer is a no-op (installed: false) and owned copies are never
       // re-synced, so "up to date" would be a false promise there.
@@ -220,7 +177,7 @@ export default function CatalogPage() {
       }
       await load();
     } catch {
-      (mcpServers ? setMcpError : setError)("Network error — please try again.");
+      setError("Network error — please try again.");
     } finally {
       setBusyId(null);
     }
@@ -321,7 +278,6 @@ export default function CatalogPage() {
                 key={entry.id}
                 entry={entry}
                 installed={agents.find((a) => a.sourceTemplateId === entry.id && !a.templateRemovedAt)}
-                savedCredentials={savedCredentials}
                 currentUserId={currentUserId}
                 orgPlan={orgPlan}
                 isSaas={isSaas}
@@ -343,11 +299,6 @@ export default function CatalogPage() {
       </div>
 
       {isSaas && <UpgradeDialog open={upgradeOpen} onClose={() => setUpgradeOpen(false)} />}
-      {mcpInstall && (
-        <McpSetupDialog key={`${mcpInstall.entry.id}:${mcpInstall.setup.requirements.map(({ id }) => id).join(",")}`} name={mcpInstall.entry.name} setup={mcpInstall.setup}
-          canManage={canManage === true} busy={busyId === mcpInstall.entry.id} error={mcpError} submitLabel="Check and install"
-          onSubmit={(selections) => void install(mcpInstall.entry, selections)} onClose={() => setMcpInstall(null)} />
-      )}
       {reportTarget && (
         <ReportListingDialog
           listingId={reportTarget.id}
@@ -384,7 +335,6 @@ export default function CatalogPage() {
 function CatalogCard({
   entry,
   installed,
-  savedCredentials,
   currentUserId,
   orgPlan,
   isSaas,
@@ -398,7 +348,6 @@ function CatalogCard({
 }: {
   entry: CatalogSurfaceEntry;
   installed: PublicAgent | undefined;
-  savedCredentials: SavedCredential[] | null | undefined;
   currentUserId: string | null;
   orgPlan: PlanId;
   isSaas: boolean;
@@ -426,8 +375,7 @@ function CatalogCard({
   // plan-upgrade clause) and on the pricing page, never in the browsing
   // UI. Plan-gated cards state their gate instead (installability
   // info, not a usage limit).
-  const mcpRequired = isBuilder && entry.requiresMcp === true;
-  const ctaLabel = mcpRequired ? "Set up and install" : isBuilder ? "Install your own copy" : "Add to workspace";
+  const ctaLabel = isBuilder ? "Install agent" : "Add to workspace";
 
   return (
     <article
@@ -456,8 +404,10 @@ function CatalogCard({
       {isBuilder && !installed && (
         <BuilderKnowledgePreview listingId={entry.id} />
       )}
-      {mcpRequired && !installed && (
-        <p className="mt-2 text-xs text-zinc-600 dark:text-zinc-400">Requires workspace MCP servers</p>
+      {isBuilder && !installed && !!entry.setupRequirements?.length && (
+        <p className="mt-2 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
+          <span className="font-semibold">Uses</span> {entry.setupRequirements.join(" · ")}
+        </p>
       )}
 
       <div className="mt-auto pt-4">
@@ -471,7 +421,7 @@ function CatalogCard({
             unlock
           </button>
         ) : installed ? (
-          <InstalledActions agent={installed} savedCredentials={savedCredentials} canChangeKnowledge={canChangeInstalledKnowledge(installed, currentUserId)} />
+          <InstalledActions agent={installed} canChangeKnowledge={canChangeInstalledKnowledge(installed, currentUserId)} />
         ) : canManage ? (
           atCap ? (
             // At the plan's agent cap the install would just 402 — the
@@ -489,7 +439,7 @@ function CatalogCard({
               disabled={busy}
               className="w-full rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-50 active:scale-[0.99]"
             >
-              {busy ? (mcpRequired ? "Checking setup…" : isBuilder ? "Installing..." : "Adding...") : ctaLabel}
+              {busy ? (isBuilder ? "Installing…" : "Adding…") : ctaLabel}
             </button>
           )
         ) : (
@@ -529,47 +479,26 @@ function CatalogCard({
 
 function InstalledActions({
   agent,
-  savedCredentials,
   canChangeKnowledge,
 }: {
   agent: PublicAgent;
-  savedCredentials: SavedCredential[] | null | undefined;
   canChangeKnowledge: boolean;
 }) {
-  const required = agent.requirements ? requiredCredentialFields(agent.requirements) : null;
-  const checking = Boolean(required?.size && savedCredentials === undefined);
-  const missing = savedCredentials && required
-    ? [...required].find(([provider, fields]) => {
-        const saved = savedCredentials.find((item) => item.provider === provider)?.fields ?? [];
-        return [...fields].some((field) => !saved.includes(field));
-      })
-    : undefined;
-  const provider = missing?.[0];
-  const singleApiKey = missing?.[1].size === 1 && missing[1].has("api_key");
+  const setup = useAgentSetup(agent.origin === "builder" && !agent.templateUnpublished ? agent.id : undefined);
+  const needsSetup = Boolean(setup?.length);
 
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
         <span className="font-medium text-green-700 dark:text-green-400">Installed</span>
         {agent.knowledgeLocked && <span className="text-zinc-600 dark:text-zinc-400">Knowledge locked</span>}
-        {provider && (
-          <span className="text-zinc-600 dark:text-zinc-400">
-            {prettySlug(provider)} {singleApiKey ? "API key required" : "credentials required"}
-          </span>
-        )}
       </div>
-      {checking ? (
-        <p className="rounded-lg border border-zinc-200 px-4 py-2 text-center text-sm text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
-          Checking API keys…
-        </p>
-      ) : (
-        <a
-          href={provider ? `/app/credentials#key-${encodeURIComponent(provider)}` : `/app?agent=${encodeURIComponent(agent.id)}`}
-          className="block rounded-lg bg-blue-600 px-4 py-2 text-center text-sm font-medium text-white transition-colors hover:bg-blue-700"
-        >
-          {provider ? "Add API key" : "Open in chat"}
-        </a>
-      )}
+      <a
+        href={`/app?agent=${encodeURIComponent(agent.id)}`}
+        className="block rounded-lg bg-blue-600 px-4 py-2 text-center text-sm font-medium text-white transition-colors hover:bg-blue-700"
+      >
+        {needsSetup ? "Finish setup" : "Open in chat"}
+      </a>
       {canChangeKnowledge && (
         <a href={installedKnowledgeHref(agent.id)} className="inline-block py-1 text-xs font-medium text-blue-700 hover:underline dark:text-blue-400">
           Change knowledge base

@@ -1230,7 +1230,6 @@ function AgentsPageInner() {
             onSynced={handleSynced}
             onRefresh={handleSyncRefused}
             onUnauthorized={() => router.push("/login")}
-            canManage={canManage === true}
           />
         )}
 

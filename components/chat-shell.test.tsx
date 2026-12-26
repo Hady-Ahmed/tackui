@@ -8,6 +8,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { ChatShell } from "./chat-shell";
 import { loadSetupDraft, saveSetupDraft, setupDraftKey } from "./chat-setup-draft";
@@ -234,6 +235,7 @@ function stubShellFetch(
     missions?: PublicMission[];
     missionsStatus?: number;
     restoredThreads?: { id: string }[];
+    setupBlockers?: unknown[];
   } = {},
 ) {
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -257,6 +259,9 @@ function stubShellFetch(
           },
         ],
       };
+    }
+    if (url === "/api/agents/agent-1/setup") {
+      return { ok: true, status: 200, json: async () => ({ blockers: options.setupBlockers ?? [] }) };
     }
     if (url.startsWith("/api/threads?")) {
       return { ok: true, status: 200, json: async () => ({ threads: options.restoredThreads ?? [] }) };
@@ -401,6 +406,25 @@ describe("ChatShell — mobile viewport contract", () => {
       "/app/connections?return_to=%2Fapp%3Fagent%3Dagent-1%26thread%3Dthread-2#connection-etsy",
     ));
     expect(window.location.search).toBe("?agent=agent-1&thread=thread-2");
+  });
+
+  it("shows all missing setup in one checklist before sending an installed agent a message", async () => {
+    const agent: PublicAgent = {
+      id: "agent-1", name: "Demo", description: "", endpoint: "", orgId: "org-1", authMode: "none",
+      hasJwtSecret: false, jwtSecretStatus: "none", origin: "builder", sourceTemplateId: "listing",
+    };
+    const request = stubShellFetch({
+      agents: [agent],
+      setupBlockers: [
+        { kind: "secret", provider: "openai", message: "Add OpenAI to chat." },
+        { kind: "connection", provider: "etsy", stage: "oauth", message: "Sign in to Etsy." },
+      ],
+    });
+    render(<ChatShell />);
+    const checklist = await screen.findByRole("region", { name: "Finish setup" });
+    expect(within(checklist).getByRole("button", { name: "Add OpenAI key" })).toBeTruthy();
+    expect(within(checklist).getByRole("button", { name: "Connect Etsy" })).toBeTruthy();
+    expect(request).toHaveBeenCalledWith("/api/agents/agent-1/setup", expect.objectContaining({ signal: expect.anything() }));
   });
 
   it("resumes the same unsaved thread after setup without requesting history replay", async () => {

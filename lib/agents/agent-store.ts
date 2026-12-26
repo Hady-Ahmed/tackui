@@ -82,7 +82,11 @@ export const requirementsSchema = z.object({
   // copy. Pre-id snapshots (bare name strings) fail this schema and drop
   // the whole blob — fail-closed, the run gate then demands a re-save.
   connectors: z.array(
-    z.object({ id: z.string().min(1), name: z.string().min(1), catalogMcp: mcpServerContractSchema.optional() }),
+    z.object({
+      id: z.string().min(1), name: z.string().min(1),
+      approvedMcp: z.object({ serverId: z.uuid(), sourceConnectorId: z.string().min(1) }).optional(),
+      catalogMcp: mcpServerContractSchema.optional(),
+    }),
   ),
   // The knowledge/embedding contract — present ⇔ the stored config
   // references a knowledge corpus. OPTIONAL WITHOUT A DEFAULT: an

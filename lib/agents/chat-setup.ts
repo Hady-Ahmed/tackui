@@ -7,29 +7,46 @@ export type ChatSetupAction = {
   label: string;
 };
 
-/** The run gate already sends structured blockers. Setup links come from
- * our own routes and provider IDs, regardless of the blocker message. */
-export function chatSetupActions(payload: unknown): ChatSetupAction[] {
-  if (!payload || typeof payload !== "object" || !("blockers" in payload) || !Array.isArray(payload.blockers)) return [];
-  const actions = new Map<string, ChatSetupAction>();
-  for (const blocker of payload.blockers as unknown[]) {
-    if (blocker && typeof blocker === "object" && "resolution" in blocker && blocker.resolution === "add_connector") {
-      actions.set("mcp", { page: "/app/mcp-servers", provider: "mcp", label: "Set up MCP servers" });
-      continue;
-    }
-    if (!blocker || typeof blocker !== "object" || !("kind" in blocker) || !("provider" in blocker) ||
-        typeof blocker.provider !== "string" || !/^[\w-]{1,100}$/.test(blocker.provider)) continue;
-    const provider = blocker.provider;
-    const name = prettifyProviderLabel(provider);
-    if (blocker.kind === "secret") {
-      const multiple = "fields" in blocker && Array.isArray(blocker.fields) && blocker.fields.length > 1;
-      actions.set(`key:${provider}`, { page: "/app/credentials", provider, label: `Add ${name} ${multiple ? "credentials" : "key"}` });
-    } else if (blocker.kind === "connection" && "stage" in blocker &&
-      (blocker.stage === "app_credentials" || blocker.stage === "oauth" || blocker.stage === "scopes")) {
-      actions.set(`connection:${provider}`, { page: "/app/connections", provider, label: `Connect ${name}` });
-    }
+export interface AgentSetupItem {
+  key: string;
+  message: string;
+  action?: ChatSetupAction;
+}
+
+function actionFor(blocker: Record<string, unknown>): ChatSetupAction | undefined {
+  if (blocker.resolution === "add_connector") {
+    return { page: "/app/mcp-servers", provider: "mcp", label: "Set up MCP servers" };
   }
-  return [...actions.values()];
+  if (typeof blocker.provider !== "string" || !/^[\w-]{1,100}$/.test(blocker.provider)) return undefined;
+  const provider = blocker.provider;
+  const name = typeof blocker.providerLabel === "string" ? blocker.providerLabel : prettifyProviderLabel(provider);
+  if (blocker.kind === "secret") {
+    const multiple = Array.isArray(blocker.fields) && blocker.fields.length > 1;
+    const detail = blocker.code === "APPROVED_MCP_TOKEN_MISSING" ? "token" : multiple ? "credentials" : "key";
+    return { page: "/app/credentials", provider, label: `Add ${name} ${detail}` };
+  }
+  if (blocker.kind === "connection" && ["app_credentials", "oauth", "scopes"].includes(String(blocker.stage))) {
+    return { page: "/app/connections", provider, label: `Connect ${name}` };
+  }
+}
+
+export function agentSetupItems(payload: unknown): AgentSetupItem[] {
+  if (!payload || typeof payload !== "object" || !("blockers" in payload) || !Array.isArray(payload.blockers)) return [];
+  const items = new Map<string, AgentSetupItem>();
+  for (const raw of payload.blockers as unknown[]) {
+    if (!raw || typeof raw !== "object") continue;
+    const blocker = raw as Record<string, unknown>;
+    const action = actionFor(blocker);
+    const message = typeof blocker.message === "string" ? blocker.message : action?.label;
+    if (!message) continue;
+    const key = action ? `${action.page}:${action.provider}` : message;
+    if (!items.has(key)) items.set(key, { key, message, action });
+  }
+  return [...items.values()];
+}
+
+export function chatSetupActions(payload: unknown): ChatSetupAction[] {
+  return agentSetupItems(payload).flatMap(({ action }) => action ? [action] : []);
 }
 
 export function chatSetupHref(action: Pick<ChatSetupAction, "page" | "provider">, returnTo: string): string {

@@ -1382,14 +1382,16 @@ connector id the component's config doesn't declare is refused
   (re-save) every builder agent that uses connectors.
 
 **Platform-approved servers.** In **Admin settings → MCP servers**, platform
-admins maintain a directory of approved endpoint URLs, display names, and
-optional setup instructions. In workspace MCP settings, workspace owners and
-admins can choose an approved endpoint or add a custom server. Each workspace
-still configures its own token. Catalog publishing checks the saved endpoints
-against the approved directory. Changing a connected workspace server’s URL
-can change its publishing eligibility. Platform admins can edit a directory
-entry’s name and instructions, or remove approval without deleting workspace
-connections.
+admins maintain a directory of endpoint URLs, display names, setup
+instructions, and the authentication mode for catalog agents. Workspace
+owners and admins can still configure workspace connections for their own
+agents. Publishing checks those saved workspace endpoints against the approved
+directory. A catalog copy uses a separate platform directory ID in its
+AgentOS config. A keyless endpoint is usable immediately. A token-protected
+endpoint uses a bearer token saved by the runner in **API keys**. The
+publisher’s workspace token is kept in their workspace. Removing approval
+pauses catalog copies that use the directory ID and keeps workspace
+connections in place. Re-approving the same URL restores the original ID.
 
 Manage MCP servers from the workspace switcher. In solo mode the Agents page
 links to the same workspace surface. Set a name and a Streamable HTTP
@@ -1401,7 +1403,7 @@ settings and are personal to each user.
 
 Removing a server may stop agents and missions that use it. A replacement
 has a new ID, so it must be selected in the affected builder agents or
-mission plans. For catalog copies, use **Set up MCP servers** to reconnect
+mission plans. For catalog copies created before direct approved endpoints, use **Set up MCP servers** to reconnect
 the existing recipe.
 
 ## Database (migrations `0013_agent_builder.sql` + `0014_credential_fields.sql`)

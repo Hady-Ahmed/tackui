@@ -477,6 +477,7 @@ function connectionBlocker(
 export async function resolveConnectionDeps(
   userId: string,
   provider: string,
+  checkOnly = false,
 ): Promise<ConnectionResolution> {
   const adapter = getConnectionProvider(provider);
   if (!adapter || !isConnectionProvider(provider)) {
@@ -534,6 +535,9 @@ export async function resolveConnectionDeps(
       ),
     };
   }
+
+  // A setup-status read must not rotate a token or make provider requests.
+  if (checkOnly) return { ok: true, deps: { contextItems: [], reservedDepKeys: [] }, row: readiness.row };
 
   try {
     // Lazy import avoids a runtime cycle: the token broker imports this

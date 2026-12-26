@@ -59,6 +59,7 @@ vi.mock("@/lib/db/keyed-lock", async (importOriginal) => {
 });
 
 import { GET, PUT } from "./route";
+import { addApprovedMcpServer, removeApprovedMcpServer } from "@/lib/connectors/approved-mcp";
 import { DELETE as DELETE_PROVIDER } from "./[provider]/route";
 import { runMigrations } from "@/lib/db/migrate";
 import { query, withTransaction } from "@/lib/db/pg";
@@ -189,6 +190,30 @@ beforeEach(async () => {
 
 afterEach(() => {
   vi.unstubAllEnvs();
+});
+
+it("offers the approved MCP token with instructions and stores it as a write-only personal credential", async () => {
+  const server = await addApprovedMcpServer({
+    name: "Docs search", url: "https://docs-credential.test/mcp", authMode: "bearer",
+    instructions: "Create a token in your Docs account.",
+  });
+  const provider = `mcp_${server!.id}`;
+  const token = "preview-test-token".repeat(40);
+  const before = await (await GET()).json();
+  expect(before.catalog[provider]).toMatchObject({
+    label: "Docs search", fields: [{ key: "token", label: "Bearer token" }],
+    setupInstructions: "Create a token in your Docs account.",
+  });
+
+  const saved = await put({ provider, fields: { token } });
+  expect(saved.status).toBe(200);
+  expect(await saved.text()).not.toContain(token);
+  expect((await getCredentialSecrets(USER_ID))[provider]).toEqual({ token });
+  expect((await getCredentialSecrets(OTHER_USER_ID))[provider]).toBeUndefined();
+  expect(await (await GET()).text()).not.toContain(token);
+
+  await removeApprovedMcpServer(server!.id);
+  expect((await put({ provider, fields: { token } })).status).toBe(400);
 });
 
 describe("GET /api/credentials", () => {
