@@ -6,17 +6,19 @@ import Link from "next/link";
 import { AdminNav, type AdminTab } from "@/components/admin-nav";
 import { CatalogAdmin } from "@/components/catalog-admin";
 import { PlatformAdmin } from "@/components/platform-admin";
+import { ApprovedMcpAdmin } from "@/components/approved-mcp-admin";
 import { UsersAdmin } from "@/components/users-admin";
 import { BackToChat } from "@/components/back-to-chat";
 import { authClient } from "@/lib/auth/auth-client";
 import { useAuthConfig } from "@/lib/auth/use-auth-config";
 
 /**
- * Platform admin — one page with four tabs:
+ * Platform admin — one page with five tabs:
  *
  * - Catalog (`/admin`) — global catalog templates
  * - Models (`/admin?tab=models`) — the agent builder's model providers
  * - Tools (`/admin?tab=tools`) — the toolkits the builder may attach
+ * - MCP servers (`/admin?tab=mcp-servers`) — approved servers for catalog agents
  * - Users (`/admin?tab=users`) — platform roles and account access
  *
  * Every surface is cross-org and gated to platform admins
@@ -31,7 +33,7 @@ function tabFromSearch(searchParams: {
   get(name: string): string | null;
 }): AdminTab {
   const tab = searchParams.get("tab");
-  return tab === "models" || tab === "tools" || tab === "users" ? tab : "catalog";
+  return tab === "models" || tab === "tools" || tab === "mcp-servers" || tab === "users" ? tab : "catalog";
 }
 
 function LoadingScreen() {
@@ -96,7 +98,7 @@ function AdminPageContent() {
             </h1>
             <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
               Global agent-catalog templates and users, plus the agent
-              builder&apos;s models and tools. Workspace agent backends live on
+              builder&apos;s models, tools, and approved MCP servers. Workspace agent backends live on
               the{" "}
               <Link
                 href="/agents"
@@ -113,6 +115,7 @@ function AdminPageContent() {
         <AdminNav active={tab} />
 
         {tab === "catalog" && <CatalogAdmin />}
+        {tab === "mcp-servers" && <ApprovedMcpAdmin />}
 
         {tab === "users" && (authDisabled ? (
           <section>

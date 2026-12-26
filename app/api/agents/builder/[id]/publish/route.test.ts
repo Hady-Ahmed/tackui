@@ -1,3 +1,5 @@
+import { addApprovedMcpServer } from "@/lib/connectors/approved-mcp";
+import { upsertConnector } from "@/lib/connectors/connector-store";
 import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
 
 // AGENTOS env must be set before lib/config/agentos is imported.
@@ -126,6 +128,27 @@ async function createFixture(
 function card(overrides: Record<string, unknown> = {}) {
   return { name: "Weather Pro", tagline: "Live forecasts", description: "Forecasts by city", ...overrides };
 }
+
+describe("MCP publishing eligibility", () => {
+  it("shows the blocked server before publishing and rejects a direct publish until it’s approved", async () => {
+    const connector = await upsertConnector({
+      orgId: testOrg, name: "internal-docs", url: "https://internal-docs.test/mcp",
+    });
+    const source = await createFixture({
+      requirements: { ...agent.requirements!, connectors: [{ id: connector.id, name: connector.name }] },
+    });
+    mockGetCurrentConfig.mockResolvedValue({ instructions: ["Ready"], connectors: [connector.id] });
+    const state = await GET(new Request("http://localhost"), { params: Promise.resolve({ id: source.id }) });
+    expect(await state.json()).toEqual({ listing: null, blockedMcpServers: ["internal-docs"] });
+    const blocked = await publish(source.id, card());
+    expect(blocked.status).toBe(409);
+    expect(await blocked.json()).toMatchObject({ code: "CATALOG_MCP_NOT_APPROVED" });
+    expect(await getBuilderTemplateBySourceAgentId(source.id)).toBeNull();
+
+    await addApprovedMcpServer({ url: connector.url, name: "Company docs", instructions: "" });
+    expect((await publish(source.id, card())).status).toBe(201);
+  });
+});
 
 describe("Listing document consent", () => {
   it("publishes a lock without sharing and preserves it across card-only edits", async () => {

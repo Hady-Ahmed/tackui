@@ -64,6 +64,7 @@
  * name/tagline/description/icon; the listing's endpoint column is a
  * platform-model concept builder rows never set).
  */
+import { mcpPublishingBlocks } from "@/lib/catalog/mcp-publication";
 import { NextResponse } from "next/server";
 import { getAgent } from "@/lib/agents/agent-store";
 import {
@@ -166,8 +167,12 @@ export async function GET(
   }
 
   let listing;
+  let blockedMcpServers: string[] = [];
   try {
-    listing = await getBuilderTemplateBySourceAgentId(id);
+    [listing, [blockedMcpServers]] = await Promise.all([
+      getBuilderTemplateBySourceAgentId(id),
+      mcpPublishingBlocks([{ orgId: existing.orgId, connectors: existing.requirements?.connectors ?? [] }]),
+    ]);
   } catch (err) {
     logError("[builder] publish state read failed", err, {
       agentId: id,
@@ -184,6 +189,7 @@ export async function GET(
     listing = null;
   }
   return NextResponse.json({
+    ...(blockedMcpServers.length && { blockedMcpServers }),
     listing: listing
       ? (existing.authorUserId === user.id ? toAuthorListing(listing) : toPublicBuilderListing(listing))
       : null,
@@ -335,6 +341,25 @@ export async function POST(
   }
 
   try {
+    const [blockedMcpServers] = await mcpPublishingBlocks([
+      { orgId: existing.orgId, connectors: existing.requirements?.connectors ?? [] },
+    ]);
+    if (blockedMcpServers.length) {
+      return NextResponse.json({
+        code: "CATALOG_MCP_NOT_APPROVED",
+        error: "Catalog agents can only use platform-approved MCP servers. Replace or remove the listed servers in the agent editor before publishing.",
+        blockedMcpServers,
+      }, { status: 409 });
+    }
+
+    const configured = Array.isArray(currentConfig?.connectors) ? currentConfig.connectors : [];
+    const saved = new Set(existing.requirements.connectors.map(({ id }) => id));
+    if (configured.some((id) => typeof id !== "string" || !saved.has(id))) {
+      return NextResponse.json({
+        error: "This agent’s MCP setup has changed. Save the agent in the editor before publishing.",
+      }, { status: 409 });
+    }
+
     const sharingError = await validateKnowledgeSharing(parsed.data.sharedKnowledgeBaseId, currentConfig, user.orgId, user.id);
     if (sharingError) return sharingError;
     const result = await publishBuilderTemplate({

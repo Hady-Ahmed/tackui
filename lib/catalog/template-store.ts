@@ -42,6 +42,7 @@ import { builderEndpoint } from "@/lib/config/agentos";
 import { providerForDepKey } from "@/lib/credentials/catalog";
 import { prettifyProviderLabel } from "@/lib/credentials/label";
 import { resolveOpenReportsForListingIn } from "./report-store";
+import { mcpPublishingBlocks } from "./mcp-publication";
 import { bindCatalogMcp, readMcpContracts, setConfigMcpServers } from "./mcp-setup";
 import type { McpSelections } from "@/lib/connectors/mcp-contract";
 import { z } from "zod";
@@ -1773,15 +1774,21 @@ export async function listActiveBuilderListings(
     resolveOrgDisplayNames(
       listings.map((l) => l.authorOrgId).filter((v): v is string => Boolean(v)),
     ),
-    viewer && ids.length ? query<{ id: string; org_id: string; requirements: AgentRequirements | null }>(
+    ids.length ? query<{ id: string; org_id: string; requirements: AgentRequirements | null }>(
       `SELECT id, org_id, requirements FROM agents WHERE origin = 'builder' AND id = ANY($1::text[])`,
       [ids],
     ) : null,
   ]);
-  const needsMcp = new Set(sources?.rows.filter(({ requirements }) => requirements?.connectors?.length)
-    .map(({ id, org_id }) => JSON.stringify([id, org_id])));
+  const mcpSources = sources?.rows.filter(({ requirements }) => requirements?.connectors?.length) ?? [];
+  const blocks = await mcpPublishingBlocks(mcpSources.map(({ org_id, requirements }) =>
+    ({ orgId: org_id, connectors: requirements!.connectors }),
+  ));
+  const sourcesByKey = new Map(mcpSources.map(({ id, org_id }, index) =>
+    [JSON.stringify([id, org_id]), blocks[index]] as const,
+  ));
   return Promise.all(
-    listings.map(async (l) => {
+    listings.filter((listing) => !sourcesByKey.get(JSON.stringify([listing.sourceAgentId, listing.authorOrgId]))?.length)
+      .map(async (l) => {
       const canTakedown = viewer ? await canUnpublish(l, viewer) : false;
       return {
         id: l.id,
@@ -1791,7 +1798,7 @@ export async function listActiveBuilderListings(
         description: l.description,
         ...(l.icon !== undefined ? { icon: l.icon } : {}),
         origin: "builder" as const,
-        ...(needsMcp.has(JSON.stringify([l.sourceAgentId, l.authorOrgId])) && { requiresMcp: true }),
+        ...(sourcesByKey.has(JSON.stringify([l.sourceAgentId, l.authorOrgId])) && { requiresMcp: true }),
         authorName: l.authorUserId ? (userNames.get(l.authorUserId) ?? null) : null,
         authorOrgName: l.authorOrgId ? (orgNames.get(l.authorOrgId) ?? null) : null,
         ...(canTakedown && l.sourceAgentId

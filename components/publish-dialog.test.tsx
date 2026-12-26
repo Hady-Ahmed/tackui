@@ -168,6 +168,14 @@ function renderDialog(overrides: Partial<DialogProps> = {}) {
   return { renderResult, onStateChange, onClose, onUnauthorized };
 }
 
+it("explains which MCP servers block publishing before showing the form", async () => {
+  stubFetch({ publishState: { status: 200, body: { listing: null, blockedMcpServers: ["internal-docs"] } } });
+  renderDialog();
+  expect(await screen.findByRole("heading", { name: "Replace or remove custom MCP servers" })).toBeTruthy();
+  expect(screen.getByText("internal-docs")).toBeTruthy();
+  expect(screen.queryByLabelText("Listing name")).toBeNull();
+});
+
 describe("PublishDialog — the KB section (#414)", () => {
   beforeEach(() => {
     stubFetch({});

@@ -150,6 +150,36 @@ describe("GET /api/catalog", () => {
     expect(allRows[0].slug).toBe("platform-one");
   });
 
+  it("only shows MCP listings while the endpoint used by the author is approved", async () => {
+    const { createAgent, deleteAgent } = await import("@/lib/agents/agent-store");
+    const { publishBuilderTemplate } = await import("@/lib/catalog/template-store");
+    const { upsertConnector, deleteConnector } = await import("@/lib/connectors/connector-store");
+    const { addApprovedMcpServer, removeApprovedMcpServer } = await import("@/lib/connectors/approved-mcp");
+    const orgId = "approval-owner";
+    const server = await upsertConnector({ orgId, name: "company-search", url: "https://company.test/mcp" });
+    const source = await createAgent({
+      origin: "builder", name: "Company search", description: "Find company docs",
+      endpoint: "https://agent.test/agent", authMode: "none",
+      authorUserId: "company-author", remoteAgentId: "company-search",
+      requirements: {
+        model: { provider: "openai", id: "demo", platformTier: false, depKey: "openai_api_key", name: "OpenAIChat" },
+        tools: [], connectors: [{ id: server.id, name: server.name }],
+      },
+    }, orgId);
+    await publishBuilderTemplate({
+      sourceAgentId: source.id, authorUserId: "company-author", authorOrgId: orgId,
+      card: { name: "Company search", tagline: "Find docs", description: "Find company docs" },
+    });
+    const load = async () => (await GET(new Request("http://localhost/api/catalog"))).json();
+    expect(await load()).toEqual([]);
+    const approval = await addApprovedMcpServer({ url: server.url, name: "Company search", instructions: "" });
+    expect(await load()).toMatchObject([{ slug: "company-search", requiresMcp: true }]);
+    await removeApprovedMcpServer(approval!.id);
+    expect(await load()).toEqual([]);
+    await deleteAgent(source.id, orgId);
+    await deleteConnector(orgId, server.name);
+  });
+
   it("derives attribution display names from the user/organization rows (#414)", async () => {
     const { publishBuilderTemplate } = await import("@/lib/catalog/template-store");
     await query(

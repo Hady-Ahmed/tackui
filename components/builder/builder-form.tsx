@@ -1326,10 +1326,15 @@ export function BuilderForm({
                       to a few characters ("conte…" / "https://mcp.conte…")
                       and the row stopped identifying its connector (#619). */}
                   <span className="min-w-0 flex-1">
-                    <span className="flex min-w-0 items-start gap-2">
+                    <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
                       <span className="min-w-0 break-all font-medium text-zinc-900 dark:text-zinc-50">
                         {c.name}
                       </span>
+                      {c.approvedName && (
+                        <span className="shrink-0 text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                          Approved for catalog
+                        </span>
+                      )}
                       {c.hasToken ? (
                         <span className="shrink-0 rounded-full bg-zinc-100 px-1.5 py-0.5 text-[10px] font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
                           Token saved

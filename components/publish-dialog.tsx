@@ -89,9 +89,9 @@ const KB_SECTION_MALFORMED_ERROR =
 type PublishState =
   | { kind: "loading" }
   | { kind: "error"; error: string }
-  | { kind: "ready"; listing: PublicBuilderListing | null };
+  | { kind: "ready"; listing: PublicBuilderListing | null; blockedMcpServers?: string[] };
 
-type Pane = "form" | "published" | "confirm";
+type Pane = "form" | "published" | "confirm" | "blocked";
 
 /** The card copy the publish form edits (the wire body's shape). */
 interface PublishCard {
@@ -160,7 +160,7 @@ export function PublishDialog({
         return;
       }
       const listing = (data as { listing?: PublicBuilderListing | null }).listing ?? null;
-      setState({ kind: "ready", listing });
+      setState({ kind: "ready", listing, blockedMcpServers: data.blockedMcpServers });
     } catch {
       setState({
         kind: "error",
@@ -236,6 +236,7 @@ export function PublishDialog({
 
   const ready = state.kind === "ready" ? state : null;
   const listing = ready?.listing ?? null;
+  const blockedMcpServers = ready?.blockedMcpServers ?? [];
   const pane: Pane | null =
     !ready
       ? null
@@ -244,7 +245,7 @@ export function PublishDialog({
           ? initialView === "unpublish"
             ? "confirm"
             : "published"
-          : "form"));
+          : blockedMcpServers.length ? "blocked" : "form"));
 
   const retry = () => {
     setError(null);
@@ -275,6 +276,11 @@ export function PublishDialog({
         return;
       }
       const data = await res.json().catch(() => ({}));
+      if (data.code === "CATALOG_MCP_NOT_APPROVED") {
+        setState({ kind: "ready", listing, blockedMcpServers: data.blockedMcpServers });
+        setPaneOverride("blocked");
+        return;
+      }
       if (res.status === 409 && isListing(data?.listing)) {
         // A concurrent publish already made this listing live.
         setState({ kind: "ready", listing: data.listing });
@@ -362,11 +368,11 @@ export function PublishDialog({
       }
       const unpublished = isListing(data?.listing) ? data.listing : { ...listing, isActive: false };
       onStateChange(unpublished);
-      setState({ kind: "ready", listing: unpublished });
+      setState({ kind: "ready", listing: unpublished, blockedMcpServers });
       // Onto the re-publish form, prefilled from the stored card copy —
       // unpublish is the reversible switch, and the next click is a tweak
       // + republish.
-      setPaneOverride("form");
+      setPaneOverride(blockedMcpServers.length ? "blocked" : "form");
     } catch {
       setError("Couldn't reach the server — please try again.");
     } finally {
@@ -448,6 +454,17 @@ export function PublishDialog({
             </button>
           </div>
         </div>
+      ) : pane === "blocked" ? (
+        <div className="space-y-4">
+          <h2 className="text-lg font-semibold">Replace or remove custom MCP servers</h2>
+          <McpPublishingNotice servers={blockedMcpServers} />
+          <div className="flex justify-end">
+            <button type="button" onClick={onClose}
+              className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700">
+              Back to agent
+            </button>
+          </div>
+        </div>
       ) : pane === "form" ? (
         <PublishFormPane
           key={listing?.id ?? "new"}
@@ -475,6 +492,7 @@ export function PublishDialog({
       ) : pane === "published" && listing ? (
         <PublishedPane
           listing={listing}
+          blockedMcpServers={blockedMcpServers}
           error={error}
           onEdit={() => {
             setError(null);
@@ -771,14 +789,31 @@ function KbSection({
   );
 }
 
+function McpPublishingNotice({ servers }: { servers: string[] }) {
+  return (
+    <div className="space-y-2 text-sm text-zinc-700 dark:text-zinc-300">
+      <p>Catalog agents can only use platform-approved MCP servers. These servers can still be used in your workspace:</p>
+      <ul className="list-inside list-disc font-medium">
+        {servers.map((name) => <li key={name} className="break-words">{name}</li>)}
+      </ul>
+      <p>Open MCP servers to connect an approved server, then replace or remove the servers listed above in the agent editor and save.</p>
+      <a href="/app/mcp-servers?add=1" target="_blank" rel="noreferrer" className="inline-block font-medium text-blue-700 hover:underline dark:text-blue-400">
+        Open MCP servers (new tab)
+      </a>
+    </div>
+  );
+}
+
 function PublishedPane({
   listing,
+  blockedMcpServers,
   error,
   onEdit,
   onUnpublish,
   onClose,
 }: {
   listing: PublicBuilderListing;
+  blockedMcpServers: string[];
   error: string | null;
   onEdit: () => void;
   onUnpublish: () => void;
@@ -787,11 +822,14 @@ function PublishedPane({
   return (
     <div>
       <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50">
-        Published
+        {blockedMcpServers.length ? "Hidden from catalog" : "Published"}
       </h2>
       <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
-        &ldquo;{listing.name}&rdquo; is live in the catalog.
+        {blockedMcpServers.length
+          ? `“${listing.name}” will appear again when it uses only approved servers.`
+          : `“${listing.name}” is live in the catalog.`}
       </p>
+      {!!blockedMcpServers.length && <div className="mt-3"><McpPublishingNotice servers={blockedMcpServers} /></div>}
       {error && (
         <div role="status" className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
           {error}
@@ -812,12 +850,12 @@ function PublishedPane({
         >
           Edit listing
         </button>
-        <a
+        {!blockedMcpServers.length && <a
           href={`/app/catalog#${listing.slug}`}
           className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700"
         >
           View listing
-        </a>
+        </a>}
       </div>
       <div className="mt-4 border-t border-zinc-200 pt-3 dark:border-zinc-800">
         <button

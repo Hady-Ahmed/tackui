@@ -1,3 +1,4 @@
+import { addApprovedMcpServer, removeApprovedMcpServer } from "@/lib/connectors/approved-mcp";
 import { describe, it, expect, beforeEach, beforeAll, afterAll, vi } from "vitest";
 
 // AGENTOS env must be set before lib/config/agentos (imported by
@@ -3009,6 +3010,10 @@ describe("installBuilderTemplate (owned-copy installs)", () => {
     builderMocks.getCurrentConfig.mockResolvedValue({ ...sourceConfig(), connectors: [author.id] });
     const listing = await seedListing();
 
+    await expect(installBuilderTemplate(listing, OTHER_ORG, INSTALLER)).rejects.toThrow("no longer approved");
+    expect(discoverMcpTools).not.toHaveBeenCalled();
+    const approval = await addApprovedMcpServer({ url: author.url, name: author.name, instructions: "" });
+
     await expect(installBuilderTemplate(listing, OTHER_ORG, INSTALLER)).rejects.toMatchObject({
       setup: { requirements: [{ name: author.name, tools: ["search_docs"] }], servers: [{ id: local.id, name: local.name }] },
     });
@@ -3019,8 +3024,10 @@ describe("installBuilderTemplate (owned-copy installs)", () => {
     expect(createdComponentCall().config.connectors).toEqual([local.id]);
     expect(result.agent.requirements?.connectors).toEqual([{
       id: local.id, name: local.name,
-      catalogMcp: { id: author.id, name: author.name, tools: [{ name: "search_docs", signature: "a".repeat(64) }] },
+      catalogMcp: { id: author.id, name: author.name, approvedServerId: approval!.id, tools: [{ name: "search_docs", signature: "a".repeat(64) }] },
     }]);
+    await removeApprovedMcpServer(approval!.id);
+    expect(await findInstalledAgentId(listing.id, OTHER_ORG)).toBe(result.agent.id);
   });
 
   /** The author's stored config — the snapshot base. `knowledgeRef` names

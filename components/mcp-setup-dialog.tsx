@@ -41,14 +41,15 @@ export function McpSetupFields({
   return (
     <div className="space-y-3">
       <p className="text-sm text-zinc-600 dark:text-zinc-400">
-        Choose the original server or an equivalent one in your workspace. We’ll check that it offers the tools and inputs this agent needs.
+        Choose a connection from your workspace. We’ll check that it offers the tools and inputs this agent needs.
       </p>
       <div className="flex flex-wrap gap-x-4 gap-y-2 text-sm">
-        {canManage ? (
+        {canManage && setup.requirements.some(({ approvedServerId }) => !approvedServerId) && (
           <a href="/app/mcp-servers?add=1" target="_blank" rel="noreferrer" className="font-medium text-blue-700 hover:underline dark:text-blue-400">
             Add MCP server (opens in a new tab)
           </a>
-        ) : (
+        )}
+        {!canManage && (
           <p className="text-zinc-600 dark:text-zinc-400">Ask a workspace owner or admin to add any missing servers.</p>
         )}
         <button type="button" disabled={busy || refreshing} onClick={() => void refreshServers()} className="font-medium text-blue-700 hover:underline disabled:opacity-50 dark:text-blue-400">
@@ -84,6 +85,12 @@ export function McpSetupFields({
                 {servers.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
               </select>
             </label>
+            {canManage && requirement.approvedServerId && (
+              <a href={`/app/mcp-servers?approved=${encodeURIComponent(requirement.approvedServerId)}`}
+                target="_blank" rel="noreferrer" className="inline-block text-xs font-medium text-blue-700 hover:underline dark:text-blue-400">
+                Connect {requirement.name} (opens in a new tab)
+              </a>
+            )}
             {requirement.error && selectedId === (requirement.selectedId ?? "") && (
               <p role="alert" className="break-words text-xs text-red-700 dark:text-red-300">{requirement.error}</p>
             )}

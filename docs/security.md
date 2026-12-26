@@ -189,6 +189,13 @@ MCP connection tests and catalog setup use the same guarded, registered
 endpoint to list tools. Discovery never executes a tool. The schema
 comparison runs server-side, and the install screen receives tool names
 and workspace server choices without endpoint URLs or bearer tokens.
+The approved MCP directory is writable only by platform admins. Approved
+endpoint URLs go through the same SSRF check, and the directory does not
+accept credentials, query parameters, or fragments in endpoint URLs.
+Publication and new installs check the author's actual stored workspace
+endpoint against the directory. Workspace custom servers continue to use
+the existing workspace permission and runtime checks.
+
 Catalog copies bind only to MCP server IDs from their own workspace.
 
 ## Run-gate 402s (builder agents)

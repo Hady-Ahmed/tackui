@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import type { ApprovedMcpServer } from "@/lib/connectors/approved-mcp";
 import type { PublicConnector } from "@/lib/connectors/connector-store";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { extractErrorMessage } from "@/components/builder/builder-config";
@@ -11,25 +12,37 @@ interface FormState {
   token: string;
   clearToken: boolean;
   editing: PublicConnector | null;
+  approvedId?: string;
 }
 
 const newServer: FormState = { name: "", url: "", token: "", clearToken: false, editing: null };
+
+function approvedForm(server?: ApprovedMcpServer): FormState {
+  if (!server) return newServer;
+  const name = server.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 100);
+  return { ...newServer, name, url: server.url, approvedId: server.id };
+}
 
 export function ConnectorsAdmin({
   connectors,
   connectorsError,
   refresh,
   openCreate = false,
+  approvedServers = [],
+  initialApproved,
   isSaas = false,
 }: {
   connectors: PublicConnector[] | null;
   connectorsError: string | null;
   refresh: () => Promise<void>;
   openCreate?: boolean;
+  approvedServers?: ApprovedMcpServer[];
+  initialApproved?: ApprovedMcpServer;
   isSaas?: boolean;
 }) {
   const [error, setError] = useState<string | null>(null);
-  const [form, setForm] = useState<FormState | null>(openCreate ? newServer : null);
+  const [form, setForm] = useState<FormState | null>(() => openCreate ? approvedForm(initialApproved) : null);
+  const selectedApproved = approvedServers.find(({ id }) => id === form?.approvedId);
   const [saving, setSaving] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   // The styled delete confirm's pending target (#518) — the connector
@@ -61,6 +74,9 @@ export function ConnectorsAdmin({
     const errors: Record<string, string> = {};
     if (!form.name.trim()) errors.name = "Name is required";
     else if (!/^[\w-]+$/.test(form.name.trim())) errors.name = "Name must be a-z, 0-9, - or _";
+    if (!form.editing && connectors?.some(({ name }) => name === form.name.trim())) {
+      errors.name = "A server with this name already exists. Choose a different name or edit the existing server.";
+    }
     if (!form.url.trim()) errors.url = "URL is required";
     if (Object.keys(errors).length) {
       setFieldErrors(errors);
@@ -153,7 +169,8 @@ export function ConnectorsAdmin({
           <h1 className="text-2xl font-semibold text-zinc-900 dark:text-zinc-50">MCP servers</h1>
           <p className="text-sm text-zinc-500 dark:text-zinc-400">
             Add a server once, then select it to give an agent or mission access to its tools.
-            Everyone in this workspace can use the servers you set up.
+            Everyone in this workspace can use the servers you set up. Agents can use custom servers here.
+            Publishing to the catalog requires platform-approved servers.
           </p>
         </div>
         <button
@@ -187,6 +204,22 @@ export function ConnectorsAdmin({
           onSubmit={save}
           className="mb-6 rounded-xl border border-zinc-200 bg-white p-6 dark:border-zinc-800 dark:bg-zinc-950"
         >
+          {!form.editing && approvedServers.length > 0 && (
+            <div className="mb-4 space-y-2">
+              <Field label="Choose a server" hint="Approved servers can be used in catalog agents.">
+                <select value={form.approvedId ?? ""} className={inputClass()}
+                  onChange={(event) => {
+                    setForm(approvedForm(approvedServers.find(({ id }) => id === event.target.value)));
+                    setFieldErrors({});
+                    setError(null);
+                  }}>
+                  <option value="">Custom server</option>
+                  {approvedServers.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+                </select>
+              </Field>
+              {selectedApproved?.instructions && <p className="whitespace-pre-wrap text-sm text-zinc-600 dark:text-zinc-400">{selectedApproved.instructions}</p>}
+            </div>
+          )}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <Field
               label="Name"
@@ -212,6 +245,7 @@ export function ConnectorsAdmin({
             >
               <input
                 value={form.url}
+                readOnly={Boolean(selectedApproved)}
                 onChange={(e) => setForm({ ...form, url: e.target.value })}
                 className={inputClass()}
                 placeholder="https://mcp.example.com/mcp"
@@ -277,6 +311,7 @@ export function ConnectorsAdmin({
             >
               <div className="min-w-0">
                 <p className="font-medium text-zinc-900 dark:text-zinc-50">{c.name}</p>
+                <p className="text-xs text-zinc-600 dark:text-zinc-400">{c.approvedName ? `Approved for catalog · ${c.approvedName}` : "Workspace only"}</p>
                 <p className="truncate text-xs text-zinc-500 dark:text-zinc-400">{c.url}</p>
               </div>
               <div className="flex items-center gap-2">

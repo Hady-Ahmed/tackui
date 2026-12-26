@@ -4,7 +4,7 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import AdminPage from "./page";
 
 /**
- * /admin's tab wiring (#634/#635): the page is one surface with four
+ * /admin's tab wiring (#634/#635): the page is one surface with five
  * tabs, so `?tab=models` must render the model providers and
  * `?tab=tools` the toolkits — both through the same header/gate — while
  * an unknown/missing tab falls back to the catalog rather than render
@@ -64,6 +64,7 @@ vi.mock("@/components/back-to-chat", () => ({
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   mockGet.mockReset();
   mockGet.mockReturnValue(null);
   mockPush.mockReset();
@@ -138,6 +139,19 @@ describe("AdminPage — Catalog, Models, Tools, and Users", () => {
     expect(
       tabLinks().getByRole("link", { name: "Models" }).getAttribute("aria-current"),
     ).toBeNull();
+  });
+
+  it("opens the approved MCP server directory from its own tab", async () => {
+    const fetchDirectory = vi.fn().mockResolvedValue(Response.json({
+      approvedServers: [{ id: "docs", name: "Document search", url: "https://docs.test/mcp", instructions: "" }],
+    }));
+    vi.stubGlobal("fetch", fetchDirectory);
+    openTab("mcp-servers");
+
+    expect(await screen.findByText("Document search")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Approve a server" })).toBeTruthy();
+    expect(tabLinks().getByRole("link", { name: "MCP servers" }).getAttribute("aria-current")).toBe("page");
+    expect(fetchDirectory).toHaveBeenCalledWith("/api/admin/platform/mcp-servers");
   });
 
   it("falls back to the catalog for an unknown tab value", () => {

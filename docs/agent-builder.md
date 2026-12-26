@@ -1381,6 +1381,16 @@ connector id the component's config doesn't declare is refused
   upgrade a deployment that predates the registry, re-publish
   (re-save) every builder agent that uses connectors.
 
+**Platform-approved servers.** In **Admin settings → MCP servers**, platform
+admins maintain a directory of approved endpoint URLs, display names, and
+optional setup instructions. In workspace MCP settings, workspace owners and
+admins can choose an approved endpoint or add a custom server. Each workspace
+still configures its own token. Catalog publishing checks the saved endpoints
+against the approved directory. Changing a connected workspace server’s URL
+can change its publishing eligibility. Platform admins can edit a directory
+entry’s name and instructions, or remove approval without deleting workspace
+connections.
+
 Manage MCP servers from the workspace switcher. In solo mode the Agents page
 links to the same workspace surface. Set a name and a Streamable HTTP
 endpoint URL, and add a bearer token if the server requires one. **Test

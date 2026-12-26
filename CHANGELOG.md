@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Added: Platform-approved MCP servers for catalog publishing.** Platform
+  admins curate approved endpoints. Workspace admins can connect to them with
+  their own credentials or keep custom servers for workspace agents. The publish
+  dialog identifies which servers need to be replaced or removed before showing
+  the listing form.
+
 - **Changed: Manage MCP servers at the workspace level.** Test connections
   and see which tools they expose. Catalog installs guide you through
   choosing and verifying your own MCP servers when the agent needs them.

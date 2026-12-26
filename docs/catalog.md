@@ -294,10 +294,17 @@ affordance (#435)".
   `requirementsSchema` at the write boundary — a snapshot that wouldn't
   parse fails the install loudly, never writes an ungated row. The run
   gate therefore demands the same deps on the copy as on the source.
-- **MCP servers** — before installing an agent that uses MCP, choose a
-  server from your workspace for each required server. The setup screen
-  shows the author's server and tool names and links to workspace MCP
-  settings if you need to add one. The backend checks tool names and input
+- **MCP servers** — a builder author can publish only when all attached
+  MCP endpoints are approved under **Admin settings → MCP servers**.
+  The publish dialog names custom or unavailable servers before the form.
+  Existing listings with ineligible endpoints are hidden from browsing and
+  reject new installs and recipe updates until the author replaces the
+  endpoint or a platform admin approves it. Installed copies continue using
+  their own workspace connections and can repair those bindings.
+  Before installing, choose a workspace server for each requirement. The
+  setup shows the approved server name and required tools, suggests a match
+  already connected to that endpoint, and links directly to its workspace
+  setup if needed. The backend checks tool names and input
   schemas before creating the copy. It stores the selected workspace server
   IDs in the installed config and keeps the verified tool requirements
   on the install for future repairs. The author's URLs, tokens, and keys

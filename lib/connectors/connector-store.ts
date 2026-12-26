@@ -56,6 +56,7 @@ export interface PublicConnector {
   name: string;
   url: string;
   hasToken: boolean;
+  approvedName?: string;
   tokenUndecryptable: boolean;
   createdAt: string;
   updatedAt: string;

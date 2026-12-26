@@ -10,6 +10,7 @@ export const mcpToolContractSchema = z.object({
 export const mcpServerContractSchema = z.object({
   id: serverId,
   name: z.string().min(1).max(120),
+  approvedServerId: serverId.optional(),
   tools: z.array(mcpToolContractSchema).min(1).max(256),
 });
 
@@ -30,6 +31,7 @@ export interface McpSetup {
     name: string;
     tools: string[];
     selectedId?: string;
+    approvedServerId?: string;
     error?: string;
   }[];
   servers: { id: string; name: string }[];

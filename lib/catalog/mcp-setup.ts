@@ -1,6 +1,7 @@
 import type { AgentRequirements } from "@/lib/agents/agents.config";
 import { getConnectorsByIds, listConnectors } from "@/lib/connectors/connector-store";
 import type { McpSelections, McpServerContract, McpSetup, McpToolContract } from "@/lib/connectors/mcp-contract";
+import { approvedMcpForUrl, listApprovedMcpServers } from "@/lib/connectors/approved-mcp";
 import { discoverMcpTools } from "@/lib/connectors/mcp-discovery";
 
 type ConnectorRefs = AgentRequirements["connectors"];
@@ -12,18 +13,25 @@ export class CatalogMcpSetupRequired extends Error {
 }
 
 export class CatalogMcpContractUnavailable extends Error {
-  constructor(name: string) {
-    super(`Couldn’t verify the tools on ${name}. Ask the listing’s author to check that MCP server, then try again.`);
+  constructor(name: string, message?: string) {
+    super(message ?? `Couldn’t verify the tools on ${name}. Ask the listing’s author to check that MCP server, then try again.`);
   }
 }
 
 export async function readMcpContracts(refs: ConnectorRefs, authorOrgId: string): Promise<McpServerContract[]> {
   const unknown = refs.filter(({ catalogMcp }) => !catalogMcp);
-  const sourceServers = await getConnectorsByIds(authorOrgId, unknown.map(({ id }) => id));
+  const [sourceServers, curated] = await Promise.all([
+    getConnectorsByIds(authorOrgId, unknown.map(({ id }) => id)),
+    unknown.length ? listApprovedMcpServers() : [],
+  ]);
+  const byUrl = new Map(curated.map((server) => [server.url, server]));
   return Promise.all(refs.map(async ({ id, name, catalogMcp }) => {
     if (catalogMcp) return catalogMcp;
     const server = sourceServers.get(id);
-    if (!server) throw new CatalogMcpContractUnavailable(name);
+    const approved = approvedMcpForUrl(byUrl, server?.url);
+    if (!server || !approved) {
+      throw new CatalogMcpContractUnavailable(name, "This listing needs an MCP server that is no longer approved for the catalog. Ask the author to update the listing.");
+    }
     let tools: McpToolContract[];
     try {
       tools = await discoverMcpTools(server);
@@ -31,7 +39,7 @@ export async function readMcpContracts(refs: ConnectorRefs, authorOrgId: string)
       throw new CatalogMcpContractUnavailable(name);
     }
     if (!tools.length) throw new CatalogMcpContractUnavailable(name);
-    return { id, name, tools };
+    return { id, name: approved.name, approvedServerId: approved.id, tools };
   }));
 }
 
@@ -55,7 +63,11 @@ export async function bindCatalogMcp(
   options: { selections?: McpSelections; current?: ConnectorRefs; requireChoice?: boolean } = {},
 ): Promise<ConnectorRefs> {
   if (!contracts.length) return [];
-  const servers = await listConnectors(orgId);
+  const [servers, curated] = await Promise.all([
+    listConnectors(orgId),
+    contracts.some(({ approvedServerId }) => approvedServerId) ? listApprovedMcpServers() : [],
+  ]);
+  const approvedById = new Map(curated.map((server) => [server.id, server]));
   const serverById = new Map(servers.map((server) => [server.id, server]));
   const current = new Map(options.current?.map((ref) => [ref.catalogMcp?.id ?? ref.id, ref.id]));
   const selected = new Map(options.selections?.map(({ requiredId, serverId }) => [requiredId, serverId]));
@@ -65,13 +77,18 @@ export async function bindCatalogMcp(
   const discovery = new Map<string, Promise<McpToolContract[]>>();
 
   const checked = await Promise.all(contracts.map(async (contract) => {
-    const { id, name, tools } = contract;
+    const { id, name, tools, approvedServerId } = contract;
+    const approved = approvedServerId ? approvedById.get(approvedServerId) : undefined;
+    const matches = needsChoice && approved
+      ? servers.filter((server) => URL.canParse(server.url) && new URL(server.url).href === approved.url)
+      : [];
     const selectedId = options.selections
       ? selected.get(id)
-      : current.get(id) ?? (serverById.has(id) ? id : undefined);
+      : current.get(id) ?? (serverById.has(id) ? id : undefined) ?? (matches.length === 1 ? matches[0].id : undefined);
     const server = selectedId ? serverById.get(selectedId) : undefined;
     const requirement: McpSetup["requirements"][number] = {
       id, name, tools: tools.map((tool) => tool.name), selectedId: server?.id,
+      ...(approved && { approvedServerId: approved.id }),
     };
     if (unknownSelection) return { requirement };
     if (!server) {
