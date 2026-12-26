@@ -790,6 +790,8 @@ describe("BuilderForm — the Tools palette name spans (#483, #619)", () => {
               name: connectorName,
               url: connectorUrl,
               hasToken: true,
+              approvedName: "Context7 docs",
+              catalogRequiresToken: true,
               tokenUndecryptable: false,
               createdAt: "2026-01-01T00:00:00.000Z",
               updatedAt: "2026-01-01T00:00:00.000Z",
@@ -806,6 +808,9 @@ describe("BuilderForm — the Tools palette name spans (#483, #619)", () => {
     expect(summary.textContent).toContain("1 selected");
     const name = screen.getByText(connectorName);
     const url = screen.getByText(connectorUrl);
+    const row = name.closest("label")!;
+    expect(row.textContent).toContain("Workspace token saved");
+    expect(row.textContent).toContain("Catalog users need their own token");
     // The name sits in a flex line beside its token chip and wraps rather
     // than ellipsizing (a truncated slug is exactly the unreadable state
     // #619 fixes); the URL is a block beneath it.

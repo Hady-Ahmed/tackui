@@ -1337,9 +1337,14 @@ export function BuilderForm({
                       )}
                       {c.hasToken ? (
                         <span className="shrink-0 rounded-full bg-zinc-100 px-1.5 py-0.5 text-[10px] font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
-                          Token saved
+                          Workspace token saved
                         </span>
                       ) : null}
+                      {c.catalogRequiresToken && (
+                        <span className="text-xs font-medium text-amber-700 dark:text-amber-400">
+                          Catalog users need their own token
+                        </span>
+                      )}
                     </span>
                     <span className="mt-0.5 block truncate text-xs text-zinc-400">
                       {c.url}

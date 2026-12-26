@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: The builder’s MCP picker shows credential scope.** See when a
+  workspace token is saved and when catalog users need their own token.
+
 - **Changed: Catalog agents use approved MCP endpoints directly.** Install
   without choosing a workspace server. Catalog cards preview requirements,
   and chat shows one setup checklist for missing keys, tokens, and account

@@ -62,10 +62,16 @@ export async function GET() {
   ]);
   const byUrl = new Map(approvedServers.map((server) => [server.url, server]));
   return NextResponse.json({
-    connectors: connectors.map((connector) => ({
-      ...toPublicConnector(connector),
-      approvedName: approvedMcpForUrl(byUrl, connector.url)?.name,
-    })),
+    connectors: connectors.map((connector) => {
+      const approval = approvedMcpForUrl(byUrl, connector.url);
+      return {
+        ...toPublicConnector(connector),
+        ...(approval && {
+          approvedName: approval.name,
+          catalogRequiresToken: approval.authMode === "bearer",
+        }),
+      };
+    }),
     approvedServers,
   });
 }

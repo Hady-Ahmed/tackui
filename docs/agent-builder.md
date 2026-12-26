@@ -1398,8 +1398,10 @@ links to the same workspace surface. Set a name and a Streamable HTTP
 endpoint URL, and add a bearer token if the server requires one. **Test
 connection** lists the tools exposed by the saved server. The builder's
 **MCP servers** picker links to that page in a new tab so an existing agent
-draft stays open. OAuth account connections such as Etsy stay in Account
-settings and are personal to each user.
+draft stays open. It shows **Workspace token saved** for a saved workspace
+token and **Catalog users need their own token** when the approved endpoint
+requires personal authentication. OAuth account connections such as Etsy
+stay in Account settings and are personal to each user.
 
 Removing a server may stop agents and missions that use it. A replacement
 has a new ID, so it must be selected in the affected builder agents or

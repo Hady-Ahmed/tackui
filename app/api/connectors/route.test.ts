@@ -36,6 +36,7 @@ vi.mock("@/lib/net/safe-fetch", () => ({
 }));
 
 import { GET, PUT } from "./route";
+import { addApprovedMcpServer, removeApprovedMcpServer } from "@/lib/connectors/approved-mcp";
 import { listConnectors, deleteConnector } from "@/lib/connectors/connector-store";
 import { AgentosError } from "@/lib/agents/builder";
 import { assertSafeUrl, UnsafeUrlError } from "@/lib/net/safe-fetch";
@@ -85,6 +86,33 @@ describe("GET /api/connectors", () => {
     mockGetCurrentUser.mockImplementation(async () => null);
     const res = await GET();
     expect(res.status).toBe(401);
+  });
+
+  it("returns catalog authentication separately from the workspace token status", async () => {
+    const protectedUrl = "https://mcp.example.com/protected";
+    const publicUrl = "https://mcp.example.com/public";
+    const protectedApproval = await addApprovedMcpServer({
+      url: protectedUrl, name: "Protected search", authMode: "bearer", instructions: "",
+    });
+    const publicApproval = await addApprovedMcpServer({
+      url: publicUrl, name: "Public search", authMode: "none", instructions: "",
+    });
+    await put({ name: "protected", url: protectedUrl });
+    await put({ name: "public", url: publicUrl, token: "workspace-secret" });
+    await put({ name: "custom", url: "https://mcp.example.com/custom", token: "workspace-secret" });
+
+    const response = await GET();
+    expect(response.status).toBe(200);
+    const { connectors } = await response.json();
+    expect(connectors).toMatchObject([
+      { name: "custom", hasToken: true },
+      { name: "protected", approvedName: "Protected search", hasToken: false, catalogRequiresToken: true },
+      { name: "public", approvedName: "Public search", hasToken: true, catalogRequiresToken: false },
+    ]);
+    expect(connectors[0]).not.toHaveProperty("catalogRequiresToken");
+    expect(JSON.stringify(connectors)).not.toContain("workspace-secret");
+    await removeApprovedMcpServer(protectedApproval!.id);
+    await removeApprovedMcpServer(publicApproval!.id);
   });
 
   it("returns the org's connectors without tokens, org-scoped", async () => {
