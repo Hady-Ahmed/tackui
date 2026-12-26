@@ -4,12 +4,15 @@ import { useState, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { authClient } from "@/lib/auth/auth-client";
+import { authRedirectHref } from "@/lib/auth/auth-redirect";
 
 function VerifyEmailContent() {
   const TRANSPORT_ERROR = "Couldn't reach the server — please try again.";
   const router = useRouter();
   const params = useSearchParams();
   const error = params.get("error");
+  const redirect = params.get("redirect");
+  const signInHref = authRedirectHref("/login", redirect);
 
   // Better Auth's verification flow: the email link goes to
   // /api/auth/verify-email?token=xxx&callbackURL=/verify-email. Better Auth
@@ -34,7 +37,7 @@ function VerifyEmailContent() {
     try {
       result = await authClient.sendVerificationEmail({
         email: resendEmail,
-        callbackURL: "/verify-email",
+        callbackURL: authRedirectHref("/verify-email", redirect),
       });
     } catch {
       // Only the request can reject: the result branches sit outside the
@@ -72,7 +75,7 @@ function VerifyEmailContent() {
             Your email address has been verified. You can now sign in.
           </p>
           <button
-            onClick={() => router.push("/login")}
+            onClick={() => router.push(signInHref)}
             className="w-full rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700"
           >
             Continue to sign in
@@ -121,7 +124,7 @@ function VerifyEmailContent() {
         )}
 
         <Link
-          href="/login"
+          href={signInHref}
           className="block text-sm font-medium text-blue-600 hover:underline dark:text-blue-400"
         >
           Back to sign in

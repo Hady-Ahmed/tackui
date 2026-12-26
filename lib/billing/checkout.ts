@@ -67,7 +67,7 @@ async function openCheckout(
     if (subscription.status === "incomplete") {
       incomplete = subscription;
     } else if (!ended(subscription)) {
-      return createUpgradeConfirmation(stripe, subscription, customerId, plan, priceId, quantity);
+      return createUpgradeConfirmation(stripe, subscription, customerId, orgId, plan, priceId, quantity);
     }
   }
 
@@ -134,12 +134,17 @@ async function openCheckout(
       metadata: { orgId },
       subscription_data: { metadata: { orgId, checkoutAttemptId: attemptId } },
       ...(customer ? { customer } : { customer_email: customerEmail }),
-      success_url: `${process.env.BETTER_AUTH_URL}/app?upgraded=${plan}`,
+      success_url: checkoutReturnUrl(plan, orgId),
       cancel_url: `${process.env.BETTER_AUTH_URL}/app?upgrade_cancelled=1`,
     }, attempt?.attempt_id ?? null);
     attempt = reserved ?? await getCheckoutAttempt(orgId);
   }
   return { error: "Checkout was updated in another request. Please try again.", status: 503 };
+}
+
+function checkoutReturnUrl(plan: PaidPlan, orgId: string): string {
+  const params = new URLSearchParams({ upgraded: plan, workspace: orgId });
+  return `${process.env.BETTER_AUTH_URL}/app?${params}`;
 }
 
 function ended(subscription: Stripe.Subscription): boolean {
@@ -161,6 +166,7 @@ async function createUpgradeConfirmation(
   stripe: Stripe,
   subscription: Stripe.Subscription,
   customerId: string,
+  orgId: string,
   plan: PaidPlan,
   priceId: string,
   quantity: number,
@@ -187,7 +193,7 @@ async function createUpgradeConfirmation(
       },
       after_completion: {
         type: "redirect",
-        redirect: { return_url: `${appUrl}?upgraded=team` },
+        redirect: { return_url: checkoutReturnUrl(plan, orgId) },
       },
     },
   });

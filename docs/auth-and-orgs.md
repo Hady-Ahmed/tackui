@@ -275,10 +275,10 @@ pages, signup shows "check your email" screen. When unset: graceful fallback
 - `sendOnSignIn: false` — verification email is NOT auto-sent on every login
   attempt (avoids spam). Instead, the login page catches the 403 "email not
   verified" error and shows a "Resend verification email" button.
-- The `sendVerificationEmail` callback rewrites the callbackURL to
-  `/verify-email` (Better Auth's default is `/`) so all verification emails
-  land on the success page — consistent UX for both automatic signup emails
-  and manual resends.
+- The `sendVerificationEmail` callback sends users to `/verify-email`
+  for both automatic signup emails and manual resends. It preserves a
+  validated local destination, such as the catalog listing that led to
+  signup, so the user can continue there after signing in.
 - The `/verify-email` page does NOT call `authClient.verifyEmail()` — Better
   Auth verifies the token server-side before redirecting. The page just
   checks for `?error=` param (failure) vs no error (success).

@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: Wait for plan activation after checkout.** The return banner updates
+  when the purchased workspace's plan is active, and the switcher updates without
+  a page refresh.
+
+- **Fixed: Return to the selected catalog agent after signup.** The listing is
+  preserved through email verification and sign-in.
+
 - **Changed: Rename API keys to API keys & tokens.** This page holds personal
   API keys and approved MCP tokens. Connections stays separate for account sign-ins.
 

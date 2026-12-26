@@ -4,25 +4,9 @@ import { useState, useEffect, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { authClient } from "@/lib/auth/auth-client";
+import { authRedirectHref, safeAuthRedirect } from "@/lib/auth/auth-redirect";
 import { useAuthConfig } from "@/lib/auth/use-auth-config";
 import { SocialButton } from "@/components/social-button";
-
-/**
- * Validates a redirect target is a same-origin relative path.
- * Prevents open-redirect attacks via `//evil.com` or `https://evil.com`
- * in the `redirect` query param. Returns `/app` for anything that isn't a
- * path starting with a single `/`. (`/app` is the chat in both SaaS and
- * self-host modes — `/` is the landing page under SaaS mode.)
- */
-function safeRedirect(value: string | null): string {
-  if (!value) return "/app";
-  // Must start with a single slash, not `//` (protocol-relative) or `/\`
-  // (some browsers treat `/\` as a protocol separator on Windows).
-  if (!value.startsWith("/")) return "/app";
-  if (value.startsWith("//")) return "/app";
-  if (value.startsWith("/\\")) return "/app";
-  return value;
-}
 
 function LoginContent() {
   const TRANSPORT_ERROR = "Couldn't reach the server — please try again.";
@@ -37,7 +21,7 @@ function LoginContent() {
   const [resendMessage, setResendMessage] = useState<string | null>(null);
   const { config } = useAuthConfig();
 
-  const redirect = safeRedirect(params.get("redirect"));
+  const redirect = safeAuthRedirect(params.get("redirect"));
 
   useEffect(() => {
     if (config?.authDisabled) {
@@ -86,7 +70,7 @@ function LoginContent() {
     try {
       result = await authClient.sendVerificationEmail({
         email,
-        callbackURL: "/verify-email",
+        callbackURL: authRedirectHref("/verify-email", redirect),
       });
     } catch {
       // Only the request can reject: the result branches sit outside the
@@ -224,7 +208,7 @@ function LoginContent() {
         <p className="text-center text-sm text-zinc-500 dark:text-zinc-400">
           Don&apos;t have an account?{" "}
           <Link
-            href="/signup"
+            href={authRedirectHref("/signup", redirect)}
             className="font-medium text-blue-600 hover:underline dark:text-blue-400"
           >
             Sign up

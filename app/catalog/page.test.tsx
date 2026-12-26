@@ -107,6 +107,13 @@ describe("CatalogPage — the owned-copy card line (#433)", () => {
     vi.clearAllMocks();
   });
 
+  it("keeps the listing slug in the signed-out signup link", async () => {
+    const { container } = render(await CatalogPage());
+    const card = within(container.querySelector("#weather-bot") as HTMLElement);
+    expect(card.getByRole("link", { name: "Get started" }).getAttribute("href"))
+      .toBe("/signup?redirect=%2Fapp%2Fcatalog%23weather-bot");
+  });
+
   it("the builder card promises a copy — never an editable one", async () => {
     const { container } = render(await CatalogPage());
 

@@ -8,6 +8,7 @@ import { TRUST_CF_CONNECTING_IP } from "@/lib/ratelimit/client-ip";
 import { maxFromEnv } from "@/lib/ratelimit/limits";
 import { sessionCreateBeforeHook } from "./personal-org";
 import { requireInvitationSeat } from "./workspace-invitations";
+import { normalizeVerificationCallback } from "./auth-redirect";
 
 const AUTH_DISABLED = process.env.AUTH_DISABLED === "true";
 
@@ -196,15 +197,9 @@ export const auth = betterAuth({
   emailVerification: EMAIL_ENABLED
     ? {
         sendVerificationEmail: async ({ user, url }) => {
-          // Rewrite the callbackURL so all verification emails (both
-          // the automatic signup one and manual resends) redirect to
-          // /verify-email instead of the default /. This gives a
-          // consistent UX — the user always sees the "Email verified"
-          // success page, not a bare redirect to the login page.
-          // Using URL parse + setSearchParam (not string replace) to
-          // be idempotent — setting the same value twice is a no-op.
           const parsed = new URL(url);
-          parsed.searchParams.set("callbackURL", "/verify-email");
+          const callback = normalizeVerificationCallback(parsed.searchParams.get("callbackURL"));
+          parsed.searchParams.set("callbackURL", callback);
           void sendEmail(user.email, verificationEmail(user, parsed.toString()));
         },
         sendOnSignIn: false,

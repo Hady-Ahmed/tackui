@@ -142,12 +142,12 @@ Routes:
   Team seats input min 2) → POST `/api/billing/checkout` → Stripe.
   Shows which workspace is being upgraded + a tip suggesting creating a
   separate team workspace first if upgrading a personal one. Checkout
-  success redirects back to `/app?upgraded=<plan>`, where a dismissible
-  success banner (`components/upgraded-banner.tsx`) acknowledges the
-  upgrade — the plan badge itself updates when the checkout or subscription
-  update webhook lands. The banner's fallback
-  copy covers that gap. The param is stripped only on dismissal, so a
-  refresh before dismissing re-shows the banner. Cancelling the checkout
+  success redirects back to `/app?upgraded=<plan>&workspace=<id>`. The
+  banner (`components/upgraded-banner.tsx`) shows the requested plan is
+  activating until `/api/org` confirms the workspace's effective plan. It
+  checks for up to 30 seconds, updates the workspace switcher as the plan
+  changes, and offers **Check again** if activation takes longer. Dismissing
+  clears the checkout parameters. Cancelling the checkout
   instead returns to `/app?upgrade_cancelled=1`, where a sibling banner
   (`components/checkout-cancelled-banner.tsx`) reassures the user they
   haven't been charged and can upgrade anytime — same strip-on-dismiss

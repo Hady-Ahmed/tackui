@@ -1,9 +1,10 @@
 # Agent Catalog
 
-A curated catalog of **agent templates** that workspaces can one-click
-install. The onboarding flow: share a `/catalog#slug` link → visitor
-signs up → clicks "Add to workspace" → the agent is running. Cards
-show what each agent needs to run.
+A curated catalog of **agent templates** that workspaces can install.
+Share a `/catalog#slug` link to take visitors to a specific agent. When a
+visitor selects **Get started**, signup and email verification preserve
+the listing. After sign-in, the in-app catalog opens at that agent's card
+with its install action and setup requirements.
 
 In the Chat sidebar, open **Add agent** → **Browse catalog** to browse
 templates for the current workspace.
