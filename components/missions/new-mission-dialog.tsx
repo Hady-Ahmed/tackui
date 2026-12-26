@@ -224,7 +224,7 @@ function NewMissionDialogBody({
               placeholder={schedule
                 ? "Review shop performance, compare it to the previous period and recommend one change."
                 : "Create five draft listings for my shop, with titles and images."}
-              className="mt-1 w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+              className="mt-1 w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm focus:outline-2 focus:-outline-offset-2 focus:outline-blue-600 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100 dark:focus:outline-blue-400"
             />
           </div>
 

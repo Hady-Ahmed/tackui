@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: Keep the New Mission Goal field’s focus ring visible.** The
+  ring stays inside the field when the form scrolls.
+
 - **Fixed: Wait for plan activation after checkout.** The return banner updates
   when the purchased workspace's plan is active, and the switcher updates without
   a page refresh.
