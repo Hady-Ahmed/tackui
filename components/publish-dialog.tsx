@@ -708,7 +708,7 @@ function PublishFormPane({
           />
           {Boolean(agent.requirements?.connectors.length) && (
             <p className="text-xs text-zinc-600 dark:text-zinc-400">
-              Installers will see the names of the required MCP servers and tools. They’ll choose their own workspace servers and credentials.
+              Installed copies use the approved MCP servers automatically.
             </p>
           )}
         </div>

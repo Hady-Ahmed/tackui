@@ -188,9 +188,19 @@ describe("PublishDialog — the KB section (#414)", () => {
 
   it("explains personal server tokens when the author opens the listing form", async () => {
     stubFetch({ publishState: { status: 200, body: { listing: null, catalogTokenServers: ["Protected Document Search"] } } });
-    renderDialog();
+    renderDialog({
+      agent: {
+        ...AGENT,
+        requirements: {
+          model: { id: "demo", provider: "openai", name: "OpenAIChat", platformTier: false, depKey: "openai_api_key" },
+          tools: [],
+          connectors: [{ id: "workspace-docs", name: "Protected Document Search" }],
+        },
+      },
+    });
     const server = await screen.findByText("Protected Document Search");
     expect(server.closest("p")?.textContent).toBe("Catalog users will need their own token for Protected Document Search.");
+    expect(screen.getByText("Installed copies use the approved MCP servers automatically.")).toBeTruthy();
   });
 
   it("starts private even if the base used to be shared globally, and only saves on Publish", async () => {
