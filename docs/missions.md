@@ -626,7 +626,9 @@ opens mission history and switches the main pane to the selected mission.
   loading or disabled; the client-side `missionThreadIds` filter is a second
   layer. The runtime's thread APIs still work for replay, while the
   server-side guards above remain the authority.
-- **New mission dialog.** Describe the goal and choose a model first.
+- **New mission dialog.** Focus starts in the Goal field, and its inset
+  outline stays visible inside the scrollable form. Describe the goal
+  and choose a model first.
   Schedule, optional tools, quiet hours and notifications sit below.
   **Start mission** or **Schedule mission** stays visible while the form scrolls.
   **Advanced settings** keeps the default
