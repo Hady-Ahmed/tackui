@@ -14,24 +14,16 @@ All notable changes to this project will be documented in this file. The format 
 - **Changed: Rename API keys to API keys & tokens.** This page holds personal
   API keys and approved MCP tokens. Connections stays separate for account sign-ins.
 
-- **Changed: The builder’s MCP picker shows saved workspace tokens.** The
-  catalog publish form explains which servers require a personal token from
-  each installer.
-
-- **Changed: Catalog agents use approved MCP endpoints directly.** Install
-  without choosing a workspace server. Catalog cards preview requirements,
-  and chat shows one setup checklist for missing keys, tokens, and account
-  connections before the first message.
-
 - **Added: Platform-approved MCP servers for catalog publishing.** Platform
-  admins curate approved endpoints. Workspace admins can connect to them with
-  their own credentials or keep custom servers for workspace agents. The publish
-  dialog identifies which servers need to be replaced or removed before showing
-  the listing form.
+  admins curate approved endpoints. New catalog installs use these endpoints
+  directly and the publish form explains when installers supply a personal
+  token. Catalog cards preview requirements, and chat shows one checklist for
+  missing keys, tokens, and account connections.
 
-- **Changed: Manage MCP servers at the workspace level.** Test connections
-  and see which tools they expose. Catalog installs guide you through
-  choosing and verifying your own MCP servers when the agent needs them.
+- **Changed: Manage MCP servers at the workspace level.** Workspace admins can
+  add and test servers and see which tools they expose. Custom servers remain
+  available to workspace agents. The builder shows saved workspace tokens and
+  publishing flags any server that needs to be replaced or removed.
 
 - **Added: Guided first-agent setup.** An empty workspace recommends the
   starter agent when the builder is available, with a catalog shortcut
@@ -121,7 +113,7 @@ All notable changes to this project will be documented in this file. The format 
   Existing listings start private and previously delivered copies remain
   with installers.
 - **Changed: Configure installed knowledge and simplify publishing.**
-  Installers can switch to another workspace knowledge base. The
+  Installers can switch to another workspace knowledge base when knowledge is unlocked. The
   publishing form labels the catalog title Listing name. Save changes
   is the only editor action that stays on screen during scrolling.
 

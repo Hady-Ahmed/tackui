@@ -398,9 +398,12 @@ See [`.env.example`](.env.example) for the full list with comments.
 | `APP_BIND_HOST` | No (docker-compose only) | Host interface to publish the app port on (default: `127.0.0.1`) |
 | `AGENTOS_DB_PASSWORD` | No (docker-compose only) | Postgres password for the builder's own `db-builder` database (default: `agentos`) |
 | `AGENTOS_SENTRY_DSN` | No (docker-compose only) | Sentry DSN for the builder service itself (separate from the app's `SENTRY_DSN`) |
-| `STORAGE_ENDPOINT` / `STORAGE_REGION` / `STORAGE_BUCKET` | No | Private S3-compatible bucket for mission artifacts. Compose defaults to the bundled MinIO/Silo service; production uses S3 or R2. Unset disables artifact uploads/downloads with a 503. |
+| `STORAGE_ENDPOINT` / `STORAGE_REGION` / `STORAGE_BUCKET` | No | Private S3-compatible bucket for mission artifacts and chat attachments. Compose defaults to the bundled MinIO/Silo service. Unset hides chat attachments and disables artifact uploads and downloads. |
 | `STORAGE_ACCESS_KEY_ID` / `STORAGE_SECRET_ACCESS_KEY` | No | Bucket credentials. Leave unset on AWS to use the instance role. |
 | `STORAGE_FORCE_PATH_STYLE` | No | `true` for MinIO/Silo, `false` for S3/R2 (default: `true` in compose, unset otherwise). |
+| `CHAT_ATTACHMENTS_ALLOWED_TYPES` | No | Allowed chat formats (default `jpeg,png,webp,txt,pdf`). An empty value disables attachments. |
+| `CHAT_ATTACHMENTS_MAX_FILES` / `CHAT_ATTACHMENTS_MAX_FILE_MB` / `CHAT_ATTACHMENTS_MAX_TOTAL_MB` | No | Attachment limits per message. Defaults to 3 files, 5 MiB per file, and 10 MiB total. |
+| `CHAT_ATTACHMENTS_IMAGE_AGENT_IDS` | No | Comma-separated IDs for agents that support images. Self-hosted deployments can use `*`. See [Chat attachments](docs/chat-attachments.md). |
 | `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD` | No (docker-compose only) | Local bucket server credentials (defaults: `tackui` / `tackui-secret`). Not used against S3/R2. |
 | `MINIO_API_PORT` / `MINIO_CONSOLE_PORT` | No (docker-compose only) | Loopback-only ports for the local bucket/console (defaults: `9000` / `9001`). |
 
