@@ -3,7 +3,6 @@ import {
   createKnowledgeBase,
   getKnowledgeBase,
   getKnowledgeBaseByStorageKey,
-  getKnowledgeBaseByStorageKeyCrossOrg,
   listKnowledgeBases,
   renameKnowledgeBase,
   deleteKnowledgeBase,
@@ -361,23 +360,7 @@ describe("getKnowledgeBaseByStorageKey", () => {
   });
 });
 
-describe("getKnowledgeBaseByStorageKeyCrossOrg", () => {
-  it("resolves the row across orgs — the builder install's source-KB lookup", async () => {
-    // The listing's config names a corpus whose KB row lives in the
-    // AUTHOR's org (unknown to the installer); storage_key is globally
-    // UNIQUE, so the lookup is safe by construction and returns exactly
-    // the row the ref means.
-    const created = await createKnowledgeBase({ name: "Shared", createdBy: OWNER }, TEST_ORG);
-    const found = await getKnowledgeBaseByStorageKeyCrossOrg(created.storageKey);
-    expect(found?.id).toBe(created.id);
-    expect(found?.orgId).toBe(TEST_ORG);
-    expect(found?.shareableOnPublish).toBe(false);
-  });
 
-  it("returns null when the source KB row is gone (the delete cascade)", async () => {
-    expect(await getKnowledgeBaseByStorageKeyCrossOrg("kb-gone000000")).toBeNull();
-  });
-});
 
 describe("kb-store (real Postgres)", () => {
   it("create / get / rename / delete round-trip through real Postgres", async (ctx) => {

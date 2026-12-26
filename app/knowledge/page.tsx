@@ -71,9 +71,7 @@ export default function KnowledgePage() {
               Knowledge bases
             </h1>
             <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
-              Reusable document corpora your builder agents can search.
-              Create one here, add documents, then pick it in the agent
-              builder&apos;s Knowledge section.
+              Add documents your builder agents can search in chat.
             </p>
           </div>
           <BackToChat />

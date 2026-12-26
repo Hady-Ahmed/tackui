@@ -23,6 +23,12 @@ vi.mock("@/lib/connectors/connector-store", () => ({
   getConnectorsByIds: (...a: unknown[]) => mockGetConnectorsByIds(...a),
 }));
 
+const mockListApproved = vi.fn();
+vi.mock("@/lib/connectors/approved-mcp", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/connectors/approved-mcp")>(),
+  listApprovedMcpServers: () => mockListApproved(),
+}));
+
 // The connection resolver owns the OAuth row + token broker; its own suite
 // covers those. Here it stands in for the deps the gate must pass through.
 const mockResolveConnectionDeps = vi.fn();
@@ -110,6 +116,7 @@ describe("lib/agents/run-gate", () => {
     mockGetAgent.mockReset();
     mockGetCredentialSecrets.mockReset();
     mockGetConnectorsByIds.mockReset();
+    mockListApproved.mockReset().mockResolvedValue([]);
     mockResolveConnectionDeps.mockReset();
     mockConsumeQuota.mockReset();
     mockGetEnforcementLimits.mockReset();
@@ -138,6 +145,47 @@ describe("lib/agents/run-gate", () => {
   afterEach(() => {
     delete process.env.SAAS_MODE;
     vi.resetModules();
+  });
+
+  it("uses the curated runtime ID directly and only injects the runner’s own token", async () => {
+    const serverId = "87bf7551-2846-482e-8a7b-ebb899fb79aa";
+    const id = `approved-${serverId}`;
+    const provider = `mcp_${serverId}`;
+    const user = { id: "user-1", orgId: "org-1", role: "user", name: "Runner", email: null };
+    mockGetAgent.mockResolvedValue({
+      ...builderAgent({
+        ...miniRequirements,
+        connectors: [{ id, name: "Document search", approvedMcp: { serverId, sourceConnectorId: "author-server" } }],
+      }),
+      sourceTemplateId: "listing",
+    });
+    const server = { id: serverId, name: "Document search", url: "https://docs.test/mcp", authMode: "none" };
+    mockListApproved.mockResolvedValue([server]);
+    mockGetCredentialSecrets.mockResolvedValue({ openai: { api_key: "model-key" } });
+    const { checkBuilderRunGate } = await loadGate();
+
+    const publicRun = await checkBuilderRunGate(user, "agent-1");
+    expect(publicRun.blockers).toEqual([]);
+    expect(publicRun.contextItems).toContainEqual({ description: "mcp_connectors", value: JSON.stringify({ [id]: { token: "" } }) });
+    expect(mockGetConnectorsByIds).not.toHaveBeenCalled();
+
+    mockListApproved.mockResolvedValue([{ ...server, authMode: "bearer" }]);
+    mockGetCredentialSecrets.mockResolvedValue({});
+    const blocked = await checkBuilderRunGate(user, "agent-1", true);
+    expect(blocked.blockers).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: "MODEL_KEY_MISSING" }),
+      expect.objectContaining({ provider, providerLabel: "Document search", code: "APPROVED_MCP_TOKEN_MISSING" }),
+    ]));
+    expect(blocked.contextItems).toEqual([]);
+
+    mockGetCredentialSecrets.mockResolvedValue({ openai: { api_key: "model-key" }, [provider]: { token: "runner-token" } });
+    const ready = await checkBuilderRunGate(user, "agent-1");
+    expect(ready.contextItems).toContainEqual({ description: "mcp_connectors", value: JSON.stringify({ [id]: { token: "runner-token" } }) });
+
+    mockListApproved.mockResolvedValue([]);
+    const revoked = await checkBuilderRunGate(user, "agent-1");
+    expect(revoked.blockers).toEqual([expect.objectContaining({ code: "APPROVED_MCP_UNAVAILABLE" })]);
+    expect(revoked.contextItems).toEqual([]);
   });
 
   it("returns the empty resolution for a non-builder agent", async () => {
@@ -605,7 +653,7 @@ describe("lib/agents/run-gate", () => {
     expect(result.response?.status).toBe(402);
     const body = await result.response!.json();
     expect(body.error).toContain("github");
-    expect(body.error).toContain("re-save");
+    expect(body.error).toContain("select them in the agent builder");
   });
 
   it("402s a connector whose stored token can't be decrypted (not treated as no-auth)", async () => {
@@ -628,7 +676,7 @@ describe("lib/agents/run-gate", () => {
     );
     expect(result.response?.status).toBe(402);
     const body = await result.response!.json();
-    expect(body.error).toContain("can't be read");
+    expect(body.error).toContain("re-enter the saved MCP server token");
     // No mcp_connectors delivery — an empty bearer token would fail the
     // run mid-stream against an authed MCP server.
     expect(result.contextItems).toHaveLength(0);
@@ -1342,7 +1390,7 @@ describe("lib/agents/run-gate — structured blockers", () => {
         ],
       },
     });
-    expect(result.blockers[0].message).toContain("github and linear");
+    expect(result.blockers[0].message).toContain("github, linear");
   });
 
   it("undecryptable connector → a tool blocker resolved by re-entering it", async () => {
@@ -1385,7 +1433,7 @@ describe("lib/agents/run-gate — structured blockers", () => {
     expect(body.error).toBe(
       "This agent runs on gpt-5 — add your own OpenAI key to run it. " +
         "This agent uses unknown_tool — add your own Tavily key to run it. " +
-        "This agent uses the github connector — an org admin needs to add it and re-save this agent in the agent builder before it can run.",
+        "This agent needs these workspace MCP servers: github. Ask a workspace admin to add the missing servers, then select them in the agent builder.",
     );
     expect(body.error).toBe(result.blockers.map((b) => b.message).join(" "));
     expect(body.blockers.map((b: { code: string }) => b.code)).toEqual([

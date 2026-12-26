@@ -48,11 +48,15 @@ it("changes one tool, one toolkit and the full selection without adding unselect
     { kind: "toolkit", source: "files", name: "Archive", permission: "allow" },
   ] }));
 
-  fireEvent.change(screen.getByLabelText("All selected tools"), { target: { value: "ask" } });
+  const search = screen.getByRole("searchbox", { name: "Search tools" });
+  fireEvent.change(search, { target: { value: "Lookup" } });
+  expect(screen.queryByRole("checkbox", { name: "Archive" })).toBeNull();
+  fireEvent.change(screen.getByRole("combobox", { name: "Change permissions for all 2 selected tools" }), { target: { value: "ask" } });
   expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({ tools: [
     { kind: "toolkit", source: "orders", name: "Lookup", permission: "ask" },
     { kind: "toolkit", source: "files", name: "Archive", permission: "ask" },
   ] }));
+  fireEvent.change(search, { target: { value: "" } });
   expect((screen.getByRole<HTMLInputElement>("checkbox", { name: "Update" })).checked).toBe(false);
   expect((screen.getByRole<HTMLInputElement>("checkbox", { name: "Find" })).checked).toBe(false);
 });

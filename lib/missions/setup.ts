@@ -40,3 +40,11 @@ export const approvalCallsSchema = z.array(z.object({
   (calls) => new Set(calls.map((call) => call.toolCallId)).size === calls.length &&
     new TextEncoder().encode(JSON.stringify(calls.map(({ action, toolCallId }) => ({ action, toolCallId })))).length <= 5000,
 );
+
+/** Journal correlation for trusted tool-level blocker payloads. */
+export function approvalToolCallIds(payload: Record<string, unknown>): string[] {
+  const calls = approvalCallsSchema.safeParse(payload.toolCalls);
+  if (calls.success) return calls.data.map((call) => call.toolCallId);
+  const id = payload.toolCallId;
+  return typeof id === "string" && id.trim() ? [id] : [];
+}

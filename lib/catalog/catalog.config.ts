@@ -87,6 +87,10 @@ export interface AgentTemplate {
    * org whose name is on the listing (governance branch of unpublish).
    */
   authorOrgId?: string;
+  /** Builder listings only. The author explicitly approved this base for this listing. */
+  sharedKnowledgeBaseId?: string;
+  /** Default knowledge policy for future installs of this builder listing. */
+  knowledgeLocked?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -110,6 +114,8 @@ export interface PublicBuilderCatalogListing {
   description: string;
   icon?: string;
   origin: "builder";
+  requiresMcp?: boolean;
+  setupRequirements?: string[];
   /** Display name of the member who published (server-derived). */
   authorName: string | null;
   /** Display name of the org the listing was published from. */

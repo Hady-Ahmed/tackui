@@ -6,17 +6,20 @@ import Link from "next/link";
 import { AdminNav, type AdminTab } from "@/components/admin-nav";
 import { CatalogAdmin } from "@/components/catalog-admin";
 import { PlatformAdmin } from "@/components/platform-admin";
+import { ApprovedMcpAdmin } from "@/components/approved-mcp-admin";
 import { UsersAdmin } from "@/components/users-admin";
 import { BackToChat } from "@/components/back-to-chat";
 import { authClient } from "@/lib/auth/auth-client";
 import { useAuthConfig } from "@/lib/auth/use-auth-config";
 
 /**
- * Platform admin — one page with three tabs (#634, split in #635):
+ * Platform admin — one page with five tabs:
  *
- * - Catalog & users (`/admin`) — global catalog templates + user management
+ * - Catalog (`/admin`) — global catalog templates
  * - Models (`/admin?tab=models`) — the agent builder's model providers
  * - Tools (`/admin?tab=tools`) — the toolkits the builder may attach
+ * - MCP servers (`/admin?tab=mcp-servers`) — approved servers for catalog agents
+ * - Users (`/admin?tab=users`) — platform roles and account access
  *
  * Every surface is cross-org and gated to platform admins
  * (role === "admin") — org owners/admins are NOT platform admins. Solo
@@ -30,7 +33,7 @@ function tabFromSearch(searchParams: {
   get(name: string): string | null;
 }): AdminTab {
   const tab = searchParams.get("tab");
-  return tab === "models" || tab === "tools" ? tab : "catalog";
+  return tab === "models" || tab === "tools" || tab === "mcp-servers" || tab === "users" ? tab : "catalog";
 }
 
 function LoadingScreen() {
@@ -95,7 +98,7 @@ function AdminPageContent() {
             </h1>
             <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
               Global agent-catalog templates and users, plus the agent
-              builder&apos;s models and tools. Workspace agent backends live on
+              builder&apos;s models, tools, and approved MCP servers. Workspace agent backends live on
               the{" "}
               <Link
                 href="/agents"
@@ -111,12 +114,17 @@ function AdminPageContent() {
 
         <AdminNav active={tab} />
 
-        {tab === "catalog" ? (
-          <>
-            <CatalogAdmin />
-            <UsersAdmin />
-          </>
-        ) : (
+        {tab === "catalog" && <CatalogAdmin />}
+        {tab === "mcp-servers" && <ApprovedMcpAdmin />}
+
+        {tab === "users" && (authDisabled ? (
+          <section>
+            <h2 className="text-lg font-semibold">Users</h2>
+            <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">User management is available when sign-in is enabled.</p>
+          </section>
+        ) : <UsersAdmin />)}
+
+        {(tab === "models" || tab === "tools") && (
           // Models and Tools mount the SAME PlatformAdmin instance at this
           // position, so switching between those two tabs keeps every draft
           // (and the unsaved-changes guard) alive — the tab only chooses
@@ -125,9 +133,9 @@ function AdminPageContent() {
           <div className="max-w-3xl">
             <p className="mb-6 text-sm text-zinc-500 dark:text-zinc-400">
               {tab === "models"
-                ? "What the agent builder offers. List model ids under each provider — a provider is enabled exactly when it lists at least one, and everything else (credential contracts) is derived automatically."
-                : "What the agent builder offers. Tick the toolkits the builder may attach — function lists and credential chips are derived from the platform's discovery scan."}{" "}
-              Models and Tools save together, without a restart.
+                ? "Choose which models the agent builder offers. Browse supported providers or enter a model ID. A provider is enabled once you save at least one model."
+                : "Choose which toolkits are available in the agent builder across workspaces. People using them supply any required keys or connect their accounts."}
+              {tab === "models" && " Models and Tools save together, without a restart."}
             </p>
             <PlatformAdmin section={tab} />
           </div>

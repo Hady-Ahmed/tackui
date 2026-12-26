@@ -1,10 +1,14 @@
 import Link from "next/link";
 
-export function BackToChat() {
+export function BackToChat({ href = "/app", label = "Back to chat", showLabelOnMobile = false }: {
+  href?: string;
+  label?: string;
+  showLabelOnMobile?: boolean;
+}) {
   return (
     <Link
-      href="/app"
-      aria-label="Back to chat"
+      href={href}
+      aria-label={label}
       className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-zinc-200 px-2.5 py-1.5 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
     >
       <svg
@@ -20,7 +24,7 @@ export function BackToChat() {
           clipRule="evenodd"
         />
       </svg>
-      <span className="hidden sm:inline">Back to chat</span>
+      <span className={showLabelOnMobile ? undefined : "hidden sm:inline"}>{label}</span>
     </Link>
   );
 }

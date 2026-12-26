@@ -79,6 +79,7 @@ describe("createCheckoutSession", () => {
       .resolves.toEqual({ url: checkoutUrl });
     expect(mocks.checkout).toHaveBeenCalledWith(expect.objectContaining({
       customer_email: "test@example.com",
+      success_url: "https://tackui.example/app?upgraded=team&workspace=workspace",
       line_items: [{ price: "price_team", quantity: 3 }],
       subscription_data: { metadata: { orgId: "workspace", checkoutAttemptId: expect.any(String) } },
     }), expect.objectContaining({ idempotencyKey: expect.stringMatching(/^tackui-checkout-/) }));
@@ -101,7 +102,7 @@ describe("createCheckoutSession", () => {
         },
         after_completion: {
           type: "redirect",
-          redirect: { return_url: "https://tackui.example/app?upgraded=team" },
+          redirect: { return_url: "https://tackui.example/app?upgraded=team&workspace=workspace" },
         },
       },
     });

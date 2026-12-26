@@ -97,15 +97,12 @@ type StubOptions = {
   publishResult?: Route;
   /** PATCH (edit-listing save, #431) result. */
   editResult?: Route;
-  /** PATCH /api/kb/[id] result (the shareable toggle). */
-  patchResult?: Route;
   /** DELETE (unpublish) result. */
   unpublishResult?: Route;
 };
 
 function stubFetch(options: StubOptions) {
   const calls = {
-    patchBodies: [] as Array<{ id: string; body: unknown }>,
     publishPosts: [] as unknown[],
     publishPatches: [] as unknown[],
     unpublishDeletes: 0,
@@ -137,13 +134,6 @@ function stubFetch(options: StubOptions) {
       calls.publishPatches.push(init?.body ? JSON.parse(String(init.body)) : null);
       const r = options.editResult;
       if (!r) return json({ error: "unexpected listing PATCH in this test" }, 500);
-      return json(r.body, r.status);
-    }
-    const kbRoute = url.match(/^\/api\/kb\/([^/]+)$/);
-    if (kbRoute && method === "PATCH") {
-      calls.patchBodies.push({ id: kbRoute[1]!, body: init?.body ? JSON.parse(String(init.body)) : null });
-      const r = options.patchResult;
-      if (!r) return json({ error: "unexpected kb PATCH in this test" }, 500);
       return json(r.body, r.status);
     }
     if (url === `/api/agents/builder/${AGENT.id}/publish` && method === "DELETE") {
@@ -188,98 +178,77 @@ describe("PublishDialog — the KB section (#414)", () => {
     vi.unstubAllGlobals();
   });
 
-  it("author==owner: turning it ON asks inline, then flips optimistically and reverts on failure (#627)", async () => {
-    const { fetchMock, calls } = stubFetch({
-      publishState: { status: 200, body: { listing: null } },
-      attachment: {
-        status: 200,
-        body: { kb: KB_MINE, canCurate: true, kbOwnerName: "Ada Lovelace" },
-      },
-      patchResult: { status: 500, body: { error: "Rate limit exceeded. Try again in 5 seconds." } },
-    });
+  it("explains which MCP servers block publishing before showing the form", async () => {
+    stubFetch({ publishState: { status: 200, body: { listing: null, blockedMcpServers: ["internal-docs"] } } });
     renderDialog();
-
-    // The toggle renders (the KB section exists) and starts OFF.
-    const toggle = await screen.findByRole("switch", { name: /shareable on publish/i });
-    expect((toggle as HTMLInputElement).checked).toBe(false);
-    // The one-line explanation of what installers get is there too.
-    expect(screen.getByText(/installers get a copy of these documents/i)).toBeTruthy();
-
-    // The ask is inline (the dialog is already the page's modal): the
-    // switch stays OFF and no PATCH fires until Share on publish.
-    fireEvent.click(toggle);
-    expect(
-      screen.getByText(/Make "Handbook" shareable on publish\?/),
-    ).toBeTruthy();
-    expect(
-      screen.getByText(/future installers .* will get a copy/i),
-    ).toBeTruthy();
-    expect((toggle as HTMLInputElement).checked).toBe(false);
-    expect(calls.patchBodies).toHaveLength(0);
-
-    // Confirming: the checkbox flips BEFORE the PATCH resolves...
-    fireEvent.click(
-      within(
-        screen.getByRole("group", { name: "Confirm shareable on publish" }),
-      ).getByRole("button", { name: "Share on publish" }),
-    );
-    expect((toggle as HTMLInputElement).checked).toBe(true);
-
-    // ...the PATCH carries the new value...
-    await waitFor(() => expect(calls.patchBodies).toHaveLength(1));
-    expect(calls.patchBodies[0]).toEqual({ id: "kb-1", body: { shareableOnPublish: true } });
-
-    // ...and the failure reverts it, surfacing the retryable error.
-    await waitFor(() => expect((toggle as HTMLInputElement).checked).toBe(false));
-    await screen.findByText(/rate limit exceeded/i);
-    expect(fetchMock).toHaveBeenCalledTimes(3); // publish state + attachment + PATCH
+    expect(await screen.findByRole("heading", { name: "Replace or remove custom MCP servers" })).toBeTruthy();
+    expect(screen.getByText("internal-docs")).toBeTruthy();
+    expect(screen.queryByLabelText("Listing name")).toBeNull();
   });
 
-  it("the inline ask can be cancelled — nothing flips, no PATCH fires (#627)", async () => {
-    const { calls } = stubFetch({
-      publishState: { status: 200, body: { listing: null } },
-      attachment: {
-        status: 200,
-        body: { kb: KB_MINE, canCurate: true, kbOwnerName: "Ada Lovelace" },
-      },
-    });
-    renderDialog();
-
-    const toggle = await screen.findByRole("switch", { name: /shareable on publish/i });
-    fireEvent.click(toggle);
-    fireEvent.click(
-      within(
-        screen.getByRole("group", { name: "Confirm shareable on publish" }),
-      ).getByRole("button", { name: "Cancel" }),
-    );
-
-    expect(screen.queryByText(/future installers .* will get a copy/i)).toBeNull();
-    expect((toggle as HTMLInputElement).checked).toBe(false);
-    expect(calls.patchBodies).toHaveLength(0);
-  });
-
-  it("turning it OFF is one click — the safe direction never asks (#627)", async () => {
-    const { calls } = stubFetch({
-      publishState: { status: 200, body: { listing: null } },
-      attachment: {
-        status: 200,
-        body: {
-          kb: { ...KB_MINE, shareableOnPublish: true },
-          canCurate: true,
-          kbOwnerName: "Ada Lovelace",
+  it("explains personal server tokens when the author opens the listing form", async () => {
+    stubFetch({ publishState: { status: 200, body: { listing: null, catalogTokenServers: ["Protected Document Search"] } } });
+    renderDialog({
+      agent: {
+        ...AGENT,
+        requirements: {
+          model: { id: "demo", provider: "openai", name: "OpenAIChat", platformTier: false, depKey: "openai_api_key" },
+          tools: [],
+          connectors: [{ id: "workspace-docs", name: "Protected Document Search" }],
         },
       },
-      patchResult: { status: 200, body: { ...KB_MINE, shareableOnPublish: false } },
+    });
+    const server = await screen.findByText("Protected Document Search");
+    expect(server.closest("p")?.textContent).toBe("Catalog users will need their own token for Protected Document Search.");
+    expect(screen.getByText("Installed copies use the approved MCP servers automatically.")).toBeTruthy();
+  });
+
+  it("starts private even if the base used to be shared globally, and only saves on Publish", async () => {
+    const { fetchMock, calls } = stubFetch({
+      publishState: { status: 200, body: { listing: null } },
+      attachment: { status: 200, body: { kb: { ...KB_MINE, shareableOnPublish: true }, canCurate: true } },
+      publishResult: { status: 201, body: LISTING },
+    });
+    const { renderResult } = renderDialog();
+    const shareChoice = await screen.findByRole<HTMLInputElement>("checkbox", { name: "Share documents" });
+    const lockChoice = screen.getByRole<HTMLInputElement>("checkbox", { name: "Lock knowledge" });
+    expect(shareChoice.checked).toBe(false);
+    expect(lockChoice.checked).toBe(false);
+    fireEvent.click(lockChoice);
+    expect(shareChoice.checked).toBe(false);
+    fireEvent.click(shareChoice);
+    expect(lockChoice.checked).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    fireEvent.submit(renderResult.container.querySelector("form")!);
+    await waitFor(() => expect(calls.publishPosts).toEqual([
+      expect.objectContaining({ sharedKnowledgeBaseId: KB_MINE.id, knowledgeLocked: true }),
+    ]));
+  });
+
+  it("turns sharing off through the listing edit, leaving the base itself untouched", async () => {
+    const { calls } = stubFetch({
+      publishState: { status: 200, body: { listing: { ...LISTING, sharedKnowledgeBaseId: KB_MINE.id } } },
+      attachment: { status: 200, body: { kb: KB_MINE, canCurate: true } },
+      editResult: { status: 200, body: LISTING },
+    });
+    const { renderResult } = renderDialog();
+    fireEvent.click(await screen.findByRole("button", { name: "Edit listing" }));
+    expect((await screen.findByRole<HTMLInputElement>("checkbox", { name: "Share documents" })).checked).toBe(true);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Share documents" }));
+    fireEvent.submit(renderResult.container.querySelector("form")!);
+    await waitFor(() => expect(calls.publishPatches).toEqual([
+      expect.objectContaining({ sharedKnowledgeBaseId: null }),
+    ]));
+  });
+
+  it("keeps a different attached KB private even when the listing has an old grant", async () => {
+    stubFetch({
+      publishState: { status: 200, body: { listing: { ...LISTING, sharedKnowledgeBaseId: "old-base" } } },
+      attachment: { status: 200, body: { kb: KB_MINE, canCurate: true } },
     });
     renderDialog();
-
-    const toggle = await screen.findByRole("switch", { name: /shareable on publish/i });
-    expect((toggle as HTMLInputElement).checked).toBe(true);
-    fireEvent.click(toggle);
-
-    expect(screen.queryByText(/future installers .* will get a copy/i)).toBeNull();
-    await waitFor(() => expect(calls.patchBodies).toHaveLength(1));
-    expect(calls.patchBodies[0]).toEqual({ id: "kb-1", body: { shareableOnPublish: false } });
+    fireEvent.click(await screen.findByRole("button", { name: "Edit listing" }));
+    expect((await screen.findByRole<HTMLInputElement>("checkbox", { name: "Share documents" })).checked).toBe(false);
   });
 
   it("author≠owner: a read-only line naming the owner — no toggle, no client-side derivation", async () => {
@@ -295,10 +264,10 @@ describe("PublishDialog — the KB section (#414)", () => {
     // The read-only owner line names the owner (server-derived name).
     await screen.findByText(/owned by grace hopper/i);
     // No switch control anywhere — the toggle is the owner's control.
-    expect(screen.queryByRole("switch")).toBeNull();
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Share documents" }).disabled).toBe(true);
   });
 
-  it("no KB attached: no KB section at all", async () => {
+  it("no KB attached: sharing is disabled and the lock is still available", async () => {
     stubFetch({
       publishState: { status: 200, body: { listing: null } },
       attachment: { status: 200, body: { kb: null, canCurate: false, kbOwnerName: null } },
@@ -306,8 +275,8 @@ describe("PublishDialog — the KB section (#414)", () => {
     renderDialog();
 
     await screen.findByText("Publish to the catalog");
-    expect(screen.queryByText(/shareable on publish/i)).toBeNull();
-    expect(screen.queryByText(/knowledge base/i)).toBeNull();
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Share documents" }).disabled).toBe(true);
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Lock knowledge" }).disabled).toBe(false);
   });
 
   it("legacy no-owner KB: the read-only line falls back to the honest collective", async () => {
@@ -321,7 +290,7 @@ describe("PublishDialog — the KB section (#414)", () => {
     });
     renderDialog();
     await screen.findByText(/owned by org admins/i);
-    expect(screen.queryByRole("switch")).toBeNull();
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Share documents" }).disabled).toBe(true);
   });
 });
 
@@ -341,16 +310,19 @@ describe("PublishDialog — the publish flow", () => {
 
     await screen.findByText("Publish to the catalog");
     // Prefill: the agent's own copy (never published — no listing).
-    expect((screen.getByLabelText(/name/i) as HTMLInputElement).value).toBe("Weather Bot");
+    expect((screen.getByLabelText(/^listing name/i) as HTMLInputElement).value).toBe("Weather Bot");
     expect(
       (screen.getByLabelText(/description/i) as HTMLTextAreaElement).value,
     ).toBe("Forecasts by city");
-    // The attribution preview: the session user + active org.
-    expect(screen.getByText("by Ada Lovelace · Tack UI")).toBeTruthy();
+    const preview = within(screen.getByRole("region", { name: "Catalog card preview" }));
+    expect(preview.getByText("by Ada Lovelace · Tack UI")).toBeTruthy();
+    expect(preview.getByRole("heading", { name: "Weather Bot" })).toBeTruthy();
+    expect(preview.getByText("Forecasts by city")).toBeTruthy();
 
     fireEvent.change(screen.getByLabelText(/tagline/i), {
       target: { value: "Live forecasts" },
     });
+    expect(preview.getByText("Live forecasts")).toBeTruthy();
     // fireEvent.submit — the deterministic form-submission trigger (a
     // submit-button click's implicit submission is flaky under jsdom).
     fireEvent.submit(
@@ -363,8 +335,10 @@ describe("PublishDialog — the publish flow", () => {
       tagline: "Live forecasts",
       description: "Forecasts by city",
     });
-    await waitFor(() => expect(onStateChange).toHaveBeenCalledWith(LISTING));
-    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    const viewListing = await screen.findByRole("link", { name: "View listing" });
+    expect(viewListing.getAttribute("href")).toBe("/app/catalog#weather-bot");
+    expect(onStateChange).toHaveBeenCalledWith(LISTING);
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it("409 already published: lands on the published pane with the error and the View listing link", async () => {
@@ -391,7 +365,7 @@ describe("PublishDialog — the publish flow", () => {
     await screen.findByRole("heading", { name: "Published" });
     await screen.findByText(/already published/i);
     const view = screen.getByText("View listing").closest("a");
-    expect(view?.getAttribute("href")).toBe("/catalog#weather-bot");
+    expect(view?.getAttribute("href")).toBe("/app/catalog#weather-bot");
     expect(onStateChange).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
     // The published pane offers the Unpublish control.
@@ -439,7 +413,7 @@ describe("PublishDialog — the publish flow", () => {
 
     // Opens at the published pane (initialView "publish" + active listing).
     await screen.findByText("Published");
-    expect(screen.getByText(/\/catalog#weather-bot/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "View listing" }).getAttribute("href")).toBe("/app/catalog#weather-bot");
 
     // Unpublish → the confirm pane, with the truthful copy (installed
     // copies keep their copy; nothing is deleted; their agents pause
@@ -458,7 +432,7 @@ describe("PublishDialog — the publish flow", () => {
     // re-publish form (prefilled from the stored card copy).
     await waitFor(() => expect(onStateChange).toHaveBeenCalledWith(UNPUBLISHED));
     await screen.findByText("Publish to the catalog");
-    expect((screen.getByLabelText(/name/i) as HTMLInputElement).value).toBe("Weather Bot");
+    expect((screen.getByLabelText(/^listing name/i) as HTMLInputElement).value).toBe("Weather Bot");
   });
 });
 
@@ -486,15 +460,15 @@ describe("PublishDialog — edit listing copy while published (#431)", () => {
     // the STORED card copy — including the description the agent row
     // doesn't carry.
     await screen.findByRole("heading", { name: "Edit listing" });
-    expect((screen.getByLabelText(/name/i) as HTMLInputElement).value).toBe("Weather Bot");
+    expect((screen.getByLabelText(/^listing name/i) as HTMLInputElement).value).toBe("Weather Bot");
     expect((screen.getByLabelText(/tagline/i) as HTMLInputElement).value).toBe("Live forecasts");
     expect(
       (screen.getByLabelText(/description/i) as HTMLTextAreaElement).value,
     ).toBe("Stored listing copy");
     expect(screen.getByRole("button", { name: /^save$/i })).toBeTruthy();
     expect(screen.queryByText("Publish to the catalog")).toBeNull();
-    // The attribution preview is publish-flow framing — not on the edit.
-    expect(screen.queryByText(/by Ada Lovelace/)).toBeNull();
+    const preview = within(screen.getByRole("region", { name: "Catalog card preview" }));
+    expect(preview.getByText("Stored listing copy")).toBeTruthy();
   });
 
   it("saving PATCHes the card copy and closes the dialog on 200", async () => {
@@ -571,13 +545,13 @@ describe("PublishDialog — edit listing copy while published (#431)", () => {
   });
 });
 
-describe("PublishDialog — the sealed-copy relabel (#433)", () => {
+describe("PublishDialog — publishing expectations", () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
   });
 
-  it("the publish form's explainer promises a copy — never an editable one", async () => {
+  it("explains copy ownership and personal credentials before publishing", async () => {
     stubFetch({
       publishState: { status: 200, body: { listing: null } },
       attachment: { status: 200, body: { kb: null, canCurate: false, kbOwnerName: null } },
@@ -585,32 +559,8 @@ describe("PublishDialog — the sealed-copy relabel (#433)", () => {
     renderDialog();
 
     await screen.findByText("Publish to the catalog");
-    // The relabeled explainer (#433): the installer owns the runtime —
-    // own keys, isolated workspace — the recipe stays the author's, and
-    // the withdrawal semantics say unpublishing pauses installed copies.
-    expect(screen.getByText(/install their own copy of this agent/i)).toBeTruthy();
-    expect(screen.getByText(/isolated from yours/i)).toBeTruthy();
-    expect(screen.getByText(/installed copies are sealed, their configuration locked/i)).toBeTruthy();
-    expect(screen.getByText(/unpublishing the listing pauses them until you republish/i)).toBeTruthy();
-    // The over-promise must not survive anywhere in the dialog.
-    expect(screen.queryByText(/editable copy/i)).toBeNull();
-  });
-
-  it("the published pane's install line is sealed-shape and composes with the Edit listing control", async () => {
-    stubFetch({
-      publishState: { status: 200, body: { listing: LISTING } },
-      attachment: { status: 200, body: { kb: null, canCurate: false, kbOwnerName: null } },
-    });
-    renderDialog();
-
-    await screen.findByText("Published");
-    expect(screen.getByText(/workspaces that install it get their own copy/i)).toBeTruthy();
-    expect(screen.getByText(/it runs with their own api keys/i)).toBeTruthy();
-    expect(screen.getByText(/the recipe stays yours: installers can't edit it/i)).toBeTruthy();
-    // The over-promise must not survive...
-    expect(screen.queryByText(/editable copy/i)).toBeNull();
-    // ...and the relabel composes with #431's affordance on the pane.
-    expect(screen.getByRole("button", { name: /edit listing/i })).toBeTruthy();
+    expect(screen.getByText(/installers get their own copy and use their own api keys or tokens as needed/i)).toBeTruthy();
+    expect(screen.getByText(/you manage the agent’s configuration/i)).toBeTruthy();
   });
 });
 
@@ -650,7 +600,7 @@ describe("PublishDialog — dialog focus management (#503)", () => {
     // the old "await it, then placement has happened" assumption is the
     // #543-class race CI hit (#555).
     await waitFor(() =>
-      expect(document.activeElement).toBe(screen.getByLabelText(/name/i)),
+      expect(document.activeElement).toBe(screen.getByLabelText(/^listing name/i)),
     );
   });
 
@@ -664,7 +614,7 @@ describe("PublishDialog — dialog focus management (#503)", () => {
     await screen.findByText("Published");
     fireEvent.click(screen.getByRole("button", { name: /edit listing/i }));
     await screen.findByRole("heading", { name: "Edit listing" });
-    expect(document.activeElement).toBe(screen.getByLabelText(/name/i));
+    expect(document.activeElement).toBe(screen.getByLabelText(/^listing name/i));
   });
 
   it("the unpublish confirm opens with focus on its Cancel — the safe action", async () => {
@@ -697,8 +647,8 @@ describe("PublishDialog — dialog focus management (#503)", () => {
     // the last — the background page stays unreachable.
     const publish = screen.getByRole("button", { name: /publish/i });
     fireEvent.keyDown(publish, { key: "Tab" });
-    expect(document.activeElement).toBe(screen.getByLabelText(/name/i));
-    fireEvent.keyDown(screen.getByLabelText(/name/i), {
+    expect(document.activeElement).toBe(screen.getByLabelText(/^listing name/i));
+    fireEvent.keyDown(screen.getByLabelText(/^listing name/i), {
       key: "Tab",
       shiftKey: true,
     });

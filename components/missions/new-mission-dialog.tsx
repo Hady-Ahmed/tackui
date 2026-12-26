@@ -66,6 +66,7 @@ function NewMissionDialogBody({
   const [quietEnd, setQuietEnd] = useState("07:00");
   const [quietTz, setQuietTz] = useState("UTC");
   const [emailNotifications, setEmailNotifications] = useState(false);
+  const [ownerAlerts, setOwnerAlerts] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -154,6 +155,7 @@ function NewMissionDialogBody({
             ? { start: quietStart, end: quietEnd, tz: quietTz.trim() }
             : null,
           emailNotifications,
+          ownerAlerts,
         }),
       });
       const body: unknown = await res.json().catch(() => null);
@@ -189,40 +191,19 @@ function NewMissionDialogBody({
     <ModalShell
       label="New mission"
       panelRef={panelRef}
-      panelClassName="w-full max-w-lg max-h-[90dvh] overflow-y-auto"
+      panelClassName="flex max-h-[min(90dvh,calc(100dvh-2rem))] w-full max-w-lg flex-col overflow-hidden"
       onDismiss={busy ? undefined : onClose}
     >
-      <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50">
-        New mission
-      </h2>
-      <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
-        Missions run in the background, even when you close this tab.
-      </p>
-
-        <form onSubmit={submit} className="mt-4 space-y-4">
-          <div className="space-y-2 rounded-xl border border-zinc-200 p-3 dark:border-zinc-800">
-            <ScheduleFields
-              value={schedule}
-              onChange={setSchedule}
-              quietHours={quietEnabled && quietStart && quietEnd && quietStart !== quietEnd
-                ? { start: quietStart, end: quietEnd, tz: quietTz } : null}
-            />
-            {schedule && (
-              <>
-                <label className="flex items-center gap-2 text-sm text-zinc-700 dark:text-zinc-200">
-                  <input type="checkbox" checked={startNow}
-                    onChange={(e) => setStartNow(e.target.checked)} />
-                  Start working now
-                </label>
-                <p className="text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
-                  {startNow ? "Work starts immediately." : "Work starts at the first check-in."}
-                  {" "}Work sessions and check-ins share a budget of {maxCycles || 0} cycles.
-                  Adjust it in Advanced settings.
-                </p>
-              </>
-            )}
-          </div>
-
+      <header className="shrink-0 pb-4">
+        <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50">
+          New mission
+        </h2>
+        <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
+          Missions run in the background, even when you close this tab.
+        </p>
+      </header>
+      <form onSubmit={submit} className="flex min-h-0 flex-1 flex-col">
+        <div className="sidebar-scrollbar -mr-2 min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain pr-2 pb-4">
           <div>
             <div className="flex items-center justify-between gap-2">
               <label
@@ -247,43 +228,66 @@ function NewMissionDialogBody({
             />
           </div>
 
-          <div>
-            <label
-              htmlFor="mission-success"
-              className="block text-xs font-medium text-zinc-600 dark:text-zinc-300"
-            >
-              Success criteria
-            </label>
-            <textarea
-              id="mission-success"
-              rows={2}
-              maxLength={8000}
-              value={successCriteria}
-              onChange={(e) => setSuccessCriteria(e.target.value)}
-              placeholder={schedule ? "What outcomes should the agent work toward?" : "What does done look like? (optional)"}
-              className="mt-1 w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-            />
-          </div>
+          <MissionSetupFields value={setup} onChange={setSetup}>
+            <div className="space-y-2 rounded-xl border border-zinc-200 p-3 dark:border-zinc-800">
+              <ScheduleFields
+                value={schedule}
+                onChange={setSchedule}
+                quietHours={quietEnabled && quietStart && quietEnd && quietStart !== quietEnd
+                  ? { start: quietStart, end: quietEnd, tz: quietTz } : null}
+              />
+              {schedule && (
+                <>
+                  <label className="flex items-center gap-2 text-sm text-zinc-700 dark:text-zinc-200">
+                    <input type="checkbox" checked={startNow}
+                      onChange={(e) => setStartNow(e.target.checked)} />
+                    Start working now
+                  </label>
+                  <p className="text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
+                    {startNow ? "Work starts immediately." : "Work starts at the first check-in."}
+                    {" "}Work sessions and check-ins share a budget of {maxCycles || 0} cycles.
+                    Adjust it in Advanced settings.
+                  </p>
+                </>
+              )}
+            </div>
 
-          <div>
-            <label
-              htmlFor="mission-constraints"
-              className="block text-xs font-medium text-zinc-600 dark:text-zinc-300"
-            >
-              Constraints
-            </label>
-            <textarea
-              id="mission-constraints"
-              rows={2}
-              maxLength={8000}
-              value={constraints}
-              onChange={(e) => setConstraints(e.target.value)}
-              placeholder="Rules the agent must never break (optional)"
-              className="mt-1 w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-            />
-          </div>
+            <div>
+              <label
+                htmlFor="mission-success"
+                className="block text-xs font-medium text-zinc-600 dark:text-zinc-300"
+              >
+                Success criteria
+              </label>
+              <textarea
+                id="mission-success"
+                rows={2}
+                maxLength={8000}
+                value={successCriteria}
+                onChange={(e) => setSuccessCriteria(e.target.value)}
+                placeholder={schedule ? "What outcomes should the agent work toward?" : "What does done look like? (optional)"}
+                className="mt-1 w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+              />
+            </div>
 
-          <MissionSetupFields value={setup} onChange={setSetup} />
+            <div>
+              <label
+                htmlFor="mission-constraints"
+                className="block text-xs font-medium text-zinc-600 dark:text-zinc-300"
+              >
+                Constraints
+              </label>
+              <textarea
+                id="mission-constraints"
+                rows={2}
+                maxLength={8000}
+                value={constraints}
+                onChange={(e) => setConstraints(e.target.value)}
+                placeholder="Rules the agent must never break (optional)"
+                className="mt-1 w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+              />
+            </div>
+          </MissionSetupFields>
 
           <div className="rounded-xl border border-zinc-200 dark:border-zinc-800">
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2 p-3">
@@ -309,6 +313,10 @@ function NewMissionDialogBody({
                   onChange={(e) => setEmailNotifications(e.target.checked)}
                 />
                 Email updates
+              </label>
+              <label className="flex items-center gap-2 text-sm text-zinc-700 dark:text-zinc-200">
+                <input type="checkbox" checked={ownerAlerts} onChange={(e) => setOwnerAlerts(e.target.checked)} />
+                Allow early alerts
               </label>
             </div>
             {quietEnabled && (
@@ -429,14 +437,16 @@ function NewMissionDialogBody({
               </div>
             </div>
           </details>
+        </div>
 
+        <div className="shrink-0 space-y-2 border-t border-zinc-200 pt-4 dark:border-zinc-800">
           {error && (
             <p role="alert" className="text-xs text-red-600 dark:text-red-400">
               {error}
             </p>
           )}
 
-          <div className="flex gap-2 pt-1">
+          <div className="flex gap-2">
             <button
               type="submit"
               disabled={busy || !setup.model || !goal.trim()}
@@ -453,7 +463,8 @@ function NewMissionDialogBody({
               Cancel
             </button>
           </div>
-        </form>
+        </div>
+      </form>
     </ModalShell>
   );
 }

@@ -64,12 +64,14 @@
  * name/tagline/description/icon; the listing's endpoint column is a
  * platform-model concept builder rows never set).
  */
+import { catalogMcpEligibility } from "@/lib/catalog/mcp-publication";
 import { NextResponse } from "next/server";
 import { getAgent } from "@/lib/agents/agent-store";
 import {
   getAgentosComponent,
   getAgentosCurrentConfig,
   fetchAgentosModels,
+  knowledgeRefOf,
   resolveBuilderModel,
   BuilderValidationError,
   agentosErrorResponse,
@@ -85,9 +87,36 @@ import {
   toPublicBuilderListing,
 } from "@/lib/catalog/template-store";
 import { getCurrentUser, canManageAgents } from "@/lib/auth/context";
+import { getKnowledgeBaseByStorageKey } from "@/lib/agents/kb-store";
+import type { AgentTemplate } from "@/lib/catalog/catalog.config";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import { logError } from "@/lib/log/error";
 import { validationFailedResponse } from "@/lib/api/validation";
+
+function toAuthorListing(listing: AgentTemplate) {
+  return {
+    ...toPublicBuilderListing(listing),
+    ...(listing.sharedKnowledgeBaseId ? { sharedKnowledgeBaseId: listing.sharedKnowledgeBaseId } : {}),
+  };
+}
+
+async function validateKnowledgeSharing(
+  kbId: string | null | undefined,
+  config: Record<string, unknown> | undefined,
+  orgId: string,
+  authorId: string,
+) {
+  if (!kbId) return null;
+  const ref = config && knowledgeRefOf(config);
+  const kb = ref ? await getKnowledgeBaseByStorageKey(ref.name, orgId) : null;
+  if (kb?.id !== kbId || kb.createdBy !== authorId || kb.knowledgeLocked) {
+    return NextResponse.json(
+      { error: "You can only share documents from the currently attached knowledge base you own. Reopen the listing to check its attachment." },
+      { status: 409 },
+    );
+  }
+  return null;
+}
 
 /**
  * GET — the publish state: `{ listing: <PublicBuilderListing|null> }`.
@@ -138,8 +167,18 @@ export async function GET(
   }
 
   let listing;
+  let blockedMcpServers: string[];
+  let catalogTokenServers: string[];
   try {
-    listing = await getBuilderTemplateBySourceAgentId(id);
+    const [currentListing, [eligibility]] = await Promise.all([
+      getBuilderTemplateBySourceAgentId(id),
+      catalogMcpEligibility([{ orgId: existing.orgId, connectors: existing.requirements?.connectors ?? [] }]),
+    ]);
+    listing = currentListing;
+    blockedMcpServers = eligibility.blocked;
+    catalogTokenServers = existing.authorUserId === user.id
+      ? eligibility.approved.filter(({ authMode }) => authMode === "bearer").map(({ name }) => name)
+      : [];
   } catch (err) {
     logError("[builder] publish state read failed", err, {
       agentId: id,
@@ -156,7 +195,11 @@ export async function GET(
     listing = null;
   }
   return NextResponse.json({
-    listing: listing ? toPublicBuilderListing(listing) : null,
+    ...(blockedMcpServers.length && { blockedMcpServers }),
+    ...(catalogTokenServers.length && { catalogTokenServers }),
+    listing: listing
+      ? (existing.authorUserId === user.id ? toAuthorListing(listing) : toPublicBuilderListing(listing))
+      : null,
   });
 }
 
@@ -305,6 +348,27 @@ export async function POST(
   }
 
   try {
+    const [{ blocked: blockedMcpServers }] = await catalogMcpEligibility([
+      { orgId: existing.orgId, connectors: existing.requirements?.connectors ?? [] },
+    ]);
+    if (blockedMcpServers.length) {
+      return NextResponse.json({
+        code: "CATALOG_MCP_NOT_APPROVED",
+        error: "Catalog agents can only use platform-approved MCP servers. Replace or remove the listed servers in the agent editor before publishing.",
+        blockedMcpServers,
+      }, { status: 409 });
+    }
+
+    const configured = Array.isArray(currentConfig?.connectors) ? currentConfig.connectors : [];
+    const saved = new Set(existing.requirements.connectors.map(({ id }) => id));
+    if (configured.some((id) => typeof id !== "string" || !saved.has(id))) {
+      return NextResponse.json({
+        error: "This agent’s MCP setup has changed. Save the agent in the editor before publishing.",
+      }, { status: 409 });
+    }
+
+    const sharingError = await validateKnowledgeSharing(parsed.data.sharedKnowledgeBaseId, currentConfig, user.orgId, user.id);
+    if (sharingError) return sharingError;
     const result = await publishBuilderTemplate({
       sourceAgentId: id,
       authorUserId: user.id,
@@ -322,12 +386,12 @@ export async function POST(
       return NextResponse.json(
         {
           error: `This agent is already published as "${result.listing.name}" (/catalog#${result.listing.slug}). Use Edit listing to change its card copy — the slug stays as first published.`,
-          listing: toPublicBuilderListing(result.listing),
+          listing: toAuthorListing(result.listing),
         },
         { status: 409 },
       );
     }
-    return NextResponse.json(toPublicBuilderListing(result.listing), {
+    return NextResponse.json(toAuthorListing(result.listing), {
       status: result.status === "created" ? 201 : 200,
     });
   } catch (err) {
@@ -409,6 +473,16 @@ export async function PATCH(
         { status: 404 },
       );
     }
+    if (parsed.data.sharedKnowledgeBaseId) {
+      let config;
+      try {
+        config = await getAgentosCurrentConfig(existing.remoteAgentId);
+      } catch (err) {
+        return agentosErrorResponse(err);
+      }
+      const sharingError = await validateKnowledgeSharing(parsed.data.sharedKnowledgeBaseId, config, user.orgId, user.id);
+      if (sharingError) return sharingError;
+    }
     const updated = await updateBuilderTemplate(id, parsed.data);
     if (!updated) {
       return NextResponse.json(
@@ -416,7 +490,7 @@ export async function PATCH(
         { status: 404 },
       );
     }
-    return NextResponse.json(toPublicBuilderListing(updated));
+    return NextResponse.json(toAuthorListing(updated));
   } catch (err) {
     logError("[builder] listing update failed", err, {
       agentId: id,
@@ -501,7 +575,7 @@ export async function DELETE(
     }
     return NextResponse.json({
       ok: true,
-      listing: toPublicBuilderListing(unpublished),
+      listing: unpublished.authorUserId === user.id ? toAuthorListing(unpublished) : toPublicBuilderListing(unpublished),
     });
   } catch (err) {
     logError("[builder] unpublish failed", err, {

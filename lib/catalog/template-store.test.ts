@@ -1,3 +1,4 @@
+import { addApprovedMcpServer, removeApprovedMcpServer } from "@/lib/connectors/approved-mcp";
 import { describe, it, expect, beforeEach, beforeAll, afterAll, vi } from "vitest";
 
 // AGENTOS env must be set before lib/config/agentos (imported by
@@ -80,10 +81,13 @@ import {
   createKnowledgeBase,
   getKnowledgeBase,
   listKnowledgeBases,
-  renameKnowledgeBase,
   type KbEntry,
 } from "@/lib/agents/kb-store";
 import { AgentosError } from "@/lib/agents/builder";
+import { upsertConnector } from "@/lib/connectors/connector-store";
+import { ensurePlatformConnectors } from "@/lib/connectors/platform-sync";
+
+vi.mock("@/lib/connectors/platform-sync", () => ({ ensurePlatformConnectors: vi.fn() }));
 import type { CreateTemplateInput, BuilderInstallResult } from "./template-store";
 import { TemplateInstallConflictError, TemplateInstallVanishedError } from "./template-store";
 import type { AgentTemplate } from "./catalog.config";
@@ -406,7 +410,7 @@ describe("createTemplateBodySchema", () => {
 
 describe("updateTemplateBodySchema", () => {
   it("accepts a partial body", () => {
-    expect(updateTemplateBodySchema.safeParse({ name: "Renamed" }).success).toBe(true);
+    expect(updateTemplateBodySchema.parse({ name: "Renamed" })).toEqual({ name: "Renamed" });
     expect(updateTemplateBodySchema.safeParse({ isActive: false }).success).toBe(true);
     expect(updateTemplateBodySchema.safeParse({}).success).toBe(true);
   });
@@ -1744,7 +1748,7 @@ describe("annotateAgentTemplateState — the builder sync preview (#435)", () =>
         platformFallback: false,
       },
     ],
-    connectors: [{ id: "conn-1", name: "Search" }],
+    connectors: [],
   };
 
   const sourceConfig: Record<string, unknown> = {
@@ -1846,7 +1850,7 @@ describe("annotateAgentTemplateState — the builder sync preview (#435)", () =>
           platformFallback: false,
         },
       ],
-      connectors: [{ id: "conn-1", name: "Search" }],
+      connectors: [],
     });
     const [pub] = await annotateAgentTemplateState(await listAgents(TEST_ORG));
     expect(pub.builderUpdateAvailable).toBe(true);
@@ -2969,7 +2973,7 @@ describe("canUnpublish (three-authority predicate)", () => {
 describe("installBuilderTemplate (owned-copy installs)", () => {
   const INSTALLER = "installer-user-1";
   const AUTHOR = "author-user-1";
-  const KB_OWNER = "kb-owner-9";
+  const KB_OWNER = AUTHOR;
   const CONTRACT = { provider: "openai", model: "text-embedding-3-small" };
 
   const sourceRequirements = (withKnowledge: boolean): AgentRequirements => ({
@@ -2990,8 +2994,33 @@ describe("installBuilderTemplate (owned-copy installs)", () => {
         credentials: [{ depKey: "tavily_api_key", label: "Tavily API Key" }],
       },
     ],
-    connectors: [{ id: "conn-1", name: "Team MCP" }],
+    connectors: [],
     ...(withKnowledge ? { knowledge: { provider: "openai", model: "text-embedding-3-old" } } : {}),
+  });
+
+  it("installs with the platform endpoint and refuses an unapproved author endpoint", async () => {
+    const author = await upsertConnector({
+      orgId: TEST_ORG, name: "author-docs", url: "https://author.test/mcp", token: "author-token",
+    });
+    await seedSource({ requirements: { ...sourceRequirements(false), connectors: [{ id: author.id, name: author.name }] } });
+    builderMocks.getCurrentConfig.mockResolvedValue({ ...sourceConfig(), connectors: [author.id] });
+    const listing = await seedListing();
+
+    await expect(installBuilderTemplate(listing, OTHER_ORG, INSTALLER)).rejects.toThrow("no longer approved");
+    expect(await findInstalledAgentId(listing.id, OTHER_ORG)).toBeNull();
+    expect(builderMocks.createComponent).not.toHaveBeenCalled();
+    const approval = await addApprovedMcpServer({ url: author.url, name: "Approved docs", instructions: "" });
+
+    const result = await installBuilderTemplate(listing, OTHER_ORG, INSTALLER);
+    const id = `approved-${approval!.id}`;
+    expect(createdComponentCall().config.connectors).toEqual([id]);
+    expect(result.agent.requirements?.connectors).toEqual([{
+      id, name: "Approved docs", approvedMcp: { serverId: approval!.id, sourceConnectorId: author.id },
+    }]);
+    expect(ensurePlatformConnectors).toHaveBeenCalledWith([expect.objectContaining({ id, url: author.url })]);
+    expect(JSON.stringify(vi.mocked(ensurePlatformConnectors).mock.calls)).not.toContain("author-token");
+    await removeApprovedMcpServer(approval!.id);
+    expect(await findInstalledAgentId(listing.id, OTHER_ORG)).toBe(result.agent.id);
   });
 
   /** The author's stored config — the snapshot base. `knowledgeRef` names
@@ -3004,7 +3033,6 @@ describe("installBuilderTemplate (owned-copy installs)", () => {
     add_history_to_context: true,
     num_history_runs: 10,
     tools: [{ name: "tavily_search", parameters: { type: "object" } }],
-    connectors: ["conn-1"],
     ...(knowledgeRef ? { knowledge: { name: knowledgeRef } } : {}),
   });
 
@@ -3067,13 +3095,16 @@ describe("installBuilderTemplate (owned-copy installs)", () => {
     return sourceAgent;
   }
 
-  async function seedListing(): Promise<AgentTemplate> {
+  let reviewedKbId: string | undefined;
+
+  async function seedListing(knowledgeLocked?: boolean): Promise<AgentTemplate> {
     const { listing } = await publishBuilderTemplate({
       sourceAgentId: sourceAgent.id,
       authorUserId: AUTHOR,
       authorOrgId: TEST_ORG,
-      card: { name: "Weather Pro", tagline: "Live forecasts", description: "Forecasts by city" },
+      card: { name: "Weather Pro", tagline: "Live forecasts", description: "Forecasts by city", sharedKnowledgeBaseId: reviewedKbId, knowledgeLocked },
     });
+    reviewedKbId = undefined;
     return listing;
   }
 
@@ -3084,6 +3115,7 @@ describe("installBuilderTemplate (owned-copy installs)", () => {
       { name: "Company Policies", createdBy: KB_OWNER, shareableOnPublish: opts.shareable },
       TEST_ORG,
     );
+    reviewedKbId = opts.shareable ? kb.id : undefined;
     builderMocks.getCurrentConfig.mockResolvedValue(sourceConfig(kb.storageKey));
     return kb;
   }
@@ -3103,6 +3135,41 @@ describe("installBuilderTemplate (owned-copy installs)", () => {
       config: Record<string, unknown>;
     };
   }
+
+  it.each([
+    { share: true, lock: true, state: "copied" },
+    { share: true, lock: false, state: "copied" },
+    { share: false, lock: true, state: "none" },
+    { share: false, lock: false, state: "empty" },
+  ])("installs with sharing=$share and lock=$lock", async ({ share, lock, state }) => {
+    await seedSource({ withKnowledge: true });
+    await seedKb({ shareable: share });
+    const listing = await seedListing(lock);
+    expect(await getBuilderListingKnowledgeState(listing)).toMatchObject(
+      lock ? { state, knowledgeLocked: true } : { state },
+    );
+    const installed = await installBuilderTemplate(listing, OTHER_ORG, INSTALLER);
+    expect(installed.kbState).toBe(state);
+    expect(Boolean(installed.agent.knowledgeLocked)).toBe(lock);
+    expect(Boolean(installed.agent.requirements?.knowledge)).toBe(state !== "none");
+    expect(createdComponentCall().config.knowledge).toEqual(
+      installed.kb ? { name: installed.kb.storageKey } : undefined,
+    );
+    expect(builderMocks.copyCorpus).toHaveBeenCalledTimes(share ? 1 : 0);
+    const bases = await listKnowledgeBases(OTHER_ORG);
+    expect(bases).toHaveLength(state === "none" ? 0 : 1);
+    if (bases.length) expect(Boolean(bases[0].knowledgeLocked)).toBe(lock);
+  });
+
+  it("keeps the installed lock when the publisher changes the setting", async () => {
+    await seedSource({ withKnowledge: false });
+    const listing = await seedListing(true);
+    const installed = await installBuilderTemplate(listing, OTHER_ORG, INSTALLER);
+    expect(installed.kb).toBeNull();
+    await updateBuilderTemplate(sourceAgent.id, { ...listing, knowledgeLocked: false });
+    const current = await getAgent(installed.agent.id, OTHER_ORG);
+    expect(current?.knowledgeLocked).toBe(true);
+  });
 
   it("installs an owned copy: origin builder, the INSTALLER owns it, source_template_id = listing", async () => {
     await seedSource({ withKnowledge: false });
@@ -3201,7 +3268,7 @@ describe("installBuilderTemplate (owned-copy installs)", () => {
     expect(call.config.model).toEqual({ id: "gpt-4o-mini", name: "OpenAIChat" });
     expect(call.config.instructions).toEqual(["Be helpful."]);
     expect(call.config.tools).toEqual([{ name: "tavily_search", parameters: { type: "object" } }]);
-    expect(call.config.connectors).toEqual(["conn-1"]);
+    expect(call.config.connectors).toBeUndefined();
     expect(call.config.add_history_to_context).toBe(true);
     expect(call.config.num_history_runs).toBe(10);
     expect(call.config.id).toBe(result.agent.remoteAgentId);
@@ -3227,7 +3294,7 @@ describe("installBuilderTemplate (owned-copy installs)", () => {
 
     expect(result.kbState).toBe("empty");
     expect(result.kb).not.toBeNull();
-    expect(result.kb!.name).toBe("Company Policies");
+    expect(result.kb!.name).toBe("Weather Pro");
     expect(result.kb!.createdBy).toBe(INSTALLER);
     // No corpus copy — the source KB shares nothing.
     expect(builderMocks.copyCorpus).not.toHaveBeenCalled();
@@ -3298,7 +3365,7 @@ describe("installBuilderTemplate (owned-copy installs)", () => {
 
   it("re-install after deleting the copy is a brand-new install snapshotted at the new moment (fresh row, KB state re-resolved)", async () => {
     await seedSource({ withKnowledge: true });
-    const sourceKb = await seedKb({ shareable: true });
+    await seedKb({ shareable: true });
     const listing = await seedListing();
 
     const first = await installBuilderTemplate(listing, OTHER_ORG, INSTALLER);
@@ -3312,7 +3379,7 @@ describe("installBuilderTemplate (owned-copy installs)", () => {
     // The author flips the source KB's shareability between the two
     // installs: the fresh install re-runs the three-state resolution AT
     // THE NEW MOMENT, so the flavor follows the flag's new value.
-    await renameKnowledgeBase(sourceKb.id, { shareableOnPublish: false }, TEST_ORG);
+    await updateBuilderTemplate(sourceAgent.id, { ...listing, sharedKnowledgeBaseId: null });
 
     const second = await installBuilderTemplate(listing, OTHER_ORG, INSTALLER);
 
@@ -3596,16 +3663,33 @@ describe("installBuilderTemplate (owned-copy installs)", () => {
     expect(result.kb!.id).not.toBe(kbs.find((k) => k.createdBy === KB_OWNER)!.id);
   });
 
-  it("the shareable flag is read AT INSTALL TIME — a flip between preview and install changes the outcome", async () => {
+  it("shares the reviewed base on only one listing, and never shares a replacement base automatically", async () => {
     await seedSource({ withKnowledge: true });
-    const kb = await seedKb({ shareable: true });
+    const sharedBase = await seedKb({ shareable: true });
+    const sharedListing = await seedListing();
+    await seedSource({ withKnowledge: true, configKnowledgeRef: sharedBase.storageKey });
+    const privateListing = await seedListing();
+
+    expect((await installBuilderTemplate(privateListing, OTHER_ORG, INSTALLER)).kbState).toBe("empty");
+    expect(builderMocks.copyCorpus).not.toHaveBeenCalled();
+    expect((await getBuilderListingKnowledgeState(sharedListing)).state).toBe("copied");
+
+    const replacement = await createKnowledgeBase({ name: "Private", createdBy: AUTHOR }, TEST_ORG);
+    builderMocks.getCurrentConfig.mockResolvedValue(sourceConfig(replacement.storageKey));
+    expect((await installBuilderTemplate(sharedListing, OTHER_ORG, INSTALLER)).kbState).toBe("empty");
+    expect(builderMocks.copyCorpus).not.toHaveBeenCalled();
+  });
+
+  it("revocation between preview and install keeps documents private", async () => {
+    await seedSource({ withKnowledge: true });
+    await seedKb({ shareable: true });
     const listing = await seedListing();
 
     const before = await getBuilderListingKnowledgeState(listing);
     expect(before.state).toBe("copied");
 
     // The owner flips the flag after the card was rendered.
-    await renameKnowledgeBase(kb.id, { shareableOnPublish: false }, TEST_ORG);
+    await updateBuilderTemplate(sourceAgent.id, { ...listing, sharedKnowledgeBaseId: null });
 
     const result = await installBuilderTemplate(listing, OTHER_ORG, INSTALLER);
     expect(result.kbState).toBe("empty");
@@ -3828,7 +3912,7 @@ describe("installBuilderTemplate listing re-proof (real Postgres, #499)", () => 
 
 describe("getBuilderListingKnowledgeState (the installer card's KB preview)", () => {
   const AUTHOR = "author-user-1";
-  const KB_OWNER = "kb-owner-9";
+  const KB_OWNER = AUTHOR;
   const CONTRACT = { provider: "openai", model: "text-embedding-3-small" };
 
   const sourceRequirements = (withKnowledge: boolean): AgentRequirements => ({
@@ -3884,12 +3968,14 @@ describe("getBuilderListingKnowledgeState (the installer card's KB preview)", ()
       deleted_at: null,
     });
     let ref: string | undefined;
+    let sharedKnowledgeBaseId: string | undefined;
     if (opts.kb) {
       const kb = await createKnowledgeBase(
         { name: "Company Policies", createdBy: KB_OWNER, shareableOnPublish: opts.kb.shareable },
-        OTHER_ORG,
+        TEST_ORG,
       );
       ref = kb.storageKey;
+      if (opts.kb.shareable) sharedKnowledgeBaseId = kb.id;
     }
     builderMocks.getCurrentConfig.mockResolvedValue(sourceConfig(ref));
     builderMocks.fetchKnowledgeConfig.mockResolvedValue(
@@ -3900,7 +3986,7 @@ describe("getBuilderListingKnowledgeState (the installer card's KB preview)", ()
       sourceAgentId: agent.id,
       authorUserId: AUTHOR,
       authorOrgId: TEST_ORG,
-      card: { name: "Weather Pro", tagline: "t", description: "d" },
+      card: { name: "Weather Pro", tagline: "t", description: "d", sharedKnowledgeBaseId },
     });
     return listing;
   }
@@ -3924,18 +4010,18 @@ describe("getBuilderListingKnowledgeState (the installer card's KB preview)", ()
     });
     // The doc count reads the SOURCE corpus (what a copy would carry).
     expect(builderMocks.fetchKnowledgeList).toHaveBeenCalledWith(
-      (await listKnowledgeBases(OTHER_ORG))[0].storageKey,
+      (await listKnowledgeBases(TEST_ORG))[0].storageKey,
     );
   });
 
-  it("empty: the source KB's name + the requirement, NO doc count (nothing would be copied)", async () => {
+  it("empty: the listing name and requirement keep the source KB name private", async () => {
     const listing = await seed({ withKnowledge: true, kb: { shareable: false } });
 
     const preview = await getBuilderListingKnowledgeState(listing);
 
     expect(preview).toEqual({
       state: "empty",
-      name: "Company Policies",
+      name: "Weather Pro",
       requiresEmbeddingKey: true,
       provider: "openai",
       model: "text-embedding-3-small",

@@ -56,6 +56,7 @@ import {
   setCredential,
   getCredentialDecrypted,
 } from "@/lib/credentials/credential-store";
+import { approvedMcpCredentialProvider, listApprovedMcpServers } from "@/lib/connectors/approved-mcp";
 import { validationFailedResponse } from "@/lib/api/validation";
 
 /**
@@ -67,11 +68,13 @@ import { validationFailedResponse } from "@/lib/api/validation";
 const setCredentialBodySchema = z.object({
   provider: z.string().trim().min(1).max(64),
   fields: z
-    .record(z.string(), z.string().max(500))
+    .record(z.string(), z.string().max(2000))
     .refine((fields) => Object.values(fields).some((v) => v.trim().length > 0), {
       error: "At least one field is required",
     }),
-});
+}).refine(({ provider, fields }) =>
+  provider.startsWith("mcp_") || Object.values(fields).every((value) => value.length <= 500),
+{ path: ["fields"], error: "Each field must be at most 500 characters" });
 
 /** The catalog wire shape: provider → metadata (Record keeps UI lookups O(1)). */
 function catalogToWire(catalog: Record<string, CredentialCatalogEntry>) {
@@ -83,9 +86,23 @@ function catalogToWire(catalog: Record<string, CredentialCatalogEntry>) {
         keyName: entry.keyName,
         label: entry.label,
         fields: entry.fields,
+        ...(entry.setupInstructions && { setupInstructions: entry.setupInstructions }),
       },
     ]),
   );
+}
+
+async function approvedMcpCredentials(): Promise<Record<string, CredentialCatalogEntry>> {
+  return Object.fromEntries((await listApprovedMcpServers()).flatMap((server) => {
+    if (server.authMode !== "bearer") return [];
+    const provider = approvedMcpCredentialProvider(server.id);
+    const entry: CredentialCatalogEntry = {
+      provider, kind: "tool", keyName: `${provider}_token`, label: server.name,
+      fields: [{ key: "token", label: "Bearer token" }],
+      ...(server.instructions && { setupInstructions: server.instructions }),
+    };
+    return [[provider, entry]];
+  }));
 }
 
 /** GET /api/credentials — saved keys (field names only) + the live catalog. */
@@ -100,9 +117,10 @@ export async function GET() {
 
   // Saved rows and the catalog are independent: a catalog failure must not
   // blank the saved list (the store is local DB — always available).
-  const [creds, catalogResult] = await Promise.all([
+  const [creds, catalogResult, mcp] = await Promise.all([
     listCredentials(user.id),
     fetchCredentialsCatalog(),
+    approvedMcpCredentials(),
   ]);
   return NextResponse.json({
     credentials: creds.map((c) => ({
@@ -112,7 +130,7 @@ export async function GET() {
       fields: c.fields,
       updatedAt: c.updatedAt,
     })),
-    catalog: catalogResult.catalog ? catalogToWire(catalogResult.catalog) : null,
+    catalog: catalogResult.catalog || Object.keys(mcp).length ? catalogToWire({ ...catalogResult.catalog, ...mcp }) : null,
     ...(catalogResult.catalogError ? { catalogError: catalogResult.catalogError } : {}),
     ...(catalogResult.knowledgeDegraded ? { knowledgeDegraded: true } : {}),
   });
@@ -134,7 +152,10 @@ export async function PUT(request: NextRequest) {
 
   // The platform is the single source of truth: a provider it doesn't know
   // (or can't be asked about right now) gets no key saved.
-  const { catalog, catalogError, knowledgeDegraded } = await fetchCredentialsCatalog();
+  const provider = parsed.data.provider;
+  const { catalog, catalogError, knowledgeDegraded } = provider.startsWith("mcp_")
+    ? { catalog: await approvedMcpCredentials(), catalogError: undefined, knowledgeDegraded: false }
+    : await fetchCredentialsCatalog();
   if (!catalog) {
     return NextResponse.json(
       { error: catalogError ?? "Can't reach the agent builder — try again shortly." },

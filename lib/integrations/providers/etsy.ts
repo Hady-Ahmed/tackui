@@ -37,11 +37,11 @@ const meta: ConnectionProviderMeta = {
   accountNoun: "shop",
   appFieldsSummary: "keystring and shared secret",
   ui: {
-    description:
-      "Create draft listings for your own shop. You register your own Etsy Seller App — this app never uses a platform-wide shop connection.",
+    description: "Let your agents work with your Etsy shop using your own Seller App.",
+    callbackRequiresHttps: true,
     instructions: [
       {
-        before: "Create an app in the ",
+        before: "Create or open your Seller App in the",
         link: {
           label: "Etsy Developer Portal",
           href: "https://www.etsy.com/developers/your-apps",
@@ -49,7 +49,7 @@ const meta: ConnectionProviderMeta = {
         after: ".",
       },
       {
-        before: "Register this exact callback URL (it must be https):",
+        before: "Register this exact callback URL so Etsy can send you back here after authorization.",
         showCallback: true,
       },
     ],
@@ -69,8 +69,7 @@ const meta: ConnectionProviderMeta = {
         replacePlaceholder: "Saved — enter a new secret to replace",
       },
     ],
-    connectCopy:
-      "Connect your Etsy shop to let agents create drafts for it. Approve the draft/read permissions when Etsy asks.",
+    connectCopy: "Sign in to Etsy and approve access to your shop and listings. Etsy will send you back here.",
     connectLabel: "Connect Etsy shop",
     appRequiredHint: "Save your Seller App credentials first.",
     accountFallbackName: "Your Etsy shop",

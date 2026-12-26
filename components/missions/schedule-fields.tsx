@@ -12,6 +12,12 @@ export function browserTimeZone(): string {
   return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 }
 
+export function scheduleModeDescription(schedule: MissionSchedule | null): string {
+  return schedule
+    ? "The agent checks in on this schedule in Chat. It can work between updates and stays active when caught up."
+    : "The agent can work across several sessions and stops when it reports that the goal is met.";
+}
+
 function preview(schedule: MissionSchedule, now: Date, quiet?: QuietHours | null) {
   if (!schedule.time || !schedule.tz.trim()) return null;
   try {
@@ -60,11 +66,9 @@ export function ScheduleFields({
           );
         })}
       </div>
-      {value ? (
+      <p className="leading-relaxed">{scheduleModeDescription(value)}</p>
+      {value && (
         <>
-          <p className="leading-relaxed">
-            The agent chooses when to work. This schedule sets when it reports to you in Chat.
-          </p>
           <div className="grid grid-cols-2 gap-2">
             {value.frequency === "weekly" && (
               <label>
@@ -91,8 +95,6 @@ export function ScheduleFields({
             {next ? `Next scheduled check-in · ${next}` : "Enter a time and a valid timezone such as Europe/London."}
           </p>
         </>
-      ) : (
-        <p>The agent chooses when to continue and stops when the goal is met.</p>
       )}
     </fieldset>
   );

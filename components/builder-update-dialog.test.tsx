@@ -168,7 +168,7 @@ describe("BuilderUpdateDialog — structural facts (#435)", () => {
 describe("BuilderUpdateDialog — credential needs (#435)", () => {
   afterEach(cleanup);
 
-  it("renders the new tools' credential demands with a Manage keys link", () => {
+  it("renders the new tools' credential demands with a Manage API keys & tokens link", () => {
     render(
       <BuilderUpdateDialog
         agent={{
@@ -198,7 +198,7 @@ describe("BuilderUpdateDialog — credential needs (#435)", () => {
         (t) => t.startsWith("Adds slate_search, which needs a Slate key"),
       ),
     ).toBeTruthy();
-    const link = screen.getByRole("link", { name: "Manage keys" });
+    const link = screen.getByRole("link", { name: "Manage API keys & tokens" });
     expect(link.getAttribute("href")).toBe("/app/credentials");
   });
 

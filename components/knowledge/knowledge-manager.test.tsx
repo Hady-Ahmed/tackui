@@ -112,10 +112,12 @@ type StubOptions = {
   docsByKb?: Record<string, KnowledgeDocRow[]>;
   createResult?: Route;
   renameResults?: Record<string, Route>;
-  /** The shareable-on-publish toggle's PATCH results (#414). */
-  shareableResults?: Record<string, Route>;
   deleteResults?: Record<string, Route>;
   uploadResults?: Route[];
+  hasKey?: () => boolean;
+  agents?: unknown[];
+  agentAttachment?: () => unknown;
+  onAttach?: () => void;
   contentDeleteResults?: Route[];
   /**
    * Fetch calls that reject instead of resolving (see ThrowSpec).
@@ -134,6 +136,7 @@ function stubKbFetch(options: StubOptions) {
     renameBodies: [] as Array<{ id: string; body: unknown }>,
     deleteKb: [] as string[],
     uploads: [] as string[],
+    attachments: [] as unknown[],
     contentDeletes: [] as string[],
   };
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -154,6 +157,18 @@ function stubKbFetch(options: StubOptions) {
       status,
       json: async () => body,
     });
+    if (url === "/api/knowledge/config?includeKey=1") {
+      return json({ enabled: true, key: { label: "OpenAI", connected: options.hasKey?.() ?? true } });
+    }
+    if (url === "/api/agents") return json(options.agents ?? []);
+    if (url === "/api/agents/a1/knowledge/attachment") {
+      if (method === "GET") return json({ kb: options.agentAttachment?.() ?? null });
+      if (method === "PUT") {
+        calls.attachments.push(JSON.parse(String(init?.body)));
+        options.onAttach?.();
+        return json({ id: "a1", name: "Reader" });
+      }
+    }
     if (url === "/api/kb") {
       if (method === "GET") {
         calls.listGets += 1;
@@ -185,10 +200,7 @@ function stubKbFetch(options: StubOptions) {
       }
       if (method === "PATCH") {
         calls.renameBodies.push({ id, body: init?.body ? JSON.parse(String(init.body)) : null });
-        // The shareable toggle rides the same PATCH route; its results
-        // are configured separately (renameResults stays the rename
-        // tests' knob).
-        const r = options.shareableResults?.[id] ?? options.renameResults?.[id];
+        const r = options.renameResults?.[id];
         if (!r) return json({ error: "unexpected rename in this test" }, 500);
         return json(r.body, r.status);
       }
@@ -334,7 +346,7 @@ describe("KnowledgeManager — the list + lazy counts", () => {
     stubKbFetch({ kbs: () => [] });
     renderManager();
     await waitFor(() => expect(screen.getByText(/No knowledge bases yet/)).toBeTruthy());
-    expect(screen.getByRole("button", { name: "Create a knowledge base" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "+ New knowledge base" })).toBeTruthy();
   });
 });
 
@@ -344,10 +356,9 @@ describe("KnowledgeManager — create / rename", () => {
     vi.unstubAllGlobals();
   });
 
-  it("create: an empty name is refused client-side without a POST; a valid name POSTs and refreshes", async () => {
-    const kbs: KbFixture[] = [];
+  it("validates the name and opens the newly created knowledge base", async () => {
     const { calls } = stubKbFetch({
-      kbs: () => kbs,
+      kbs: () => calls.createBodies.length ? [OWN] : [],
       createResult: { status: 201, body: { ...OWN, name: "Handbook" } },
     });
     renderManager();
@@ -364,8 +375,9 @@ describe("KnowledgeManager — create / rename", () => {
     fireEvent.click(screen.getByRole("button", { name: "Create" }));
     await waitFor(() => expect(calls.createBodies).toHaveLength(1));
     expect(calls.createBodies[0]).toEqual({ name: "Handbook" });
-    // The list re-fetched (the stub's kbs() was mutated by the test
-    // setup? No — the refresh is the assertion here).
+    const heading = await screen.findByRole("heading", { name: "Handbook" });
+    expect(document.activeElement).toBe(heading);
+    await screen.findByText("No documents yet.");
     await waitFor(() => expect(calls.listGets).toBeGreaterThanOrEqual(2));
   });
 
@@ -821,28 +833,57 @@ describe("KnowledgeManager — per-row authz rendering", () => {
     expect(screen.queryByText("Files")).toBeNull();
     expect(screen.queryByText("Choose files…")).toBeNull();
     expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
-    expect(screen.getByText(/viewing it read-only/)).toBeTruthy();
+    expect(screen.getByText(/only the knowledge base’s owner and org admins/i)).toBeTruthy();
     // The status chip still renders for the reader.
     expect(screen.getByText("Ready")).toBeTruthy();
   });
 });
 
+async function openAddDocuments(source?: "Paste text" | "Web page") {
+  const button = await screen.findByRole<HTMLButtonElement>("button", { name: "Add documents" });
+  await waitFor(() => expect(button.disabled).toBe(false));
+  fireEvent.click(button);
+  if (source) fireEvent.click(screen.getByRole("button", { name: source }));
+  return button;
+}
+
 describe("KnowledgeManager — the curation panel", () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+    window.history.replaceState(null, "", "/knowledge");
   });
 
-  it("an empty KB is manageable: the upload rows render next to the empty copy", async () => {
+  it("opens the base named by the builder's document link", async () => {
+    window.history.replaceState(null, "", "/knowledge?kb=kb-own");
+    stubKbFetch({ kbs: () => [OWN, OTHER], docsByKb: { "kb-own": [DOC_DONE] } });
+    renderManager();
+    await screen.findByRole("heading", { name: "Handbook" });
+    expect(await screen.findByText("handbook.pdf")).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Wiki" })).toBeNull();
+  });
+
+  it("opens one upload source at a time below the document list", async () => {
     stubKbFetch({ kbs: () => [OWN], docsByKb: { "kb-own": [] } });
     renderManager({ currentUserId: "user-1", canManage: false });
 
     fireEvent.click(await screen.findByRole("button", { name: "Open" }));
-    await waitFor(() => expect(screen.getByText("No documents yet — add files, paste text, or a URL above.")).toBeTruthy());
-    expect(screen.getByText("Choose files…")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Add text" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Add URL" })).toBeTruthy();
+    const emptyList = await screen.findByText("No documents yet.");
+    expect(screen.queryByLabelText("Upload files")).toBeNull();
+    const add = await openAddDocuments();
+    expect(add.getAttribute("aria-expanded")).toBe("true");
+    const picker = screen.getByLabelText("Upload files");
+    expect(emptyList.compareDocumentPosition(picker) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getByText("Advanced — chunk size and overlap")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Paste text" }));
+    expect(screen.queryByLabelText("Upload files")).toBeNull();
+    expect(screen.getByRole("button", { name: "Add text" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Web page" }));
+    expect(screen.queryByRole("button", { name: "Add text" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Add URL" })).toBeTruthy();
+    expect(screen.queryByText("Advanced — chunk size and overlap")).toBeNull();
   });
 
   it("labels the add form and the existing-doc list, with the live count (#624)", async () => {
@@ -854,7 +895,7 @@ describe("KnowledgeManager — the curation panel", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Open" }));
     expect(
-      screen.getByRole("heading", { name: "Add documents" }),
+      screen.getByRole("button", { name: "Add documents" }),
     ).toBeTruthy();
     await waitFor(() =>
       expect(
@@ -876,7 +917,7 @@ describe("KnowledgeManager — the curation panel", () => {
         screen.getByRole("heading", { name: "Existing documents (1)" }),
       ).toBeTruthy(),
     );
-    expect(screen.queryByRole("heading", { name: "Add documents" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add documents" })).toBeNull();
   });
 
   it("document names claim a full row on phones instead of collapsing beside the meta (#622)", async () => {
@@ -927,8 +968,9 @@ describe("KnowledgeManager — the curation panel", () => {
     renderManager({ currentUserId: "user-1", canManage: false });
 
     fireEvent.click(await screen.findByRole("button", { name: "Open" }));
-    await waitFor(() => expect(screen.getByText("No documents yet — add files, paste text, or a URL above.")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("No documents yet.")).toBeTruthy());
     const detailsBefore = calls.detailGets.filter((d) => d.id === "kb-own").length;
+    const add = await openAddDocuments("Paste text");
 
     fireEvent.change(screen.getByLabelText("Pasted text document name"), { target: { value: "Intro" } });
     fireEvent.change(screen.getByLabelText("Paste text to add as a document"), { target: { value: "hello" } });
@@ -942,6 +984,7 @@ describe("KnowledgeManager — the curation panel", () => {
 
     await waitFor(() => expect(screen.getByText("intro.md")).toBeTruthy());
     expect(screen.getByText("Processing")).toBeTruthy();
+    expect(add.getAttribute("aria-expanded")).toBe("false");
     // The counts were invalidated and the detail fetch re-fired.
     await waitFor(() =>
       expect(calls.detailGets.filter((d) => d.id === "kb-own").length).toBeGreaterThan(detailsBefore),
@@ -958,7 +1001,7 @@ describe("KnowledgeManager — the curation panel", () => {
     renderManager({ currentUserId: "user-1", canManage: false });
 
     fireEvent.click(await screen.findByRole("button", { name: "Open" }));
-    await waitFor(() => expect(screen.getByText("Choose files…")).toBeTruthy());
+    await openAddDocuments("Paste text");
 
     fireEvent.change(screen.getByLabelText("Pasted text document name"), { target: { value: "X" } });
     fireEvent.change(screen.getByLabelText("Paste text to add as a document"), { target: { value: "text" } });
@@ -968,19 +1011,66 @@ describe("KnowledgeManager — the curation panel", () => {
       expect(screen.getByText("Only the knowledge base's owner and org admins can manage it — ask the owner or an org admin.")).toBeTruthy(),
     );
     await waitFor(() => expect(calls.listGets).toBeGreaterThanOrEqual(2));
-    // A plain route error carries no structured code — no Manage keys
+    // A plain route error carries no structured code — no Manage API keys & tokens
     // link may ride it (#485).
-    expect(screen.queryByRole("link", { name: "Manage keys →" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Manage API keys & tokens →" })).toBeNull();
   });
 
-  it("a key-gate 400 (the route's structured code) pairs the copy with the Manage keys link to /app/credentials (#485)", async () => {
+  it("shows the missing key before upload and enables Add documents when rechecked", async () => {
+    let connected = false;
+    stubKbFetch({ kbs: () => [OWN], hasKey: () => connected });
+    renderManager();
+    fireEvent.click(await screen.findByRole("button", { name: "Open" }));
+
+    await screen.findByText("Connect your OpenAI API key to add documents.");
+    const manage = screen.getByRole("link", { name: "Manage API keys & tokens" });
+    expect(manage.getAttribute("href")).toBe("/app/credentials");
+    expect(manage.getAttribute("target")).toBe("_blank");
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Add documents" }).disabled).toBe(true);
+
+    connected = true;
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    await openAddDocuments();
+    expect(screen.getByLabelText("Upload files")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Manage API keys & tokens" })).toBeNull();
+  });
+
+  it("lets a reader explicitly switch a builder agent they own and then open chat", async () => {
+    const usedBy: Array<{ id: string; name: string }> = [];
+    const { calls } = stubKbFetch({
+      kbs: () => [OTHER],
+      detailBodies: { "kb-other": { kb: OTHER, docs: [], usedBy } },
+      agents: [
+        { id: "a1", name: "Reader", origin: "builder", authorUserId: "user-1" },
+        { id: "a2", name: "Other user’s agent", origin: "builder", authorUserId: "user-2" },
+        { id: "a3", name: "Custom agent", origin: "manual", authorUserId: "user-1" },
+      ],
+      agentAttachment: () => OWN,
+      onAttach: () => usedBy.push({ id: "a1", name: "Reader" }),
+    });
+    renderManager();
+    fireEvent.click(await screen.findByRole("button", { name: "Open" }));
+    fireEvent.click(screen.getByRole("button", { name: "Attach to agent" }));
+
+    const picker = await screen.findByRole("combobox", { name: "Choose a builder agent" });
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["Select an agent", "Reader"]);
+    fireEvent.change(picker, { target: { value: "a1" } });
+    await screen.findByText(/This agent currently uses/);
+    expect(calls.attachments).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Switch knowledge base" }));
+    const tryLink = await screen.findByRole("link", { name: "Try in chat with Reader" });
+    expect(tryLink.getAttribute("href")).toBe("/app?agent=a1");
+    expect(calls.attachments).toEqual([{ kbId: OTHER.id, expectedKbId: OWN.id }]);
+  });
+
+  it("a key-gate 400 (the route's structured code) pairs the copy with the Manage API keys & tokens link to /app/credentials (#485)", async () => {
     stubKbFetch({
       kbs: () => [OWN],
       docsByKb: { "kb-own": [] },
       uploadResults: [{
         status: 400,
         body: {
-          error: "This knowledge base embeds with your own OpenAI key — connect one in API keys and try again.",
+          error: "This knowledge base embeds with your own OpenAI key — add one in API keys & tokens and try again.",
           code: "KB_EMBEDDING_KEY_MISSING",
         },
       }],
@@ -988,7 +1078,7 @@ describe("KnowledgeManager — the curation panel", () => {
     renderManager({ currentUserId: "user-1", canManage: false });
 
     fireEvent.click(await screen.findByRole("button", { name: "Open" }));
-    await waitFor(() => expect(screen.getByText("Choose files…")).toBeTruthy());
+    await openAddDocuments("Paste text");
 
     fireEvent.change(screen.getByLabelText("Pasted text document name"), { target: { value: "X" } });
     fireEvent.change(screen.getByLabelText("Paste text to add as a document"), { target: { value: "text" } });
@@ -997,17 +1087,17 @@ describe("KnowledgeManager — the curation panel", () => {
     await waitFor(() =>
       expect(screen.getByText(/embeds with your own OpenAI key/)).toBeTruthy(),
     );
-    expect(screen.getByRole("link", { name: "Manage keys →" }).getAttribute("href")).toBe("/app/credentials");
+    expect(screen.getByRole("link", { name: "Manage API keys & tokens →" }).getAttribute("href")).toBe("/app/credentials");
   });
 
-  it("a later plain error clears the Manage keys link — it only rides the key-gate error (#485)", async () => {
+  it("a later plain error clears the Manage API keys & tokens link — it only rides the key-gate error (#485)", async () => {
     stubKbFetch({
       kbs: () => [OWN],
       docsByKb: { "kb-own": [] },
       uploadResults: [{
         status: 400,
         body: {
-          error: "This knowledge base embeds with your own OpenAI key — connect one in API keys and try again.",
+          error: "This knowledge base embeds with your own OpenAI key — add one in API keys & tokens and try again.",
           code: "KB_EMBEDDING_KEY_MISSING",
         },
       }],
@@ -1015,11 +1105,11 @@ describe("KnowledgeManager — the curation panel", () => {
     renderManager({ currentUserId: "user-1", canManage: false });
 
     fireEvent.click(await screen.findByRole("button", { name: "Open" }));
-    await waitFor(() => expect(screen.getByText("Choose files…")).toBeTruthy());
+    await openAddDocuments("Paste text");
     fireEvent.change(screen.getByLabelText("Pasted text document name"), { target: { value: "X" } });
     fireEvent.change(screen.getByLabelText("Paste text to add as a document"), { target: { value: "text" } });
     fireEvent.click(screen.getByRole("button", { name: "Add text" }));
-    await screen.findByRole("link", { name: "Manage keys →" });
+    await screen.findByRole("link", { name: "Manage API keys & tokens →" });
 
     // A client-side validation failure (no fetch fires) replaces the
     // message — the link must not survive it.
@@ -1028,7 +1118,7 @@ describe("KnowledgeManager — the curation panel", () => {
     await waitFor(() =>
       expect(screen.getByText("Name the document so it's findable in the list.")).toBeTruthy(),
     );
-    expect(screen.queryByRole("link", { name: "Manage keys →" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Manage API keys & tokens →" })).toBeNull();
   });
 
   it("a thrown docs fetch renders the panel's catch copy with a Retry", async () => {
@@ -1078,7 +1168,7 @@ describe("KnowledgeManager — the curation panel", () => {
     // The dialog closes on any outcome.
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await waitFor(() => expect(screen.queryByText("handbook.pdf")).toBeNull());
-    await waitFor(() => expect(screen.getByText("No documents yet — add files, paste text, or a URL above.")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("No documents yet.")).toBeTruthy());
   });
 
   it("Cancel and Escape never fire the doc DELETE", async () => {
@@ -1120,178 +1210,5 @@ describe("KnowledgeManager — the curation panel", () => {
     stubKbFetch({ listStatus: 401, listBody: { error: "Unauthorized" } });
     renderManager({ onUnauthorized });
     await waitFor(() => expect(onUnauthorized).toHaveBeenCalled());
-  });
-});
-
-describe("KnowledgeManager — the shareable-on-publish toggle (#414)", () => {
-  afterEach(() => {
-    cleanup();
-    vi.unstubAllGlobals();
-  });
-
-  it("turning shareable ON asks first; Cancel and Escape leave it off and send no PATCH (#627)", async () => {
-    const { calls } = stubKbFetch({ kbs: () => [OWN] });
-    renderManager({ currentUserId: "user-1", canManage: false });
-
-    const toggle = await screen.findByRole("switch", {
-      name: /shareable on publish — handbook/i,
-    });
-    fireEvent.click(toggle);
-
-    // The ask names the KB and explains the consequence. The switch
-    // stays OFF (controlled by the stored state) and nothing fires yet.
-    const dialog = await screen.findByRole("dialog", {
-      name: 'Make "Handbook" shareable on publish?',
-    });
-    // The visible copy names the KB — the accessible name is not drawn,
-    // and the page shows several rows.
-    expect(
-      within(dialog).getByText(/Make "Handbook" shareable on publish\?/),
-    ).toBeTruthy();
-    expect(
-      within(dialog).getByText(/future installers .* will get a copy/i),
-    ).toBeTruthy();
-    expect((toggle as HTMLInputElement).checked).toBe(false);
-    expect(calls.renameBodies).toHaveLength(0);
-
-    // Cancel dismisses: no request, still off.
-    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(calls.renameBodies).toHaveLength(0);
-    expect((toggle as HTMLInputElement).checked).toBe(false);
-
-    // Escape does the same.
-    fireEvent.click(toggle);
-    await screen.findByRole("dialog", {
-      name: 'Make "Handbook" shareable on publish?',
-    });
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(calls.renameBodies).toHaveLength(0);
-  });
-
-  it("confirming the ask flips optimistically, PATCHes the new value, and reverts on failure", async () => {
-    const { calls } = stubKbFetch({
-      kbs: () => [OWN],
-      shareableResults: {
-        "kb-own": { status: 500, body: { error: "Rate limit exceeded. Try again in 5 seconds." } },
-      },
-    });
-    renderManager({ currentUserId: "user-1", canManage: false });
-
-    // The owner gets the toggle (a switch, not read-only text).
-    const toggle = await screen.findByRole("switch", {
-      name: /shareable on publish — handbook/i,
-    });
-    expect((toggle as HTMLInputElement).checked).toBe(false);
-    // The explanation is visible text (not tooltip-only — invisible on
-    // touch) and wired to the switch via aria-describedby.
-    expect(screen.getByText(/installers get a copy of these documents/i)).toBeTruthy();
-    expect(toggle.getAttribute("aria-describedby")).toBe("shareable-hint-kb-own");
-
-    fireEvent.click(toggle);
-    const dialog = await screen.findByRole("dialog", {
-      name: 'Make "Handbook" shareable on publish?',
-    });
-    fireEvent.click(
-      within(dialog).getByRole("button", { name: "Share on publish" }),
-    );
-
-    // The flip is optimistic: the checkbox flips BEFORE the PATCH lands.
-    expect((toggle as HTMLInputElement).checked).toBe(true);
-
-    // The PATCH carries only the shareable field.
-    await waitFor(() => expect(calls.renameBodies).toHaveLength(1));
-    expect(calls.renameBodies[0]).toEqual({
-      id: "kb-own",
-      body: { shareableOnPublish: true },
-    });
-
-    // The failure reverts the flip and surfaces the retryable error; the
-    // dialog has closed either way.
-    await waitFor(() => expect((toggle as HTMLInputElement).checked).toBe(false));
-    await screen.findByText(/rate limit exceeded/i);
-    expect(screen.queryByRole("dialog")).toBeNull();
-  });
-
-  it("a thrown toggle PATCH reverts the optimistic flip and surfaces the catch copy", async () => {
-    stubKbFetch({ kbs: () => [OWN], throwOn: [{ url: "/api/kb/kb-own", method: "PATCH" }] });
-    renderManager({ currentUserId: "user-1", canManage: false });
-
-    const toggle = await screen.findByRole("switch", {
-      name: /shareable on publish — handbook/i,
-    });
-    fireEvent.click(toggle);
-    fireEvent.click(
-      within(
-        await screen.findByRole("dialog", {
-          name: 'Make "Handbook" shareable on publish?',
-        }),
-      ).getByRole("button", { name: "Share on publish" }),
-    );
-    expect((toggle as HTMLInputElement).checked).toBe(true);
-    // The catch branch keeps the same promise the !ok branch does — the
-    // optimistic flip reverts when the request never answers — before
-    // surfacing its fallback copy.
-    await waitFor(() => expect((toggle as HTMLInputElement).checked).toBe(false));
-    await screen.findByText("Couldn't reach the server — please try again.");
-  });
-
-  it("an org admin can flip a KB they don't own — the PATCH succeeds and the row keeps the new state", async () => {
-    const { calls } = stubKbFetch({
-      kbs: () => [OTHER],
-      shareableResults: {
-        "kb-other": { status: 200, body: { ...OTHER, shareableOnPublish: false } },
-      },
-    });
-    renderManager({ currentUserId: "user-1", canManage: true });
-
-    const toggle = await screen.findByRole("switch", {
-      name: /shareable on publish — wiki/i,
-    });
-    expect((toggle as HTMLInputElement).checked).toBe(true);
-    // Turning OFF is the privacy-safe direction — no ask (#627).
-    fireEvent.click(toggle);
-    expect(screen.queryByRole("dialog")).toBeNull();
-    await waitFor(() => expect(calls.renameBodies).toHaveLength(1));
-    expect(calls.renameBodies[0]).toEqual({
-      id: "kb-other",
-      body: { shareableOnPublish: false },
-    });
-    // No revert: the optimistic state stands (the PATCH succeeded).
-    await waitFor(() =>
-      expect((screen.getByRole("switch") as HTMLInputElement).checked).toBe(false),
-    );
-    expect(screen.queryByText(/rate limit/i)).toBeNull();
-  });
-
-  it("a plain member (not the owner, no admin role) sees the read-only state — no control", async () => {
-    stubKbFetch({ kbs: () => [OTHER] });
-    renderManager({ currentUserId: "user-1", canManage: false });
-
-    await screen.findByText("Wiki");
-    expect(screen.getByText("Shareable on publish: On")).toBeTruthy();
-    expect(screen.queryByRole("switch")).toBeNull();
-  });
-
-  it("a 403 after a stale render reverts the flip and re-fetches the list to heal", async () => {
-    const { calls } = stubKbFetch({
-      kbs: () => [OTHER],
-      shareableResults: {
-        "kb-other": { status: 403, body: { error: "Forbidden" } },
-      },
-    });
-    renderManager({ currentUserId: "user-1", canManage: true });
-
-    const toggle = await screen.findByRole("switch", {
-      name: /shareable on publish — wiki/i,
-    });
-    fireEvent.click(toggle);
-    await waitFor(() => expect(calls.renameBodies).toHaveLength(1));
-    // Revert...
-    await waitFor(() => expect((toggle as HTMLInputElement).checked).toBe(true));
-    // ...error surfaced, and the list re-fetched (the heal).
-    await screen.findByText(/forbidden/i);
-    await waitFor(() => expect(calls.listGets).toBe(2));
   });
 });

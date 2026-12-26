@@ -1,30 +1,7 @@
 "use client";
 
-/**
- * Org connector admin — the org-scoped MCP connectors builder agents
- * reference by name. Org-admin gated (the same gate as the agent form on
- * /agents); the builder's connector palette is member-readable but only
- * admins can add/remove them.
- *
- * The connector list is PAGE-level state (lifted — fetched once per page
- * visit on /agents and shared with the builder form's palette); this
- * component consumes it via props and refreshes it after a mutation, so
- * an admin adding a connector updates the palette without a re-fetch.
- *
- * Token semantics surface here (PUT /api/connectors): omit the field →
- * preserve the stored token, "" → clear it, a string → replace it. The
- * form mirrors that: blank field = omit, "Clear token" checkbox = "".
- *
- * Wire contracts (see lib/connectors/connector-store.ts): the upsert key
- * is the connector NAME — renames create a new connector and orphan the
- * agents that reference the old name, so the name is immutable in edit
- * mode; the delete confirms the builder-agent breakage ("an org admin
- * needs to add it before the agent can run" is the run-gate copy agents
- * hit after a connector they use is removed).
- */
-
 import { useState } from "react";
-import Link from "next/link";
+import type { ApprovedMcpServer } from "@/lib/connectors/approved-mcp";
 import type { PublicConnector } from "@/lib/connectors/connector-store";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { extractErrorMessage } from "@/components/builder/builder-config";
@@ -35,32 +12,45 @@ interface FormState {
   token: string;
   clearToken: boolean;
   editing: PublicConnector | null;
+  approvedId?: string;
+}
+
+const newServer: FormState = { name: "", url: "", token: "", clearToken: false, editing: null };
+
+function approvedForm(server?: ApprovedMcpServer): FormState {
+  if (!server) return newServer;
+  const name = server.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 100);
+  return { ...newServer, name, url: server.url, approvedId: server.id };
 }
 
 export function ConnectorsAdmin({
   connectors,
   connectorsError,
   refresh,
+  openCreate = false,
+  approvedServers = [],
+  initialApproved,
+  isSaas = false,
 }: {
-  /**
-   * The org's connectors — the /agents page's lifted state, shared with
-   * the builder form's palette; null while the page-level fetch is in
-   * flight (or after it failed — the error prop says which).
-   */
   connectors: PublicConnector[] | null;
   connectorsError: string | null;
-  /** Re-fetch the shared list — after a create/update/delete, so the
-   *  builder form's palette sees the change too. */
   refresh: () => Promise<void>;
+  openCreate?: boolean;
+  approvedServers?: ApprovedMcpServer[];
+  initialApproved?: ApprovedMcpServer;
+  isSaas?: boolean;
 }) {
   const [error, setError] = useState<string | null>(null);
-  const [form, setForm] = useState<FormState | null>(null);
+  const [form, setForm] = useState<FormState | null>(() => openCreate ? approvedForm(initialApproved) : null);
+  const selectedApproved = approvedServers.find(({ id }) => id === form?.approvedId);
   const [saving, setSaving] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   // The styled delete confirm's pending target (#518) — the connector
   // captured at ask time; null = no ask open.
   const [pendingDelete, setPendingDelete] = useState<PublicConnector | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [testing, setTesting] = useState<string | null>(null);
+  const [testResult, setTestResult] = useState<{ id: string; tools?: string[]; error?: string } | null>(null);
 
   const openEdit = (connector: PublicConnector) => {
     setForm({
@@ -84,6 +74,9 @@ export function ConnectorsAdmin({
     const errors: Record<string, string> = {};
     if (!form.name.trim()) errors.name = "Name is required";
     else if (!/^[\w-]+$/.test(form.name.trim())) errors.name = "Name must be a-z, 0-9, - or _";
+    if (!form.editing && connectors?.some(({ name }) => name === form.name.trim())) {
+      errors.name = "A server with this name already exists. Choose a different name or edit the existing server.";
+    }
     if (!form.url.trim()) errors.url = "URL is required";
     if (Object.keys(errors).length) {
       setFieldErrors(errors);
@@ -99,10 +92,11 @@ export function ConnectorsAdmin({
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
-        setError(extractErrorMessage(data, `Failed to save the connector (${res.status})`));
+        setError(extractErrorMessage(data, `Couldn’t save the MCP server (${res.status}).`));
         return;
       }
       setForm(null);
+      setTestResult(null);
       await refresh();
     } catch {
       setError("Couldn't reach the server — please try again.");
@@ -152,36 +146,50 @@ export function ConnectorsAdmin({
     if (!deleting) setPendingDelete(null);
   };
 
+  async function testConnection(server: PublicConnector) {
+    setTesting(server.id);
+    setTestResult(null);
+    try {
+      const res = await fetch(`/api/connectors/${encodeURIComponent(server.name)}/test`, { method: "POST" });
+      const data = await res.json();
+      setTestResult(res.ok
+        ? { id: server.id, tools: data.tools }
+        : { id: server.id, error: extractErrorMessage(data, "Couldn’t test the MCP server.") });
+    } catch {
+      setTestResult({ id: server.id, error: "Couldn’t reach TackUI. Try again." });
+    } finally {
+      setTesting(null);
+    }
+  }
+
   return (
     <section id="connectors" className="scroll-mt-4">
       <div className="mb-4 flex items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50">Connectors</h2>
+          <h1 className="text-2xl font-semibold text-zinc-900 dark:text-zinc-50">MCP servers</h1>
           <p className="text-sm text-zinc-500 dark:text-zinc-400">
-            Org MCP servers that builder agents reference by name. Deleting or renaming
-            one breaks agents that reference it — an org admin needs to add it back
-            before the agent can run.
+            Add a server once, then select it to give an agent or mission access to its tools.
+            Everyone in this workspace can use the servers you set up. Agents can use custom servers here.
+            Publishing to the catalog requires platform-approved servers.
           </p>
         </div>
         <button
           type="button"
           onClick={() => {
-            setForm({ name: "", url: "", token: "", clearToken: false, editing: null });
+            setForm(newServer);
             setFieldErrors({});
+            setError(null);
           }}
           className="shrink-0 rounded-lg border border-zinc-200 bg-white px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
         >
-          Add connector
+          Add MCP server
         </button>
       </div>
 
-      {/* List errors are the page-level state's (shared with the builder
-          palette); mutation failures stay local. Error ≠ empty: a failed
-          fetch must not render the "No connectors yet" row — the org's
-          connectors may exist, the page just can't see them. */}
       {connectorsError && (
-        <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
           {connectorsError}
+          <button type="button" onClick={() => void refresh()} className="font-medium underline">Try again</button>
         </div>
       )}
 
@@ -196,14 +204,30 @@ export function ConnectorsAdmin({
           onSubmit={save}
           className="mb-6 rounded-xl border border-zinc-200 bg-white p-6 dark:border-zinc-800 dark:bg-zinc-950"
         >
+          {!form.editing && approvedServers.length > 0 && (
+            <div className="mb-4 space-y-2">
+              <Field label="Choose a server" hint="Approved servers can be used in catalog agents.">
+                <select value={form.approvedId ?? ""} className={inputClass()}
+                  onChange={(event) => {
+                    setForm(approvedForm(approvedServers.find(({ id }) => id === event.target.value)));
+                    setFieldErrors({});
+                    setError(null);
+                  }}>
+                  <option value="">Custom server</option>
+                  {approvedServers.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+                </select>
+              </Field>
+              {selectedApproved?.instructions && <p className="whitespace-pre-wrap text-sm text-zinc-600 dark:text-zinc-400">{selectedApproved.instructions}</p>}
+            </div>
+          )}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <Field
               label="Name"
               error={fieldErrors.name}
               hint={
                 form.editing
-                  ? "Names are referenced by builder agents — renaming creates a new connector and orphans agents that reference the old name."
-                  : "Lowercase letters, digits, hyphens or underscores — builder agents reference connectors by name."
+                  ? "This name is fixed after you add the server."
+                  : "Choose a recognizable name using letters, digits, hyphens or underscores."
               }
             >
               <input
@@ -214,18 +238,23 @@ export function ConnectorsAdmin({
                 disabled={Boolean(form.editing)}
               />
             </Field>
-            <Field label="URL" error={fieldErrors.url}>
+            <Field
+              label="MCP endpoint URL"
+              error={fieldErrors.url}
+              hint={isSaas ? "Use a publicly reachable Streamable HTTP endpoint." : "Use the server’s Streamable HTTP endpoint."}
+            >
               <input
                 value={form.url}
+                readOnly={Boolean(selectedApproved)}
                 onChange={(e) => setForm({ ...form, url: e.target.value })}
                 className={inputClass()}
-                placeholder="https://mcp.example.com"
+                placeholder="https://mcp.example.com/mcp"
               />
             </Field>
           </div>
           <Field
-            label="Token"
-            hint="Bearer token sent to the connector. Leave blank to keep the stored token."
+            label="Bearer token (optional)"
+            hint={form.editing?.hasToken ? "Leave blank to keep the saved token." : "Enter a token if this server requires authentication."}
           >
             <input
               type="password"
@@ -257,7 +286,7 @@ export function ConnectorsAdmin({
               disabled={saving}
               className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
             >
-              {saving ? "Saving…" : "Save connector"}
+              {saving ? "Saving…" : "Save server"}
             </button>
             <button
               type="button"
@@ -282,18 +311,27 @@ export function ConnectorsAdmin({
             >
               <div className="min-w-0">
                 <p className="font-medium text-zinc-900 dark:text-zinc-50">{c.name}</p>
+                <p className="text-xs text-zinc-600 dark:text-zinc-400">{c.approvedName ? `Approved for catalog · ${c.approvedName}` : "Workspace only"}</p>
                 <p className="truncate text-xs text-zinc-500 dark:text-zinc-400">{c.url}</p>
               </div>
               <div className="flex items-center gap-2">
                 <span
                   className={
-                    c.hasToken
-                      ? "rounded-full bg-green-100 px-1.5 py-0.5 text-[10px] font-medium text-green-700 dark:bg-green-950 dark:text-green-300"
+                    c.tokenUndecryptable
+                      ? "rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:bg-amber-950 dark:text-amber-300"
                       : "rounded-full bg-zinc-100 px-1.5 py-0.5 text-[10px] font-medium text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400"
                   }
                 >
-                  {c.hasToken ? "token ✓" : "no token"}
+                  {c.tokenUndecryptable ? "Token needs attention" : c.hasToken ? "Token saved" : "No token"}
                 </span>
+                <button
+                  type="button"
+                  disabled={testing !== null}
+                  onClick={() => void testConnection(c)}
+                  className="text-xs font-medium text-blue-700 hover:underline disabled:opacity-50 dark:text-blue-400"
+                >
+                  {testing === c.id ? "Testing…" : "Test connection"}
+                </button>
                 <button
                   type="button"
                   onClick={() => openEdit(c)}
@@ -309,33 +347,38 @@ export function ConnectorsAdmin({
                   Delete
                 </button>
               </div>
+              {testResult?.id === c.id && (
+                <div className="basis-full border-t border-zinc-200 pt-2 text-sm dark:border-zinc-800" role="status">
+                  {testResult.error ? (
+                    <p className="text-red-700 dark:text-red-300">{testResult.error}</p>
+                  ) : (
+                    <details className="text-zinc-600 dark:text-zinc-300">
+                      <summary className="cursor-pointer font-medium">
+                        Connected · {testResult.tools?.length ?? 0} {testResult.tools?.length === 1 ? "tool" : "tools"} found
+                      </summary>
+                      {testResult.tools?.length ? (
+                        <ul className="mt-2 list-inside list-disc text-xs">
+                          {testResult.tools.map((tool) => <li key={tool}>{tool}</li>)}
+                        </ul>
+                      ) : <p className="mt-2 text-xs">This server didn’t offer any tools.</p>}
+                    </details>
+                  )}
+                </div>
+              )}
             </li>
           ))}
           {connectors.length === 0 && (
             <li className="rounded-xl border border-dashed border-zinc-200 px-4 py-6 text-center text-sm text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
-              No connectors yet.{" "}
-              <Link
-                href="/agents?add=1"
-                className="text-blue-600 hover:underline dark:text-blue-400"
-              >
-                Build an agent
-              </Link>{" "}
-              to reference them by name.
+              No MCP servers in this workspace yet.
             </li>
           )}
         </ul>
       )}
 
-      {/* The connector delete confirm (#518) — the shared styled dialog
-          instead of the native `confirm()`: the old ask's copy carried
-          over verbatim (builder agents referencing the connector stop
-          until it is re-added), real Cancel/Delete buttons, Escape and
-          backdrop dismiss = cancel, and the buttons lock while the
-          DELETE round-trip is in flight. */}
       {pendingDelete && (
         <ConfirmDialog
-          label={`Delete connector "${pendingDelete.name}"`}
-          message={`Delete connector "${pendingDelete.name}"? Builder agents that reference it will stop running until it is re-added.`}
+          label={`Delete MCP server "${pendingDelete.name}"`}
+          message={`Delete "${pendingDelete.name}"? Agents and missions that use it may stop running. To restore access, add a replacement server and select it in each affected agent or mission.`}
           confirmLabel="Delete"
           confirmingLabel="Deleting…"
           busy={deleting}

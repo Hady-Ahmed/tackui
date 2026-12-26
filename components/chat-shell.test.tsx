@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ComponentType, ReactNode } from "react";
 import {
   act,
   cleanup,
@@ -7,9 +8,12 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { ChatShell } from "./chat-shell";
+import { loadSetupDraft, saveSetupDraft, setupDraftKey } from "./chat-setup-draft";
 import { MobileAwareTextArea } from "./mobile-aware-textarea";
+import type { PublicAgent } from "@/lib/agents/agents.config";
 import type { PublicMission } from "@/lib/missions/public";
 
 /**
@@ -24,24 +28,54 @@ import type { PublicMission } from "@/lib/missions/public";
  * shrinks the viewport.
  */
 
-vi.mock("next/navigation", () => ({
-  useRouter: () => ({ push: vi.fn() }),
+const { push } = vi.hoisted(() => ({ push: vi.fn() }));
+vi.mock("next/navigation", () => {
+  const router = { push };
+  return { useRouter: () => router };
+});
+
+vi.mock("@/lib/auth/auth-client", () => ({
+  authClient: { useSession: () => ({ data: { user: { id: "author" } } }) },
 }));
 
-const { chatProps } = vi.hoisted(() => ({
+vi.mock("@/lib/auth/use-auth-config", () => ({
+  useAuthConfig: () => ({ config: null }),
+}));
+
+const { chatProps, chatConfigurations } = vi.hoisted(() => ({
   chatProps: [] as Array<{
     className?: string;
     input?: { textArea?: unknown };
+    threadId?: string;
+    onError?: (event: { error: Error }) => void;
   }>,
+  chatConfigurations: [] as Array<{ threadId: string; hasExplicitThreadId: boolean }>,
 }));
 
 vi.mock("@copilotkit/react-core/v2", () => ({
+  CopilotChatUserMessage: () => null,
   CopilotChat: (props: {
     className?: string;
     input?: { textArea?: unknown };
+    threadId?: string;
+    welcomeScreen?: { welcomeMessage: ComponentType };
+    onError?: (event: { error: Error }) => void;
   }) => {
     chatProps.push(props);
-    return <div data-testid="copilot-chat" className={props.className} />;
+    const WelcomeMessage = props.welcomeScreen?.welcomeMessage;
+    return (
+      <div data-testid="copilot-chat" className={props.className}>
+        {WelcomeMessage && <WelcomeMessage />}
+      </div>
+    );
+  },
+  CopilotChatConfigurationProvider: ({ children, ...configuration }: {
+    children: ReactNode;
+    threadId: string;
+    hasExplicitThreadId: boolean;
+  }) => {
+    chatConfigurations.push(configuration);
+    return children;
   },
   CopilotChatInput: { TextArea: () => null },
   useCopilotKit: () => ({
@@ -51,15 +85,27 @@ vi.mock("@copilotkit/react-core/v2", () => ({
 
 vi.mock("./agent-sidebar", () => ({
   AgentSidebar: (props: {
+    agents: PublicAgent[];
+    activeAgent: string;
+    editHref: (agent: PublicAgent) => string | undefined;
     missionsEnabled: boolean;
     onSelectMission: (id: string) => void;
     onSelectAgent: (id: string) => void;
     onSelectThread: (id: string) => void;
     onNewChat: () => void;
     onNewMission: () => void;
+    onTabChange: (tab: "chat" | "missions") => void;
   }) => (
     <aside>
       <span data-testid="missions-enabled">{String(props.missionsEnabled)}</span>
+      <span data-testid="active-agent">{props.activeAgent}</span>
+      <span data-testid="agent-order">{props.agents.map((agent) => agent.id).join(",")}</span>
+      {props.agents.map((agent) => (
+        <div key={agent.id}>
+          <button type="button" onClick={() => props.onSelectAgent(agent.id)}>{`Choose ${agent.name}`}</button>
+          {props.editHref(agent) && <a href={props.editHref(agent)}>{`Edit ${agent.name}`}</a>}
+        </div>
+      ))}
       <button
         type="button"
         data-testid="select-mission"
@@ -85,6 +131,8 @@ vi.mock("./agent-sidebar", () => ({
         data-testid="new-mission"
         onClick={() => props.onNewMission()}
       />
+      <button type="button" data-testid="chat-tab" onClick={() => props.onTabChange("chat")} />
+      <button type="button" data-testid="missions-tab" onClick={() => props.onTabChange("missions")} />
     </aside>
   ),
 }));
@@ -135,6 +183,7 @@ vi.mock("./hitl/approval-card", () => ({
 
 vi.mock("./tools/tool-renders", () => ({
   ToolRenders: () => null,
+  ChatToolCallsView: () => null,
 }));
 
 vi.mock("./upgrade-dialog", () => ({
@@ -182,8 +231,11 @@ function missionFixture(overrides: Partial<PublicMission> = {}): PublicMission {
  *  mount. `missionsStatus` lets a test drive the 503 "not configured" path. */
 function stubShellFetch(
   options: {
+    agents?: PublicAgent[];
     missions?: PublicMission[];
     missionsStatus?: number;
+    restoredThreads?: { id: string }[];
+    setupBlockers?: unknown[];
   } = {},
 ) {
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -192,7 +244,7 @@ function stubShellFetch(
       return {
         ok: true,
         status: 200,
-        json: async () => [
+        json: async () => options.agents ?? [
           {
             id: "agent-1",
             name: "Test Agent",
@@ -203,9 +255,16 @@ function stubShellFetch(
             hasJwtSecret: false,
             jwtSecretStatus: "none",
             origin: "builder",
+            authorUserId: "author",
           },
         ],
       };
+    }
+    if (url === "/api/agents/agent-1/setup") {
+      return { ok: true, status: 200, json: async () => ({ blockers: options.setupBlockers ?? [] }) };
+    }
+    if (url.startsWith("/api/threads?")) {
+      return { ok: true, status: 200, json: async () => ({ threads: options.restoredThreads ?? [] }) };
     }
     if (url === "/api/missions") {
       const status = options.missionsStatus ?? 200;
@@ -233,8 +292,44 @@ describe("ChatShell — mobile viewport contract", () => {
     cleanup();
     vi.unstubAllGlobals();
     vi.useRealTimers();
+    localStorage.clear();
+    sessionStorage.clear();
+    push.mockClear();
     chatProps.length = 0;
+    chatConfigurations.length = 0;
     window.history.replaceState(null, "", "/app");
+  });
+
+  it("introduces the selected agent and prefers its catalog tagline", async () => {
+    const agent: PublicAgent = {
+      id: "agent-1",
+      name: "Briefing Desk",
+      description: "Summarize the day's updates",
+      orgId: "org-1",
+      authMode: "none",
+      hasJwtSecret: false,
+      jwtSecretStatus: "none",
+    };
+    stubShellFetch({ agents: [
+      agent,
+      {
+        ...agent,
+        id: "agent-2",
+        name: "Research Desk",
+        description: "Explore unfamiliar topics",
+        templateTagline: "Find and compare sources",
+      },
+    ] });
+    render(<ChatShell />);
+
+    expect(await screen.findByRole("heading", { name: "Chat with Briefing Desk" })).toBeTruthy();
+    expect(screen.getByText("Summarize the day's updates")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Choose Research Desk" }));
+
+    expect(await screen.findByRole("heading", { name: "Chat with Research Desk" })).toBeTruthy();
+    expect(screen.getByText("Find and compare sources")).toBeTruthy();
+    expect(screen.queryByText("Explore unfamiliar topics")).toBeNull();
   });
 
   it("locks the shell to the dynamic viewport and keeps the chat root shrinkable", async () => {
@@ -270,6 +365,128 @@ describe("ChatShell — mobile viewport contract", () => {
     // #621: the composer's Enter handling is customized through the input
     // slot; losing this prop silently restores Enter-to-send on phones.
     expect(chatProps.at(-1)?.input?.textArea).toBe(MobileAwareTextArea);
+  });
+
+  it("opens fresh threads without replay and restores history only for saved conversations", async () => {
+    stubShellFetch();
+    render(<ChatShell />);
+    await screen.findByTestId("copilot-chat");
+    const initial = chatConfigurations.at(-1);
+    expect(initial?.hasExplicitThreadId).toBe(false);
+    const newChat = screen.getByTestId("new-chat");
+    fireEvent.click(newChat);
+    const next = chatConfigurations.at(-1);
+    expect(next?.hasExplicitThreadId).toBe(false);
+    expect(next?.threadId).not.toBe(initial?.threadId);
+    fireEvent.click(newChat);
+    expect(chatConfigurations.at(-1)?.threadId).not.toBe(next?.threadId);
+    expect(chatConfigurations.at(-1)?.hasExplicitThreadId).toBe(false);
+
+    fireEvent.click(screen.getByTestId("select-thread"));
+    expect(chatConfigurations.at(-1)).toMatchObject({ threadId: "thread-2", hasExplicitThreadId: true });
+    fireEvent.click(newChat);
+    expect(chatConfigurations.at(-1)?.hasExplicitThreadId).toBe(false);
+    expect(chatProps.every((props) => props.threadId === undefined)).toBe(true);
+  });
+
+  it("offers separate key and connection setup and includes the active conversation", async () => {
+    stubShellFetch();
+    render(<ChatShell />);
+    await screen.findByTestId("copilot-chat");
+    fireEvent.click(screen.getByTestId("select-thread"));
+    const failure = Object.assign(new Error("Blocked"), { status: 402, payload: {
+      code: "AGENT_REQUIREMENTS_MISSING",
+      error: "Setup required.",
+      blockers: [{ kind: "secret", provider: "openai" }, { kind: "connection", provider: "etsy", stage: "app_credentials" }],
+    } });
+    act(() => chatProps.at(-1)?.onError?.({ error: failure }));
+    expect(screen.getByRole("button", { name: "Add OpenAI key" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Connect Etsy" }));
+    await waitFor(() => expect(push).toHaveBeenCalledWith(
+      "/app/connections?return_to=%2Fapp%3Fagent%3Dagent-1%26thread%3Dthread-2#connection-etsy",
+    ));
+    expect(window.location.search).toBe("?agent=agent-1&thread=thread-2");
+  });
+
+  it("shows all missing setup in one checklist before sending an installed agent a message", async () => {
+    const agent: PublicAgent = {
+      id: "agent-1", name: "Demo", description: "", endpoint: "", orgId: "org-1", authMode: "none",
+      hasJwtSecret: false, jwtSecretStatus: "none", origin: "builder", sourceTemplateId: "listing",
+    };
+    const request = stubShellFetch({
+      agents: [agent],
+      setupBlockers: [
+        { kind: "secret", provider: "openai", message: "Add OpenAI to chat." },
+        { kind: "connection", provider: "etsy", stage: "oauth", message: "Sign in to Etsy." },
+      ],
+    });
+    render(<ChatShell />);
+    const checklist = await screen.findByRole("region", { name: "Finish setup" });
+    expect(within(checklist).getByRole("button", { name: "Add OpenAI key" })).toBeTruthy();
+    expect(within(checklist).getByRole("button", { name: "Connect Etsy" })).toBeTruthy();
+    expect(request).toHaveBeenCalledWith("/api/agents/agent-1/setup", expect.objectContaining({ signal: expect.anything() }));
+  });
+
+  it("resumes the same unsaved thread after setup without requesting history replay", async () => {
+    const key = setupDraftKey("org-1", "agent-1", "new-thread");
+    await saveSetupDraft(key, "author", { text: "Draft to retry", files: [] });
+    expect(await loadSetupDraft(key, "different-user")).toBeNull();
+    expect(await loadSetupDraft(key, "author")).toEqual({ text: "Draft to retry", files: [] });
+    window.history.replaceState(null, "", "/app?agent=agent-1&thread=new-thread");
+    stubShellFetch();
+    render(<ChatShell />);
+    await screen.findByTestId("copilot-chat");
+    expect(chatConfigurations.at(-1)).toMatchObject({ threadId: "new-thread", hasExplicitThreadId: false });
+  });
+
+  it.each([true, false])("replays the conversation from the editor only if the exact lookup succeeds (%s)", async (found) => {
+    const fetchMock = stubShellFetch({ restoredThreads: found ? [{ id: "thread-2" }] : [] });
+    window.history.replaceState(null, "", "/app?agent=agent-1&thread=thread-2");
+    render(<ChatShell />);
+    await screen.findByTestId("copilot-chat");
+    expect(fetchMock).toHaveBeenCalledWith("/api/threads?agentId=agent-1&threadId=thread-2");
+    expect(chatConfigurations.at(-1)?.hasExplicitThreadId).toBe(found);
+    if (found) expect(chatConfigurations.at(-1)?.threadId).toBe("thread-2");
+
+    fireEvent.click(screen.getByTestId("select-thread"));
+    expect(screen.getByRole("link", { name: "Edit Test Agent" }).getAttribute("href"))
+      .toBe("/agents?edit=agent-1&fromAgent=agent-1&fromThread=thread-2");
+  });
+
+  it("places visited agents first and restores the last selection and full order on reload", async () => {
+    const ids = ["agent-1", "agent-2", "agent-3", "agent-4"];
+    const agents = ids.map((id): PublicAgent => ({
+      id, name: id, description: "Preview agent", orgId: "org-1",
+      authMode: "none", hasJwtSecret: false, jwtSecretStatus: "none",
+    }));
+    stubShellFetch({ agents });
+    const view = render(<ChatShell />);
+    await screen.findByRole("button", { name: "Choose agent-4" });
+    expect(screen.getByTestId("agent-order").textContent).toBe(ids.join(","));
+    fireEvent.click(screen.getByRole("button", { name: "Choose agent-4" }));
+    fireEvent.click(screen.getByRole("button", { name: "Choose agent-3" }));
+    expect(screen.getByTestId("agent-order").textContent).toBe("agent-3,agent-4,agent-1,agent-2");
+
+    view.unmount();
+    render(<ChatShell />);
+    await screen.findByRole("button", { name: "Choose agent-4" });
+    expect(screen.getByTestId("agent-order").textContent).toBe("agent-3,agent-4,agent-1,agent-2");
+    expect(screen.getByTestId("active-agent").textContent).toBe("agent-3");
+  });
+
+  it("uses a valid agent deep link before saved history and skips removed agents", async () => {
+    localStorage.setItem("recentChatAgents:org-1", JSON.stringify(["removed-agent", "agent-1"]));
+    window.history.pushState(null, "", "/app?agent=agent-2");
+    const agents = ["agent-1", "agent-2", "agent-3"].map((id): PublicAgent => ({
+      id, name: id, description: "Preview agent", orgId: "org-1",
+      authMode: "none", hasJwtSecret: false, jwtSecretStatus: "none",
+    }));
+    stubShellFetch({ agents });
+    render(<ChatShell />);
+    await screen.findByRole("button", { name: "Choose agent-2" });
+    expect(screen.getByTestId("active-agent").textContent).toBe("agent-2");
+    expect(screen.getByTestId("agent-order").textContent).toBe("agent-2,agent-1,agent-3");
+    expect(localStorage.getItem("recentChatAgents:org-1")).toBe('["agent-2","agent-1"]');
   });
 
   it("selects a mission deep link and keeps it in the URL for OAuth returns", async () => {
@@ -313,6 +530,21 @@ describe("ChatShell — mobile viewport contract", () => {
 
     expect(await screen.findByTestId("mission-view")).toBeTruthy();
     expect(screen.getByTestId("mission-view").textContent).toBe("m1");
+    expect(window.location.search).toContain("mission=m1");
+  });
+
+  it("switches tabs while remembering the selected mission and updating the URL", async () => {
+    window.history.pushState(null, "", "/app?mission=m1");
+    stubShellFetch({ missions: [missionFixture()] });
+    render(<ChatShell />);
+    await screen.findByTestId("mission-view");
+
+    fireEvent.click(screen.getByTestId("chat-tab"));
+    expect(await screen.findByTestId("copilot-chat")).toBeTruthy();
+    expect(window.location.search).not.toContain("mission=");
+
+    fireEvent.click(screen.getByTestId("missions-tab"));
+    expect((await screen.findByTestId("mission-view")).textContent).toBe("m1");
     expect(window.location.search).toContain("mission=m1");
   });
 

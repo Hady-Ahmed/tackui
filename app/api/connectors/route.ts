@@ -32,6 +32,7 @@ import {
   nameSchema,
   urlSchema,
 } from "@/lib/connectors/connector-store";
+import { approvedMcpForUrl, listApprovedMcpServers } from "@/lib/connectors/approved-mcp";
 import { upsertPlatformConnector } from "@/lib/connectors/platform-sync";
 import { validationFailedResponse } from "@/lib/api/validation";
 
@@ -55,9 +56,17 @@ export async function GET() {
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const limited = checkUserLimit(user.id, "agentRead");
   if (limited) return limited;
-  const connectors = await listConnectors(user.orgId);
+  const [connectors, approvedServers] = await Promise.all([
+    listConnectors(user.orgId),
+    listApprovedMcpServers(),
+  ]);
+  const byUrl = new Map(approvedServers.map((server) => [server.url, server]));
   return NextResponse.json({
-    connectors: connectors.map(toPublicConnector),
+    connectors: connectors.map((connector) => ({
+      ...toPublicConnector(connector),
+      approvedName: approvedMcpForUrl(byUrl, connector.url)?.name,
+    })),
+    approvedServers,
   });
 }
 

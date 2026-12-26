@@ -1,3 +1,5 @@
+import { addApprovedMcpServer } from "@/lib/connectors/approved-mcp";
+import { upsertConnector } from "@/lib/connectors/connector-store";
 import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
 
 // AGENTOS env must be set before lib/config/agentos is imported.
@@ -75,6 +77,7 @@ import { runMigrations } from "@/lib/db/migrate";
 import { query } from "@/lib/db/pg";
 import type { AgentEntry } from "@/lib/agents/agents.config";
 import type { AgentTemplate } from "@/lib/catalog/catalog.config";
+import { createKnowledgeBase } from "@/lib/agents/kb-store";
 
 const MODELS = [
   { provider: "openai", id: "gpt-4o-mini", platform_tier: true, requires_key: true, dep_key: "openai_api_key", name: "OpenAIChat" },
@@ -125,6 +128,67 @@ async function createFixture(
 function card(overrides: Record<string, unknown> = {}) {
   return { name: "Weather Pro", tagline: "Live forecasts", description: "Forecasts by city", ...overrides };
 }
+
+describe("MCP publishing eligibility", () => {
+  it("shows the blocked server before publishing and rejects a direct publish until it’s approved", async () => {
+    const connector = await upsertConnector({
+      orgId: testOrg, name: "internal-docs", url: "https://internal-docs.test/mcp",
+    });
+    const source = await createFixture({
+      requirements: { ...agent.requirements!, connectors: [{ id: connector.id, name: connector.name }] },
+    });
+    mockGetCurrentConfig.mockResolvedValue({ instructions: ["Ready"], connectors: [connector.id] });
+    const state = await GET(new Request("http://localhost"), { params: Promise.resolve({ id: source.id }) });
+    expect(await state.json()).toEqual({ listing: null, blockedMcpServers: ["internal-docs"] });
+    const blocked = await publish(source.id, card());
+    expect(blocked.status).toBe(409);
+    expect(await blocked.json()).toMatchObject({ code: "CATALOG_MCP_NOT_APPROVED" });
+    expect(await getBuilderTemplateBySourceAgentId(source.id)).toBeNull();
+
+    await addApprovedMcpServer({ url: connector.url, name: "Company docs", instructions: "", authMode: "bearer" });
+    const approved = await GET(new Request("http://localhost"), { params: Promise.resolve({ id: source.id }) });
+    expect(await approved.json()).toEqual({ listing: null, catalogTokenServers: ["Company docs"] });
+    expect((await publish(source.id, card())).status).toBe(201);
+  });
+});
+
+describe("Listing document consent", () => {
+  it("publishes a lock without sharing and preserves it across card-only edits", async () => {
+    const published = await publish(agent.id, card({ knowledgeLocked: true }));
+    expect(published.status).toBe(201);
+    expect(await published.json()).toMatchObject({ knowledgeLocked: true });
+    const edited = await patch(agent.id, card({ name: "Renamed listing" }));
+    expect(edited.status).toBe(200);
+    expect(await edited.json()).toMatchObject({ knowledgeLocked: true });
+    expect((await patch(agent.id, card({ knowledgeLocked: false }))).status).toBe(200);
+    expect((await getBuilderTemplateBySourceAgentId(agent.id))?.knowledgeLocked).toBeUndefined();
+  });
+
+  it("persists consent for an attached base the publisher owns and can revoke it", async () => {
+    const kb = await createKnowledgeBase({ name: "Publication material", createdBy: authorId }, testOrg);
+    mockGetCurrentConfig.mockResolvedValue({ instructions: ["Ready"], knowledge: { name: kb.storageKey } });
+    const published = await publish(agent.id, card({ sharedKnowledgeBaseId: kb.id }));
+    expect(published.status).toBe(201);
+    expect(await published.json()).toMatchObject({ sharedKnowledgeBaseId: kb.id });
+    expect((await getBuilderTemplateBySourceAgentId(agent.id))?.sharedKnowledgeBaseId).toBe(kb.id);
+
+    const saved = await patch(agent.id, card({ sharedKnowledgeBaseId: null }));
+    expect(saved.status).toBe(200);
+    expect((await getBuilderTemplateBySourceAgentId(agent.id))?.sharedKnowledgeBaseId).toBeUndefined();
+  });
+
+  it("refuses to share another member’s base or a base that is no longer attached", async () => {
+    const owned = await createKnowledgeBase({ name: "Owned base", createdBy: authorId }, testOrg);
+    const other = await createKnowledgeBase({ name: "Another member’s base", createdBy: "other-member" }, testOrg);
+    mockGetCurrentConfig.mockResolvedValue({ instructions: ["Ready"], knowledge: { name: other.storageKey } });
+    expect((await publish(agent.id, card({ sharedKnowledgeBaseId: other.id }))).status).toBe(409);
+    expect((await publish(agent.id, card({ sharedKnowledgeBaseId: owned.id }))).status).toBe(409);
+    expect(await getBuilderTemplateBySourceAgentId(agent.id)).toBeNull();
+    expect((await publish(agent.id, card())).status).toBe(201);
+    expect((await patch(agent.id, card({ sharedKnowledgeBaseId: other.id }))).status).toBe(409);
+    expect((await getBuilderTemplateBySourceAgentId(agent.id))?.sharedKnowledgeBaseId).toBeUndefined();
+  });
+});
 
 async function publish(agentId: string, body: unknown) {
   return POST(

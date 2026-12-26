@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import Image from "next/image";
+import { ImagePreview } from "@/components/image-preview";
 import {
   isInlineImageMime,
   type PublicArtifact,
@@ -43,7 +43,7 @@ function loadError(status: number): string {
 
 /**
  * Artifacts tab: metadata grid with inline previews for raster images and
- * download links for everything else. Bytes are served by the
+ * download links for all artifacts. Bytes are served by the
  * session-authenticated `/api/artifacts/:id` route, so the bucket key never
  * reaches the browser and no public URL exists.
  */
@@ -173,24 +173,7 @@ export function MissionArtifactsTab({
               className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-950"
             >
               {preview ? (
-                <a
-                  href={href}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="relative block aspect-video overflow-hidden bg-zinc-100 dark:bg-zinc-900"
-                >
-                  {/* `unoptimized` bypasses Next's server-side optimizer,
-                      which would fetch the authenticated route without the
-                      session cookie. The browser loads it directly. */}
-                  <Image
-                    src={href}
-                    alt={artifact.name}
-                    fill
-                    unoptimized
-                    sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw"
-                    className="object-contain"
-                  />
-                </a>
+                <ImagePreview url={href} name={artifact.name} wide />
               ) : (
                 <div className="flex aspect-video items-center justify-center bg-zinc-100 text-xs text-zinc-400 dark:bg-zinc-900">
                   {artifact.mime}
@@ -207,7 +190,7 @@ export function MissionArtifactsTab({
                     : ""}
                 </p>
                 <a
-                  href={href}
+                  href={preview ? `${href}?download=1` : href}
                   download={artifact.name}
                   aria-label={`Download ${artifact.name}`}
                   className="mt-1 text-xs font-medium text-blue-600 hover:underline dark:text-blue-400"

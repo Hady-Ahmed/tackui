@@ -126,31 +126,23 @@ const ENDPOINT_PLACEHOLDER = "https://agents.example.com/flight-finder";
 
 /** The probe's success badge (the mock agent answers GET with 405 — the
  * probe accepts any response: reachability, not protocol compliance). */
-const REACHABLE_BADGE = /✓ Server reachable \(HTTP \d+\)/;
+const REACHABLE_BADGE = "✓ Endpoint reachable";
 /** The probe's failure badge for the dead endpoint: connection refused
  * is not a timeout, and the route masks the raw error as "unreachable". */
 const UNREACHABLE_BADGE = "✗ Cannot reach server: unreachable";
 
-/** The desktop table row for one agent (the mobile card list is hidden
- * at the suite's viewport and never asserted on). */
+/** Scope the agent actions to the visible row for the named agent. */
 function agentRow(page: Page, name: string) {
-  return page.locator("table tbody tr").filter({ hasText: name });
+  return page.getByRole("table").getByRole("row").filter({
+    has: page.getByRole("cell", { name }),
+  });
 }
 
-/** The /admin catalog table row for one template — the UsersAdmin table
- * shares the page, but the unique template name can only match this
- * file's own row. */
+/** Scope the admin actions to the named template in the catalog table. */
 function templateRow(page: Page, name: string) {
-  return page.locator("table tbody tr").filter({ hasText: name });
-}
-
-/** One catalog card on /app/catalog — a direct child of the template
- * card grid (the page's only CSS grid). Scoped by the unique template
- * name: a leftover card from a crashed earlier attempt must never make
- * the card-scoped assertions ambiguous (the beforeAll sweep removes
- * leftovers anyway; this keeps the locator honest regardless). */
-function catalogCard(page: Page, name: string) {
-  return page.locator("div.grid > div").filter({ hasText: name });
+  return page.getByRole("table", { name: "Catalog templates", exact: true }).getByRole("row").filter({
+    has: page.getByRole("cell", { name, exact: true }),
+  });
 }
 
 /** One sweep GET, asserted: a 429 or an error-JSON body here must fail
@@ -232,11 +224,9 @@ test("a published template installs into the workspace through the real catalog 
   // The card renders with its curated copy — the tagline the admin form
   // required is the card's one-line summary.
   await page.goto("/app/catalog");
-  const card = catalogCard(page, TEMPLATE_NAME);
-  await expect(
-    page.getByRole("heading", { name: TEMPLATE_NAME, exact: true }),
-  ).toBeVisible();
-  await expect(card.getByText(TAGLINE)).toBeVisible();
+  const card = page.getByRole("article", { name: TEMPLATE_NAME, exact: true });
+  await expect(card.getByRole("heading", { name: TEMPLATE_NAME, exact: true })).toBeVisible();
+  await expect(card.getByText(TAGLINE, { exact: true })).toBeVisible();
 
   // The real install affordance: the card's one-click button — POST
   // /api/catalog/[id]/install through the UI, canManageAgents-gated
@@ -247,11 +237,10 @@ test("a published template installs into the workspace through the real catalog 
   await expect(
     page.getByText(`${TEMPLATE_NAME} was added to your workspace.`),
   ).toBeVisible();
-  // The card flips to the installed state (live propagation means there
-  // is no user-facing update action — docs/catalog.md). Non-exact on
-  // purpose: the ✓ and the label are separate spans inside one div, so
-  // an exact match against the div's full text is whitespace-sensitive.
-  await expect(card.getByText("Added to workspace")).toBeVisible();
+  await expect(card.getByText("Installed", { exact: true })).toBeVisible();
+  await expect(card.getByRole("link", { name: "Open in chat", exact: true })).toHaveAttribute(
+    "href", /^\/app\?agent=.+/,
+  );
   await expect(
     card.getByRole("button", { name: "Add to workspace", exact: true }),
   ).toHaveCount(0);
@@ -294,7 +283,7 @@ test("the installed copy follows the template — pointing it at the mock agent 
   await page.goto("/admin");
   await expect(
     page.getByRole("heading", {
-      name: "Catalog templates (platform admin)",
+      name: /^Platform templates/,
     }),
   ).toBeVisible();
   const row = templateRow(page, TEMPLATE_NAME);
@@ -306,16 +295,15 @@ test("the installed copy follows the template — pointing it at the mock agent 
   // copy moves: edit the TEMPLATE. The managed row itself takes no
   // edits (AGENT_MANAGED — the /agents row has no Edit button at all).
   await row.getByRole("button", { name: "Edit", exact: true }).click();
-  const endpointField = page.getByPlaceholder(ENDPOINT_PLACEHOLDER, {
+  const editor = page.getByRole("form", { name: "Edit platform template", exact: true });
+  const endpointField = editor.getByPlaceholder(ENDPOINT_PLACEHOLDER, {
     exact: true,
   });
   await expect(endpointField).toHaveValue(DEAD_ENDPOINT);
   await endpointField.fill(MOCK_ENDPOINT);
-  await page
-    .getByRole("button", { name: "Update template", exact: true })
-    .click();
+  await editor.getByRole("button", { name: "Save changes", exact: true }).click();
   // The form closes on success and the row reflects the new endpoint.
-  await expect(endpointField).toHaveCount(0);
+  await expect(editor).toHaveCount(0);
   await expect(row.getByText(MOCK_ENDPOINT)).toBeVisible();
 
   // The connection check now passes — the real reachability probe route
@@ -413,9 +401,7 @@ test("deleting the template tombstones the installed copy — the workspace remo
   );
   await removeDialog.getByRole("button", { name: "Delete", exact: true }).click();
   await expect(tombstone).toHaveCount(0);
-  await expect(
-    page.locator("table tbody tr").filter({ hasText: "E2E Mock Agent" }),
-  ).toBeVisible();
+  await expect(agentRow(page, "E2E Mock Agent")).toBeVisible();
 
   expect(errors).toEqual([]);
   await context.close();

@@ -19,17 +19,13 @@ import { MissionBlockerCard } from "./blocker-card";
 import { mergeEvents, mergeMessages } from "./mission-merge";
 import { MissionArtifactsTab } from "./mission-artifacts-tab";
 import type { MissionSchedule } from "@/lib/missions/schemas";
-import { describeSchedule } from "@/lib/missions/wake";
+import { formatMissionScheduleTime } from "@/lib/missions/wake";
 import { MissionPlanTab } from "./mission-plan-tab";
+import { MissionSettingsDialog } from "./mission-settings-dialog";
 import {
   MissionTimelineTab,
   type TimelineLoadState,
 } from "./mission-timeline-tab";
-import {
-  missionEventLabel,
-  missionEventSummary,
-  missionEventToneClass,
-} from "./mission-event-display";
 import {
   formatNextWake,
   formatRelativeTime,
@@ -38,7 +34,7 @@ import {
   missionStatusDotClass,
   missionStatusLabel,
   missionStatusPillClass,
-  nextWakeLabel,
+  missionTaskCounts,
   pausedBannerText,
   shouldOfferBudgetTopUp,
 } from "./mission-display";
@@ -119,8 +115,8 @@ function reportArtifactIds(
  * two seconds while the mission is active. Messages are merged by id and the
  * cursor only moves forward, so a slow response can never duplicate or
  * rewind the thread; the worker's settlement message carries the report
- * summary into the chat thread. Timeline events join this poll when the
- * Timeline tab is open.
+ * summary into the chat thread. Timeline events join the poll after the
+ * reader opens Timeline.
  */
 export function MissionView({
   missionId,
@@ -144,6 +140,7 @@ export function MissionView({
   const [loadingOlderMessages, setLoadingOlderMessages] = useState(false);
   const [olderMessagesError, setOlderMessagesError] = useState(false);
   const [tab, setTab] = useState<MissionTab>("chat");
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
@@ -509,12 +506,9 @@ export function MissionView({
     status === "waiting" ||
     status === "blocked";
 
-  // A single seed path avoids a second request if the user opens Timeline
-  // while the initial Chat activity request is settling. Only Retry can
-  // restart a failed seed. Inactive missions load on first tab open.
-  const needsTimeline = polling || tab === "timeline";
+  // Load the journal on first open. Retry can restart a failed seed.
   useEffect(() => {
-    if (!needsTimeline) return;
+    if (tab !== "timeline") return;
     if (timelineSeeded || timelineState !== "idle") return;
     // Defer one microtask so the seed does not synchronously setState inside
     // the effect body (loadTimeline flips to "loading" before fetching).
@@ -525,7 +519,7 @@ export function MissionView({
     return () => {
       cancelled = true;
     };
-  }, [loadTimeline, needsTimeline, timelineSeeded, timelineState]);
+  }, [loadTimeline, tab, timelineSeeded, timelineState]);
 
   const waitingUntil = status === "waiting" ? detail?.mission.nextWakeAt : undefined;
 
@@ -657,7 +651,7 @@ export function MissionView({
 
   const saveSettings = useCallback(async (
     patch: { emailNotifications: boolean } | { schedule: MissionSchedule | null } |
-      { constraints: string | null } | MissionSetupDraft,
+      { constraints: string | null } | { ownerAlerts: boolean } | MissionSetupDraft,
   ) => {
     if (busy) return false;
     setBusy("emailNotifications" in patch ? "email" : "settings");
@@ -855,6 +849,11 @@ export function MissionView({
   }
 
   const mission = detail.mission;
+  const now = pollClock || Date.parse(mission.updatedAt);
+  const latestCycle = detail.latestCycle;
+  const retryCycleId = mission.status === "queued" && mission.wakeReason === "wake" &&
+    (latestCycle?.status === "failed" || latestCycle?.status === "timed_out")
+    ? latestCycle.id : null;
   const artifactIds = reportArtifactIds(detail.latestReport);
   const active = !TERMINAL_MISSION_STATUSES.includes(mission.status);
   const canPause = !mission.takeover && ["queued", "running", "waiting", "blocked"].includes(mission.status);
@@ -1003,7 +1002,9 @@ export function MissionView({
                   className={`h-1.5 w-1.5 rounded-full ${missionStatusDotClass(mission.status)}`}
                   aria-hidden="true"
                 />
-                {mission.takeover ? mission.status === "running" ? "Taking over" : "Owner control" : missionStatusLabel(mission.status)}
+                {mission.takeover
+                  ? mission.status === "running" ? "Taking over" : "Owner control"
+                  : retryCycleId ? "Retry scheduled" : missionStatusLabel(mission.status)}
               </span>
             </div>
             <p
@@ -1015,12 +1016,26 @@ export function MissionView({
               )}
               <span className="truncate">
                 {mission.model.id}
-                <span className="mx-1.5 text-zinc-300 dark:text-zinc-600">·</span>
-                {missionActivity(mission)}
+                {!retryCycleId && (
+                  <>
+                    <span className="mx-1.5 text-zinc-300 dark:text-zinc-600">·</span>
+                    {missionActivity(mission, now)}
+                  </>
+                )}
               </span>
             </p>
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              aria-label="Mission settings"
+              aria-haspopup="dialog"
+              disabled={busy !== null}
+              onClick={() => { setActionError(null); setSettingsOpen(true); }}
+              className="rounded-lg border border-zinc-300 px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-900"
+            >
+              Settings
+            </button>
             {active && !mission.takeover && (
               <button
                 type="button"
@@ -1095,31 +1110,21 @@ export function MissionView({
         </div>
 
         <dl className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-zinc-500 dark:text-zinc-400">
-          <div className="flex items-center gap-1">
-            <dt>Cycles used</dt>
-            <dd className="font-medium text-zinc-700 dark:text-zinc-200">
-              {mission.cyclesUsed} / {mission.maxCycles}
-            </dd>
-            {offerTopUp && (
-              <button
-                type="button"
-                onClick={() => setBudgetOpen(true)}
-                className="rounded border border-zinc-300 px-1.5 py-0.5 text-[10px] font-medium text-zinc-600 transition-colors hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
-              >
-                Top up
-              </button>
-            )}
-          </div>
-          <div className="flex gap-1">
-            <dt>Next wake</dt>
-            <dd className="font-medium text-zinc-700 dark:text-zinc-200">
-              {formatNextWake(mission)}
-            </dd>
-          </div>
-          {mission.schedule && (
-            <div className="flex gap-1">
-              <dt>Check-ins</dt>
-              <dd>{describeSchedule(mission.schedule)}</dd>
+          {offerTopUp && (
+            <div className="flex items-center gap-1">
+              <dt>Cycles used</dt>
+              <dd className="font-medium text-zinc-700 dark:text-zinc-200">
+                {mission.cyclesUsed} / {mission.maxCycles}
+              </dd>
+              <dd>
+                <button
+                  type="button"
+                  onClick={() => setBudgetOpen(true)}
+                  className="rounded border border-zinc-300 px-1.5 py-0.5 text-[10px] font-medium text-zinc-600 transition-colors hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
+                >
+                  Top up
+                </button>
+              </dd>
             </div>
           )}
           <div className="flex gap-1">
@@ -1215,7 +1220,7 @@ export function MissionView({
               : "The worker is temporarily unavailable. The mission will retry automatically."}
           </div>
         )}
-        {actionError && (
+        {actionError && !settingsOpen && (
           <p
             role="alert"
             className="mt-2 rounded-lg bg-red-50 px-3 py-2 text-xs text-red-600 dark:bg-red-950 dark:text-red-400"
@@ -1261,6 +1266,7 @@ export function MissionView({
         hidden={tab !== "chat"}
         className={tab === "chat" ? "flex min-h-0 flex-1 flex-col" : "hidden"}
       >
+          <MissionChatProgress mission={mission} now={now} onPlan={() => setTab("plan")} />
           {showBlocker && detail.blocker && (
             <div className="max-h-[45dvh] shrink-0 overflow-y-auto border-b border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-black">
               <div className="mx-auto w-full max-w-3xl">
@@ -1307,7 +1313,7 @@ export function MissionView({
                 </p>
               ) : (
                 messages.map((message) => (
-                  <MissionMessageBubble key={message.id} message={message} />
+                  <MissionMessageBubble key={message.id} message={message} retryCycleId={retryCycleId} />
                 ))
               )}
               {mission.recoveryReview && (
@@ -1334,9 +1340,10 @@ export function MissionView({
               )}
               <MissionChatActivity
                 mission={mission}
-                events={timeline}
                 hasRequest={!!detail.blocker}
-                now={pollClock || Date.parse(mission.updatedAt)}
+                retrying={retryCycleId !== null}
+                now={now}
+                onTimeline={() => setTab("timeline")}
               />
               <div ref={bottomRef} />
             </div>
@@ -1488,9 +1495,7 @@ export function MissionView({
         >
           <MissionPlanTab
             mission={mission}
-            showEventTriggers
             busy={!!busy}
-            onScheduleSave={(schedule) => saveSettings({ schedule })}
             onConstraintsSave={(constraints) => saveSettings({ constraints })}
             onSetupSave={saveSettings}
             unavailableTools={detail.unavailableTools}
@@ -1537,6 +1542,17 @@ export function MissionView({
           />
         ))}
       </div>
+
+      {settingsOpen && (
+        <MissionSettingsDialog
+          mission={mission}
+          busy={busy === "settings"}
+          error={actionError}
+          onScheduleSave={(schedule) => saveSettings({ schedule })}
+          onAlertsChange={(ownerAlerts) => void saveSettings({ ownerAlerts })}
+          onClose={() => { setActionError(null); setSettingsOpen(false); }}
+        />
+      )}
 
       {deleteOpen && (
         <ConfirmDialog
@@ -1703,10 +1719,68 @@ function MissionTakeoverPanel({ mission, interrupted, parkedApproval, busy, retu
   );
 }
 
-function MissionMessageBubble({ message }: { message: PublicMissionMessage }) {
+function MissionChatProgress({ mission, now, onPlan }: {
+  mission: PublicMission;
+  now: number;
+  onPlan: () => void;
+}) {
+  const { done, total } = missionTaskCounts(mission.plan);
+  const checkIn = mission.schedule && ["queued", "running", "waiting"].includes(mission.status)
+    ? mission.nextCheckInAt : null;
+  if (total === 0 && !checkIn) return null;
+
+  return (
+    <section aria-label="Mission progress" className="shrink-0 border-b border-zinc-200 bg-white px-4 py-2.5 dark:border-zinc-800 dark:bg-zinc-950">
+      <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center justify-between gap-x-4 gap-y-2 text-xs">
+        <dl className="flex flex-wrap items-center gap-x-5 gap-y-1">
+          {total > 0 && (
+            <div className="flex items-baseline gap-1.5">
+              <dt className="text-zinc-500 dark:text-zinc-400">Tasks</dt>
+              <dd className="font-medium tabular-nums">{done} of {total} done</dd>
+            </div>
+          )}
+          {checkIn && mission.schedule && (
+            <div className="flex flex-wrap items-baseline gap-x-1.5">
+              <dt className="text-zinc-500 dark:text-zinc-400">
+                {Date.parse(checkIn) <= now ? "Check-in due" : "Next check-in"}
+              </dt>
+              <dd className="font-medium">
+                <time dateTime={checkIn}>
+                  {formatMissionScheduleTime(new Date(checkIn), mission.schedule.tz, {
+                    month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
+                  })}
+                </time>
+              </dd>
+            </div>
+          )}
+        </dl>
+        {total > 0 && (
+          <button type="button" onClick={onPlan} className="rounded px-2 py-1 font-medium text-blue-700 hover:bg-blue-50 dark:text-blue-300 dark:hover:bg-blue-950">
+            View plan
+          </button>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function MissionMessageBubble({ message, retryCycleId }: {
+  message: PublicMissionMessage;
+  retryCycleId: string | null;
+}) {
   const label = message.metadata.recovery === true ? "Recovery notes"
     : message.metadata.handoff === true ? "Owner handoff" : missionMessageLabel(message.kind);
   if (message.role === "system") {
+    const failurePrefix = "Cycle failed: ";
+    if (message.kind === "system" && message.cycleId && message.content.startsWith(failurePrefix)) {
+      if (message.cycleId === retryCycleId) return null;
+      return (
+        <details className="mx-auto w-fit max-w-[90%] rounded-lg bg-zinc-200/70 px-3 py-1 text-xs text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400">
+          <summary className="cursor-pointer">Run failed</summary>
+          <p dir="auto" className="mt-1 whitespace-pre-wrap break-words">{message.content.slice(failurePrefix.length)}</p>
+        </details>
+      );
+    }
     return (
       <div className="flex justify-center">
         <p
@@ -1767,38 +1841,18 @@ const BLOCKER_COMPOSER_HINTS: Record<PublicMissionBlocker["kind"], string> = {
   approval: "Approve or deny the action in the card above to continue.",
 };
 
-const CHAT_ACTIVITY_EVENT_TYPES = new Set([
-  "tool_call",
-  "tool_result",
-  "artifact_saved",
-  "report_received",
-  "approval_requested",
-  "blocker_opened",
-]);
-
-function chatActivityEvents(events: PublicMissionEvent[]): PublicMissionEvent[] {
-  return [...events]
-    .filter((event) => CHAT_ACTIVITY_EVENT_TYPES.has(event.type))
-    .sort((a, b) => a.id - b.id)
-    .slice(-4);
-}
-
-/**
- * Streaming-style live state at the bottom of the Chat thread: the worker's
- * current activity while a cycle runs, the scheduled wait when queued, and the
- * latest tool/artifact events from the journal. It reuses the timeline's
- * redacted summaries so Chat can never expose a raw credential payload.
- */
 function MissionChatActivity({
   mission,
   hasRequest,
-  events,
+  retrying,
   now,
+  onTimeline,
 }: {
   mission: PublicMission;
-  events: PublicMissionEvent[];
   hasRequest: boolean;
+  retrying: boolean;
   now: number;
+  onTimeline: () => void;
 }) {
   const status = mission.status;
   const running = status === "running";
@@ -1806,10 +1860,21 @@ function MissionChatActivity({
   const blocked = status === "blocked";
   if (!running && !waiting && !blocked) return null;
 
-  const recent = chatActivityEvents(events);
   const dueAt = Date.parse(mission.nextWakeAt);
   const wakeDue = !Number.isNaN(dueAt) && dueAt <= now;
-  const wake = Number.isNaN(dueAt) ? "soon" : nextWakeLabel(mission.nextWakeAt, now);
+  const wake = Number.isNaN(dueAt) ? "soon" : formatNextWake(mission, now);
+
+  if (retrying) {
+    const retry = wakeDue ? "Waiting to retry." : `Retrying ${wake}.`;
+    return (
+      <div role="status" aria-label="Mission activity" className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-100">
+        <p className="font-medium">Last run failed. {retry}</p>
+        <button type="button" onClick={onTimeline} className="rounded px-1 py-1 text-xs font-medium underline underline-offset-2">
+          View timeline
+        </button>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -1854,9 +1919,7 @@ function MissionChatActivity({
                   ? "You can answer the open request while the agent works on other tasks."
                   : wakeDue
                   ? "The worker picks this up automatically. No action needed."
-                  : mission.schedule && mission.nextCheckInAt && Date.parse(mission.nextCheckInAt) > dueAt
-                    ? `Your update is due ${nextWakeLabel(mission.nextCheckInAt, now)}. See Timeline for ongoing work.`
-                    : "The mission wakes on its own — you can close this tab."}
+                  : "The mission wakes on its own — you can close this tab."}
               </p>
             </div>
           </div>
@@ -1877,46 +1940,13 @@ function MissionChatActivity({
             </div>
           </div>
         )}
-        {recent.length > 0 && (
-          <div
-            className={`${
-              running || waiting || blocked
-                ? "mt-2 border-t border-zinc-100 pt-2 dark:border-zinc-800"
-                : ""
-            } space-y-1`}
-          >
-            <p className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
-              {running ? "Recent activity" : "Last activity"}
-            </p>
-            <ul className="space-y-1">
-              {recent.map((event) => {
-                const summary = missionEventSummary(event);
-                return (
-                  <li key={event.id} className="flex items-start gap-2 text-xs">
-                    <span
-                      aria-hidden="true"
-                      className={`mt-1 h-1.5 w-1.5 shrink-0 rounded-full ${missionEventToneClass(event.type)}`}
-                    />
-                    <span className="min-w-0 flex-1 break-words">
-                      <span className="font-medium text-zinc-700 dark:text-zinc-200">
-                        {missionEventLabel(event.type, event.payload)}
-                      </span>
-                      {summary && (
-                        <span className="text-zinc-500 dark:text-zinc-400">
-                          {" "}
-                          — {summary}
-                        </span>
-                      )}
-                    </span>
-                    <span className="shrink-0 text-[10px] text-zinc-400">
-                      {formatRelativeTime(event.createdAt)}
-                    </span>
-                  </li>
-                );
-              })}
-            </ul>
-          </div>
-        )}
+        <button
+          type="button"
+          onClick={onTimeline}
+          className="mt-1.5 text-xs font-medium text-blue-700 underline-offset-2 hover:underline dark:text-blue-300"
+        >
+          View timeline
+        </button>
       </div>
     </div>
   );

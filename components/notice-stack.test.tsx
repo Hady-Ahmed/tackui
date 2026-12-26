@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { CookieNotice } from "./cookie-notice";
 import { UpgradedBanner } from "./upgraded-banner";
@@ -27,9 +27,9 @@ import { UpgradedBanner } from "./upgraded-banner";
  */
 
 const NOTICE_TEXT = /We use essential cookies for authentication/;
-const TEAM_LINE = "You're on Team — invites are open.";
-const FALLBACK_LINE =
-  "If your plan hasn't updated yet, give it a few seconds and refresh.";
+const TEAM_LINE = "Activating Team…";
+
+vi.mock("@/lib/billing/use-orgs", () => ({ refreshOrgs: async () => null }));
 
 /** The shared fixed-position host both notices portal into. */
 function stackHost(): HTMLElement {
@@ -125,7 +125,6 @@ describe("NoticeSlot stack", () => {
     fireEvent.click(screen.getByRole("button", { name: "OK" }));
     expect(screen.queryByText(NOTICE_TEXT)).toBeNull();
     expect(screen.getByText(TEAM_LINE)).toBeTruthy();
-    expect(screen.getByText(FALLBACK_LINE)).toBeTruthy();
     expect(stackHost().children).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
     expect(screen.queryByRole("status")).toBeNull();
@@ -143,7 +142,7 @@ describe("NoticeSlot stack", () => {
     );
     expect(stackHost().children).toHaveLength(2);
     expect(screen.getByText(NOTICE_TEXT)).toBeTruthy();
-    expect(screen.getByText("You're on Pro.")).toBeTruthy();
+    expect(screen.getByText("Activating Pro…")).toBeTruthy();
   });
 
   it("mount/unmount cycles reuse the same host — the container never duplicates", () => {

@@ -141,7 +141,7 @@ export async function DELETE(
   if (limited) return limited;
 
   const { id } = await params;
-  const resolved = await resolveCuratedKb(id, user.orgId, user);
+  const resolved = await resolveCuratedKb(id, user.orgId, user, { allowOrphanCleanup: true });
   if ("error" in resolved) return resolved.error;
 
   let error: NextResponse | null;

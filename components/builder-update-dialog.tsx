@@ -1,5 +1,6 @@
 "use client";
 
+import { CREDENTIALS_PAGE_LABEL } from "@/lib/credentials/label";
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import type { PublicAgent } from "@/lib/agents/agents.config";
@@ -273,6 +274,7 @@ export function BuilderUpdateDialog({
           {preview.toolsRemoved.length > 0 && (
             <li>Removes tools: {preview.toolsRemoved.join(", ")}</li>
           )}
+          {preview.connectorsChanged && <li>MCP server requirements changed</li>}
           {preview.knowledgeContractChanged && (
             <li>
               The author&apos;s agent uses a different knowledge setup — your
@@ -319,7 +321,7 @@ export function BuilderUpdateDialog({
             href="/app/credentials"
             className="font-medium underline underline-offset-2"
           >
-            Manage keys
+            Manage {CREDENTIALS_PAGE_LABEL}
           </Link>
         </p>
       ))}

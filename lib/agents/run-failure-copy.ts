@@ -6,7 +6,7 @@
  * only client-side signal for server-minted copy is the exact string.
  *
  * - A `RUN_ERROR` event minted by our runner crosses the wire as
- *   written: one of the two author-actionable constants below becomes
+ *   written: one of the actionable constants below becomes
  *   its `message` verbatim, and the event can carry a `code` (the
  *   mid-run abrupt-end finalizer sets `INCOMPLETE_STREAM`).
  * - A thrown/observable error is flattened by the CopilotKit runtime's
@@ -43,6 +43,9 @@ export const AGENT_ENDPOINT_UNREACHABLE_MESSAGE =
  */
 export const AGENT_CREDENTIAL_UNDECRYPTABLE_MESSAGE =
   `This agent's stored credential can't be decrypted (the encryption key may have changed) — an admin needs to re-save the agent's JWT secret in the agents settings before it can run.`;
+
+export const AGENT_ATTACHMENT_TOO_LARGE_MESSAGE =
+  "This agent rejected the upload size. Try smaller files or send fewer at a time.";
 
 /** The catch-all for every failure with no better signal. */
 export const GENERIC_RUN_FAILURE_MESSAGE =
@@ -99,6 +102,9 @@ export function classifyRunFailure({
   code,
   errorMessage,
 }: RunFailureInput): RunFailureClassification {
+  if (errorMessage === AGENT_ATTACHMENT_TOO_LARGE_MESSAGE) {
+    return { message: AGENT_ATTACHMENT_TOO_LARGE_MESSAGE };
+  }
   const authorActionable = authorActionableRunFailureMessage(errorMessage);
   if (authorActionable) {
     return { message: authorActionable };

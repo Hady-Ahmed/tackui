@@ -25,10 +25,10 @@ bills model requests through that account. TackUI limits cycles and runtime.
 Select a toolkit or workspace connector to add all of its current tools.
 Expand the group to pick individual functions. New selections start at
 **Ask first**. Use the permission menu beside a selected tool to change just
-that tool. The group menu applies to selected tools in that group and the
-**All selected tools** menu applies across the Mission. Both bulk controls
-leave unselected tools unchecked. Review and edit the saved model and tools
-under **Plan → Model and tools → Edit setup** between runs.
+that tool. The group menu applies to selected tools in that group. **Change
+permissions for all selected tools** applies across the Mission, including
+selections hidden by search. Review and edit the saved model and tools under
+**Plan → Model and tools → Edit setup** between runs.
 
 Enable early owner alerts if the Mission should share verified, important
 updates before the next check-in. Email updates have their own opt-in.
@@ -48,9 +48,10 @@ until you stop it, pause it or reach a limit.
 
 For a Friday check-in, an agent can request a Wednesday review and then a
 Monday follow-up. The worker runs the Wednesday review, asks for the Friday
-update, and retains Monday's work unless the agent revises its plan. **Plan**
-shows both upcoming times. **Timeline** records background progress. **Chat**
-shows scheduled check-ins, replies to your messages and requests for help.
+update, and retains Monday's work unless the agent revises its plan.
+**Mission settings** shows both upcoming times. **Timeline** records
+background progress. **Chat** shows your next check-in alongside task
+progress, plus past check-ins, replies to your messages and requests for help.
 A check-in sets the attention badge and can send an opt-in link-only email.
 The check-in time is when a run becomes due. The update arrives when the
 run reports. Worker delays, quiet hours, failures, blocked or paused missions
@@ -61,12 +62,13 @@ resolving a blocker, approval resumes, retries, resuming and topping up an
 exhausted budget can also trigger work. A single cycle can make multiple
 tool calls.
 
-In **Plan**, edit the schedule while waiting, paused or blocked. Changing
-a waiting mission to a new calendar recomputes its next wake. Switching to
-Until done preserves the pending wake. Paused and blocked missions keep
-their status. Edit constraints while waiting or paused to change instructions
-in every future fresh prompt without waking the agent. A chat message instead
-asks for immediate work on a sleeping mission.
+In **Mission settings**, edit the schedule while waiting, paused or blocked.
+The schedule is read-only in other states. Changing a waiting mission to a
+new calendar recomputes its next wake. Switching to Until done preserves
+the pending wake. Paused and blocked missions keep their status. Edit
+constraints in **Plan** while waiting or paused to change instructions in
+every future fresh prompt without waking the agent. A chat message asks for
+immediate work on a sleeping mission.
 
 ## Statuses and transitions
 
@@ -312,7 +314,7 @@ the surface instead of showing a list that can never progress.
 | GET | `/api/missions/:id/timeline` | journal events (`after`, `order=asc\|desc`) | `missionRead` |
 | GET | `/api/missions/:id/artifacts` | artifact metadata, newest first (no storage keys) | `missionRead` |
 | GET / POST | `/api/missions/:id/triggers` | list or create event triggers with `{source, label}` | `missionRead` / `missionMutate` |
-| PATCH / DELETE | `/api/missions/:id/triggers/:triggerId` | rotate a bearer token, save an Etsy signing secret, or remove the trigger | `missionMutate` |
+| PATCH / DELETE | `/api/missions/:id/triggers/:triggerId` | rename a trigger, rotate a bearer token, save an Etsy signing secret, or remove the trigger | `missionMutate` |
 | POST | `/api/internal/mission-triggers/:triggerId` | receive a signed Etsy webhook or a bearer-authenticated generic webhook | `missionTrigger` |
 | POST | `/api/missions/:id/steer` | `{message, interrupt?}` | `missionMutate` |
 | POST | `/api/missions/:id/pause` | pause now, or queue the command while running | `missionMutate` |
@@ -456,8 +458,9 @@ signed link.
 - **Download.** `GET /api/artifacts/:id` accepts either the owner's session
   (rows are matched by user/org) or a mission token bound to the artifact's
   mission. A token for another mission is a 403 even if the id leaks.
-  Raster images render `inline`; everything else is `attachment` with an
-  RFC 5987 filename. Responses carry `Cache-Control: private, no-store`,
+  Raster images render `inline`. Requests with `?download=1` and all other
+  file types use `attachment` with an RFC 5987 filename. Responses carry
+  `Cache-Control: private, no-store`,
   `X-Content-Type-Options: nosniff`, and `Content-Security-Policy: sandbox`.
   The bucket key never leaves the server. The proxy bypasses the cookie gate
   for this route (the route does its own token/session check) but the global
@@ -539,10 +542,10 @@ original task restrictions and the next cycle receives the answer. A user
 pause stays in effect when an answer arrives.
 
 The tool resolver checks the Mission’s current selection, the platform
-catalog and workspace MCP connectors. A blocked owner can select available
+catalog and workspace MCP servers. A blocked owner can select available
 functions in Plan and then choose **Check again** on the card. Admins
-manage toolkit enablement and workspace connector configuration. A
-recreated connector gets a new ID. Select functions from its new group
+manage built-in toolkit enablement and configure shared servers from
+**Workspace → MCP servers**. A recreated server gets a new ID. Select functions from its new group
 before checking again.
 
 ## Tool approvals
@@ -598,12 +601,13 @@ The dispatcher keeps `mission_report`, `recall_mission_memory`, and
 
 ## UI shell (`/app`)
 
-The app keeps its single `ChatShell` surface; missions are a section of the
-existing sidebar and a view in the main pane, not a new route tree.
+The app keeps its single `ChatShell` surface. The sidebar's **Missions** tab
+opens mission history and switches the main pane to the selected mission.
 
-- **Sidebar.** The expanded sidebar lists missions under the agents:
+- **Sidebar.** **Missions** has its own **New mission** action. The tab shows
+  an attention count when a mission needs the owner. Its list puts
   needs-attention first, then running, queued/waiting, paused, completed,
-  and failed/cancelled. A row carries the agent avatar with a status dot,
+  and failed/cancelled. A row carries an initial with a status dot,
   the title, a live subtitle ("Needs you", the current activity, the next
   wake, or a pause reason), and `cycles_used / max_cycles`. A `blocked`
   mission stays in the needs-you count and keeps its amber row/tile state
@@ -622,14 +626,16 @@ existing sidebar and a view in the main pane, not a new route tree.
   loading or disabled; the client-side `missionThreadIds` filter is a second
   layer. The runtime's thread APIs still work for replay, while the
   server-side guards above remain the authority.
-- **New mission dialog.** Set the goal, schedule, model, optional tools,
-  quiet hours and notifications. **Advanced settings** keeps the default
+- **New mission dialog.** Describe the goal and choose a model first.
+  Schedule, optional tools, quiet hours and notifications sit below.
+  **Start mission** or **Schedule mission** stays visible while the form scrolls.
+  **Advanced settings** keeps the default
   limits of 100 cycles and 60 minutes per cycle editable. The minimum
   interval between work sessions is five minutes. Creating a Mission
   selects it in the workspace.
 - **Mission view.** The sticky header shows the title with Rename/Delete
-  actions, status pill, model, current activity, budget, next wake, last
-  update, and email toggle, with Pause/Resume/Reopen/Retry/Stop controls. The
+  actions, status pill, model, current activity, last update, and email toggle,
+  with Pause/Resume/Reopen/Retry/Stop controls. The
   title can be edited in place (PATCH mirrors it to the mission thread), and
   Delete asks for confirmation through the shared `ConfirmDialog`; deleting
   a live mission surfaces the server's 409 message, and deleting the active
@@ -645,7 +651,9 @@ existing sidebar and a view in the main pane, not a new route tree.
   are Chat, Plan, Artifacts, and Timeline, exposed as a proper tablist with
   `role="tab"`/`role="tabpanel"` wiring; the chat pane stays mounted while
   another tab is shown, preserving draft and scroll state.
-  - **Chat** renders the curated `mission_messages` thread as markdown
+  - **Chat** shows the number of completed tasks and, for a scheduled mission
+    that's active, the next check-in in its configured timezone. It renders the
+    curated `mission_messages` thread as markdown
     (`ReactMarkdown` + GFM, with `dir="auto"`), with the open blocker card
     above it. Older history loads on demand in 50-message pages while
     preserving scroll position, and new messages only auto-scroll when the
@@ -654,27 +662,37 @@ existing sidebar and a view in the main pane, not a new route tree.
     showing the resolver's reason, actor, candidates, and a "Check again"
     action, or the approval card (action, arguments, note, Accept/Deny).
     Accept/Deny is disabled while a request is in flight; a budget error
-    leaves the card open for a top-up.
-  - **Plan** shows the goal, success criteria, constraints, the ranked
-    tasks with priorities, dependencies and deadlines, and the dossier's
-    decisions and notes.
+    leaves the card open for a top-up. A short activity status links to
+    Timeline for run details. When a run is queued to retry after a failure,
+    that status shows the retry timing.
+  - **Plan** opens with ranked tasks, including priorities, dependencies and
+    deadlines. Below are the setup, goal, success criteria, constraints, run
+    budget, and the dossier's decisions and notes.
+  - **Mission settings** opens from the header. Review or edit the check-in
+    schedule, manage early alerts, and expand **Run when something happens**
+    to manage triggers.
   - **Artifacts** lists the mission's saved files from
     `GET /api/missions/:id/artifacts`: raster images render as inline
-    previews through the authenticated download route, other MIME types show
-    a type tile, and every card carries name, MIME, size, producing cycle,
+    previews through the authenticated download route. Click an image to
+    open a full-size preview with **Download image**. Other MIME types show
+    a type tile. Every card carries name, MIME, size, producing cycle,
     and a download link. The tab fetches on open, polls every 5 s only while
     the mission is `queued`/`running`/`waiting`, and fetches once more when
     the status changes; terminal missions do not poll. 401/404/503 stop the
     poll and show the reason.
-  - **Timeline** shares one initial fetch with the Chat activity panel. If
-    loading fails, Retry starts a new request. The tab seeds the newest
-    200 journal events, groups them by cycle
-    newest-first, pages older history on demand, and expands tool
-    calls/results behind a disclosure. Payload keys that look like
-    credentials — including inside the JSON strings tool args/results arrive
-    as — are redacted recursively, and long values are truncated before
-    rendering.
-  Banners explain a paused mission by reason, a failed last cycle, and a
+  - **Timeline** loads on first open. If loading fails, Retry starts a new
+    request. The tab seeds the newest 200 journal events and pages older
+    history on demand. The latest work session appears first, with each
+    session's events in the order they happened. A tool entry shows its approval
+    decision and result together when those events can be matched. Current
+    approvals record the call IDs. For earlier records, Timeline uses the
+    action name only when it identifies one call in the approval window.
+    **Technical details** preserves each recorded call, including repeats
+    from a resumed approval, as well as the raw approval and result
+    payloads. Report callbacks and transport endings are available in the
+    session's technical details. Credential-shaped keys are redacted
+    recursively, and long values are truncated before rendering.
+  Banners explain a paused mission by reason, a terminal failure, and a
   running mission whose lease heartbeat is older than the detail's
   `leaseStaleAfterMs` ("worker unavailable — retrying"). Resume is offered
   whenever the mission has budget headroom (`cyclesUsed < maxCycles`); a
@@ -864,9 +882,10 @@ for a decision still use the existing blocker or approval card in Chat, with
 their own immediate notifications.
 
 An alert appears in Chat as an **Important update**, flags the sidebar on its
-next refresh, and records a Timeline entry. Enable **Allow early alerts
-for important updates** in **Notifications** to grant this tool. An alert
-can arrive during quiet hours while a cycle is already running.
+next refresh, and records a Timeline entry. Enable **Allow early alerts**
+when creating the mission or in **Mission settings → Notifications** between
+work sessions. An alert can arrive during quiet hours while a cycle is
+already running.
 
 The agent supplies a stable key for each update. A retry with the same key
 reuses the existing Chat message. The limit is three new alerts per mission
@@ -962,25 +981,34 @@ check-in schedule continues from its existing calendar.
 
 ## Event triggers
 
-Open an existing mission and choose **Plan → Event triggers**. Add a trigger
-and tell the agent in its goal or standing instructions what to do when the
-event arrives. A mission can have up to ten triggers. Keep ongoing work on a
-daily or weekly schedule for owner check-ins. A finite mission accepts events
-while active and returns HTTP 410 for new deliveries after it ends.
+The mission owner opens **Settings → Run when something happens** to add a
+trigger. Tell the agent in its goal or constraints what to do when the
+event arrives. The agent can request another work session through a run
+report. Trigger creation is an owner setting. A mission can have up to
+ten triggers. Use daily or weekly check-ins for an ongoing assignment.
+A finite mission accepts events while active and returns HTTP 410 for new
+deliveries after it ends.
 
-- **Generic webhook.** Save the endpoint URL and the bearer token shown on
-  creation. The trigger card includes an example request. Configure the sender to POST JSON with
+- **Generic webhook.** Enter a name and choose **Add webhook**. Save the endpoint
+  URL and bearer token shown on creation. The trigger card includes an example
+  request. Configure the sender to POST JSON with
   `Authorization: Bearer <token>` and an `Idempotency-Key` unique to the
   event. Reuse the same key when retrying. For example, send
   `{"type":"order.created","data":{"orderId":"123"}}`. The body limit is 8 KB.
-  Rotate the token in Plan if you lose it or need to replace it.
-- **Etsy paid order.** Connect your shop in **Connections**, then add an
-  **Etsy paid order** trigger. In the Etsy developer Webhook Portal, register
+  Rotate the token in mission settings if you lose it or need to replace it.
+- **Etsy paid order.** Connect your shop in **Connections**, then expand
+  **Provider integrations**, name the trigger and choose **Add Etsy trigger**.
+  In the Etsy developer Webhook Portal, register
   the public HTTPS endpoint for `order.paid` and paste its signing secret
-  into Plan. TackUI verifies the signature, timestamp, and connected shop.
+  into mission settings. TackUI verifies the signature, timestamp, and
+  connected shop.
   The agent receives the shop and receipt IDs. Fetching order details
   requires an attached tool with the appropriate Etsy permissions.
   [Etsy webhook documentation](https://developers.etsy.com/documentation/essentials/webhooks/)
+
+Use **Rename** on either kind of trigger to change its name. New deliveries
+carry the updated name. The webhook URL, credentials, and queued deliveries
+are preserved.
 
 A new delivery returns HTTP 202 and a duplicate returns HTTP 200. A full queue
 returns HTTP 429 with `Retry-After`. The worker takes up to eight events per

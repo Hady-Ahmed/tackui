@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useId, useState } from "react";
+import { CREDENTIALS_PAGE_LABEL } from "@/lib/credentials/label";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import {
   filterTools, groupModelsByProvider, groupToolsByToolkit, modelKeyState, toolKeyState,
   type BuilderToolOption, type CredentialsState, type PlatformModel,
@@ -46,16 +47,16 @@ const NO_CREDENTIALS: CredentialsState = { hasKey: {}, catalog: {} };
 export interface MissionSetupDraft {
   model: MissionModel | null;
   tools: MissionTool[];
-  ownerAlerts: boolean;
 }
-export const EMPTY_MISSION_SETUP: MissionSetupDraft = { model: null, tools: [], ownerAlerts: false };
+export const EMPTY_MISSION_SETUP: MissionSetupDraft = { model: null, tools: [] };
 const OPTIONS = { allow: "Allow automatically", ask: "Ask first" } as const;
 
 export function MissionSetupFields({
-  value, onChange,
+  value, onChange, children,
 }: {
   value: MissionSetupDraft;
   onChange: (setup: MissionSetupDraft) => void;
+  children?: ReactNode;
 }) {
   const models = useCatalog<{ models: PlatformModel[] }>("/api/models");
   const catalog = useCatalog<{ tools: BuilderToolOption[] }>("/api/tools");
@@ -71,6 +72,10 @@ export function MissionSetupFields({
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const id = useId();
+  const selectedCount = value.tools.length;
+  const bulkPermissionLabel = selectedCount === 1
+    ? "Change permissions for 1 selected tool"
+    : `Change permissions for all ${selectedCount} selected tools`;
   const modelValue = value.model ? JSON.stringify([value.model.provider, value.model.id]) : "";
   const model = models.data?.models.find((option) => option.provider === value.model?.provider && option.id === value.model.id);
   const modelKey = model && credentialData ? modelKeyState(model, credentials) : null;
@@ -127,23 +132,34 @@ export function MissionSetupFields({
         {modelKey?.status === "missing" && (
           <p className="text-xs text-amber-700 dark:text-amber-300">
             This model needs your {modelKey.providerLabel} key.{" "}
-            <a className="underline" href="/app/credentials" target="_blank" rel="noreferrer">Open credentials</a>
+            <a className="underline" href="/app/credentials" target="_blank" rel="noreferrer">Open {CREDENTIALS_PAGE_LABEL}</a>
           </p>
         )}
         <p className="text-xs text-zinc-500 dark:text-zinc-400">Your model provider bills usage through your configured account.</p>
       </div>
 
+      {children}
+
       <fieldset className="min-w-0 space-y-2">
         <legend className="text-sm font-medium">Tools <span className="font-normal text-zinc-500">(optional)</span></legend>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <input type="search" aria-label="Search tools" placeholder="Search tools…" className={`${CONTROL} min-w-0 flex-1`}
-            value={query} onChange={(event) => setQuery(event.target.value)} />
-          {value.tools.length > 0 && <Permission label="All selected tools"
-            onChange={(permission) => changePermission(permission, () => true)} />}
-        </div>
-        <p className="text-xs text-zinc-500 dark:text-zinc-400">{value.tools.length} selected. New selections start with Ask first.</p>
+        {selectedCount > 0 && (
+          <div className="space-y-1.5 rounded-lg border border-zinc-200 bg-zinc-50 p-2.5 dark:border-zinc-800 dark:bg-zinc-950">
+            <label className="flex flex-wrap items-center justify-between gap-2 text-sm font-medium">
+              {bulkPermissionLabel}
+              <Permission label={bulkPermissionLabel} placeholder="Choose permission"
+                describedBy={`${id}-bulk-permissions`}
+                onChange={(permission) => changePermission(permission, () => true)} />
+            </label>
+            <p id={`${id}-bulk-permissions`} className="text-xs text-zinc-600 dark:text-zinc-400">
+              Includes selected tools hidden by search.
+            </p>
+          </div>
+        )}
+        <input type="search" aria-label="Search tools" placeholder="Search tools…" className={`${CONTROL} w-full`}
+          value={query} onChange={(event) => setQuery(event.target.value)} />
+        <p className="text-xs text-zinc-500 dark:text-zinc-400">New selections start with Ask first.</p>
         {catalog.error && <CatalogError message="Could not load toolkits." retry={catalog.retry} />}
-        {connectors.error && <CatalogError message="Could not load connectors." retry={connectors.retry} />}
+        {connectors.error && <CatalogError message="Could not load MCP servers." retry={connectors.retry} />}
         {[...toolkitGroups, ...connectorGroups].map((group) => {
           const groupKey = JSON.stringify([group.kind, group.toolkit]);
           const inGroup = (tool: MissionTool) => tool.kind === group.kind && tool.source === group.toolkit;
@@ -196,30 +212,24 @@ export function MissionSetupFields({
           </div>
         ))}
       </fieldset>
-      <fieldset className="space-y-1">
-        <legend className="text-sm font-medium">Notifications</legend>
-        <label className="flex items-start gap-2 text-sm">
-          <input className="mt-1" type="checkbox" checked={value.ownerAlerts}
-            onChange={(event) => onChange({ ...value, ownerAlerts: event.target.checked })} />
-          Allow early alerts for important updates
-        </label>
-      </fieldset>
     </div>
   );
 }
 
-function Permission({ label, value, onChange }: {
+function Permission({ label, value, placeholder = label, describedBy, onChange }: {
   label: string;
   value?: MissionToolPermission;
+  placeholder?: string;
+  describedBy?: string;
   onChange: (permission: MissionToolPermission) => void;
 }) {
   return (
-    <select aria-label={label} className={`${CONTROL} max-w-full`} value={value ?? ""}
+    <select aria-label={label} aria-describedby={describedBy} className={`${CONTROL} max-w-full`} value={value ?? ""}
       onChange={(event) => {
         const permission = event.target.value;
         if (permission === "allow" || permission === "ask") onChange(permission);
       }}>
-      {value === undefined && <option value="">{label}</option>}
+      {value === undefined && <option value="">{placeholder}</option>}
       <option value="allow">{OPTIONS.allow}</option>
       <option value="ask">{OPTIONS.ask}</option>
     </select>
@@ -235,7 +245,6 @@ function CatalogError({ message, retry }: { message: string; retry: () => void }
 export function MissionSetupSummary({ mission }: { mission: {
   model: MissionModel;
   tools: MissionTool[];
-  ownerAlerts: boolean;
 } }) {
   return (
     <div className="space-y-2 text-sm">
@@ -249,7 +258,6 @@ export function MissionSetupSummary({ mission }: { mission: {
           ))}
         </ul>
       ) : <p>No external tools selected.</p>}
-      <p>Early alerts {mission.ownerAlerts ? "enabled" : "disabled"}</p>
     </div>
   );
 }

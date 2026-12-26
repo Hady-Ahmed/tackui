@@ -26,6 +26,27 @@ import {
 } from "@/lib/agents/run-gate";
 import { runWithRunnerContext } from "@/lib/auth/request-context";
 import { missionRunThreadResponse } from "@/lib/missions/thread-guard";
+import { readBoundedBytes } from "@/lib/attachments/bytes";
+
+// Chat files use the separate bounded upload route. Allow room for long
+// text/tool histories while putting a ceiling on JSON parsing and clones.
+const MAX_CHAT_REQUEST_BYTES = 16 * 1024 * 1024;
+
+async function boundedChatRequest(request: Request): Promise<Request | Response> {
+  if (request.method !== "POST" || !request.body) return request;
+  const tooLarge = () => Response.json({ error: "The conversation request is too large." }, { status: 413 });
+  if (Number(request.headers.get("content-length")) > MAX_CHAT_REQUEST_BYTES) return tooLarge();
+  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(45_000)]);
+  const bytes = await readBoundedBytes(request.body, MAX_CHAT_REQUEST_BYTES, signal).catch((error) => {
+    if (signal.aborted) return undefined;
+    throw error;
+  });
+  if (signal.aborted) return Response.json({ error: "The conversation request timed out." }, { status: 408 });
+  if (!bytes) return tooLarge();
+  return new Request(request.url, {
+    method: request.method, headers: request.headers, signal: request.signal, body: new Uint8Array(bytes),
+  });
+}
 
 /**
  * Extract the agent id from a run- or suggest-shaped request path, e.g.
@@ -181,6 +202,9 @@ async function handler(request: Request): Promise<Response> {
         return Response.json({ error: "Unauthorized" }, { status: 401 });
       }
       userId = user.id;
+      const bounded = await boundedChatRequest(request);
+      if (bounded instanceof Response) return bounded;
+      request = bounded;
 
       // A mission thread is run only by the mission worker (which calls
       // runner.run() directly). Letting a browser run it would bypass the
@@ -303,6 +327,9 @@ async function handler(request: Request): Promise<Response> {
     // applies.
     const syntheticUser = await getSyntheticAdmin();
     userId = syntheticUser.id;
+    const bounded = await boundedChatRequest(request);
+    if (bounded instanceof Response) return bounded;
+    request = bounded;
     if (isRunRequest) {
       const missionThread = await missionRunThreadResponse(request);
       if (missionThread) return missionThread;

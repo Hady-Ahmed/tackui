@@ -261,20 +261,26 @@ them in one transaction and advancing one revision. Upgrade AgentOS
 alongside the web app to use this combined write. Older AgentOS versions
 use the individual catalog endpoints and can report a partial save.
 After a timeout, reload the catalog to confirm what saved before retrying.
-Platform env-key state is **not** displayed
-row-wise — builder runs are 100% BYOK, so "is `OPENAI_API_KEY` set?"
-answers nothing an enabler cares about; it surfaces only at the Test
-button (below), the one place the platform key does work. It returns as
-a per-provider column when the Phase 3 tier/publishing wakes.
+The expanded provider shows any server key needed for Test. Builder runs
+use the runner's own credentials, so model configuration can be saved
+even when the server key is missing.
 
-- ** tackui never talks to the AgentOS admin API from the browser** —
-  the page goes through tackui's proxy routes (`GET/PUT
-  /api/admin/platform/catalog`, `POST /api/admin/platform/test-model`),
+- **TackUI proxies the AgentOS admin API** — the page uses
+  `GET/PUT /api/admin/platform/catalog`, `GET /api/admin/platform/model-lookup`,
+  and `POST /api/admin/platform/test-model`,
   which mint the service token server-side. The AgentOS JWT secret
   never reaches the browser.
-- **Model editing is a per-provider row editor** — each model id is its
-  own input with inline Test/remove, `+ Add model id` appends, and
-  multi-line pastes split into rows; `Clear all` empties a provider's
+- **Model editing is a per-provider row editor** — **Browse models** loads
+  the provider’s live list on demand and lets an admin search by name or ID.
+  It supports OpenAI, Anthropic, Gemini, DeepSeek, Groq, and OpenRouter using
+  the agent builder's server key. OpenRouter also offers its public catalog
+  without a key. OpenAI, Anthropic, and Groq respect their server-side base
+  URL overrides. A listing is discovery information. Use Test to check a
+  specific model ID and API variant. **Add custom ID** is available for
+  every available provider, including private models and Azure deployments.
+  Provider documentation links are available independently of live lookup.
+  Each ID is an editable input with inline
+  Test/remove, multi-line pastes split into rows, and `Clear all` empties a provider's
   rows in one click (rendered only when ids exist, no confirmation —
   nothing persists until Save). Grammar
   `model-id[:key=value …]` (bare ids inside a provider's own
@@ -295,10 +301,11 @@ a per-provider column when the Phase 3 tier/publishing wakes.
   as defense-in-depth; the derivation lives in the pure helper
   `components/platform-admin-catalog.ts`.
 - **Test button** — one "hi" completion straight to the provider through
-  the platform's own env key, answering "does this model id exist and
-  does the platform key work?" before the admin enables it. Disabled
-  (with a tooltip) when the provider's platform env key isn't set —
-  runner keys are unaffected either way (BYOK runs bring their own).
+  the platform's own env key. The provider panel says which server
+  variable enables Test, or whether Admin testing is unavailable for the
+  provider. **Passed** means the provider accepted the model request, and
+  failures show the reason. Try the model in an agent to verify the full
+  chat flow.
 - **Full-state replace:** PUT sends every provider/toolkit row; writes
   bump the AgentOS catalog revision and the registry rebuilds on the
   next request — changes go live without a restart. Disabling an
@@ -306,7 +313,7 @@ a per-provider column when the Phase 3 tier/publishing wakes.
   provider/toolkit the deployment can no longer produce (an agno
   upgrade dropped it) is accepted as the legit dead-row clear — enabling
   one is a 400. "No longer available" provider rows render non-editable
-  and offer no "Add model id" — their ids can only be cleared (per-row
+  and offer no "Add custom ID" — their ids can only be cleared (per-row
   ✕ or Clear all), which saves as `enabled: false` and clears the row.
 - **Soft warnings on a successful save:** the PUT response can carry a
   `warnings` array — the platform's soft notes (skipped rows, normalized
@@ -319,11 +326,14 @@ a per-provider column when the Phase 3 tier/publishing wakes.
   view when it appears: the Save bar is sticky at the bottom, so a save
   from deep in the catalog must not strand the confirmation above the
   fold while the green notice's 8s clock runs (#631).
-- **The disable warning tracks a pending disable** — "Disabling this
-  toolkit stops agents that use it" appears only while a saved-on
-  toolkit is unticked (nothing persists until Save): enabled rows are
-  quiet at rest, re-ticking clears it, and the post-save refresh — now
-  off — removes it. Ticking a saved-off toolkit never shows it (#632).
+- **Toolkit availability takes effect on Save.** The **Enabled** filter
+  and count use the saved catalog. A changed row shows **Will enable on
+  save** or **Will disable on save**. The disable warning explains that
+  agents using the toolkit will lose access to its tools after saving.
+- **Toolkit search matches names and capabilities.** Cards use readable
+  names and indicate when a toolkit needs an API key, other credentials,
+  or a connected account. **Details** keeps the toolkit ID, function names,
+  and credential fields available for troubleshooting.
 - **Tool gating is deliverable-gated:** a toolkit whose credential envs
   have no delivery path (a cred-shaped env with no matching constructor
   arg) stays visible but can't be enabled.
@@ -493,9 +503,10 @@ all (404, not 403 — no existence oracle for foreign rows).
 - **Publishing is presence-based, not value-based.** `configChanged` —
   the trigger for a config publish — is decided from which config
   fields the body *carries*: `instructions`, `model`, `tools`,
-  `connectors` (any one present republishes the full config, unpatched
+  `connectors` and `knowledgeBase`. Recipe fields republish the config, unpatched
   fields preserved from the stored config/snapshot — a row that predates
-  the snapshot contract 409s instead). Carried values are
+  the snapshot contract 409s instead. A knowledge-only change can apply
+  directly to the current config when the snapshot exists. Carried values are
   never compared against the stored config, and the `current_version`
   CAS guard serializes concurrent edits — it does not dedupe same-value
   patches. A non-form caller (a script, a second API client) that
@@ -543,6 +554,12 @@ deleting a member's builder agent from the agents page) auto-unpublishes
 with the same ordering and failure posture.
 
 ## Publishing to the catalog (#416 — publish core)
+
+The editor's **Publish to catalog** action uses the saved agent. Save pending
+changes first. Once the listing is live, the same action becomes **Manage
+listing**. Only **Save changes** stays visible while scrolling the editor.
+The publish form labels the catalog title **Listing name**. See [the catalog UI](./catalog.md#publish--catalog-ui-414) for the card
+preview, document sharing, and install actions.
 
 A builder agent can be published to the catalog as a **builder-origin
 listing** (`agent_templates.origin = 'builder'`, migration 0019). The
@@ -776,6 +793,15 @@ install created it with).
 
 ### The optional author-documents merge (#436)
 
+The source listing must share the author's currently attached base.
+The installer must be able to manage the destination base. Both rules
+are checked server-side before any documents copy. The installer can
+change the base their agent searches from **Change knowledge base** in
+Agents or on the installed catalog card when knowledge is unlocked.
+For a locked install, configuration updates preserve the installed
+attachment and document contents. Document merges are unavailable when
+either the listing or the installed copy is locked.
+
 The request body may carry `{ mergeDocuments: true }` — the update
 dialog's checkbox (default UNCHECKED: the corpus is the installer's
 property; additions to it are opt-in per update even though they are
@@ -861,7 +887,7 @@ per the standing ops note, never split this release.
 Dialog contract (#435 + #436): the checkbox renders below the
 structural-facts list — unchecked by default, labeled "Also add the
 author's new knowledge-base documents (adds only — never removes
-yours.)", shown ONLY when `knowledgeMergeAvailable` (BOTH snapshots
+yours.)", shown only for a listing with an explicit grant and when `knowledgeMergeAvailable` (both snapshots
 carry a knowledge contract — presence, not equality: a mismatched pair
 is exactly the merge request the route refuses with the embedder copy;
 no corpus on either side → no checkbox). The facts list does NOT change
@@ -986,7 +1012,7 @@ Preview facts and where they come from:
   from the tool's `provider` or derived from the dep key). The gate
   ignores `platformFallback` (tier dormancy), so a keyed tool is a
   genuine need either way. Each need renders "adds X, which needs a Y
-  key — Manage keys", linking to /app/credentials; the run gate stays
+  key — Manage API keys & tokens", linking to /app/credentials; the run gate stays
   the runtime backstop.
 
 The preview is attached only when BOTH snapshots parse (fail-closed — a
@@ -1014,6 +1040,10 @@ claim), and the same accepted-imprecision family as the meta-only-edit
 badge above.
 
 ## Run gate — `lib/agents/run-gate.ts`
+
+In Chat, missing credentials and connections have separate actions that
+open the relevant provider's setup. **Back to conversation** restores the
+same thread with the draft ready to send again.
 
 `checkBuilderRunGate(user, agentId)` is called by the copilotkit route
 for **every** run request, before anything reaches a backend. Only
@@ -1271,8 +1301,8 @@ requirements; runners keep their keys here.
 The builder page surfaces the key state as badges (model/tool rows) and
 inline connect forms — one password input per field of the provider's
 contract, save gated on every field being filled (a partial contract
-can't be saved). The dedicated **`/app/credentials` ("API keys") page**
-(`components/credentials-page.tsx`, linked from the account menu) is the
+can't be saved). The dedicated **`/app/credentials` ("API keys & tokens") page**
+(`components/credentials-page.tsx`, linked from Account settings) is the
 management surface: saved rows always render (multi-field rows show the
 field count) and carry an **Edit** button that opens the contract's form
 in place (one row edits at a time; blank inputs mean "keep the current
@@ -1289,7 +1319,7 @@ suppressed — Edit stays hidden — instead (a row the incomplete catalog
 can't see is unreadable, not removed; the transient banner above the list
 carries that state), so the permanent-looking copy never contradicts it.
 
-## Connectors — `lib/connectors/connector-store.ts`
+## MCP servers — `lib/connectors/connector-store.ts`
 
 The org-level MCP server registry ("connect an MCP server"). Admins
 configure once per org; builder agents reference connectors **by stable
@@ -1351,8 +1381,32 @@ connector id the component's config doesn't declare is refused
   upgrade a deployment that predates the registry, re-publish
   (re-save) every builder agent that uses connectors.
 
-The admin UI is the Connectors section on `/agents`
-(`components/connectors-admin.tsx`).
+**Platform-approved servers.** In **Admin settings → MCP servers**, platform
+admins maintain a directory of endpoint URLs, display names, setup
+instructions, and the authentication mode for catalog agents. Workspace
+owners and admins can still configure workspace connections for their own
+agents. Publishing checks those saved workspace endpoints against the approved
+directory. A catalog copy uses a separate platform directory ID in its
+AgentOS config. A keyless endpoint is usable immediately. A token-protected
+endpoint uses a bearer token saved by the runner in **API keys & tokens**. The
+publisher’s workspace token is kept in their workspace. Removing approval
+pauses catalog copies that use the directory ID and keeps workspace
+connections in place. Re-approving the same URL restores the original ID.
+
+Manage MCP servers from the workspace switcher. In solo mode the Agents page
+links to the same workspace surface. Set a name and a Streamable HTTP
+endpoint URL, and add a bearer token if the server requires one. **Test
+connection** lists the tools exposed by the saved server. The builder's
+**MCP servers** picker links to that page in a new tab so an existing agent
+draft stays open. It shows **Workspace token saved** when a shared token is
+available. The publish form lists the approved endpoints for which each
+catalog user will need to add a personal token. OAuth account connections
+such as Etsy stay in Account settings and are personal to each user.
+
+Removing a server may stop agents and missions that use it. A replacement
+has a new ID, so it must be selected in the affected builder agents or
+mission plans. For catalog copies created before direct approved endpoints, use **Set up MCP servers** to reconnect
+the existing recipe.
 
 ## Database (migrations `0013_agent_builder.sql` + `0014_credential_fields.sql`)
 
@@ -1374,10 +1428,9 @@ The admin UI is the Connectors section on `/agents`
 - Migration `0019_builder_publish.sql` (publish core, #416) adds the
   catalog side: `agent_templates.origin` (`'platform'` DEFAULT) +
   `source_agent_id`/`author_user_id`/`author_org_id` and the partial
-  UNIQUE index on `source_agent_id` (one listing per agent), plus
-  `knowledge_bases.shareable_on_publish` (see
-  [knowledge-bases.md](./knowledge-bases.md)). Additive throughout —
-  old code keeps writing platform rows via the DEFAULT.
+  UNIQUE index on `source_agent_id` (one listing per agent).
+  Migration 0042 adds the listing's optional document grant. See
+  [Knowledge bases](./knowledge-bases.md#sharing-documents-in-the-catalog).
 
 ## UI surface
 
@@ -1401,11 +1454,20 @@ The admin UI is the Connectors section on `/agents`
   (author-only — the backend PATCH/DELETE 403 anyone else; org admins
   get no override). Custom agents, connector management, and deletes are
   org-admin gated.
-- The builder form: name/description/instructions + model picker
+- The builder form starts with name, description, and instructions. The
+  optional **General Assistant** preset fills these fields with editable
+  defaults. **Create a starter agent** in an empty chat workspace opens
+  the form with this preset applied.
+- The model picker
   (populated from `GET /api/models` — the server-side proxy to the
-  AgentOS `/platform/models` catalog, grouped by provider, defaulting to
-  the first model — builder runs are 100% BYOK, there is no
-  platform-key preference) + tool palette (loaded from `GET /api/tools`
+  AgentOS `/platform/models` catalog) groups models by provider. It
+  defaults to a model whose provider has a saved key when possible. The
+  starter preset also selects the model when the catalog offers only one.
+  When the selected model needs a key to chat, the picker explains how
+  to get one and links to the provider's key page where available. The
+  **Add key** button opens the inline form. The agent can be saved before
+  the key is set up.
+- The tool palette (loaded from `GET /api/tools`
   — the server-side proxy to the AgentOS `/platform/tools` catalog —
   with key-state badges) + connector palette. `GET /api/credentials`
   and `GET /api/connectors` feed the badges.
@@ -1488,17 +1550,21 @@ The admin UI is the Connectors section on `/agents`
 - **Plan-cap 402:** the create route's `PLAN_AGENT_LIMIT` 402 opens the
   upgrade dialog for admins (checkout is org-admin gated) and shows the
   error + a pointer to their org admin for members.
-- A successful save navigates to `/app?agent={id}` — the agent is
-  immediately runnable in chat (subject to the run gate). Delete stays
-  on the page and refreshes the table.
-- The chat sidebar has one agent entry point: a plus-glyph "Add agent"
-  icon (member-visible) linking to `/agents?add=1` — the add panel open,
-  builder form by default.
-- **`/admin`** (`app/admin/page.tsx`) — the platform admin page, one
-  surface with three tabs (`components/admin-nav.tsx`): "Catalog & users"
-  (`/admin`), "Models" (`/admin?tab=models`) and "Tools"
-  (`/admin?tab=tools`); the latter two render
-  `components/platform-admin.tsx` in place with one shared Save. The
+- Creating an agent opens it in chat. In edit mode, **Save changes**
+  stays visible while scrolling and confirms the save in place. **Open
+  in chat** becomes available when the editor has no unsaved changes.
+  Tools and connectors start collapsed and show selection counts.
+- The chat sidebar's **Add agent** menu can open the create form. For
+  builder agents the viewer authored, a pencil opens the edit form
+  directly. The pencil is visible on the active agent and on touch
+  devices, and appears on hover or keyboard focus on other editable rows.
+  **Close editor** returns focus to the Agents list. **Back to chat**
+  preserves the original conversation even after closing the editor.
+  **Open in chat** resumes it when editing that conversation's agent.
+- **`/admin`** (`app/admin/page.tsx`) — the platform admin page with
+  **Catalog** (`/admin`), **Models** (`/admin?tab=models`), **Tools**
+  (`/admin?tab=tools`), and **Users** (`/admin?tab=users`). Models and Tools
+  render `components/platform-admin.tsx` in place with one shared Save. The
   active tab is URL state and the gate/loading branch is shared. The
   account menu's single Admin settings entry opens `/admin`; the builder's
   admin-only link opens the Models tab directly. See the section below.
@@ -1988,92 +2054,26 @@ half shipped in #235; the builder UI's Knowledge section and the run-gate
   contract — exactly one item rides the run (the first delivery
   survives, matching the model-wins convention above). Without knowledge
   in the snapshot the check is a passthrough.
-- **The builder form's Knowledge section (#236, reworked by #376)** — the
-  section is an ATTACHMENT PICKER plus a live view of the attached KB,
-  inside a capability-gated frame shared by both modes. The picker: a
-  `<select>` listing the org's KBs (`GET /api/kb`, oldest first) plus the
-  "No knowledge base" option, with an explicit action button in edit mode
-  whose label is the verb the (selected, attached) pair implies — attach /
-  switch / detach, ONE publish per click through the attachment route; the
-  selection snaps back to the attached truth on every resolve (a failed
-  action's selection stays so its error is retryable in place). A failed
-  KB-list fetch keeps the picker (none option only) under an error banner
-  with Retry — a failed list fetch must never read as "no knowledge bases
-  exist". The "Create a knowledge base →" link-out points at `/knowledge`:
-  creating, renaming and deleting KBs live ONLY on that page, never in the
-  agent form. Create mode STAGES the choice: no agent id exists, so
-  nothing publishes pre-save — the picker renders with a per-KB note
-  ("… is attached when you save the agent."), and the save flow POSTs the
-  agent and then PUTs the attachment against the CREATED agent's
-  attachment route. A failed staged attach keeps the form open: the agent
-  exists (the submit button disables, so a second click can never create a
-  duplicate) and an amber block offers Retry (re-fires the idempotent PUT)
-  and Skip (abandon the attach, open the created agent unattached in
-  chat). The live view (edit mode, one KB attached) is the KB's OWN
-  curation surface: the three upload rows (files / pasted text with a
-  required name / web page), the Advanced chunk disclosure, and the doc
-  list with delete — all addressed to `/api/kb/[id]/content` by the
-  ATTACHED KB's id, never touching the agent's config (an empty attached
-  KB stays attached; upload-into-empty just works, and switching KBs
-  resets the doc list to the new corpus). The curation surface is
-  gated by the attachment GET's server-derived `canCurate` bit — the
-  same predicate `resolveCuratedKb` enforces on the KB content routes,
-  so the UI and the gate cannot disagree (#384): a curator (the KB's
-  owner or an org admin) gets the upload rows and per-doc delete, while
-  any other member — an agent author who attached a colleague's KB —
-  gets the doc list read-only with a truthful "you can view but not
-  change this knowledge base" note and no affordances that would always
-  403 (the picker stays the author's — attaching is the agent edit, not
-  curation). The doc list's loads are
-  generation-guarded — each load captures a counter that
-  `loadAttachedKb` bumps, and a response resolving after a bump is
-  dropped, so a list fetch left in flight by an attach/switch/detach
-  never writes the previous KB's rows (or its error) under the new
-  attachment — and the picker disables while an upload is in flight:
-  uploads and switches don't interleave, so a multi-file batch can't
-  be redirected to the KB a mid-drain switch would target. Capability
-  gating (#282)
-  governs the whole section per mode — edit mode reads the per-agent
-  proxy `GET /api/agents/[id]/knowledge/config`, create mode the
-  deployment-level `GET /api/knowledge/config` once per mount: `hidden`
-  (either flavor) renders the one-line explanation, `unreachable` renders
-  the error banner with Retry, and a 2xx body that isn't a capability
-  answer is unreachable too (#295/#310 — a transport failure must never
-  read as "knowledge is off"; the loading window renders nothing). The
-  attachment GET is fail-closed the same way: a failed read renders the
-  error banner, NEVER a false "unattached" picker (offering attach while
-  a ref exists is the config-vs-UI mismatch the lifecycle exists to
-  prevent). The banner's Retry re-syncs the section rather than re-reading
-  in isolation (#390): the re-read's landed answer resets the doc-list state
-  in the same commit that re-renders the live view — rows a pre-mutation
-  fetch parked while the section was hidden never flash under the retried
-  attachment — and then reloads the list for the (possibly new) corpus; a
-  re-read that fails again keeps the banner up with the section hidden.
-  Uploads keep their #284 lockstep allowlist (the picker's
-  `accept` mirrors the KB content route's gate), the URL+chunk
-  client-side refusal (#269), and blank-means-platform-default chunk
-  fields. The doc list keeps the status chips over agno's ContentStatus —
-  `processing`, `completed` (rendered "Ready"), `partial` (its own amber
-  chip + agno's classified partial `status_message` rendered the same
-  break-words way as the failed reason), `failed` (the captured failure
-  reason above the inline re-upload guidance: delete + re-upload, there
-  is no resume) — and polls every 5s WHILE any row is processing, plus
-  the one delayed re-fetch after a 202 (the row insert races the
-  response). Delete confirms first, then DELETEs the KB content row and
-  reloads the list — the KB-addressed delete is pure corpus curation with
-  no config half to fail after landing, so the agent-addressed era's
-  landed-but-detach-failed retry machinery is gone: a failure surfaces
-  the route's error, and the reload either way is the truth. The header's
-  key badge (rendered only while a KB is attached — curation needs the
-  embedder, an unattached agent doesn't) dedupes against the model's:
-  connected + docs → the green "runs on" chip; missing →
-  "Needs your <Provider> key" with a connect shortcut — hidden when the
-  MODEL badge already demands the same provider's key (one line, not
-  two). The pure logic (wire types, capability branching, the picker's
-  action mapping, payload
-  shaping, chip mapping, badge dedupe) lives in
-  `components/builder/builder-config.ts` — client-safe, no service
-  imports.
+- **The builder form's Knowledge base picker** stages attachments with
+  the rest of the settings. Creating an agent includes the selected KB
+  in the initial config. In edit mode, **Save changes** applies attach,
+  switch, or detach in the same guarded config publish as other edits.
+  The builder PATCH accepts `knowledgeBase: {id, expectedId}`. A null
+  `id` detaches, a null `expectedId` means the viewer reviewed an
+  unattached agent, and an omitted field preserves the saved attachment.
+  The route holds the target corpus lock through save and rejects a
+  concurrently changed attachment with `KNOWLEDGE_ATTACHMENT_CHANGED`.
+  **Check current attachment** refreshes the saved reference while
+  keeping the unsaved selection and the rest of the draft. When only
+  the attachment changes, the builder preserves untouched model and
+  tool definitions in the stored config.
+- The document count and **Manage documents** link follow the picker's
+  selection before save. The link opens that base on `/knowledge` in a
+  separate tab. Members without curation access see **View documents**.
+  The count refreshes when focus returns to the editor and while
+  documents are processing. Changing the selection cancels the old
+  summary request. The editor also shows the embedding key requirement
+  without repeating the same missing-key notice from the model field.
 
 ## Not in Phase 1
 

@@ -34,6 +34,7 @@ vi.mock("@/lib/plans/enforcement", () => ({
 // (re-derive everything server-side) is what's actually under test.
 const mockFetchModels = vi.fn();
 const mockFetchTools = vi.fn();
+const mockFetchKnowledgeConfig = vi.fn();
 const mockCreateComponent = vi.fn();
 const mockDeleteComponent = vi.fn().mockResolvedValue(undefined);
 vi.mock("@/lib/agents/builder", async (importOriginal) => {
@@ -43,6 +44,7 @@ vi.mock("@/lib/agents/builder", async (importOriginal) => {
     ...actual,
     fetchAgentosModels: (...a: unknown[]) => mockFetchModels(...a),
     fetchBuilderTools: (...a: unknown[]) => mockFetchTools(...a),
+    fetchKnowledgeConfig: (...a: unknown[]) => mockFetchKnowledgeConfig(...a),
     createAgentosComponent: (...a: unknown[]) => mockCreateComponent(...a),
     deleteAgentosComponent: (...a: unknown[]) => mockDeleteComponent(...a),
   };
@@ -81,6 +83,7 @@ import { getSyntheticAdmin } from "@/lib/auth/context";
 import { runMigrations } from "@/lib/db/migrate";
 import { checkAgentCountLimit } from "@/lib/plans/enforcement";
 import { NextResponse } from "next/server";
+import { createKnowledgeBase, deleteKnowledgeBase, listKnowledgeBases } from "@/lib/agents/kb-store";
 
 const MODELS = [
   { provider: "openai", id: "gpt-4o-mini", platform_tier: true, requires_key: true, dep_key: "openai_api_key", name: "OpenAIChat" },
@@ -129,9 +132,11 @@ async function cleanup() {
   for (const a of await listAgents(testOrg, { bypassOrgScope: true })) {
     await deleteAgent(a.id, testOrg, { bypassOrgScope: true });
   }
+  for (const kb of await listKnowledgeBases(testOrg)) await deleteKnowledgeBase(kb.id, testOrg);
 }
 
 beforeEach(async () => {
+  vi.clearAllMocks();
   await runMigrations();
   const synthetic = await getSyntheticAdmin();
   testOrg = synthetic.orgId;
@@ -141,6 +146,7 @@ beforeEach(async () => {
   agentosState.enabled = true;
   mockFetchModels.mockResolvedValue(MODELS);
   mockFetchTools.mockResolvedValue(TOOLS);
+  mockFetchKnowledgeConfig.mockResolvedValue({ enabled: true, provider: "openai", model: "text-embedding-3-small" });
   mockCreateComponent.mockResolvedValue({
     component_id: "comp-1",
     component_type: "agent",
@@ -159,6 +165,25 @@ function post(body: unknown) {
 }
 
 describe("POST /api/agents/builder", () => {
+  it("creates the agent with the selected base in the initial config", async () => {
+    const kb = await createKnowledgeBase({ name: "Guide", createdBy: authorId }, testOrg);
+    const response = await POST(post({ ...validBody, knowledgeBaseId: kb.id }));
+    expect(response.status).toBe(201);
+    expect(mockCreateComponent).toHaveBeenCalledTimes(1);
+    expect(mockCreateComponent.mock.calls[0][0].config.knowledge).toEqual({ name: kb.storageKey });
+    const saved = await response.json();
+    expect((await getAgent(saved.id, testOrg))?.requirements?.knowledge).toEqual({
+      provider: "openai", model: "text-embedding-3-small",
+    });
+  });
+
+  it("creates no agent if its chosen base is missing", async () => {
+    const response = await POST(post({ ...validBody, knowledgeBaseId: "missing-base" }));
+    expect(response.status).toBe(404);
+    expect(mockCreateComponent).not.toHaveBeenCalled();
+    expect(await listAgents(testOrg)).toEqual([]);
+  });
+
   it("returns 401 when unauthenticated", async () => {
     mockGetCurrentUser.mockResolvedValueOnce(null);
     const res = await POST(post(validBody));

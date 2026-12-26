@@ -40,7 +40,7 @@ export async function POST(request: NextRequest) {
 
   try {
     const result = await testPlatformModel(parsed.data.entry);
-    return NextResponse.json(result);
+    return NextResponse.json({ ok: result.ok === true });
   } catch (err) {
     if (err instanceof AgentosError) {
       // Admin surface: the clean user message plus the upstream validation

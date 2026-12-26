@@ -110,7 +110,7 @@ export async function getSubscription(
  * layer (it gates on SAAS_MODE before calling this), not here. This fn
  * just reports what the subscriptions table says + the default fallback.
  */
-function effectivePlan(sub: SubscriptionRow | null): PlanId {
+export function effectivePlan(sub: Pick<SubscriptionRow, "plan" | "status"> | null): PlanId {
   if (!sub) return defaultPlan();
   return sub.status === "active" || sub.status === "trialing"
     ? sub.plan

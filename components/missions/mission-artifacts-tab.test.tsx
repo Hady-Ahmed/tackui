@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { PublicArtifact } from "@/lib/storage/public";
 import { MissionArtifactsTab, formatArtifactSize } from "./mission-artifacts-tab";
 
@@ -64,6 +64,28 @@ describe("MissionArtifactsTab", () => {
     expect(screen.getByRole("link", { name: "Download report.pdf" }).getAttribute("href")).toBe(
       "/api/artifacts/artifact-1",
     );
+  });
+
+  it("opens an image preview with its own download action", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse([artifact()])));
+    render(<MissionArtifactsTab mission={MISSION} />);
+
+    const thumbnail = await screen.findByRole("button", { name: "Preview draft.png" });
+    const dialog = screen.getByRole<HTMLDialogElement>("dialog", { hidden: true });
+    // jsdom exposes <dialog> but doesn't implement the native modal controls.
+    dialog.showModal = () => { dialog.open = true; };
+    dialog.close = () => { dialog.open = false; };
+
+    fireEvent.click(thumbnail);
+    const preview = within(screen.getByRole("dialog", { name: "Preview draft.png" }));
+    expect(preview.getByRole("img", { name: "draft.png" }).getAttribute("src")).toBe(
+      "/api/artifacts/artifact-1",
+    );
+    expect(preview.getByRole("link", { name: "Download image" }).getAttribute("href")).toBe(
+      "/api/artifacts/artifact-1?download=1",
+    );
+    fireEvent.click(preview.getByRole("button", { name: "Close preview" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("shows a load error and retries on demand", async () => {

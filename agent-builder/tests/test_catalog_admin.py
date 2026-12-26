@@ -433,6 +433,15 @@ def test_admin_routes_reject_user_tokens(bare_client):
     )
 
 
+def test_admin_tool_catalog_declares_connection_setup(bare_client):
+    response = bare_client.get("/platform/catalog/tools", headers=admin_headers(sub="frontend-service"))
+    assert response.status_code == 200
+    tools = {tool["slug"]: tool for tool in response.json()["tools"]}
+    assert tools["etsy"]["connection"] == "etsy"
+    assert tools["tavily"]["connection"] is None
+    assert tools["tavily"]["credentials"][0]["env"] == "TAVILY_API_KEY"
+
+
 def test_combined_catalog_validates_both_halves_before_saving(bare_client, bare_app):
     admin = admin_headers(sub="frontend-service")
     db = bare_app.state.catalog.db
@@ -1638,7 +1647,10 @@ def test_model_test_rejects_invalid_entries(bare_client, bare_app):
     assert res.status_code == 400
 
 
-def test_model_test_happy_path(bare_client, monkeypatch):
+@pytest.mark.parametrize(
+    "content", ["Hello", [{"type": "text", "text": "Hello"}], None],
+)
+def test_model_test_happy_path(bare_client, monkeypatch, content):
     """The green path: the platform key is set and the model answers the one
     'hi' completion. The wrapper construction is stubbed — no network."""
     from types import SimpleNamespace
@@ -1651,7 +1663,7 @@ def test_model_test_happy_path(bare_client, monkeypatch):
 
         def response(self, messages):
             assert [m.role for m in messages] == ["user"]
-            return SimpleNamespace(content=f"echo:{self.id}")
+            return SimpleNamespace(content=content)
 
     def fake_wrapper_for(entry):
         def make(id, **attrs):
@@ -1669,8 +1681,30 @@ def test_model_test_happy_path(bare_client, monkeypatch):
         json={"entry": "openai-chat:gpt-4o-mini"},
     )
     assert res.status_code == 200, res.text
-    assert res.json() == {"ok": True, "reply": "echo:gpt-4o-mini"}
+    assert res.json() == {"ok": True}
     assert captured["id"] == "gpt-4o-mini"
+
+
+def test_model_lookup_route(bare_client, monkeypatch):
+    headers = admin_headers(sub="frontend-service")
+    path = "/platform/catalog/models"
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    result = bare_client.get(f"{path}/openai-chat/lookup", headers=headers)
+    assert result.status_code == 400
+    assert bare_client.get(f"{path}/missing-provider/lookup", headers=headers).status_code == 404
+
+    async def lookup(entry, env):
+        assert entry.slug == "openai-chat"
+        assert env["OPENAI_API_KEY"] == "sk-test"
+        return [{"id": "recent-model", "name": "Recent Model"}]
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setattr("admin_api.lookup_models", lookup)
+    providers = bare_client.get(path, headers=headers).json()["providers"]
+    assert next(row for row in providers if row["slug"] == "openai-chat")["model_lookup"] == "ready"
+    result = bare_client.get(f"{path}/openai-chat/lookup", headers=headers)
+    assert result.status_code == 200
+    assert result.json() == {"models": [{"id": "recent-model", "name": "Recent Model"}]}
 
 
 def test_model_test_caps_timeout_and_max_tokens(bare_client, monkeypatch):

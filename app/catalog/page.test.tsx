@@ -107,6 +107,13 @@ describe("CatalogPage — the owned-copy card line (#433)", () => {
     vi.clearAllMocks();
   });
 
+  it("keeps the listing slug in the signed-out signup link", async () => {
+    const { container } = render(await CatalogPage());
+    const card = within(container.querySelector("#weather-bot") as HTMLElement);
+    expect(card.getByRole("link", { name: "Get started" }).getAttribute("href"))
+      .toBe("/signup?redirect=%2Fapp%2Fcatalog%23weather-bot");
+  });
+
   it("the builder card promises a copy — never an editable one", async () => {
     const { container } = render(await CatalogPage());
 
@@ -115,7 +122,7 @@ describe("CatalogPage — the owned-copy card line (#433)", () => {
     const card = container.querySelector("#weather-bot");
     expect(card).not.toBeNull();
     expect(
-      within(card as HTMLElement).getByText(/you install your own copy — it runs with your own api keys/i),
+      within(card as HTMLElement).getByText(/your copy uses your own api keys or tokens/i),
     ).toBeTruthy();
     expect(
       within(card as HTMLElement).getByText(/the recipe stays the author's/i),
@@ -127,11 +134,11 @@ describe("CatalogPage — the owned-copy card line (#433)", () => {
   it("platform cards carry no install line — the owned-copy deal is builder-only", async () => {
     const { container } = render(await CatalogPage());
 
-    await screen.findByText(/you install your own copy/i);
+    await screen.findByText(/your copy uses your own api keys or tokens/i);
     const platformCard = container.querySelector("#flight-finder");
     expect(platformCard).not.toBeNull();
     expect(
-      within(platformCard as HTMLElement).queryByText(/you install your own copy/i),
+      within(platformCard as HTMLElement).queryByText(/your copy uses your own api keys or tokens/i),
     ).toBeNull();
   });
 });
@@ -153,7 +160,7 @@ describe("CatalogPage — the header defers to the card-level hints (#504)", () 
       ),
     ).toBeTruthy();
     // The over-promise must not survive anywhere on the page — the
-    // builder cards' "it runs with your own API keys" line is exactly
+    // builder cards' "your copy uses your own API keys or tokens" line is exactly
     // what a "no config" clause would contradict.
     expect(screen.queryByText(/no config/i)).toBeNull();
   });

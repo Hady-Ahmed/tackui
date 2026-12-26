@@ -696,6 +696,7 @@ export const builderCreateBodySchema = z.object({
   // the update schema below must keep them plain-optional.
   tools: builderCreateFields.tools.default([]),
   connectors: builderCreateFields.connectors.default([]),
+  knowledgeBaseId: z.string().min(1).max(200).optional(),
 });
 export type BuilderCreateInput = z.infer<typeof builderCreateBodySchema>;
 
@@ -717,6 +718,10 @@ export const builderUpdateBodySchema = z
     model: builderCreateFields.model.optional(),
     tools: builderCreateFields.tools.optional(),
     connectors: builderCreateFields.connectors.optional(),
+    knowledgeBase: z.object({
+      id: z.string().min(1).max(200).nullable(),
+      expectedId: z.string().min(1).max(200).nullable(),
+    }).optional(),
   })
   .refine(
     (v) => Object.keys(v).length > 0,
@@ -1197,6 +1202,7 @@ export interface PlatformCatalogProvider {
   requires_key: boolean;
   platform_env_key: string | null;
   env_key_set: boolean;
+  model_lookup?: "ready" | "missing_key" | null;
   models: Array<{ id: string; attrs: Record<string, unknown>; tier: boolean }>;
 }
 
@@ -1209,6 +1215,7 @@ export interface PlatformCatalogTool {
   label: string;
   functions: string[];
   credentials: Array<{ dep_key: string; env: string; arg: string; label: string }>;
+  connection?: string | null;
   /** false = has credential-shaped env vars with no delivery path. */
   deliverable: boolean;
 }
@@ -1262,10 +1269,14 @@ export async function putPlatformCatalogTools(
 }
 
 /** POST /platform/test/model — one "hi" completion via the platform key. */
-export async function testPlatformModel(
-  entry: string,
-): Promise<{ ok: boolean; reply: string }> {
-  return agentosRequest<{ ok: boolean; reply: string }>("POST", "/platform/test/model", {
+export async function testPlatformModel(entry: string): Promise<{ ok: boolean }> {
+  return agentosRequest<{ ok: boolean }>("POST", "/platform/test/model", {
     entry,
   });
+}
+
+export async function lookupPlatformModels(provider: string): Promise<{
+  models: Array<{ id: string; name: string }>;
+}> {
+  return agentosRequest("GET", `/platform/catalog/models/${encodeURIComponent(provider)}/lookup`);
 }

@@ -69,14 +69,14 @@ beforeEach(async () => {
   vi.mocked(getCurrentUser).mockReset().mockResolvedValue(USER);
   vi.mocked(checkUserLimit).mockReturnValue(null);
   vi.mocked(isStorageConfigured).mockReset().mockReturnValue(true);
-  vi.mocked(getObject).mockReset().mockResolvedValue({
+  vi.mocked(getObject).mockReset().mockImplementation(async () => ({
     body: new ReadableStream<Uint8Array>({
       start(controller) {
         controller.enqueue(PNG);
         controller.close();
       },
     }),
-  });
+  }));
   if (!pgStarted) return;
   await runMigrations();
   await query("DELETE FROM missions");
@@ -214,7 +214,7 @@ describe("GET /api/artifacts/:id", () => {
     expect(res.status).toBe(404);
   });
 
-  itPg("streams an image inline with hardening headers", async () => {
+  itPg("serves an image inline or as a named download with hardening headers", async () => {
     const mission = await seedMission();
     const key = `missions/${mission.id}/image`;
     const id = await seedArtifact({ missionId: mission.id, storageKey: key });
@@ -231,6 +231,11 @@ describe("GET /api/artifacts/:id", () => {
     expect(res.headers.get("Content-Disposition")).toContain('filename="draft.png"');
     expect(getObject).toHaveBeenCalledWith(key);
     expect(new Uint8Array(await res.arrayBuffer())).toEqual(PNG);
+
+    const download = await GET(new Request(`http://localhost/api/artifacts/${id}?download=1`), params(id));
+    expect(download.status).toBe(200);
+    expect(download.headers.get("Content-Disposition")).toBe("attachment; filename=\"draft.png\"; filename*=UTF-8''draft.png");
+    expect(new Uint8Array(await download.arrayBuffer())).toEqual(PNG);
   });
 
   itPg("sends non-images as attachments with RFC 5987 filenames", async () => {

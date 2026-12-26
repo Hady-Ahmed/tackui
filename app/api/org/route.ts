@@ -3,6 +3,8 @@ import { getCurrentUser } from "@/lib/auth/context";
 import { checkCanCreateOrg } from "@/lib/plans/enforcement";
 import { query } from "@/lib/db/pg";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
+import { SAAS_MODE } from "@/lib/config/saas";
+import { effectivePlan, type SubscriptionRow } from "@/lib/billing/subscription-store";
 
 /**
  * GET /api/org — the current user's orgs + active org + per-org plan info.
@@ -25,7 +27,8 @@ interface OrgRow {
   name: string;
   slug: string;
   role: string;
-  plan: string;
+  plan: SubscriptionRow["plan"] | null;
+  status: SubscriptionRow["status"] | null;
   seats: number | null;
 }
 
@@ -57,12 +60,9 @@ export async function GET() {
   const limited = checkUserLimit(user.id, "accountRead");
   if (limited) return limited;
 
-  // Join member → organization → subscriptions (LEFT JOIN so Free orgs
-  // with no subscription row still appear with plan='free').
+  // Left join subscriptions so workspaces without one still appear.
   const result = await query<OrgRow>(
-    `SELECT o.id, o.name, o.slug, m.role,
-            COALESCE(s.plan, 'free') AS plan,
-            s.seats
+    `SELECT o.id, o.name, o.slug, m.role, s.plan, s.status, s.seats
      FROM member m
      JOIN organization o ON o.id = m."organizationId"
      LEFT JOIN subscriptions s ON s.org_id = o.id
@@ -74,22 +74,25 @@ export async function GET() {
   const orgIds = result.rows.map((r) => r.id);
   const memberCounts = await countMembersByOrg(orgIds);
 
-  const orgs = result.rows.map((r) => ({
-    id: r.id,
-    name: r.name,
-    slug: r.slug,
-    role: r.role,
-    plan: r.plan,
-    seats: r.seats,
-    memberCount: memberCounts.get(r.id) ?? 0,
-  }));
+  const orgs = result.rows.map((r) => {
+    const subscription = r.plan && r.status ? { plan: r.plan, status: r.status } : null;
+    const plan = SAAS_MODE ? effectivePlan(subscription) : "self-host";
+    return {
+      id: r.id,
+      name: r.name,
+      slug: r.slug,
+      role: r.role,
+      plan,
+      seats: plan === "team" ? r.seats : null,
+      memberCount: memberCounts.get(r.id) ?? 0,
+    };
+  });
 
   // canCreateOrg is always true — workspace creation is free and
   // unrestricted (Free workspaces: 3 agents, 1 member, no invites).
   const canCreateOrg = (await checkCanCreateOrg(user.orgId)) === null;
 
-  // Top-level seats/memberCount for the active org (the invite dialog +
-  // switcher header read these without scanning the orgs array).
+  // Top-level seats/memberCount for the active org.
   const activeOrgInfo = orgs.find((o) => o.id === user.orgId);
 
   return NextResponse.json({

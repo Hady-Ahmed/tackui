@@ -65,6 +65,7 @@ import {
 import { AgentosError, BuilderValidationError } from "@/lib/agents/builder";
 import { validateMissionSetup } from "./execution";
 import { evaluateToolBlocker } from "./resolver";
+import { approvalToolCallIds } from "./setup";
 
 export type MissionActionErrorCode =
   | "MISSION_NOT_FOUND"
@@ -705,7 +706,7 @@ function resolveTransition(
   resolution: Record<string, unknown>,
   resolvedBy: string,
   message: string | null,
-  approval?: { action: string; accepted: boolean; toolLevel: boolean },
+  approval?: { action: string; accepted: boolean; toolLevel: boolean; toolCallIds?: string[] },
 ) {
   return async (client: PgQueryable): Promise<Mission> => {
     // Serialize with cycle start and settlement. Never release a worker's
@@ -996,6 +997,7 @@ export async function resolveApproval(
 
   return withTransaction(resolveTransition(id, blocker, resolution, actor.userId, message, {
     action, accepted: decision.accepted, toolLevel: toolCallId !== null,
+    ...(toolCallId !== null ? { toolCallIds: approvalToolCallIds(blocker.payload) } : {}),
   }));
 }
 

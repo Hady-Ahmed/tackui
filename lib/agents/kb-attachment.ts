@@ -33,6 +33,7 @@
  * config version, so the agent's installers badge for it.
  */
 import { NextResponse } from "next/server";
+import { lockedKnowledgeResponse } from "@/lib/agents/knowledge-lock";
 import {
   AgentosError,
   agentosErrorResponse,
@@ -40,6 +41,7 @@ import {
   deriveRequirementsFromConfig,
   fetchAgentosModels,
   fetchBuilderTools,
+  fetchKnowledgeConfig,
   getAgentosComponent,
   getAgentosCurrentConfig,
   knowledgeRefOf,
@@ -48,6 +50,7 @@ import {
 import { getAgent, stampAgentComponentVersion, updateAgent } from "@/lib/agents/agent-store";
 import {
   deleteKnowledgeBase,
+  getKnowledgeBase,
   type KbEntry,
 } from "@/lib/agents/kb-store";
 import { listConnectors } from "@/lib/connectors/connector-store";
@@ -83,11 +86,47 @@ export function kbAttachmentLockKey(orgId: string, storageKey: string): string {
   return `knowledge_base:${orgId}:${storageKey}`;
 }
 
+export type BuilderKnowledgeTarget = {
+  ref: KnowledgeRef;
+  contract: NonNullable<AgentRequirements["knowledge"]>;
+};
+
+/** Keep the target corpus alive through the builder's full create or save. */
+export async function withBuilderKnowledgeBase<T>(
+  orgId: string,
+  kbId: string,
+  save: (target: BuilderKnowledgeTarget) => Promise<T>,
+): Promise<T> {
+  const kb = await getKnowledgeBase(kbId, orgId);
+  if (!kb) throw new AgentosError(404, "Knowledge base not found.");
+
+  try {
+    return await withKeyedLock(kbAttachmentLockKey(orgId, kb.storageKey), async () => {
+      const current = await getKnowledgeBase(kbId, orgId);
+      if (!current) throw new AgentosError(404, "Knowledge base not found.");
+      if (current.knowledgeLocked) throw new AgentosError(403, "This knowledge base belongs to a locked catalog install.");
+      const capability = await fetchKnowledgeConfig();
+      if (!capability.enabled) {
+        throw new AgentosError(400, "Knowledge isn't enabled on this deployment.");
+      }
+      return save({
+        ref: { name: current.storageKey },
+        contract: { provider: capability.provider, model: capability.model },
+      });
+    });
+  } catch (error) {
+    if (error instanceof KeyedLockUnavailableError) {
+      throw new AgentosError(503, "Couldn't save this agent's knowledge base — please try again.");
+    }
+    throw error;
+  }
+}
+
 /** The snapshot minus its knowledge field (the detach diff — exact, since
  *  attach/detach change nothing else in the config). Rest, not a hand-listed
  *  shape: a future AgentRequirements field must survive the fallback, not
  *  be silently dropped with knowledge. */
-function withoutKnowledge(requirements: AgentRequirements): AgentRequirements {
+export function withoutKnowledge(requirements: AgentRequirements): AgentRequirements {
   const rest: AgentRequirements = { ...requirements };
   delete rest.knowledge;
   return rest;
@@ -106,6 +145,8 @@ export type KnowledgePublishOutcome =
 export interface KnowledgePublishTarget {
   ref: KnowledgeRef | null;
   contract?: { provider: string; model: string };
+  /** The attachment the caller reviewed before confirming a change. */
+  expectedRef?: string | null;
 }
 
 /**
@@ -126,6 +167,7 @@ export async function publishKnowledgeRefDiff(
   orgId: string,
   target: KnowledgePublishTarget,
 ): Promise<KnowledgePublishOutcome> {
+  if (agent.knowledgeLocked) return { ok: false, error: lockedKnowledgeResponse() };
   // A ref without the contract that must accompany it is a caller bug —
   // without this guard the config would gain the ref while the snapshot
   // froze no embedding contract, and the run gate would stop demanding the
@@ -134,9 +176,12 @@ export async function publishKnowledgeRefDiff(
     throw new Error("publishKnowledgeRefDiff(ref) requires the embedding contract");
   }
   const attach = target.ref !== null;
-  // Reads first — the current config is the diff base; the component
-  // (carrying the CAS guard version) and the catalogs are read only once
-  // the diff will actually run (a no-op pays one service read, and must
+  // Read the version before the config for a reviewed switch so a
+  // change between these reads cannot be overwritten with an older diff.
+  const reviewedVersion = target.expectedRef !== undefined ? await getAgentosComponent(remoteAgentId) : undefined;
+  // The current config is the diff base. Without a reviewed attachment,
+  // defer reading the component version until a publish is needed. Always
+  // defer catalog reads during a no-op, which must
   // not fail on an unrelated component/catalog hiccup).
   const currentConfig = await getAgentosCurrentConfig(remoteAgentId);
   if (!currentConfig) {
@@ -148,11 +193,21 @@ export async function publishKnowledgeRefDiff(
       ),
     };
   }
+  const currentRef = knowledgeRefOf(currentConfig);
+  if (target.expectedRef !== undefined && (currentRef?.name ?? null) !== target.expectedRef &&
+      currentRef?.name !== target.ref?.name) {
+    return {
+      ok: false,
+      error: NextResponse.json(
+        { error: "This agent's knowledge base changed. Check its current attachment and try again." },
+        { status: 409 },
+      ),
+    };
+  }
   // No-op when the config is already in the requested state: a re-attach
   // of the same KB skips the publish; a ref-less config skips the detach.
   if (attach) {
-    const current = knowledgeRefOf(currentConfig);
-    if (current !== null && current.name === target.ref!.name) {
+    if (currentRef !== null && currentRef.name === target.ref!.name) {
       // A ref in the config with no contract in the snapshot is the
       // crash-window divergence: the detach lifecycle wrote the
       // contract-less snapshot but its ref-less publish didn't land (or
@@ -174,7 +229,7 @@ export async function publishKnowledgeRefDiff(
   } else if (!("knowledge" in currentConfig)) {
     return { ok: true, updated: null };
   }
-  const component = await getAgentosComponent(remoteAgentId);
+  const component = reviewedVersion ?? await getAgentosComponent(remoteAgentId);
 
   const nextConfig: Record<string, unknown> = { ...currentConfig };
   if (target.ref) {
@@ -426,6 +481,7 @@ export async function listKbUsedBy(
 export async function cascadeDeleteKnowledgeBase(
   kb: KbEntry,
 ): Promise<NextResponse | null> {
+  if (kb.knowledgeLocked && !kb.catalogCopyOrphaned) return lockedKnowledgeResponse();
   try {
     return await withKeyedLock(
       kbAttachmentLockKey(kb.orgId, kb.storageKey),

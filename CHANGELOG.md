@@ -4,6 +4,190 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: Wait for plan activation after checkout.** The return banner updates
+  when the purchased workspace's plan is active, and the switcher updates without
+  a page refresh.
+
+- **Fixed: Return to the selected catalog agent after signup.** The listing is
+  preserved through email verification and sign-in.
+
+- **Changed: Rename API keys to API keys & tokens.** This page holds personal
+  API keys and approved MCP tokens. Connections stays separate for account sign-ins.
+
+- **Added: Platform-approved MCP servers for catalog publishing.** Platform
+  admins curate approved endpoints. New catalog installs use these endpoints
+  directly and the publish form explains when installers supply a personal
+  token. Catalog cards preview requirements, and chat shows one checklist for
+  missing keys, tokens, and account connections.
+
+- **Changed: Manage MCP servers at the workspace level.** Workspace admins can
+  add and test servers and see which tools they expose. Custom servers remain
+  available to workspace agents. The builder shows saved workspace tokens and
+  publishing flags any server that needs to be replaced or removed.
+
+- **Added: Guided first-agent setup.** An empty workspace recommends the
+  starter agent when the builder is available, with a catalog shortcut
+  when there’s a listing you can install. Create a General Assistant from
+  an editable preset and use the model picker to get and add your API key.
+
+- **Changed: Make Admin Catalog easier to manage.** Save unpublished drafts,
+  preview listing cards, and check endpoint reachability in Connection.
+  Advanced holds plan limits and ordering. Unpublishing asks for confirmation,
+  and Reports has its own view for workspace listings.
+
+- **Changed: Make Admin toolkits easier to find and configure.** Search by
+  name or capability, filter enabled toolkits, and see what setup each needs.
+  Function names live in **Details**. Pending changes and the impact of
+  disabling a toolkit are visible before saving.
+
+- **Changed: Make Admin model setup easier to use.** Browse live model lists
+  from supported providers, follow provider documentation, or enter a custom
+  ID. Model tests explain missing server keys and show Passed or a failure reason.
+
+- **Changed: Give platform user management its own tab.** The Users tab
+  labels platform roles and confirms role changes and bans by account.
+
+- **Changed: Put Knowledge bases next to Agents.** The sidebar shortcut opens
+  the workspace library from the Agents area.
+
+- **Changed: Return from API keys & tokens and Connections to Account settings.**
+  Both pages show **Back to settings** when opened from Account settings.
+
+- **Added: Account settings.** Edit your display name, see your sign-in email,
+  and open API keys & tokens and Connections from one page. Workspace creation and
+  billing now live in the workspace switcher.
+
+- **Changed: Clarify workspace joins and permission changes.** After accepting
+  an invitation, open the workspace from its confirmation. Members explains
+  role permissions and asks before changing a role or removing someone.
+
+- **Changed: Browse workspaces from Members.** The page opens on the active
+  workspace. Use its workspace tabs to view rosters and send invitations
+  while keeping your chat workspace active.
+
+- **Changed: Put workspace switching and members in the sidebar.** The
+  active workspace is visible above Chat and Missions. Members can open
+  the roster without loading pending invitations. Owners and admins can
+  invite directly from Members when the workspace supports it.
+
+- **Changed: Clarify Etsy setup and connection status.** Register the Seller
+  App before authorizing the shop. Connected shops show their name and status
+  first, with credentials and OAuth details under Manage. HTTP callbacks
+  explain the HTTPS requirement.
+
+- **Changed: Keep your chat draft during agent setup.** Chat offers separate
+  actions for missing keys and connections. Return to the same conversation
+  with the message and attachments ready to send.
+
+- **Changed: Make named webhooks the default mission trigger.** Etsy setup
+  lives under Provider integrations. Triggers can be renamed while keeping
+  the same webhook URL and credentials.
+
+- **Changed: Clarify mission settings and permissions.** Timeline names work
+  sessions and agent progress. Mission settings explains the schedule and
+  includes early alerts. The tool picker labels bulk permission changes
+  separately from search.
+
+- **Changed: Make mission Timeline outcomes easier to scan.** Each cycle
+  reads in order, and tool rows show their approval decision and result
+  together. Technical details keeps the original calls and JSON available.
+
+- **Changed: Preview mission images in place.** Click an image in Artifacts
+  to open the full-size preview and download it from there.
+
+- **Changed: Simplify mission activity and settings.** Chat shows
+  a short activity status with a link to Timeline for tool details. Mission
+  settings contains the check-in schedule and event triggers.
+
+- **Changed: Make mission setup and progress easier to scan.** The goal and
+  model come first, and Start mission stays visible. Chat shows task progress
+  and the next scheduled check-in. The Plan tab opens with the task list, and
+  automatic retries show a short notice with a link to Timeline.
+
+- **Added: Lock knowledge on catalog installs.** Publishers can share
+  documents and lock knowledge independently. Locked installs preserve
+  their read-only documents or stay without a knowledge base.
+
+- **Fixed: Keep catalog knowledge private by default.** Each listing
+  needs explicit consent to copy its attached base on install or sync.
+  Existing listings start private and previously delivered copies remain
+  with installers.
+- **Changed: Configure installed knowledge and simplify publishing.**
+  Installers can switch to another workspace knowledge base when knowledge is unlocked. The
+  publishing form labels the catalog title Listing name. Save changes
+  is the only editor action that stays on screen during scrolling.
+
+- **Changed: Publish and launch agents from the catalog flow.** Publish from
+  the editor with a live card preview, then open the exact listing. Installed
+  cards link to chat or to setup for the keys the agent requires.
+
+- **Fixed: Close the agent editor in place.** A single Close editor control
+  returns to the Agents list, and Back to chat still opens the original conversation.
+
+- **Changed: Save knowledge base changes with the agent.** The builder has
+  one picker with the selected base's document count and management link.
+  Attaching, switching, or detaching saves with the rest of the agent's settings.
+
+- **Changed: Edit your builder agents from chat.** The sidebar pencil opens
+  the editor with a return link to the current conversation. Save changes
+  in place, open chat separately, and manage documents in Knowledge bases.
+  Tools and connectors start collapsed with selection counts.
+
+- **Changed: Set up knowledge bases from one panel.** New bases open to
+  the document list with one Add documents button and an upfront prompt
+  when the embedding key is missing. Attach a builder agent and try it
+  in chat from the same panel.
+
+- **Fixed: Keep rejected attachment sends out of conversation history.**
+  The draft stays available if the agent rejects the message before its run starts.
+
+- **Added: Download images from their chat preview.** Open a saved image to
+  download it with its filename.
+
+- **Changed: Keep mobile attachments in one scrollable row.** The upload
+  status stays beside a larger Cancel control.
+
+- **Fixed: Show file-only messages without a blank text bubble.** Copy is
+  available when a message includes text.
+
+- **Added: Attach images, TXT files, and PDFs to chat messages.** The picker
+  queues files locally and uploads on Send. Uploads can be cancelled and
+  failures keep the draft. Private storage preserves sent attachments for
+  chat history and expires files that never make it into a saved message.
+
+- **Changed: Group consecutive tool calls and keep approval decisions in chat.**
+  Three or more calls share an expandable summary. Assistant messages split
+  the groups, and Approved or Denied stays visible when reopening a conversation.
+  Denied decisions use a red circle with a slash.
+
+- **Changed: Make tool activity easier to scan in chat.** Tool calls have a
+  visible disclosure row, long results and arguments can expand in full,
+  and AG-UI reasoning has its own violet disclosure.
+
+- **Changed: Make it clearer who will reply in a fresh chat.** The welcome
+  shows the selected agent and its tagline or description. The composer
+  prompt has higher contrast in light mode.
+
+- **Changed: Use a quieter loading state for saved conversations.** Opening
+  a conversation shows a text status after 200 ms. The streaming cursor
+  appears during live replies. Assistant message actions wait for history
+  replay to finish.
+
+- **Fixed: Remove the loading flash on New chat.** A fresh conversation
+  opens directly to the composer.
+
+- **Changed: Separate chat and Missions in the sidebar.** Browse or search
+  all agents, find labeled links for creating agents and opening knowledge
+  bases, and load older conversations in pages of 25. Conversation actions
+  live in each row's menu.
+
+- **Changed: Keep all agents accessible in the chat sidebar.** The list
+  scrolls after three rows and remembers recently selected agents across
+  reloads in the same browser.
+
+- **Fixed: Make the chat sidebar scrollbar less obtrusive.** It uses a thin
+  thumb and a transparent track in both themes.
+
 - **Fixed: Deleting a Mission also clears its AgentOS history.** The Mission
   worker deletes the matching session and its runs. It retries if AgentOS is
   unavailable. Migration 0040 adds the cleanup queue.

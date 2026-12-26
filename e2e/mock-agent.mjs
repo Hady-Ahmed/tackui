@@ -38,6 +38,7 @@ export const TOOL_TRIGGER = "use the tool";
 
 /** The mock's fixed tool name — humanized ("Echo tool") by the tool render. */
 export const TOOL_NAME = "echo_tool";
+export const CHAT_ACTIVITY_TRIGGER = "Review the release checklist";
 
 /**
  * The last user message's text content, best-effort. Content is a string
@@ -63,6 +64,38 @@ function lastUserText(messages) {
 
 export const MOCK_AGENT_PORT = PORT;
 
+function emitChatActivity(send, threadId, runId, decision) {
+  const text = (suffix, delta) => {
+    const messageId = `${runId}-${suffix}`;
+    send({ type: "TEXT_MESSAGE_START", messageId, role: "assistant" });
+    send({ type: "TEXT_MESSAGE_CONTENT", messageId, delta });
+    send({ type: "TEXT_MESSAGE_END", messageId });
+  };
+  const checks = (phase, names) => {
+    for (const [index, name] of names.entries()) {
+      const parentMessageId = `${runId}-${phase}-${index}`;
+      const toolCallId = `${parentMessageId}-call`;
+      send({ type: "TOOL_CALL_START", toolCallId, toolCallName: name, parentMessageId });
+      send({ type: "TOOL_CALL_ARGS", toolCallId, delta: JSON.stringify({ milestone: "Spring release" }) });
+      send({ type: "TOOL_CALL_END", toolCallId });
+      send({ type: "TOOL_CALL_RESULT", messageId: `${toolCallId}-result`, toolCallId, role: "tool", content: "Check complete" });
+    }
+  };
+
+  if (typeof decision === "boolean") {
+    text("follow-up", "The simulated workflow has resumed.");
+    send({ type: "RUN_FINISHED", threadId, runId });
+    return;
+  }
+  checks("readiness", ["read_release_notes", "search_issues", "check_release_calendar"]);
+  text("narration", "The readiness checks are complete. I’ll prepare the announcement.");
+  checks("announcement", ["draft_announcement", "validate_audience", "preview_announcement"]);
+  send({
+    type: "RUN_FINISHED", threadId, runId,
+    outcome: { type: "interrupt", interrupts: [{ id: `${runId}-approval`, reason: "Send the announcement?" }] },
+  });
+}
+
 export function startMockAgent(mockPort = PORT) {
   const server = createServer((req, res) => {
     if (req.method !== "POST") {
@@ -84,12 +117,16 @@ export function startMockAgent(mockPort = PORT) {
       // Set when the last user message contains TOOL_TRIGGER — the run
       // then carries tool-call events after the (unchanged) text reply.
       let toolQuery = null;
+      let chatActivity = false;
+      let approvalDecision;
       try {
         const parsed = JSON.parse(body);
         threadId = parsed.threadId ?? threadId;
         runId = parsed.runId ?? runId;
         const text = lastUserText(parsed.messages);
         if (text.includes(TOOL_TRIGGER)) toolQuery = text;
+        chatActivity = text.startsWith(CHAT_ACTIVITY_TRIGGER);
+        approvalDecision = parsed.resume?.[0]?.payload?.approved;
       } catch {
         // Malformed input — still emit a valid run so the UI shows the
         // failure mode (the client's event verification flags it).
@@ -107,6 +144,11 @@ export function startMockAgent(mockPort = PORT) {
 
       const messageId = `msg-${Math.random().toString(36).slice(2, 10)}`;
       send({ type: "RUN_STARTED", threadId, runId });
+      if (chatActivity) {
+        emitChatActivity(send, threadId, runId, approvalDecision);
+        res.end();
+        return;
+      }
       send({ type: "TEXT_MESSAGE_START", messageId, role: "assistant" });
       send({ type: "TEXT_MESSAGE_CONTENT", messageId, delta: "E2E mock agent reply" });
       send({ type: "TEXT_MESSAGE_END", messageId });

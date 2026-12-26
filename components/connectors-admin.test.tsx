@@ -100,16 +100,16 @@ describe("ConnectorsAdmin — the connector delete confirm (#518)", () => {
     vi.unstubAllGlobals();
   });
 
-  it("the row's Delete opens the styled confirm carrying the old ask's copy; Cancel, Escape and the backdrop never fire the DELETE", () => {
+  it("explains how to restore access after deleting a server and allows cancellation", () => {
     const { calls } = stubConnectorFetch();
     const { refresh } = renderAdmin();
 
     const trigger = screen.getByRole("button", { name: "Delete" });
     fireEvent.click(trigger);
-    const dialog = screen.getByRole("dialog", { name: 'Delete connector "github"' });
+    const dialog = screen.getByRole("dialog", { name: 'Delete MCP server "github"' });
     expect(
       within(dialog).getByText(
-        'Delete connector "github"? Builder agents that reference it will stop running until it is re-added.',
+        'Delete "github"? Agents and missions that use it may stop running. To restore access, add a replacement server and select it in each affected agent or mission.',
       ),
     ).toBeTruthy();
     // Focus lands on Cancel — the safe action on a destructive ask.

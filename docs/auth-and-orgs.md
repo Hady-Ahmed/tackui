@@ -111,8 +111,10 @@ configured external provider. Register the exact
 ## Access control
 
 - **Platform admin** (`admin` role from the `admin` plugin): Superuser for
-  user management (ban/unban, set roles across all orgs — `users-admin.tsx`
-  on `/admin`). Can manage agents in their own org (same as org owners). Does
+  user management in the **Users** tab (`/admin?tab=users`). **Platform role**
+  changes and **Ban** require confirming the account name and effect. A ban
+  revokes the user's sessions and blocks sign-in until an admin unbans them.
+  Can manage agents in their own org (same as org owners). Does
   NOT bypass org scoping for threads or agents — sees only their own org's
   data.
 - **Org owner/admin** (from the `organization` plugin's `member` table): Can
@@ -125,9 +127,14 @@ configured external provider. Register the exact
   `lib/auth/context.ts` — returns true for platform admins (short-circuit) or
   org owners/admins (via `member` table lookup). Used by POST/PATCH/DELETE
   `/api/agents` routes. The client mirrors this via
-  `GET /api/auth/can-manage-agents` → `useCanManageAgents()` hook. The chat
-  empty-state CTA uses it too: owners/admins see "Add your first agent →",
-  others see "ask your administrator to add one". The builder publish-state
+  `GET /api/auth/can-manage-agents` → `useCanManageAgents()` hook. In an
+  empty chat workspace, `GET /api/agents/onboarding` checks available
+  setup paths. Creating a starter agent is the first action when the builder
+  is available and has a model. The catalog action appears when the viewer
+  can install a listing on the current plan, and becomes the first action
+  when the builder is unavailable. Workspace managers can also connect an
+  existing AG-UI agent. Members with no available setup path are directed to
+  a workspace admin. The builder publish-state
   read (`GET /api/agents/builder/[id]/publish`) widens its gate the same
   way (#502): the author OR `canManageAgents` — the same set that can
   already delete the agent row — so an org admin deleting a member's
@@ -147,22 +154,30 @@ configured external provider. Register the exact
   [security.md](./security.md#thread-visibility-cross-tenant-isolation)
   for the authoritative rule. No bypass for any role.
 
+## Account settings
+
+Open **Account settings** from the user menu in chat. `/app/account` shows
+the signed-in user's email, saves display-name edits through Better Auth's
+`updateUser`, and links to **API keys & tokens** and **Connections**. Those pages show
+**Back to settings** when opened from this page. Better Auth
+updates the session user on save so the chat sidebar shows the new name.
+The user menu also offers pending invitations, instance admin settings when
+permitted, and sign-out. Solo mode keeps the local admin entry.
+
 ## Org switcher, invitations, member management
 
 (SaaS team plan + self-host multi-user.)
 
-- `components/org-switcher.tsx` — pure switcher dropdown. Self-renders
-  only when the user belongs to >1 org (Free/Pro users with one personal
-  org never see it; appears when they create additional workspaces or get
-  invited to someone else's team). Shows per-org plan badges (Free/Pro/Team
-  + seat count) in the dropdown. Switching calls
-  `authClient.organization.setActive` then hard-navigates to `/app`.
+- `components/org-switcher.tsx` — separate control in the chat sidebar.
+  Shows the active workspace even for a single workspace, with a **Members**
+  link in the menu. When billing is configured, the menu also offers **New
+  workspace**, plan and seat labels, and the active workspace's billing actions.
+  Switching calls `authClient.organization.setActive` then hard-navigates
+  to `/app`.
 - `components/new-workspace-dialog.tsx` — create-new-workspace modal,
-  always available on SaaS (rendered from the account menu's "New
-  workspace" button, not the switcher, so it's reachable even when the
-  user has only one org and the switcher is hidden). Calls
+  opened from the switcher when billing is configured. Calls
   `authClient.organization.create`. New workspaces start on Free (3
-  agents, 1 member, no invites); upgrade to Team from the account menu
+  agents, 1 member, no invites); upgrade to Team from the switcher
   after switching to the new workspace.
 - `components/invite-dialog.tsx` — invite-by-email modal for org
   owners/admins. Calls `authClient.organization.inviteMember`. Shows a
@@ -182,47 +197,55 @@ configured external provider. Register the exact
   (`authClient.organization.listUserInvitations` +
   `acceptInvitation`/`rejectInvitation`). Reads `organizationName`
   (top-level string in better-auth's response, not a nested object).
-  Refreshes the `useInvitations` cache on accept/reject so the
-  account-menu badge updates immediately.
-- `app/app/members/page.tsx` — workspace member management (org
-  owners/admins). Roster via `listMembers` — one role indicator per
+  Acceptance confirms the workspace by name. **Open workspace** activates
+  it and reloads chat with that workspace's data. Accept and reject both
+  refresh the account-menu badge and clear the handled invitation.
+- `app/app/members/page.tsx` — roster and workspace member management.
+  Starts on the active workspace and offers tabs for two to four workspaces
+  or a picker for five or more. The selection applies to this page. It
+  leaves the active chat workspace in place. Owners and admins can **Invite
+  member** when the selected workspace's effective plan supports invitations.
+  The dialog names the destination and the pending list refreshes after sending.
+  The billing portal is available from the invitation dialog for the active
+  workspace. The roster loads independently of pending invitations, which
+  only workspace owners and admins can request. Roster via `listMembers` — one role indicator per
   row: the role select for viewers who can change the role, a static
   badge otherwise (read-only viewers, self rows, owner rows seen by
-  non-owner managers). Remove a member (inline confirm) via
-  `removeMember`; change a member's role
+  non-owner managers). **What can each role do?** explains permissions.
+  Role changes and removals require confirmation that names the member
+  and workspace. Remove a member via `removeMember`; change a member's role
   (member↔admin↔owner) via `updateMemberRole` — the Owner option
   appears in the dropdown only when the viewer is an owner, enabling
   ownership transfer: promote someone to owner, then Leave (the Leave
   button appears once `ownerCount > 1`). Cancel a pending invitation
   via `cancelInvitation` + `resetInvitationsCache`. Non-admins see
   only the roster + a **Leave** button on their own row (self-removal
-  via `removeMember` — better-auth guards the sole-owner case with
+  via `leaveWorkspace` — better-auth guards the sole-owner case with
   `YOU_CANNOT_LEAVE_THE_ORGANIZATION_AS_THE_ONLY_OWNER`; the UI hides
   the Leave button entirely when the viewer is the sole owner rather
   than offering a dead button). The Remove button hides when the
   target is an owner and the viewer isn't (server blocks admins from
-  removing owners). After every mutation the page calls
-  `useOrgs().refresh()` so the invite dialog's live seats counter +
-  the account-menu member count update everywhere. An **over-limit
+  removing owners). The page refreshes the workspace data after membership
+  and invitation changes so the invite dialog uses current seat counts. An **over-limit
   banner** (amber) surfaces the post-cancellation state where a
   downgraded Team org has more members than the Free 1-member cap —
   informational only. The invitation hook blocks new invites and
   `membershipLimit` checks acceptance. In SaaS, a Postgres advisory lock
   covers the seat check and acceptance per workspace across app replicas.
   If the last seat fills, the other invitation stays pending. Redirects to `/app` under solo
-  mode (no multi-user meaning). The account menu's "Manage members"
-  link is gated identically to "Invite member" (`canManage &&
-  maxMembers === null` — self-host or Team plan). Billing buttons
-  (Upgrade plan + Manage subscription) in the account menu are
-  `canManage`-gated (owner/admin only) to match the server's
-  `canManageAgents` check — members no longer see dead buttons that
-  403.
+  mode (no multi-user meaning). **Invite member** is available for self-host
+  workspaces and Team plans. Billing buttons
+  (Upgrade plan + Manage subscription) in the switcher follow the server's
+  `canManageAgents` check. The menu names the active workspace and the server
+  rejects billing actions if that workspace changed in another tab.
 - `lib/org-members.ts` — typed wrappers around the better-auth
-  organization client (`listMembers`, `removeMember`,
+  organization client (`listMembers`, `removeMember`, `leaveWorkspace`,
   `updateMemberRole` (accepts `"owner"` for ownership transfer),
   `listInvitations` (filters to `status === "pending"` — better-auth
   returns all invitations incl. accepted/rejected/cancelled, never
-  deleting rows), `cancelInvitation`). Pure API mapping — returns
+  deleting rows), `cancelInvitation`). Reads and member mutations carry
+  the selected workspace ID. Cancellation uses the invitation ID and
+  Better Auth authorizes it against the invitation's workspace. These helpers return
   `{data, error}` with the error `code` preserved so the UI can map
   `YOU_CANNOT_LEAVE_THE_ORGANIZATION_AS_THE_ONLY_OWNER` and
   `YOU_ARE_NOT_ALLOWED_TO_DELETE_THIS_MEMBER` to friendly messages.
@@ -252,10 +275,10 @@ pages, signup shows "check your email" screen. When unset: graceful fallback
 - `sendOnSignIn: false` — verification email is NOT auto-sent on every login
   attempt (avoids spam). Instead, the login page catches the 403 "email not
   verified" error and shows a "Resend verification email" button.
-- The `sendVerificationEmail` callback rewrites the callbackURL to
-  `/verify-email` (Better Auth's default is `/`) so all verification emails
-  land on the success page — consistent UX for both automatic signup emails
-  and manual resends.
+- The `sendVerificationEmail` callback sends users to `/verify-email`
+  for both automatic signup emails and manual resends. It preserves a
+  validated local destination, such as the catalog listing that led to
+  signup, so the user can continue there after signing in.
 - The `/verify-email` page does NOT call `authClient.verifyEmail()` — Better
   Auth verifies the token server-side before redirecting. The page just
   checks for `?error=` param (failure) vs no error (success).

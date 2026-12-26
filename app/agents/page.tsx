@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback, useRef, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import Link from "next/link";
 import type {
   PublicAgent,
   AgentAuthMode,
@@ -16,7 +17,9 @@ import {
   type CredentialsState,
   type PlatformModel,
 } from "@/components/builder/builder-config";
-import { ConnectorsAdmin } from "@/components/connectors-admin";
+import { canChangeInstalledKnowledge, canConfigureInstalledMcp, canEditOwnBuilderAgent, chatHref, installedMcpHref } from "@/lib/agents/agent-navigation";
+import { InstalledAgentKnowledgeDialog } from "@/components/installed-agent-knowledge-dialog";
+import { InstalledMcpDialog } from "@/components/installed-mcp-dialog";
 import { DeleteConfirmDialog } from "@/components/delete-confirm-dialog";
 import { UpgradeDialog } from "@/components/upgrade-dialog";
 import { PublishDialog } from "@/components/publish-dialog";
@@ -67,6 +70,10 @@ type Editing = {
   hasJwtSecret: boolean;
   jwtSecretStatus: AgentSecretStatus;
 };
+
+function builderEditing(agent: PublicAgent): Editing {
+  return { id: agent.id, kind: "builder", name: agent.name, hasJwtSecret: false, jwtSecretStatus: "none" };
+}
 
 /**
  * /agents — the one workspace agent-management surface. Three agent kinds,
@@ -131,6 +138,14 @@ function AgentsPageInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const addParam = searchParams.get("add");
+  const initialKind = searchParams.get("kind") === "custom" ? "custom" : "builder";
+  const starterParam = searchParams.get("preset") === "starter";
+  const editParam = searchParams.get("edit");
+  const knowledgeParam = searchParams.get("knowledge");
+  const mcpParam = searchParams.get("mcp");
+  const fromAgent = searchParams.get("fromAgent");
+  const fromThread = searchParams.get("fromThread");
+  const returnToChat = fromAgent ? chatHref(fromAgent, fromThread) : undefined;
   const { data: session, isPending } = authClient.useSession();
   const { config } = useAuthConfig();
   const { canManage, loading: canManageLoading } = useCanManageAgents();
@@ -143,6 +158,7 @@ function AgentsPageInner() {
   // meaningful while !editing; admins can flip it, members see the
   // builder form only (custom agents are org-admin created).
   const [addKind, setAddKind] = useState<PanelKind>("builder");
+  const [startWithPreset, setStartWithPreset] = useState(false);
   const [editing, setEditing] = useState<Editing | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -158,16 +174,36 @@ function AgentsPageInner() {
   // URL visits and hydration, and never closes a panel the user opened
   // manually afterwards.
   const [openedFromAddParam, setOpenedFromAddParam] = useState(false);
-  if (addParam === "1" && !openedFromAddParam) {
+  if (addParam === "1" && !editParam && !openedFromAddParam) {
     setOpenedFromAddParam(true);
-    setAddKind("builder");
+    setAddKind(initialKind);
+    setStartWithPreset(starterParam && initialKind === "builder");
     setFormOpen(true);
   }
   const panelRef = useRef<HTMLDivElement>(null);
+  const listHeadingRef = useRef<HTMLHeadingElement>(null);
+  const focusListAfterClose = useRef(false);
 
   // The signed-in user id — drives the author-only Edit gate on builder
   // rows (same rule the backend PATCH/DELETE enforce).
   const currentUserId = session?.user.id ?? config?.user?.id ?? null;
+  const [knowledgeTarget, setKnowledgeTarget] = useState<PublicAgent | null>(null);
+  const [knowledgeNotice, setKnowledgeNotice] = useState(false);
+  const knowledgeAgent = knowledgeTarget ?? agents.find(
+    (agent) => agent.id === knowledgeParam && canChangeInstalledKnowledge(agent, currentUserId),
+  );
+  const [handledEdit, setHandledEdit] = useState<string | null>(null);
+  if (editParam && editParam !== handledEdit && !loading && !listError && currentUserId) {
+    setHandledEdit(editParam);
+    const requested = agents.find((agent) => agent.id === editParam);
+    if (requested && canEditOwnBuilderAgent(requested, currentUserId)) {
+      setEditing(builderEditing(requested));
+      setError(null);
+      setFormOpen(true);
+    } else {
+      setError("This agent is unavailable to edit.");
+    }
+  }
 
   // Per-row publish state + the publish dialog (#414). The state fetch
   // fires for builder rows the viewer can act on: their own (the
@@ -484,8 +520,11 @@ function AgentsPageInner() {
   useEffect(() => {
     if (formOpen) {
       panelRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    } else if (focusListAfterClose.current) {
+      focusListAfterClose.current = false;
+      listHeadingRef.current?.focus();
     }
-  }, [formOpen, editing, addKind]);
+  }, [formOpen, editing?.id, addKind]);
 
   const updateForm = (patch: Partial<FormState>) => {
     setForm((prev) => ({ ...prev, ...patch }));
@@ -520,25 +559,35 @@ function AgentsPageInner() {
   };
 
   const startEditBuilder = (agent: PublicAgent) => {
-    setEditing({
-      id: agent.id,
-      kind: "builder",
-      name: agent.name,
-      hasJwtSecret: false,
-      // Builder rows carry no local secret (auth resolves from the
-      // platform env at run time).
-      jwtSecretStatus: "none",
-    });
+    setEditing(builderEditing(agent));
     setError(null);
     setFormOpen(true);
   };
 
   const closePanel = () => {
+    if (editing?.kind === "builder") focusListAfterClose.current = true;
     setForm(emptyForm);
+    setStartWithPreset(false);
     setEditing(null);
     setError(null);
     resetFormTest();
     setFormOpen(false);
+    if (editParam) {
+      const remaining = new URLSearchParams(searchParams.toString());
+      remaining.delete("edit");
+      remaining.delete("add");
+      const query = remaining.toString();
+      router.replace(query ? `/agents?${query}` : "/agents", { scroll: false });
+    }
+  };
+
+  const closeKnowledgeDialog = () => {
+    setKnowledgeTarget(null);
+    if (!knowledgeParam) return;
+    const remaining = new URLSearchParams(searchParams.toString());
+    remaining.delete("knowledge");
+    const query = remaining.toString();
+    router.replace(query ? `/agents?${query}` : "/agents", { scroll: false });
   };
 
   // Header-button toggle: opening from closed starts a clean builder
@@ -558,8 +607,9 @@ function AgentsPageInner() {
   // immediately — no second click — and discards whatever was typed in
   // the other form (both are short; a confirm dialog would be worse).
   const flipAddKind = () => {
-    const next: PanelKind = addKind === "builder" ? "custom" : "builder";
+    const next: PanelKind = panelIsBuilder ? "custom" : "builder";
     setAddKind(next);
+    setStartWithPreset(false);
     setForm(emptyForm);
     setError(null);
     resetFormTest();
@@ -680,11 +730,13 @@ function AgentsPageInner() {
     if (!deleting) setDeleteConfirm(null);
   };
 
-  // Builder form outcomes. A save opens the agent in chat (the same
-  // deep-link the standalone builder page used — /app?agent=<id> selects
-  // it immediately); a delete refreshes the table in place.
   const handleBuilderSaved = (saved: PublicAgent) => {
-    router.push(`/app?agent=${saved.id}`);
+    if (!editing) {
+      router.push(chatHref(saved.id));
+      return;
+    }
+    setEditing(builderEditing(saved));
+    setAgents((previous) => previous.map((agent) => agent.id === saved.id ? { ...agent, ...saved } : agent));
   };
   const handleBuilderDeleted = () => {
     void fetchAgents();
@@ -696,7 +748,11 @@ function AgentsPageInner() {
   }
 
   const showPanel = formOpen;
-  const panelIsBuilder = editing ? editing.kind === "builder" : addKind === "builder";
+  const panelIsBuilder = editing ? editing.kind === "builder" : addKind === "builder" || !canManage;
+  const editedBuilder = editing?.kind === "builder"
+    ? agents.find((agent) => agent.id === editing.id && canEditOwnBuilderAgent(agent, currentUserId))
+    : undefined;
+  const mcpAgent = agents.find((agent) => agent.id === mcpParam && canConfigureInstalledMcp(agent, currentUserId));
 
   return (
     <div className="min-h-screen bg-zinc-50 dark:bg-black">
@@ -711,7 +767,7 @@ function AgentsPageInner() {
               one with the agent builder, or connect your own AG-UI backend.
             </p>
           </div>
-          <BackToChat />
+          <BackToChat href={returnToChat} />
         </header>
 
         {error && (
@@ -722,18 +778,20 @@ function AgentsPageInner() {
 
         <section className="mb-10">
           <div className="mb-4 flex items-center justify-between gap-3">
-            <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-400">
+            <h2 ref={listHeadingRef} tabIndex={-1} className="text-sm font-semibold uppercase tracking-wide text-zinc-400 outline-none">
               {/* The count only renders once loading resolved — "(0)" during
                   the fetch reads as data loss on slow connections. */}
               {loading ? "Configured agents" : `Configured agents (${agents.length})`}
             </h2>
-            <button
-              type="button"
-              onClick={toggleForm}
-              className="shrink-0 rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
-            >
-              {formOpen ? "Close" : "+ Add agent"}
-            </button>
+            {(!formOpen || editing?.kind !== "builder") && (
+              <button
+                type="button"
+                onClick={toggleForm}
+                className="shrink-0 rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+              >
+                {formOpen ? "Close" : "+ Add agent"}
+              </button>
+            )}
           </div>
 
           {showPanel && (
@@ -755,10 +813,10 @@ function AgentsPageInner() {
                   <button
                     type="button"
                     role="tab"
-                    aria-selected={addKind === "builder"}
-                    onClick={addKind !== "builder" ? flipAddKind : undefined}
+                    aria-selected={panelIsBuilder}
+                    onClick={!panelIsBuilder ? flipAddKind : undefined}
                     className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
-                      addKind === "builder"
+                      panelIsBuilder
                         ? "bg-white text-zinc-900 shadow-sm dark:bg-zinc-950 dark:text-zinc-50"
                         : "text-zinc-500 hover:text-zinc-700 dark:text-zinc-400 dark:hover:text-zinc-200"
                     }`}
@@ -768,10 +826,10 @@ function AgentsPageInner() {
                   <button
                     type="button"
                     role="tab"
-                    aria-selected={addKind === "custom"}
-                    onClick={addKind !== "custom" ? flipAddKind : undefined}
+                    aria-selected={!panelIsBuilder}
+                    onClick={panelIsBuilder ? flipAddKind : undefined}
                     className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
-                      addKind === "custom"
+                      !panelIsBuilder
                         ? "bg-white text-zinc-900 shadow-sm dark:bg-zinc-950 dark:text-zinc-50"
                         : "text-zinc-500 hover:text-zinc-700 dark:text-zinc-400 dark:hover:text-zinc-200"
                     }`}
@@ -793,6 +851,7 @@ function AgentsPageInner() {
                 <BuilderForm
                   key={editing?.id ?? "create"}
                   mode={editing?.kind === "builder" ? "edit" : "create"}
+                  startWithPreset={startWithPreset}
                   agentId={editing?.kind === "builder" ? editing.id : undefined}
                   publishListing={
                     editing && editing.kind === "builder"
@@ -810,6 +869,10 @@ function AgentsPageInner() {
                   connectorsError={connectorsError}
                   retryConnectors={loadConnectors}
                   onSaved={handleBuilderSaved}
+                  onPublish={editedBuilder ? () => setPublishDialog({ agent: editedBuilder, initialView: "publish" }) : undefined}
+                  onOpenChat={() => {
+                    if (editing) router.push(chatHref(editing.id, editing.id === fromAgent ? fromThread : null));
+                  }}
                   onDeleted={handleBuilderDeleted}
                   onCancel={closePanel}
                 />
@@ -1073,6 +1136,7 @@ function AgentsPageInner() {
                         onOpenPublish={(a, initialView) => setPublishDialog({ agent: a, initialView })}
                         onRetryPublish={(id) => void fetchPublishState(id)}
                         onSync={setSyncDialog}
+                        onChangeKnowledge={setKnowledgeTarget}
                       />
                     ))}
                   </tbody>
@@ -1097,6 +1161,7 @@ function AgentsPageInner() {
                     onOpenPublish={(a, initialView) => setPublishDialog({ agent: a, initialView })}
                     onRetryPublish={(id) => void fetchPublishState(id)}
                     onSync={setSyncDialog}
+                    onChangeKnowledge={setKnowledgeTarget}
                   />
                 ))}
               </ul>
@@ -1104,18 +1169,10 @@ function AgentsPageInner() {
           )}
         </section>
 
-        {/* Org MCP connectors — the builder's connector palette source.
-            Org-admin only: members reference connectors in the builder
-            form but can't add or change them (same gate the backend
-            enforces on PUT/DELETE /api/connectors). The list is the
-            page-level state shared with the builder form's palette —
-            mutations here refresh it for both. */}
-        {canManage && (
-          <ConnectorsAdmin
-            connectors={connectors}
-            connectorsError={connectorsError}
-            refresh={loadConnectors}
-          />
+        {config.authDisabled && canManage && (
+          <Link href="/app/mcp-servers" className="text-sm font-medium text-blue-700 hover:underline dark:text-blue-400">
+            Manage MCP servers
+          </Link>
         )}
         <UpgradeDialog open={upgradeOpen} onClose={() => setUpgradeOpen(false)} />
 
@@ -1148,6 +1205,14 @@ function AgentsPageInner() {
             onUnauthorized={() => router.push("/login")}
           />
         )}
+        {mcpAgent && (
+          <InstalledMcpDialog key={mcpAgent.id} agent={mcpAgent} canManage={canManage === true}
+            onClose={() => router.replace(returnToChat ?? "/agents")}
+            onSaved={() => {
+              void fetchAgents();
+              router.replace(returnToChat ?? "/agents");
+            }} />
+        )}
 
         {/* The sync dialog (#435) — the row's Update available affordance
             opens it; a confirmed sync refetches the list (the badge and
@@ -1170,6 +1235,22 @@ function AgentsPageInner() {
 
         {/* The sync's success toast (#435) — polite live region so screen
             readers hear it; auto-dismisses on the shared clock pattern. */}
+        {knowledgeAgent && (
+          <InstalledAgentKnowledgeDialog
+            key={knowledgeAgent.id}
+            agent={knowledgeAgent}
+            onClose={closeKnowledgeDialog}
+            onSaved={() => {
+              setKnowledgeNotice(true);
+              void fetchAgents();
+            }}
+          />
+        )}
+        {knowledgeNotice && (
+          <p role="status" className="mt-4 rounded-lg border border-green-200 bg-green-50 px-3 py-2 text-sm text-green-700 dark:border-green-900 dark:bg-green-950 dark:text-green-300">
+            Knowledge base changed.
+          </p>
+        )}
         {syncToast && (
           <div
             role="status"
@@ -1228,6 +1309,7 @@ type RowActionProps = {
    *  affordance's click target. Author-gated by the same predicate the
    *  sync route enforces (canEditBuilderRow). */
   onSync: (agent: PublicAgent) => void;
+  onChangeKnowledge: (agent: PublicAgent) => void;
 };
 
 function canEditBuilderRow(
@@ -1251,6 +1333,7 @@ function AgentRow({
   onOpenPublish,
   onRetryPublish,
   onSync,
+  onChangeKnowledge,
 }: RowActionProps) {
   const managed = Boolean(agent.sourceTemplateId);
   const isBuilder = agent.origin === "builder";
@@ -1283,6 +1366,17 @@ function AgentRow({
         )}
       </td>
       <td className="px-4 py-3 text-right">
+        {agent.knowledgeLocked && <span className="mr-2 text-xs text-zinc-500 dark:text-zinc-400">Knowledge locked</span>}
+        {canChangeInstalledKnowledge(agent, currentUserId) && (
+          <button onClick={() => onChangeKnowledge(agent)} className="mr-2 text-xs font-medium text-blue-600 hover:underline dark:text-blue-400">
+            Change knowledge base
+          </button>
+        )}
+        {canConfigureInstalledMcp(agent, currentUserId) && (
+          <Link href={installedMcpHref(agent.id)} className="mr-2 text-xs font-medium text-blue-600 hover:underline dark:text-blue-400">
+            Set up MCP servers
+          </Link>
+        )}
         {canEdit && (
           <button
             onClick={() => (isBuilder ? onEdit(agent) : onEditCustom(agent))}
@@ -1431,6 +1525,7 @@ function AgentCard({
   onOpenPublish,
   onRetryPublish,
   onSync,
+  onChangeKnowledge,
 }: RowActionProps) {
   const managed = Boolean(agent.sourceTemplateId);
   const isBuilder = agent.origin === "builder";
@@ -1457,6 +1552,17 @@ function AgentCard({
         </p>
       )}
       <div className="mt-3 flex flex-wrap items-center gap-3">
+        {agent.knowledgeLocked && <span className="text-xs text-zinc-500 dark:text-zinc-400">Knowledge locked</span>}
+        {canChangeInstalledKnowledge(agent, currentUserId) && (
+          <button onClick={() => onChangeKnowledge(agent)} className="text-xs font-medium text-blue-600 hover:underline dark:text-blue-400">
+            Change knowledge base
+          </button>
+        )}
+        {canConfigureInstalledMcp(agent, currentUserId) && (
+          <Link href={installedMcpHref(agent.id)} className="text-xs font-medium text-blue-600 hover:underline dark:text-blue-400">
+            Set up MCP servers
+          </Link>
+        )}
         {canEdit && (
           <button
             onClick={() => (isBuilder ? onEdit(agent) : onEditCustom(agent))}

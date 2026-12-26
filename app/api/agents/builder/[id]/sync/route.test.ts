@@ -70,9 +70,12 @@ import {
   listKnowledgeBases,
 } from "@/lib/agents/kb-store";
 import { upsertConnector } from "@/lib/connectors/connector-store";
+import { discoverMcpTools } from "@/lib/connectors/mcp-discovery";
 import { getSyntheticAdmin } from "@/lib/auth/context";
 import { runMigrations } from "@/lib/db/migrate";
 import { query } from "@/lib/db/pg";
+
+vi.mock("@/lib/connectors/mcp-discovery", () => ({ discoverMcpTools: vi.fn() }));
 
 const MODELS = [
   { provider: "openai", id: "gpt-4o-mini", platform_tier: true, requires_key: true, dep_key: "openai_api_key", name: "OpenAIChat" },
@@ -117,7 +120,7 @@ const sourceRequirements: AgentRequirements = {
       credentials: [{ depKey: "tavily_api_key", label: "Tavily API Key" }],
     },
   ],
-  connectors: [{ id: "conn-1", name: "Team-MCP" }],
+  connectors: [],
   knowledge: CONTRACT,
 };
 
@@ -131,7 +134,6 @@ const sourceConfig = (knowledgeRef?: string): Record<string, unknown> => ({
   add_history_to_context: true,
   num_history_runs: 10,
   tools: [{ name: "tavily_search", parameters: { type: "object" } }],
-  connectors: ["conn-1"],
   ...(knowledgeRef ? { knowledge: { name: knowledgeRef } } : {}),
 });
 
@@ -225,6 +227,7 @@ async function seedSourceKb(): Promise<string> {
 }
 
 async function seedInstall() {
+  const sourceKb = (await listKnowledgeBases(AUTHOR_ORG)).find((kb) => kb.storageKey === sourceKbKey);
   const listing = (
     await publishBuilderTemplate({
       sourceAgentId: sourceAgentId,
@@ -234,6 +237,7 @@ async function seedInstall() {
         name: "Weather Pro",
         tagline: "Live forecasts",
         description: "Forecasts by city",
+        sharedKnowledgeBaseId: sourceKb?.id,
       },
     })
   ).listing;
@@ -313,12 +317,6 @@ beforeEach(async () => {
   await query(`DELETE FROM knowledge_bases`);
   sourceAgentId = await createSourceFixture(new Date("2026-12-01T00:00:00Z"));
   sourceKbKey = await seedSourceKb();
-  await upsertConnector({
-    orgId: testOrg,
-    id: "conn-1",
-    name: "Team-MCP",
-    url: "http://conn.example.com/mcp",
-  });
   await seedInstall();
 });
 
@@ -335,6 +333,43 @@ afterEach(async () => {
 });
 
 describe("POST /api/agents/builder/[id]/sync", () => {
+  it("repairs a saved MCP binding without pulling another recipe or changing the installed version", async () => {
+    const replacement = await upsertConnector({
+      orgId: testOrg, name: "new-local-search", url: "https://workspace.test/mcp",
+    });
+    const tools = [{ name: "find", signature: "a".repeat(64) }];
+    vi.mocked(discoverMcpTools).mockResolvedValue(tools);
+    const catalogMcp = { id: "author-server", name: "Author search", tools };
+    const existing = await getAgent(installedAgentId, testOrg);
+    await query("UPDATE agents SET requirements = $1 WHERE id = $2", [
+      JSON.stringify({ ...existing!.requirements, connectors: [{ id: "old-local", name: "Old search", catalogMcp }] }),
+      installedAgentId,
+    ]);
+    mockGetCurrentConfig.mockResolvedValue({
+      ...installerConfig(installedRemoteId!, installerKbKey),
+      connectors: ["old-local"],
+      instructions: ["Keep my installed version."],
+    });
+    const preview = await syncAgentMerging(installedAgentId, { repairMcp: true });
+    expect(preview.status).toBe(409);
+    expect(await preview.json()).toMatchObject({
+      code: "MCP_SETUP_REQUIRED",
+      mcpSetup: { requirements: [{ id: catalogMcp.id, tools: ["find"] }] },
+    });
+    expect(mockUpdateConfig).not.toHaveBeenCalled();
+
+    const response = await syncAgentMerging(installedAgentId, {
+      repairMcp: true,
+      mcpServers: [{ requiredId: catalogMcp.id, serverId: replacement.id }],
+    });
+    expect(response.status).toBe(200);
+    expect(mockUpdateConfig).toHaveBeenCalledWith(installedRemoteId, expect.objectContaining({
+      instructions: ["Keep my installed version."], connectors: [replacement.id], knowledge: { name: installerKbKey },
+    }), 3);
+    const after = await getAgent(installedAgentId, testOrg);
+    expect(after?.requirements?.connectors).toEqual([{ id: replacement.id, name: replacement.name, catalogMcp }]);
+    expect(after?.installedSourceVersion).toBe(existing?.installedSourceVersion);
+  });
   it("returns 401 when unauthenticated", async () => {
     mockGetCurrentUser.mockResolvedValue(null);
     const res = await syncAgent(installedAgentId);
@@ -812,7 +847,7 @@ describe("POST /api/agents/builder/[id]/sync", () => {
     expect(config.tools).toEqual([
       { name: "tavily_search", parameters: { type: "object" } },
     ]);
-    expect(config.connectors).toEqual(["conn-1"]);
+    expect(config.connectors).toBeUndefined();
     expect(config.add_history_to_context).toBe(true);
     // …re-stamped with the installer's component identity…
     expect(config.id).toBe(installedRemoteId);
@@ -1009,6 +1044,17 @@ describe("POST /api/agents/builder/[id]/sync", () => {
       expect(row?.installedSourceVersion).toBe(7);
     });
 
+    it("keeps the source documents private after the listing grant is revoked", async () => {
+      await bumpSource();
+      await query("UPDATE agent_templates SET shared_knowledge_base_id = NULL WHERE id = $1", [installedListingId]);
+      const response = await syncAgentMerging(installedAgentId, { mergeDocuments: true });
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ code: "KNOWLEDGE_SHARING_DISABLED" });
+      expect(mockCopyCorpus).not.toHaveBeenCalled();
+      expect(mockUpdateConfig).not.toHaveBeenCalled();
+      expect((await syncAgentMerging(installedAgentId)).status).toBe(200);
+    });
+
     it("flag absent → no merge call (the #434 shape unchanged)", async () => {
       await bumpSource();
       const res = await syncAgentMerging(installedAgentId);
@@ -1016,6 +1062,27 @@ describe("POST /api/agents/builder/[id]/sync", () => {
       const body = await res.json();
       expect(body.updated).toBe(true);
       expect(mockCopyCorpus).not.toHaveBeenCalled();
+    });
+
+    it("keeps a locked install's documents fixed while allowing configuration updates", async () => {
+      await bumpSource();
+      await query("UPDATE agents SET knowledge_locked = TRUE WHERE id = $1 AND org_id = $2", [installedAgentId, testOrg]);
+      const response = await syncAgentMerging(installedAgentId, { mergeDocuments: true });
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({ code: "KNOWLEDGE_LOCKED" });
+      expect(mockCopyCorpus).not.toHaveBeenCalled();
+      expect(mockUpdateConfig).not.toHaveBeenCalled();
+      expect((await syncAgentMerging(installedAgentId)).status).toBe(200);
+      expect(mockCopyCorpus).not.toHaveBeenCalled();
+    });
+
+    it("keeps newly locked listing documents out of an older unlocked install", async () => {
+      await bumpSource();
+      await query("UPDATE agent_templates SET knowledge_locked = TRUE WHERE id = $1", [installedListingId]);
+      const response = await syncAgentMerging(installedAgentId, { mergeDocuments: true });
+      expect(response.status).toBe(409);
+      expect(mockCopyCorpus).not.toHaveBeenCalled();
+      expect(mockUpdateConfig).not.toHaveBeenCalled();
     });
 
     it("the up-to-date no-op does not merge — even with the flag set", async () => {

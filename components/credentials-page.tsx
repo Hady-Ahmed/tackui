@@ -1,8 +1,8 @@
 "use client";
 
 /**
- * The "API keys" page — the runner's BYOK credentials, reached from the
- * account menu (and linked from the builder's inline connect forms).
+ * The "API keys & tokens" page — the runner's BYOK credentials, reached from the
+ * Account settings (and linked from the builder's inline connect forms).
  *
  * Wire contract (app/api/credentials):
  *  - GET  → {credentials: [...saved...], catalog: {...} | null, catalogError?,
@@ -31,10 +31,10 @@
  * X toolkit) have several. The plaintext never leaves this page except in
  * the PUT body — GET responses carry field NAMES only. Editing works the
  * same way: the Edit button opens the contract's form in place inside
- * "Saved keys", with blank inputs meaning "keep the current value".
+ * "Saved keys & tokens", with blank inputs meaning "keep the current value".
  *
  * A provider that already has a saved key never gets a second form in
- * "Connect a key" — its row in "Saved keys" is the one place to rotate or
+ * "Add a key or token" — its row in "Saved keys & tokens" is the one place to rotate or
  * complete it. A saved row that no longer covers the contract (the platform
  * added a field) is flagged "Incomplete" on the row itself; Edit is how the
  * missing fields get filled in.
@@ -43,7 +43,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { BackToChat } from "@/components/back-to-chat";
 import { ConfirmDialog } from "@/components/confirm-dialog";
-import { prettifyProviderLabel } from "@/lib/credentials/label";
+import { useFocusFragment } from "@/components/use-focus-fragment";
+import { CREDENTIALS_PAGE_LABEL, prettifyProviderLabel } from "@/lib/credentials/label";
+import { setupChatReturn } from "@/lib/agents/chat-setup";
 
 /** One saved row from GET /api/credentials. */
 interface SavedCredential {
@@ -59,6 +61,7 @@ interface SavedCredential {
 interface CredentialMeta {
   kind: "llm" | "tool";
   keyName: string;
+  setupInstructions?: string;
   label: string;
   /** The named fields the connect form renders. */
   fields: { key: string; label: string }[];
@@ -76,12 +79,18 @@ interface CredentialsResponse {
  * correcting prettifier (lib/credentials/label.ts), same function the
  * catalog derives its labels with. */
 
-export function CredentialsPage() {
+function credentialName(provider: string, label?: string): string {
+  return `${label ?? prettifyProviderLabel(provider)} ${provider.startsWith("mcp_") ? "token" : "key"}`;
+}
+
+export function CredentialsPage({ fromAccount = false }: { fromAccount?: boolean }) {
   const [credentials, setCredentials] = useState<SavedCredential[] | null>(null);
   const [catalog, setCatalog] = useState<Record<string, CredentialMeta> | null>(null);
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [knowledgeDegraded, setKnowledgeDegraded] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [returnTo, setReturnTo] = useState<string>();
+  useFocusFragment(!loading);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [savingProvider, setSavingProvider] = useState<string | null>(null);
@@ -103,7 +112,7 @@ export function CredentialsPage() {
         setError(
           typeof data.error === "string" && data.error
             ? data.error
-            : `Failed to load your API keys (${res.status})`,
+            : `Failed to load ${CREDENTIALS_PAGE_LABEL} (${res.status})`,
         );
         return;
       }
@@ -114,6 +123,8 @@ export function CredentialsPage() {
     } catch {
       // Own-proxy failure — without this the page strands on "Loading…".
       setError("Couldn't reach the server — try again shortly.");
+    } finally {
+      setReturnTo(setupChatReturn(window.location.search));
     }
   }, []);
 
@@ -151,11 +162,11 @@ export function CredentialsPage() {
         setError(
           typeof data.error === "string" && data.error
             ? data.error
-            : `Failed to save the ${provider} key (${res.status})`,
+            : `Failed to save the ${credentialName(provider, meta.label)} (${res.status})`,
         );
         return;
       }
-      setNotice(`${prettifyProviderLabel(provider)} key saved.`);
+      setNotice(`${credentialName(provider, meta.label)} saved.`);
       setNewFields((prev) => ({ ...prev, [provider]: {} }));
       await load();
     } catch {
@@ -200,11 +211,11 @@ export function CredentialsPage() {
         setError(
           typeof data.error === "string" && data.error
             ? data.error
-            : `Failed to update the ${provider} key (${res.status})`,
+            : `Failed to update the ${credentialName(provider, meta.label)} (${res.status})`,
         );
         return;
       }
-      setNotice(`${prettifyProviderLabel(provider)} key updated.`);
+      setNotice(`${credentialName(provider, meta.label)} updated.`);
       setEditingProvider(null);
       setEditFields((prev) => ({ ...prev, [provider]: {} }));
       await load();
@@ -239,11 +250,11 @@ export function CredentialsPage() {
         setError(
           typeof data.error === "string" && data.error
             ? data.error
-            : `Failed to delete the ${provider} key (${res.status})`,
+            : `Failed to delete the ${credentialName(provider, catalog?.[provider]?.label)} (${res.status})`,
         );
         return;
       }
-      setNotice(`${prettifyProviderLabel(provider)} key deleted.`);
+      setNotice(`${credentialName(provider, catalog?.[provider]?.label)} deleted.`);
       await load();
     } catch {
       setError("Couldn't reach the server — please try again.");
@@ -258,6 +269,9 @@ export function CredentialsPage() {
   };
 
   const saved = credentials ?? [];
+  const pendingCredentialName = pendingDeleteProvider
+    ? credentialName(pendingDeleteProvider, catalog?.[pendingDeleteProvider]?.label)
+    : null;
   // True when a saved row is missing fields the live contract now requires
   // (e.g. the platform added a field after the key was saved). Drives the
   // "Incomplete" hint on the row — completing happens via Edit, which
@@ -270,7 +284,7 @@ export function CredentialsPage() {
     return meta.fields.every((f) => row.fields.includes(f.key));
   };
   // Add rows: only providers with NO saved row. A provider that already
-  // has a key never gets a second form — its row in "Saved keys" is the
+  // has a key never gets a second form — its row in "Saved keys & tokens" is the
   // one place to rotate or complete it (Edit), so the same provider can't
   // appear in two forms with two different "what happens on save" rules.
   const savedProviders = new Set(saved.map((c) => c.provider));
@@ -289,14 +303,17 @@ export function CredentialsPage() {
         <header className="mb-8 flex items-center justify-between gap-3">
           <div>
             <h1 className="text-2xl font-semibold text-zinc-900 dark:text-zinc-50">
-              API keys
+              {CREDENTIALS_PAGE_LABEL}
             </h1>
             <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
-              Keys your agents run on. Stored encrypted for your account and
-              delivered to the agent runner per run — never shared.
+              Personal keys and tokens your agents use to run. These are encrypted and stored in your account.
             </p>
           </div>
-          <BackToChat />
+          {fromAccount ? (
+            <BackToChat href="/app/account" label="Back to settings" showLabelOnMobile />
+          ) : (
+            <BackToChat href={returnTo} label={returnTo ? "Back to conversation" : undefined} />
+          )}
         </header>
 
         {error && (
@@ -346,13 +363,13 @@ export function CredentialsPage() {
               </div>
             )}
 
-            {/* Saved keys */}
+            {/* Saved keys and tokens */}
             <h2 className="mb-2 text-sm font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
-              Saved keys
+              Saved keys &amp; tokens
             </h2>
             {saved.length === 0 ? (
               <p className="text-sm text-zinc-500 dark:text-zinc-400">
-                No keys saved yet.
+                No keys or tokens saved yet.
               </p>
             ) : (
               <ul className="divide-y divide-zinc-200 dark:divide-zinc-800">
@@ -377,12 +394,12 @@ export function CredentialsPage() {
                   const incomplete =
                     known === true && meta != null && !coversContract(c.provider);
                   return (
-                    <li key={c.provider} className="py-3">
+                    <li id={`key-${c.provider}`} tabIndex={-1} key={c.provider} className="scroll-mt-6 py-3 target:rounded-lg target:outline-2 target:outline-blue-500">
                       <div className="flex items-center justify-between gap-3">
                         <div className="min-w-0">
                           <p className="truncate text-sm font-medium">{label}</p>
                           <p className="truncate text-xs text-zinc-500 dark:text-zinc-400">
-                            {c.kind === "llm" ? "Model key" : "Tool key"}
+                            {c.provider.startsWith("mcp_") ? "Connection token" : c.kind === "llm" ? "Model key" : "Tool key"}
                             {c.fields.length > 1 ? ` · ${c.fields.length} fields` : ""} · saved{" "}
                             {new Date(c.updatedAt).toLocaleDateString()}
                           </p>
@@ -451,7 +468,7 @@ export function CredentialsPage() {
                           )}
                         </div>
                       </div>
-                      {/* Inline edit form — opens inside Saved keys (the
+                      {/* Inline edit form — opens inside the saved list (the
                           add rows below stay untouched). Blank input =
                           keep the stored value. */}
                       {editing && meta && (
@@ -492,7 +509,7 @@ export function CredentialsPage() {
                               ? "Saving…"
                               : editInputs.length > 1
                                 ? "Save credentials"
-                                : "Save key"}
+                                : c.provider.startsWith("mcp_") ? "Save token" : "Save key"}
                           </button>
                         </div>
                       )}
@@ -506,28 +523,26 @@ export function CredentialsPage() {
                 fail-closed against it, so offering rows when the platform
                 is down would just 503 on save). */}
             <h2 className="mt-8 mb-1 text-sm font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
-              Connect a key
+              Add a key or token
             </h2>
             {/* The model/tool distinction, said ONCE here — it used to be
                 repeated on every provider row, which was filler by the
                 third entry. Add rows are unsaved providers only, so they
                 need no per-row state text. */}
             <p className="mb-3 text-xs text-zinc-500 dark:text-zinc-400">
-              Model keys run the agent; tool keys power its tool calls.
+              Add keys for model providers and toolkits, or tokens for approved MCP servers.
             </p>
             {catalog === null ? (
               <p className="text-sm text-zinc-500 dark:text-zinc-400">
-                New keys can&apos;t be added right now — the key catalog is
-                unavailable. Your saved keys are unaffected; try again shortly.
+                The catalog is unavailable. Try again shortly to add a key or token.
               </p>
             ) : catalog && Object.keys(catalog).length === 0 ? (
               <p className="text-sm text-zinc-500 dark:text-zinc-400">
-                The agent builder offers no key providers yet — providers
-                appear as the agent builder adds keyed models or tools.
+                No providers offer keys or tokens yet.
               </p>
             ) : addRows.length === 0 ? (
               <p className="text-sm text-zinc-500 dark:text-zinc-400">
-                All supported providers have keys saved.
+                All supported providers are set up.
               </p>
             ) : (
               <ul className="space-y-2">
@@ -538,8 +553,10 @@ export function CredentialsPage() {
                   const complete = fields.every((f) => (values[f.key] ?? "").trim().length > 0);
                   return (
                     <li
+                      id={`key-${provider}`}
+                      tabIndex={-1}
                       key={provider}
-                      className="rounded-xl border border-zinc-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-950"
+                      className="scroll-mt-6 rounded-xl border border-zinc-200 bg-white p-3 target:border-blue-500 dark:border-zinc-800 dark:bg-zinc-950 dark:target:border-blue-500"
                     >
                       <div className="flex items-center justify-between gap-3">
                         <div className="min-w-0">
@@ -550,6 +567,9 @@ export function CredentialsPage() {
                               moved to the one-line explainer above. */}
                         </div>
                       </div>
+                      {meta.setupInstructions && (
+                        <p className="mt-1 whitespace-pre-wrap text-xs text-zinc-600 dark:text-zinc-400">{meta.setupInstructions}</p>
+                      )}
                       <div className="mt-2 space-y-2">
                         {fields.map((field) => (
                           <input
@@ -581,7 +601,7 @@ export function CredentialsPage() {
                             ? "Saving…"
                             : fields.length > 1
                               ? "Save credentials"
-                              : "Save key"}
+                              : provider.startsWith("mcp_") ? "Save token" : "Save key"}
                         </button>
                       </div>
                     </li>
@@ -599,10 +619,10 @@ export function CredentialsPage() {
           real Cancel/Delete buttons, Escape and backdrop dismiss =
           cancel, and the buttons lock while the DELETE round-trip is in
           flight. */}
-      {pendingDeleteProvider && (
+      {pendingCredentialName && (
         <ConfirmDialog
-          label={`Delete your ${prettifyProviderLabel(pendingDeleteProvider)} key`}
-          message={`Delete your ${prettifyProviderLabel(pendingDeleteProvider)} key? Agents using it will stop until you add a new one.`}
+          label={`Delete your ${pendingCredentialName}`}
+          message={`Delete your ${pendingCredentialName}? Agents using it will stop until you add a new one.`}
           confirmLabel="Delete"
           confirmingLabel="Deleting…"
           busy={deletingProvider !== null}

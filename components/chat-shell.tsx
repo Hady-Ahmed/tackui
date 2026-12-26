@@ -1,11 +1,12 @@
 "use client";
 
-import { useState, useCallback, useEffect, useRef } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import Link from "next/link";
-import { CopilotChat, useCopilotKit } from "@copilotkit/react-core/v2";
-import { AgentSidebar } from "./agent-sidebar";
+import { CopilotChat, CopilotChatConfigurationProvider, useCopilotKit } from "@copilotkit/react-core/v2";
+import { AgentSidebar, type SidebarTab } from "./agent-sidebar";
+import { FirstAgent } from "./first-agent";
 import { MobileAwareTextArea } from "./mobile-aware-textarea";
+import { AttachmentConversationView } from "./attachment-conversation-view";
 import { HitlHandlers } from "./hitl/approval-card";
 import { ToolRenders } from "./tools/tool-renders";
 import { useBilling } from "@/lib/billing/use-billing";
@@ -13,12 +14,46 @@ import { UpgradeDialog } from "./upgrade-dialog";
 import { MissionView } from "./missions/mission-view";
 import { NewMissionDialog } from "./missions/new-mission-dialog";
 import { classifyRunFailure } from "@/lib/agents/run-failure-copy";
+import { agentSetupItems, chatSetupHref, type AgentSetupItem, type ChatSetupAction } from "@/lib/agents/chat-setup";
+import { AgentSetupChecklist, useAgentSetup } from "./agent-setup-checklist";
+import { canConfigureInstalledMcp, canEditOwnBuilderAgent, chatHref, installedMcpHref } from "@/lib/agents/agent-navigation";
+import { authClient } from "@/lib/auth/auth-client";
+import { useAuthConfig } from "@/lib/auth/use-auth-config";
 import type { PublicAgent } from "@/lib/agents/agents.config";
 import type { PublicMission } from "@/lib/missions/public";
+import { ChatSetupDraftContext, hasSetupDraft, saveSetupDraft, setupDraftKey, type ChatSetupDraft } from "./chat-setup-draft";
 
 /** Stable slot identity so CopilotChat's memoized input slot doesn't churn
  *  on every ChatShell render. */
 const CHAT_INPUT_SLOT = { textArea: MobileAwareTextArea };
+
+const ChatAgentContext = createContext<PublicAgent | undefined>(undefined);
+
+function AgentWelcomeMessage() {
+  const agent = useContext(ChatAgentContext);
+  const description = agent?.templateTagline?.trim() || agent?.description.trim();
+
+  return (
+    <div className="w-full max-w-lg wrap-anywhere text-center">
+      <h1 className="text-xl font-medium text-balance sm:text-2xl">
+        {agent ? `Chat with ${agent.name}` : "New chat"}
+      </h1>
+      {description && (
+        <p className="mt-2 line-clamp-2 text-sm leading-relaxed text-zinc-600 dark:text-zinc-300">
+          {description}
+        </p>
+      )}
+    </div>
+  );
+}
+
+const CHAT_WELCOME_SLOT = { welcomeMessage: AgentWelcomeMessage };
+
+type ChatThread = { id: string; restoreHistory: boolean };
+
+function newChatThread(): ChatThread {
+  return { id: crypto.randomUUID(), restoreHistory: false };
+}
 
 /** Remove one query param without dropping the others — the agent and
  *  mission deep links can arrive together and each loader strips only its
@@ -46,8 +81,35 @@ function setMissionQueryParam(id: string | null): void {
   window.history.replaceState(null, "", next);
 }
 
+function agentsByRecentUse(agents: PublicAgent[], recentIds: readonly string[]): PublicAgent[] {
+  const ranks = new Map(recentIds.map((id, index) => [id, index]));
+  return [...agents].sort((a, b) => (ranks.get(a.id) ?? ranks.size) - (ranks.get(b.id) ?? ranks.size));
+}
+
+function readRecentAgents(workspaceId: string): string[] {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(`recentChatAgents:${workspaceId}`) ?? "[]");
+    return Array.isArray(value) ? Array.from(new Set(value.filter((id): id is string => typeof id === "string"))) : [];
+  } catch {
+    return [];
+  }
+}
+
+function rememberAgent(workspaceId: string, id: string, recentIds: readonly string[]): string[] {
+  const next = [id, ...recentIds.filter((previousId) => previousId !== id)];
+  try {
+    localStorage.setItem(`recentChatAgents:${workspaceId}`, JSON.stringify(next));
+  } catch {
+    // The current workspace still keeps its ordering when storage is unavailable.
+  }
+  return next;
+}
+
 export function ChatShell() {
   const router = useRouter();
+  const { data: session } = authClient.useSession();
+  const { config } = useAuthConfig();
+  const currentUserId = session?.user.id ?? config?.user?.id ?? null;
   const [agents, setAgents] = useState<PublicAgent[]>([]);
   const [hasLoaded, setHasLoaded] = useState(false);
   // The agent list failed to load (network error / non-401 failure) —
@@ -55,15 +117,15 @@ export function ChatShell() {
   // reading as "no agents configured".
   const [loadError, setLoadError] = useState(false);
   const [activeAgent, setActiveAgent] = useState("");
-  const [activeThreadId, setActiveThreadId] = useState(() =>
-    crypto.randomUUID(),
-  );
+  const recentAgents = useRef<{ workspaceId: string; ids: string[] } | null>(null);
+  const [activeThread, setActiveThread] = useState(newChatThread);
   const [missions, setMissions] = useState<PublicMission[]>([]);
   // Hide the whole Missions section when the API is unavailable (503 =
   // MISSION_CALLBACK_SECRET missing) rather than showing a list that can
   // never progress.
   const [missionsEnabled, setMissionsEnabled] = useState(false);
   const [activeMissionId, setActiveMissionId] = useState<string | null>(null);
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>("chat");
   const [newMissionOpen, setNewMissionOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -75,7 +137,16 @@ export function ChatShell() {
   const [runError, setRunError] = useState<{
     msg: string;
     code: string | null;
+    items: AgentSetupItem[];
   } | null>(null);
+  const readComposer = useRef<(() => ChatSetupDraft) | null>(null);
+  const registerComposer = useCallback((read: () => ChatSetupDraft) => {
+    readComposer.current = read;
+    return () => { if (readComposer.current === read) readComposer.current = null; };
+  }, []);
+  const getComposerDraft = useCallback(() => readComposer.current?.(), []);
+  const [setupOpening, setSetupOpening] = useState(false);
+  const [setupError, setSetupError] = useState(false);
   const [upgradeOpen, setUpgradeOpen] = useState(false);
   // null billing = billing not configured (self-host / SaaS-without-Stripe)
   // — the upgrade affordance only renders when checkout can actually run.
@@ -118,23 +189,48 @@ export function ChatShell() {
         return;
       }
       const list: PublicAgent[] = await res.json();
-      setAgents(list);
-      setHasLoaded(true);
-      setLoadError(false);
+      const workspaceId = list[0]?.orgId;
+      const availableIds = new Set(list.map((agent) => agent.id));
+      const previous = recentAgents.current;
+      const savedIds = workspaceId
+        ? previous?.workspaceId === workspaceId ? previous.ids : readRecentAgents(workspaceId)
+        : [];
+      let recentIds = savedIds.filter((id) => availableIds.has(id));
       // One-shot deep link: /app?agent=<id> selects a specific agent (the
       // builder's "Save & open in chat"). The param is stripped via
       // replaceState so a refresh or a focus refetch doesn't re-trigger
       // the selection.
-      const requested = new URLSearchParams(window.location.search).get("agent");
-      if (requested && list.some((a) => a.id === requested)) {
-        stripQueryParam("agent");
-        setActiveAgent(requested);
-        return;
+      const params = new URLSearchParams(window.location.search);
+      const requested = params.get("agent");
+      const requestedThread = params.get("thread");
+      const linked = requested && availableIds.has(requested) ? requested : "";
+      if (linked && requestedThread) {
+        // Verify the thread belongs to the viewer and agent before replay.
+        // The editor can also return from a fresh chat with no saved thread.
+        const lookup = new URLSearchParams({ agentId: linked, threadId: requestedThread });
+        const response = await fetch(`/api/threads?${lookup}`).catch(() => null);
+        if (response?.ok) {
+          const data = await response.json().catch(() => null);
+          if (Array.isArray(data?.threads) && data.threads.some((thread: { id: string }) => thread.id === requestedThread)) {
+            setActiveThread({ id: requestedThread, restoreHistory: true });
+          } else if (workspaceId && hasSetupDraft(setupDraftKey(workspaceId, linked, requestedThread))) {
+            // The gate can refuse the first message before there is any
+            // history. Resume only IDs already saved by this tab's composer.
+            setActiveThread({ id: requestedThread, restoreHistory: false });
+          }
+        }
       }
-      setActiveAgent((prev) => {
-        const stillExists = list.some((a) => a.id === prev);
-        return stillExists ? prev : list[0]?.id ?? "";
-      });
+      if (linked) stripQueryParam("agent");
+      if (requestedThread) stripQueryParam("thread");
+      const selected = linked || recentIds[0] || list[0]?.id || "";
+      if (workspaceId && selected && (linked || recentIds.length === 0)) {
+        recentIds = rememberAgent(workspaceId, selected, recentIds);
+      }
+      recentAgents.current = workspaceId ? { workspaceId, ids: recentIds } : null;
+      setAgents(agentsByRecentUse(list, recentIds));
+      setActiveAgent((prev) => !linked && previous?.workspaceId === workspaceId && availableIds.has(prev) ? prev : selected);
+      setHasLoaded(true);
+      setLoadError(false);
     } catch {
       // Network failure (offline, tab hidden mid-flight).
       setLoadError(true);
@@ -193,6 +289,7 @@ export function ChatShell() {
       if (requested) {
         if (list.some((mission) => mission.id === requested)) {
           setActiveMissionId(requested);
+          setSidebarTab("missions");
         } else {
           stripQueryParam("mission");
         }
@@ -227,29 +324,36 @@ export function ChatShell() {
   }, [loadMissions]);
 
   const handleSelectAgent = useCallback((id: string) => {
+    const usage = recentAgents.current;
+    if (usage) {
+      const ids = rememberAgent(usage.workspaceId, id, usage.ids);
+      recentAgents.current = { workspaceId: usage.workspaceId, ids };
+      setAgents((previous) => agentsByRecentUse(previous, ids));
+    }
     setActiveAgent(id);
-    setActiveThreadId(crypto.randomUUID());
-    setActiveMissionId(null);
+    setActiveThread(newChatThread());
+    setSidebarTab("chat");
     setMissionQueryParam(null);
     setRunError(null);
   }, []);
 
   const handleNewChat = useCallback(() => {
-    setActiveThreadId(crypto.randomUUID());
-    setActiveMissionId(null);
+    setActiveThread(newChatThread());
+    setSidebarTab("chat");
     setMissionQueryParam(null);
     setRunError(null);
   }, []);
 
   const handleSelectThread = useCallback((threadId: string) => {
-    setActiveThreadId(threadId);
-    setActiveMissionId(null);
+    setActiveThread({ id: threadId, restoreHistory: true });
+    setSidebarTab("chat");
     setMissionQueryParam(null);
     setRunError(null);
   }, []);
 
   const handleSelectMission = useCallback((id: string) => {
     setActiveMissionId(id);
+    setSidebarTab("missions");
     setMissionQueryParam(id);
     setRunError(null);
     setMobileOpen(false);
@@ -269,6 +373,7 @@ export function ChatShell() {
     (mission: PublicMission) => {
       handleMissionChanged(mission);
       setActiveMissionId(mission.id);
+      setSidebarTab("missions");
       setMissionQueryParam(mission.id);
       setNewMissionOpen(false);
     },
@@ -294,11 +399,38 @@ export function ChatShell() {
     });
   }, []);
 
-  const activeAgentName =
-    agents.find((a) => a.id === activeAgent)?.name ?? "Chat";
+  const handleSidebarTabChange = (tab: SidebarTab) => {
+    setSidebarTab(tab);
+    setMissionQueryParam(tab === "missions" ? activeMissionId : null);
+  };
+
+  const currentAgent = agents.find((agent) => agent.id === activeAgent);
+  const checkedSetup = useAgentSetup(currentAgent?.origin === "builder" && currentAgent.sourceTemplateId &&
+    !currentAgent.templateRemovedAt && !currentAgent.templateUnpublished ? currentAgent.id : undefined);
+  const setupItems = runError?.items.length ? runError.items : checkedSetup ?? [];
+  const draftKey = currentAgent ? setupDraftKey(currentAgent.orgId, activeAgent, activeThread.id) : "";
+  async function openSetup(action: ChatSetupAction) {
+    if (!currentAgent || setupOpening) return;
+    setSetupOpening(true);
+    setSetupError(false);
+    const returnTo = chatHref(activeAgent, activeThread.id);
+    try {
+      await saveSetupDraft(draftKey, currentUserId, getComposerDraft() ?? { text: "", files: [] });
+      window.history.replaceState(null, "", returnTo);
+      const href = action.page === "/app/mcp-servers" && canConfigureInstalledMcp(currentAgent, currentUserId)
+        ? installedMcpHref(activeAgent, activeThread.id)
+        : chatSetupHref(action, returnTo);
+      router.push(href);
+    } catch {
+      setSetupError(true);
+      setSetupOpening(false);
+    }
+  }
+  const activeAgentName = currentAgent?.name ?? "Chat";
   const activeMission = missions.find(
     (mission) => mission.id === activeMissionId,
   );
+  const showMissions = missionsEnabled && sidebarTab === "missions";
 
   // Banner styling + upgrade affordance, derived from the forwarded 402
   // code. Paywall 402s (quota exhausted / plan-locked) aren't errors —
@@ -324,7 +456,16 @@ export function ChatShell() {
       <AgentSidebar
         agents={agents}
         activeAgent={activeAgent}
-        activeThreadId={activeThreadId}
+        activeThreadId={activeThread.id}
+        editHref={(agent) => {
+          if (!canEditOwnBuilderAgent(agent, currentUserId)) return undefined;
+          const params = new URLSearchParams({ edit: agent.id, fromAgent: activeAgent, fromThread: activeThread.id });
+          return `/agents?${params}`;
+        }}
+        onEditNavigate={() => {
+          // Browser Back and the editor's explicit return both restore history.
+          if (activeAgent) window.history.replaceState(null, "", chatHref(activeAgent, activeThread.id));
+        }}
         onSelectAgent={handleSelectAgent}
         onNewChat={handleNewChat}
         onSelectThread={handleSelectThread}
@@ -333,6 +474,8 @@ export function ChatShell() {
         activeMissionId={activeMissionId}
         onSelectMission={handleSelectMission}
         onNewMission={() => setNewMissionOpen(true)}
+        tab={sidebarTab}
+        onTabChange={handleSidebarTabChange}
         collapsed={sidebarCollapsed}
         onToggleCollapse={toggleSidebar}
         mobileOpen={mobileOpen}
@@ -362,19 +505,35 @@ export function ChatShell() {
             </svg>
           </button>
           <span className="truncate text-sm font-medium text-zinc-700 dark:text-zinc-200">
-            {activeMission ? activeMission.title : activeAgentName}
+            {showMissions ? (activeMission?.title ?? "Missions") : activeAgentName}
           </span>
         </div>
-        {activeMissionId ? (
+        {showMissions && activeMissionId ? (
           <MissionView
             key={activeMissionId}
             missionId={activeMissionId}
             onMissionChanged={handleMissionChanged}
             onMissionDeleted={handleMissionDeleted}
           />
+        ) : showMissions ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
+            <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50">Missions</h2>
+            <p className="text-sm text-zinc-600 dark:text-zinc-400">
+              {missions.length > 0 ? "Select a mission from the sidebar." : "Set a goal for a mission to work on in the background."}
+            </p>
+            {missions.length === 0 && (
+              <button type="button" onClick={() => setNewMissionOpen(true)} className="mt-2 rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700">
+                New mission
+              </button>
+            )}
+          </div>
         ) : activeAgent ? (
           <>
-            {runError && (
+            {setupItems.length > 0 && (
+              <AgentSetupChecklist items={setupItems} onAction={(action) => void openSetup(action)}
+                opening={setupOpening} draftError={setupError} />
+            )}
+            {runError && !runError.items.length && (
               <div
                 role="alert"
                 className={`flex items-start justify-between gap-3 border-b px-4 py-2.5 text-sm ${
@@ -386,25 +545,9 @@ export function ChatShell() {
                     : "border-red-200 bg-red-50 text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300"
                 }`}
               >
-                <span>
-                  {runError.msg}{" "}
-                  {runError.code === "AGENT_REQUIREMENTS_MISSING" &&
-                    runError.msg.includes("add your own") && (
-                    // The banner names what's missing; this closes the loop
-                    // with the fix. The link only fires on KEY blockers —
-                    // model/tool blockers are phrased "add your own … key"
-                    // — because the credentials page can only fix keys. A
-                    // missing-connector blocker ("an org admin needs to add
-                    // …") would strand the user on a page that can't help;
-                    // that fix lives with org admins on /agents#connectors.
-                    <Link
-                      href="/app/credentials"
-                      className="font-medium underline underline-offset-2 hover:opacity-80"
-                    >
-                      Manage keys →
-                    </Link>
-                  )}
-                </span>
+                <div className="min-w-0 space-y-2">
+                  <p>{runError.msg}</p>
+                </div>
                 <div className="flex shrink-0 items-center gap-2">
                   {showRunUpgrade && (
                     <button
@@ -432,13 +575,24 @@ export function ChatShell() {
             )}
             <HitlHandlers agentId={activeAgent} />
             <ToolRenders agentId={activeAgent} />
-            <AgentChat
-              agentId={activeAgent}
-              threadId={activeThreadId}
-              onRunError={(msg, code) =>
-                setRunError(msg ? { msg, code: code ?? null } : null)
-              }
-            />
+            <ChatAgentContext.Provider value={currentAgent}>
+              <ChatSetupDraftContext.Provider value={{
+                key: draftKey,
+                userId: currentUserId,
+                blocked: runError?.code === "AGENT_REQUIREMENTS_MISSING" ? runError : null,
+                onSubmit: () => { setRunError(null); setSetupError(false); setSetupOpening(false); },
+                registerComposer,
+                getComposerDraft,
+              }}>
+                <AgentChat
+                  agentId={activeAgent}
+                  thread={activeThread}
+                  onRunError={(msg, code, items) =>
+                    setRunError(msg ? { msg, code: code ?? null, items } : null)
+                  }
+                />
+              </ChatSetupDraftContext.Provider>
+            </ChatAgentContext.Provider>
           </>
         ) : hasLoaded && loadError ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 text-center">
@@ -458,23 +612,7 @@ export function ChatShell() {
             </button>
           </div>
         ) : hasLoaded ? (
-          <div className="flex flex-1 flex-col items-center justify-center gap-4 text-center">
-            <div className="flex flex-1 flex-col items-center justify-center gap-4 text-center">
-              <p className="text-sm text-zinc-400">No agents yet.</p>
-              <Link
-                href="/agents?add=1"
-                className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700"
-              >
-                Add your first agent →
-              </Link>
-              <Link
-                href="/app/catalog"
-                className="text-sm text-blue-600 hover:underline dark:text-blue-400"
-              >
-                Browse the agent catalog →
-              </Link>
-            </div>
-          </div>
+          <FirstAgent />
         ) : (
           <div className="flex flex-1 items-center justify-center text-sm text-zinc-400">
             Loading agents...
@@ -493,74 +631,86 @@ export function ChatShell() {
 
 function AgentChat({
   agentId,
-  threadId,
+  thread,
   onRunError,
 }: {
   agentId: string;
-  threadId: string;
-  onRunError: (msg: string | null, code?: string) => void;
+  thread: ChatThread;
+  onRunError: (msg: string, code: string | undefined, items: AgentSetupItem[]) => void;
 }) {
   const { copilotkit } = useCopilotKit();
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     return () => {
       const agent = copilotkit.getAgent(agentId);
-      if (agent && agent.messages.length > 0) agent.setMessages([]);
+      if (!agent) return;
+      if (!thread.restoreHistory) void agent.detachActiveRun().catch(() => {});
+      if (agent.messages.length > 0) agent.setMessages([]);
+      agent.setState({});
+      agent.pendingInterrupts = [];
     };
-  }, [agentId, copilotkit]);
+  }, [agentId, copilotkit, thread.id, thread.restoreHistory]);
 
   return (
-    <CopilotChat
-      key={`${agentId}:${threadId}`}
+    <CopilotChatConfigurationProvider
+      key={`${agentId}:${thread.id}`}
       agentId={agentId}
-      threadId={threadId}
-      className="min-h-0 flex-1"
-      input={CHAT_INPUT_SLOT}
-      onError={(event) => {
-        // CopilotChat's onError is a union: either the AG-UI error event
-        // ({ error, code, context }) or a passthrough React SyntheticEvent.
-        // Discriminate: the AG-UI event carries an `error` field (an Error).
-        if (!("error" in event)) return;
-        const error = event.error;
-        // Ignore user-initiated cancels and empty aborts.
-        const msg = error?.message ?? "";
-        if (
-          error?.name === "AbortError" ||
-          msg === "Fetch is aborted" ||
-          msg === "signal is aborted without reason" ||
-          msg === "component unmounted" ||
-          msg === ""
-        ) {
-          return;
-        }
-        const status = (error as Error & { status?: number }).status;
-        const payload = (error as Error & { payload?: unknown }).payload;
-        const serverMsg =
-          payload && typeof payload === "object" && "error" in payload
-            ? String((payload as { error: unknown }).error)
-            : msg;
-        const code =
-          payload && typeof payload === "object" && "code" in payload
-            ? String((payload as { code: unknown }).code)
-            : "";
-        // HTTP-backed failures (rate limits, plan/quota gates, removed
-        // agents) carry the server's human-friendly message. The 402's
-        // error code is forwarded so the parent can decide banner styling
-        // and whether an Upgrade affordance applies (it needs the org's
-        // plan for that, which lives here as billing state in the parent).
-        // Server-minted author-actionable copies (unreachable backend,
-        // undecryptable credential) exact-match the shared constants and
-        // pass through verbatim; everything else gets the generic banner
-        // — deliberately NOT the raw error message: non-HTTP errors can
-        // carry internal details (URLs, stack fragments).
-        const failure = classifyRunFailure({
-          status,
-          serverMsg,
-          code,
-          errorMessage: msg,
-        });
-        onRunError(failure.message, failure.code);
-      }}
-    />
+      threadId={thread.id}
+      hasExplicitThreadId={thread.restoreHistory}
+    >
+      <CopilotChat
+        agentId={agentId}
+        className="min-h-0 flex-1"
+        chatView={AttachmentConversationView}
+        input={CHAT_INPUT_SLOT}
+        welcomeScreen={CHAT_WELCOME_SLOT}
+        onError={(event) => {
+          // CopilotChat's onError is a union: either the AG-UI error event
+          // ({ error, code, context }) or a passthrough React SyntheticEvent.
+          // Discriminate: the AG-UI event carries an `error` field (an Error).
+          if (!("error" in event)) return;
+          const error = event.error;
+          // Ignore user-initiated cancels and empty aborts.
+          const msg = error?.message ?? "";
+          if (
+            error?.name === "AbortError" ||
+            msg === "Fetch is aborted" ||
+            msg === "signal is aborted without reason" ||
+            msg === "component unmounted" ||
+            msg === ""
+          ) {
+            return;
+          }
+          const status = (error as Error & { status?: number }).status;
+          const payload = (error as Error & { payload?: unknown }).payload;
+          const serverMsg =
+            payload && typeof payload === "object" && "error" in payload
+              ? String((payload as { error: unknown }).error)
+              : msg;
+          const code =
+            payload && typeof payload === "object" && "code" in payload
+              ? String((payload as { code: unknown }).code)
+              : "";
+          // HTTP-backed failures (rate limits, plan/quota gates, removed
+          // agents) carry the server's human-friendly message. The 402's
+          // error code is forwarded so the parent can decide banner styling
+          // and whether an Upgrade affordance applies (it needs the org's
+          // plan for that, which lives here as billing state in the parent).
+          // Server-minted author-actionable copies (unreachable backend,
+          // undecryptable credential) exact-match the shared constants and
+          // pass through verbatim; everything else gets the generic banner
+          // — deliberately NOT the raw error message: non-HTTP errors can
+          // carry internal details (URLs, stack fragments).
+          const failure = classifyRunFailure({
+            status,
+            serverMsg,
+            code,
+            errorMessage: msg,
+          });
+          onRunError(failure.message, failure.code,
+            failure.code === "AGENT_REQUIREMENTS_MISSING" ? agentSetupItems(payload) : []);
+        }}
+      />
+    </CopilotChatConfigurationProvider>
   );
 }

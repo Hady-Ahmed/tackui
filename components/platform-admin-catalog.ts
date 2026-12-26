@@ -40,6 +40,18 @@ export function modelEntryText(row: {
   return parts.join(":");
 }
 
+/** Read the ID from a draft row while preserving variants such as `:free`. */
+export function modelEntryId(slug: string, row: string): string {
+  const parts = row.split(":").map((part) => part.trim());
+  if (parts.length > 1 && parts[0] === slug) parts.shift();
+  while (parts.length > 0) {
+    const suffix = parts[parts.length - 1];
+    if (suffix !== "tier" && !suffix.includes("=")) break;
+    parts.pop();
+  }
+  return parts.join(":");
+}
+
 /** The derived fact: enabled ⟺ the provider lists at least one (non-empty)
     model id. Adding the first id lights a provider; removing the last one
     dims it — automatically, in the draft. */

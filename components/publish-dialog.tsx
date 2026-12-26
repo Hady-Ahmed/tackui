@@ -2,10 +2,8 @@
 
 /**
  * PublishDialog — the author's publish/unpublish surface for one builder
- * agent (#414). Opened from the agent's own row on /agents ("Publish…",
- * or "Unpublish" when a live listing exists — the issue's two controls on
- * one surface, both routed through this dialog because the dialog is the
- * only place that resolves the fresh listing state).
+ * agent (#414). The builder editor and /agents row both open this dialog,
+ * which resolves the listing's current state.
  *
  * On open it fetches, in parallel:
  * - `GET /api/agents/builder/[id]/publish` — the author's listing state
@@ -13,16 +11,9 @@
  *   card copy prefills the form for the re-publish edit).
  * - `GET /api/agents/[id]/knowledge/attachment` — the agent's attached KB
  *   (`{kb, canCurate, kbOwnerName}`), the publish dialog's KB section:
- *   - no KB → no KB section at all;
- *   - the viewer IS the KB owner → the inline "Shareable on publish"
- *     toggle (optimistic flip through the same PATCH /api/kb/[id] route
- *     the /knowledge page's toggle uses — one fact, two surfaces), with
- *     the one-line explanation of what installers get. Turning it ON
- *     asks inline first (#627 — it discloses the corpus to future
- *     installers); turning it OFF stays one click;
- *   - a different owner → a read-only line NAMING them (server-derived
- *     `kbOwnerName` — ids never leave the server), per the pinned
- *     author==owner-only toggle contract.
+ *   - no KB → sharing is disabled, and the lock is still configurable;
+ *   - the KB owner can include its documents for this listing when saving;
+ *   - other authors can publish with an empty base for installers.
  *
  * Panes: the publish form (also the EDIT-LISTING form when the listing
  * is live — #431: same fields, saving via PATCH on the publish
@@ -31,9 +22,9 @@
  * notes that installed copies keep their copy — nothing is deleted —
  * though their agents pause until republish; the listing just leaves
  * the catalog). Publish POST answers are handled per the route's
- * documented semantics: 201/200 close the dialog; 409 "already
+ * documented semantics: 201/200 show the published pane; 409 "already
  * published" switches to the published pane (the response names the
- * listing, so the author lands on the unpublish control); 409 state
+ * listing, so the author can open it); 409 state
  * errors, 429s and 5xx/transport failures surface as retryable/exitable
  * error copy per the form conventions (extractErrorMessage, network →
  * "please try again"). PATCH answers: 200 closes the dialog (the row
@@ -59,18 +50,16 @@
  * mid-flight.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { RefObject } from "react";
 import type { PublicAgent } from "@/lib/agents/agents.config";
 import type { PublicBuilderListing } from "@/lib/catalog/template-store";
 import { authClient } from "@/lib/auth/auth-client";
 import { useOrgs } from "@/lib/billing/use-orgs";
-import {
-  SHAREABLE_ON_PUBLISH_CONFIRM,
-  shareableOnPublishQuestion,
-} from "@/lib/agents/shareable-on-publish";
 import { extractErrorMessage } from "@/components/builder/builder-config";
+import { CatalogCardCopy } from "@/components/catalog-card-copy";
 import { ModalShell } from "@/components/modal-shell";
+import { attributionLine } from "@/lib/catalog/catalog.config";
 import { useDialogFocus } from "@/components/use-dialog-focus";
 
 /** The attached KB as the dialog reads it — a subset of the full KbEntry
@@ -82,7 +71,6 @@ interface AttachedKb {
   /** The owner's user id — the author==owner toggle gate. Absent on
    *  legacy backfilled rows (admin-curated only). */
   createdBy?: string;
-  shareableOnPublish: boolean;
 }
 
 /** The KB section's read state — tri-state and fail-closed (a failed or
@@ -101,9 +89,14 @@ const KB_SECTION_MALFORMED_ERROR =
 type PublishState =
   | { kind: "loading" }
   | { kind: "error"; error: string }
-  | { kind: "ready"; listing: PublicBuilderListing | null };
+  | {
+      kind: "ready";
+      listing: PublicBuilderListing | null;
+      blockedMcpServers?: string[];
+      catalogTokenServers?: string[];
+    };
 
-type Pane = "form" | "published" | "confirm";
+type Pane = "form" | "published" | "confirm" | "blocked";
 
 /** The card copy the publish form edits (the wire body's shape). */
 interface PublishCard {
@@ -111,6 +104,8 @@ interface PublishCard {
   tagline: string;
   description: string;
   icon: string;
+  sharedKnowledgeBaseId?: string | null;
+  knowledgeLocked?: boolean;
 }
 
 export function PublishDialog({
@@ -141,10 +136,6 @@ export function PublishDialog({
   const [error, setError] = useState<string | null>(null);
   // The user-navigated pane override; null = derive from the fresh state.
   const [paneOverride, setPaneOverride] = useState<Pane | null>(null);
-  // The KB toggle's optimistic flip + revert-on-failure pair.
-  const [toggling, setToggling] = useState(false);
-  const [kbError, setKbError] = useState<string | null>(null);
-
   // The attribution preview — "by <you> · <org>". Both are client-side
   // facts here (the dialog is the AUTHOR's own surface): the session
   // carries the user's name, useOrgs the active org's.
@@ -174,7 +165,11 @@ export function PublishDialog({
         return;
       }
       const listing = (data as { listing?: PublicBuilderListing | null }).listing ?? null;
-      setState({ kind: "ready", listing });
+      setState({
+        kind: "ready", listing,
+        blockedMcpServers: data.blockedMcpServers,
+        catalogTokenServers: data.catalogTokenServers,
+      });
     } catch {
       setState({
         kind: "error",
@@ -214,8 +209,7 @@ export function PublishDialog({
       if (
         typeof kb === "object" &&
         typeof (kb as AttachedKb).id === "string" &&
-        typeof (kb as AttachedKb).name === "string" &&
-        typeof (kb as AttachedKb).shareableOnPublish === "boolean"
+        typeof (kb as AttachedKb).name === "string"
       ) {
         setKbState({
           kind: "ready",
@@ -251,6 +245,8 @@ export function PublishDialog({
 
   const ready = state.kind === "ready" ? state : null;
   const listing = ready?.listing ?? null;
+  const blockedMcpServers = ready?.blockedMcpServers ?? [];
+  const catalogTokenServers = ready?.catalogTokenServers ?? [];
   const pane: Pane | null =
     !ready
       ? null
@@ -259,62 +255,12 @@ export function PublishDialog({
           ? initialView === "unpublish"
             ? "confirm"
             : "published"
-          : "form"));
+          : blockedMcpServers.length ? "blocked" : "form"));
 
   const retry = () => {
     setError(null);
-    setKbError(null);
     void load();
     void loadKb();
-  };
-
-  /** The KB toggle — one optimistic flip, reverted on any failure. The
-   *  SAME column the /knowledge page's toggle edits (PATCH /api/kb/[id]
-   *  `shareableOnPublish`), so the two surfaces can't drift. */
-  const toggleShareable = async (kb: AttachedKb) => {
-    if (toggling) return;
-    const next = !kb.shareableOnPublish;
-    setToggling(true);
-    setKbError(null);
-    setKbState((prev) =>
-      prev.kind === "ready" && prev.kb?.id === kb.id
-        ? { ...prev, kb: { ...prev.kb, shareableOnPublish: next } }
-        : prev,
-    );
-    const revert = () =>
-      setKbState((prev) =>
-        prev.kind === "ready" && prev.kb?.id === kb.id
-          ? { ...prev, kb: { ...prev.kb, shareableOnPublish: kb.shareableOnPublish } }
-          : prev,
-      );
-    try {
-      const res = await fetch(`/api/kb/${kb.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ shareableOnPublish: next }),
-      });
-      if (res.status === 401) {
-        revert();
-        onUnauthorized();
-        return;
-      }
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        revert();
-        setKbError(
-          extractErrorMessage(
-            data,
-            "Couldn't update the knowledge base's shareable setting — please try again.",
-          ),
-        );
-        return;
-      }
-    } catch {
-      revert();
-      setKbError("Couldn't reach the server — please try again.");
-    } finally {
-      setToggling(false);
-    }
   };
 
   const handlePublish = async (card: PublishCard) => {
@@ -331,6 +277,8 @@ export function PublishDialog({
           // Icon optional → absent clears it (the card falls back to the
           // first-letter placeholder).
           ...(card.icon ? { icon: card.icon } : {}),
+          sharedKnowledgeBaseId: card.sharedKnowledgeBaseId,
+          knowledgeLocked: card.knowledgeLocked,
         }),
       });
       if (res.status === 401) {
@@ -338,22 +286,29 @@ export function PublishDialog({
         return;
       }
       const data = await res.json().catch(() => ({}));
+      if (data.code === "CATALOG_MCP_NOT_APPROVED") {
+        setState({ kind: "ready", listing, blockedMcpServers: data.blockedMcpServers });
+        setPaneOverride("blocked");
+        return;
+      }
       if (res.status === 409 && isListing(data?.listing)) {
-        // "Already published" names the existing listing — land the
-        // author on the published pane, where the unpublish control is.
-        setState({ kind: "ready", listing: data.listing });
+        // A concurrent publish already made this listing live.
+        setState({ kind: "ready", listing: data.listing, catalogTokenServers });
         setPaneOverride("published");
-        setError(
-          extractErrorMessage(data, "This agent is already published."),
-        );
+        setError("This agent is already published.");
         return;
       }
       if (!res.ok) {
         setError(extractErrorMessage(data, `Publish failed (${res.status})`));
         return;
       }
-      onStateChange(data as PublicBuilderListing);
-      onClose();
+      if (!isListing(data)) {
+        setError("Couldn't read the published listing — reopen the dialog to check its status.");
+        return;
+      }
+      onStateChange(data);
+      setState({ kind: "ready", listing: data, catalogTokenServers });
+      setPaneOverride("published");
     } catch {
       setError("Couldn't reach the server — please try again.");
     } finally {
@@ -382,6 +337,8 @@ export function PublishDialog({
           // Icon optional → absent clears it (the card falls back to the
           // first-letter placeholder).
           ...(card.icon ? { icon: card.icon } : {}),
+          sharedKnowledgeBaseId: card.sharedKnowledgeBaseId,
+          knowledgeLocked: card.knowledgeLocked,
         }),
       });
       if (res.status === 401) {
@@ -421,11 +378,11 @@ export function PublishDialog({
       }
       const unpublished = isListing(data?.listing) ? data.listing : { ...listing, isActive: false };
       onStateChange(unpublished);
-      setState({ kind: "ready", listing: unpublished });
+      setState({ kind: "ready", listing: unpublished, blockedMcpServers, catalogTokenServers });
       // Onto the re-publish form, prefilled from the stored card copy —
       // unpublish is the reversible switch, and the next click is a tweak
       // + republish.
-      setPaneOverride("form");
+      setPaneOverride(blockedMcpServers.length ? "blocked" : "form");
     } catch {
       setError("Couldn't reach the server — please try again.");
     } finally {
@@ -433,7 +390,7 @@ export function PublishDialog({
     }
   };
 
-  const busy = submitting || toggling;
+  const busy = submitting;
 
   /**
    * The form's mode (#431): a LIVE listing's form is the edit-listing
@@ -465,7 +422,7 @@ export function PublishDialog({
 
   // Escape = the backdrop's dismissal (#527): `onClose` from any pane,
   // gated on the same busy flag the overlay's onClick reads — the
-  // listener detaches while a round-trip or the KB toggle is in flight,
+  // listener detaches while a save is in flight,
   // mirroring the backdrop's `busy ? undefined : onClose`. The focus
   // hook owns only Tab (it ignores every other key), so this window
   // listener composes with the trap rather than fighting it.
@@ -482,7 +439,7 @@ export function PublishDialog({
     <ModalShell
       label={`Publish ${agent.name}`}
       panelRef={panelRef}
-      panelClassName="max-h-[90vh] w-full max-w-lg overflow-y-auto"
+      panelClassName={`max-h-[90dvh] w-full overflow-y-auto ${pane === "form" ? "max-w-3xl" : "max-w-lg"}`}
       onDismiss={busy ? undefined : onClose}
     >
       {state.kind === "loading" ? (
@@ -507,6 +464,17 @@ export function PublishDialog({
             </button>
           </div>
         </div>
+      ) : pane === "blocked" ? (
+        <div className="space-y-4">
+          <h2 className="text-lg font-semibold">Replace or remove custom MCP servers</h2>
+          <McpPublishingNotice servers={blockedMcpServers} />
+          <div className="flex justify-end">
+            <button type="button" onClick={onClose}
+              className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700">
+              Back to agent
+            </button>
+          </div>
+        </div>
       ) : pane === "form" ? (
         <PublishFormPane
           key={listing?.id ?? "new"}
@@ -516,12 +484,11 @@ export function PublishDialog({
           authorName={authorName}
           orgName={orgName}
           kbState={kbState}
-          kbError={kbError}
+          catalogTokenServers={catalogTokenServers}
           currentUserId={currentUserId}
           submitting={submitting}
           error={error}
           initialFocusRef={formNameRef}
-          onToggleShareable={toggleShareable}
           onRetryKb={() => void loadKb()}
           onSubmit={editing ? handleEditListing : handlePublish}
           onCancel={
@@ -536,8 +503,8 @@ export function PublishDialog({
       ) : pane === "published" && listing ? (
         <PublishedPane
           listing={listing}
+          blockedMcpServers={blockedMcpServers}
           error={error}
-          submitting={submitting}
           onEdit={() => {
             setError(null);
             setPaneOverride("form");
@@ -594,12 +561,11 @@ function PublishFormPane({
   authorName,
   orgName,
   kbState,
-  kbError,
+  catalogTokenServers,
   currentUserId,
   submitting,
   error,
   initialFocusRef,
-  onToggleShareable,
   onRetryKb,
   onSubmit,
   onCancel,
@@ -612,13 +578,12 @@ function PublishFormPane({
   authorName: string | null;
   orgName: string | null;
   kbState: KbSectionState;
-  kbError: string | null;
+  catalogTokenServers: string[];
   currentUserId: string | null;
   submitting: boolean;
   error: string | null;
   /** The dialog's initial-focus target — the form's first field (#503). */
   initialFocusRef: RefObject<HTMLInputElement | null>;
-  onToggleShareable: (kb: AttachedKb) => void;
   onRetryKb: () => void;
   onSubmit: (card: PublishCard) => void;
   onCancel: () => void;
@@ -630,46 +595,43 @@ function PublishFormPane({
     tagline: listing?.tagline ?? "",
     description: listing?.description ?? agent.description,
     icon: listing?.icon ?? "",
+    knowledgeLocked: Boolean(listing?.knowledgeLocked),
   });
   const update = (patch: Partial<PublishCard>) =>
     setCard((prev) => ({ ...prev, ...patch }));
-  const ownerIsViewer = Boolean(
-    kbState.kind === "ready" &&
-      kbState.kb &&
-      currentUserId &&
-      kbState.kb.createdBy === currentUserId,
+  const kb = kbState.kind === "ready" ? kbState.kb : null;
+  const canShare = Boolean(kb && currentUserId && kb.createdBy === currentUserId);
+  // The checked choice belongs to a specific KB, even if attachment loading is retried.
+  const [shareChoice, setShareChoice] = useState<string | null | undefined>(
+    listing?.sharedKnowledgeBaseId,
   );
+  const shareDocuments = Boolean(canShare && kb?.id === shareChoice);
+  const sharedKnowledgeBaseId = kbState.kind === "ready"
+    ? (shareDocuments ? kb?.id : null)
+    : undefined;
 
   return (
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        onSubmit(card);
+        if (!submitting) onSubmit({ ...card, sharedKnowledgeBaseId });
       }}
     >
       <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50">
         {editing ? "Edit listing" : "Publish to the catalog"}
       </h2>
       <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
-        {editing ? (
-          // #431: the copy is author-authored listing metadata, editable
-          // while published — no unpublish, no pause for installers.
-          "You’re editing the published listing’s card copy — your changes go live immediately, without unpublishing. Your agent’s configuration keeps live-tracking."
-        ) : (
-          <>
-            Anyone browsing the catalog can install their own copy of this
-            agent — it runs with their own API keys in their own workspace,
-            isolated from yours. The recipe stays yours: installed copies
-            are sealed, their configuration locked — and unpublishing the
-            listing pauses them until you republish. The listing copy below
-            is yours to author; your agent&apos;s configuration keeps
-            live-tracking.
-          </>
-        )}
+        {editing
+          ? "Changes to the card appear in the catalog when you save."
+          : "Installers get their own copy and use their own API keys or tokens as needed. You manage the agent’s configuration."}
       </p>
-      {!editing && (
-        <p className="mt-2 text-xs font-medium text-zinc-600 dark:text-zinc-300">
-          {attributionPreview(authorName, orgName)}
+
+      {catalogTokenServers.length > 0 && (
+        <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-400">
+          Catalog users will need their own {catalogTokenServers.length === 1 ? "token" : "tokens"} for{" "}
+          <span className="font-medium text-zinc-900 dark:text-zinc-100">
+            {new Intl.ListFormat("en").format(catalogTokenServers)}
+          </span>.
         </p>
       )}
 
@@ -679,83 +641,98 @@ function PublishFormPane({
         </div>
       )}
 
-      <div className="mt-4 space-y-3">
-        <label className="block">
-          <span className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-            Name<span className="ml-0.5 text-red-500">*</span>
-          </span>
-          <input
-            ref={initialFocusRef}
-            value={card.name}
-            onChange={(e) => update({ name: e.target.value })}
-            required
-            maxLength={100}
-            className={dialogInputClass()}
+      <div className="mt-5 grid items-start gap-5 md:grid-cols-2 md:gap-6">
+        <div className="space-y-3">
+          <div className="grid grid-cols-[minmax(0,1fr)_6.5rem] gap-3">
+            <label className="block">
+              <span className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                Listing name<span className="ml-0.5 text-red-500">*</span>
+              </span>
+              <input
+                ref={initialFocusRef}
+                value={card.name}
+                onChange={(e) => update({ name: e.target.value })}
+                required
+                maxLength={100}
+                className={dialogInputClass()}
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                Icon <span className="font-normal text-zinc-500 dark:text-zinc-400">(optional)</span>
+              </span>
+              <input
+                value={card.icon}
+                onChange={(e) => update({ icon: e.target.value })}
+                maxLength={8}
+                placeholder="Emoji"
+                className={dialogInputClass()}
+              />
+            </label>
+          </div>
+          <label className="block">
+            <span className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+              Tagline<span className="ml-0.5 text-red-500">*</span>
+            </span>
+            <input
+              value={card.tagline}
+              onChange={(e) => update({ tagline: e.target.value })}
+              required
+              maxLength={200}
+              placeholder="Summarize what the agent helps with"
+              className={dialogInputClass()}
+            />
+          </label>
+          <label className="block">
+            <span className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+              Description<span className="ml-0.5 text-red-500">*</span>
+            </span>
+            <textarea
+              value={card.description}
+              onChange={(e) => update({ description: e.target.value })}
+              required
+              maxLength={2000}
+              rows={4}
+              className={dialogInputClass()}
+            />
+          </label>
+          <KbSection
+            kbState={kbState}
+            canShare={canShare}
+            shareDocuments={shareDocuments}
+            knowledgeLocked={Boolean(card.knowledgeLocked)}
+            submitting={submitting}
+            onShareChange={(checked) => setShareChoice(checked ? kb?.id : null)}
+            onLockChange={(checked) => update({ knowledgeLocked: checked })}
+            onRetry={onRetryKb}
           />
-        </label>
-        <label className="block">
-          <span className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-            Tagline<span className="ml-0.5 text-red-500">*</span>
-          </span>
-          <input
-            value={card.tagline}
-            onChange={(e) => update({ tagline: e.target.value })}
-            required
-            maxLength={200}
-            placeholder="One line that sells the agent"
-            className={dialogInputClass()}
-          />
-          <span className="mt-1 block text-[11px] text-zinc-400">
-            The card&apos;s one-line summary.
-          </span>
-        </label>
-        <label className="block">
-          <span className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-            Description<span className="ml-0.5 text-red-500">*</span>
-          </span>
-          <textarea
-            value={card.description}
-            onChange={(e) => update({ description: e.target.value })}
-            required
-            maxLength={2000}
-            rows={4}
-            className={dialogInputClass()}
-          />
-          <span className="mt-1 block text-[11px] text-zinc-400">
-            What the agent does. Line breaks render on the card.
-          </span>
-        </label>
-        <label className="block">
-          <span className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-            Icon <span className="font-normal text-zinc-400">(optional)</span>
-          </span>
-          <input
-            value={card.icon}
-            onChange={(e) => update({ icon: e.target.value })}
-            maxLength={8}
-            placeholder="🌦️"
-            className={dialogInputClass()}
-          />
-          <span className="mt-1 block text-[11px] text-zinc-400">
-            One emoji — the card falls back to the first letter without one.
-          </span>
-        </label>
+          {Boolean(agent.requirements?.connectors.length) && (
+            <p className="text-xs text-zinc-600 dark:text-zinc-400">
+              Installed copies use the approved MCP servers automatically.
+            </p>
+          )}
+        </div>
+
+        <section aria-label="Catalog card preview" className="min-w-0">
+          <p className="mb-2 text-xs font-medium text-zinc-700 dark:text-zinc-300">Catalog card preview</p>
+          <div className="rounded-xl border border-zinc-200 p-5 dark:border-zinc-800">
+            <CatalogCardCopy
+              name={card.name.trim() || "Agent name"}
+              icon={card.icon.trim()}
+              byline={attributionLine(authorName, orgName)}
+              tagline={card.tagline.trim()}
+              description={card.description.trim()}
+            />
+          </div>
+        </section>
       </div>
 
-      <KbSection
-        kbState={kbState}
-        kbError={kbError}
-        ownerIsViewer={ownerIsViewer}
-        submitting={submitting}
-        onToggle={onToggleShareable}
-        onRetry={onRetryKb}
-      />
-
-      <div className="mt-5 flex justify-end gap-2">
+      <div className="sticky -bottom-6 -mx-6 -mb-6 mt-5 flex justify-end gap-2 border-t border-zinc-200 bg-white px-6 py-3 dark:border-zinc-800 dark:bg-zinc-950">
         <button
           type="button"
           onClick={onCancel}
-          className="rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+          disabled={submitting}
+          className="rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
         >
           Cancel
         </button>
@@ -777,155 +754,89 @@ function PublishFormPane({
   );
 }
 
-/** The KB section — only when the agent has a knowledge base attached. */
 function KbSection({
-  kbState,
-  kbError,
-  ownerIsViewer,
-  submitting,
-  onToggle,
-  onRetry,
+  kbState, canShare, shareDocuments, knowledgeLocked, submitting, onShareChange, onLockChange, onRetry,
 }: {
   kbState: KbSectionState;
-  kbError: string | null;
-  ownerIsViewer: boolean;
+  canShare: boolean;
+  shareDocuments: boolean;
+  knowledgeLocked: boolean;
   submitting: boolean;
-  onToggle: (kb: AttachedKb) => void;
+  onShareChange: (checked: boolean) => void;
+  onLockChange: (checked: boolean) => void;
   onRetry: () => void;
 }) {
-  // The inline ask (#627) — enabling discloses the corpus to future
-  // installers, so the switch waits here; disabling stays one click.
-  const [confirming, setConfirming] = useState(false);
-  if (kbState.kind === "loading") return null;
-  if (kbState.kind === "error") {
-    return (
-      <div className="mt-4 rounded-lg border border-zinc-200 px-3 py-2 dark:border-zinc-700">
-        <p className="text-xs text-red-700 dark:text-red-300">{kbState.error}</p>
-        <button
-          type="button"
-          onClick={onRetry}
-          className="mt-1 text-xs font-medium text-blue-600 hover:underline dark:text-blue-400"
-        >
-          Retry
-        </button>
-      </div>
-    );
-  }
-  const kb = kbState.kb;
-  if (!kb) return null; // No KB attached → no KB section at all.
-  if (!ownerIsViewer) {
-    // The pinned contract: the inline toggle is the OWNER's control. A
-    // different owner sees the read-only line naming them (server-derived
-    // display name; the legacy no-owner fallback mirrors the KB page's).
-    const owner = kbOwnerFallback(kb, kbState.kbOwnerName);
-    return (
-      <div className="mt-4 rounded-lg border border-zinc-200 px-3 py-2.5 dark:border-zinc-700">
-        <p className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
-          Knowledge base &ldquo;{kb.name}&rdquo; is owned by {owner} — they
-          decide whether its documents install with your agent.
-        </p>
-      </div>
-    );
-  }
+  const shareHintId = useId();
+  const lockHintId = useId();
+  const kb = kbState.kind === "ready" ? kbState.kb : null;
+  const owner = kb?.createdBy && kbState.kind === "ready"
+    ? kbState.kbOwnerName ?? "another member"
+    : "org admins";
   return (
-    <div className="mt-4 rounded-lg border border-zinc-200 px-3 py-2.5 dark:border-zinc-700">
-      <label className="flex items-start gap-2.5">
-        <input
-          type="checkbox"
-          role="switch"
-          checked={kb.shareableOnPublish}
-          disabled={submitting}
-          onChange={() => {
-            if (kb.shareableOnPublish) {
-              onToggle(kb);
-              return;
-            }
-            setConfirming(true);
-          }}
-          className="mt-0.5 h-4 w-4 shrink-0 rounded border-zinc-300 text-blue-600 dark:border-zinc-600"
-          aria-label="Shareable on publish"
-        />
-        <span className="min-w-0">
-          <span className="block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-            Shareable on publish
-          </span>
-          <span className="mt-0.5 block text-[11px] text-zinc-500 dark:text-zinc-400">
-            On: installers get a copy of these documents. Off: installers
-            get an empty knowledge base to fill with their own.
-          </span>
-        </span>
-      </label>
-      {/* The ask appears inline (the dialog already owns the page's one
-          modal — useDialogFocus forbids co-mounted traps): the switch
-          stays OFF, no PATCH fires until Share on publish. */}
-      {confirming && !kb.shareableOnPublish && (
-        <div
-          role="group"
-          aria-label="Confirm shareable on publish"
-          className="mt-3 rounded-md border border-blue-200 bg-blue-50 px-3 py-2.5 dark:border-blue-900 dark:bg-blue-950"
-        >
-          <p className="text-[11px] text-zinc-700 dark:text-zinc-300">
-            {shareableOnPublishQuestion(kb.name)}
-          </p>
-          <div className="mt-2 flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setConfirming(false)}
-              disabled={submitting}
-              className="rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setConfirming(false);
-                onToggle(kb);
-              }}
-              disabled={submitting}
-              className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
-            >
-              {SHAREABLE_ON_PUBLISH_CONFIRM}
-            </button>
-          </div>
-        </div>
-      )}
-      {kbError && (
-        <p className="mt-2 text-[11px] text-red-600 dark:text-red-400" role="alert">
-          {kbError}
+    <fieldset className="space-y-3 rounded-lg border border-zinc-200 px-3 pb-3 pt-1 text-xs dark:border-zinc-700">
+      <legend className="px-1 font-medium text-zinc-700 dark:text-zinc-300">Knowledge</legend>
+      <div>
+        <label className="flex items-center gap-2 font-medium">
+          <input type="checkbox" checked={shareDocuments} disabled={submitting || !canShare}
+            onChange={(event) => onShareChange(event.target.checked)} aria-describedby={shareHintId} className="accent-blue-600" />
+          Share documents
+        </label>
+        <p id={shareHintId} className="mt-1 pl-5 text-zinc-600 dark:text-zinc-400">
+          {kbState.kind === "loading" ? "Checking the attached knowledge base…" :
+            kbState.kind === "error" ? kbState.error :
+            !kb ? "Attach a knowledge base to share documents." :
+            !canShare ? `Only the owner can share “${kb.name}”. It is owned by ${owner}.` :
+            shareDocuments ? `Installers get their own copy of the documents in “${kb.name}”.` :
+            "Your documents stay private."}
         </p>
-      )}
+        {kbState.kind === "error" && (
+          <button type="button" onClick={onRetry} className="ml-5 mt-1 font-medium text-blue-700 hover:underline dark:text-blue-400">
+            Retry
+          </button>
+        )}
+      </div>
+      <div>
+        <label className="flex items-center gap-2 font-medium">
+          <input type="checkbox" checked={knowledgeLocked} disabled={submitting}
+            onChange={(event) => onLockChange(event.target.checked)} aria-describedby={lockHintId} className="accent-blue-600" />
+          Lock knowledge
+        </label>
+        <p id={lockHintId} className="mt-1 pl-5 text-zinc-600 dark:text-zinc-400">
+          {knowledgeLocked
+            ? (shareDocuments ? "Installers can use these documents in chat. They can’t add, edit, or delete documents, switch to another knowledge base, or detach this one." : "The agent installs without a knowledge base. Installers can’t attach one.")
+            : "Installers can edit their documents, switch bases, or use the agent without a base."}
+        </p>
+      </div>
+    </fieldset>
+  );
+}
+
+function McpPublishingNotice({ servers }: { servers: string[] }) {
+  return (
+    <div className="space-y-2 text-sm text-zinc-700 dark:text-zinc-300">
+      <p>Catalog agents can only use platform-approved MCP servers. These servers can still be used in your workspace:</p>
+      <ul className="list-inside list-disc font-medium">
+        {servers.map((name) => <li key={name} className="break-words">{name}</li>)}
+      </ul>
+      <p>Open MCP servers to connect an approved server, then replace or remove the servers listed above in the agent editor and save.</p>
+      <a href="/app/mcp-servers?add=1" target="_blank" rel="noreferrer" className="inline-block font-medium text-blue-700 hover:underline dark:text-blue-400">
+        Open MCP servers (new tab)
+      </a>
     </div>
   );
 }
 
-/** The read-only owner line's name, null-safe (legacy no-owner rows and
- *  unresolvable names — same fallback family as the KB page's owner cell). */
-function kbOwnerFallback(kb: AttachedKb, kbOwnerName: string | null): string {
-  if (!kb.createdBy) return "org admins";
-  return kbOwnerName ?? "another member";
-}
-
-function attributionPreview(
-  authorName: string | null,
-  orgName: string | null,
-): string {
-  return `by ${authorName ?? "you"}${orgName ? ` · ${orgName}` : ""}`;
-}
-
 function PublishedPane({
   listing,
+  blockedMcpServers,
   error,
-  submitting,
   onEdit,
   onUnpublish,
   onClose,
 }: {
   listing: PublicBuilderListing;
+  blockedMcpServers: string[];
   error: string | null;
-  submitting: boolean;
-  /** Opens the edit-listing form (#431) — the card copy is author-
-   *  authored listing metadata, editable while published. */
   onEdit: () => void;
   onUnpublish: () => void;
   onClose: () => void;
@@ -933,46 +844,46 @@ function PublishedPane({
   return (
     <div>
       <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50">
-        Published
+        {blockedMcpServers.length ? "Hidden from catalog" : "Published"}
       </h2>
       <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
-        &ldquo;{listing.name}&rdquo; is live in the catalog at{" "}
-        <span className="font-mono text-xs">/catalog#{listing.slug}</span>.
-        Workspaces that install it get their own copy — it runs with their
-        own API keys. The recipe stays yours: installers can&apos;t edit
-        it.
+        {blockedMcpServers.length
+          ? `“${listing.name}” will appear again when it uses only approved servers.`
+          : `“${listing.name}” is live in the catalog.`}
       </p>
+      {!!blockedMcpServers.length && <div className="mt-3"><McpPublishingNotice servers={blockedMcpServers} /></div>}
       {error && (
-        <div className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
+        <div role="status" className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
           {error}
         </div>
       )}
-      <div className="mt-5 flex justify-end gap-2">
+      <div className="mt-5 flex flex-wrap justify-end gap-2">
         <button
           type="button"
           onClick={onClose}
-          className="rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+          className="rounded-lg px-3 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
         >
           Close
         </button>
-        <a
-          href={`/catalog#${listing.slug}`}
-          className="rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
-        >
-          View listing
-        </a>
         <button
           type="button"
           onClick={onEdit}
-          className="rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+          className="rounded-lg border border-zinc-200 px-3 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
         >
           Edit listing
         </button>
+        {!blockedMcpServers.length && <a
+          href={`/app/catalog#${listing.slug}`}
+          className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700"
+        >
+          View listing
+        </a>}
+      </div>
+      <div className="mt-4 border-t border-zinc-200 pt-3 dark:border-zinc-800">
         <button
           type="button"
           onClick={onUnpublish}
-          disabled={submitting}
-          className="rounded-lg bg-zinc-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-zinc-700 disabled:opacity-50 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200"
+          className="rounded px-1 py-1 text-xs font-medium text-zinc-600 hover:text-red-700 hover:underline dark:text-zinc-400 dark:hover:text-red-300"
         >
           Unpublish
         </button>

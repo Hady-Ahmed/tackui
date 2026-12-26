@@ -43,24 +43,27 @@
 
 import { useEffect, useRef, type RefObject } from "react";
 
-/** What Tab can reach — disabled controls and hidden inputs excluded at
- *  the selector level (no layout checks: they don't exist in jsdom and
- *  the dialogs never render visually-hidden controls). */
+/** What Tab can reach, without requiring layout measurements. */
 const FOCUSABLE_SELECTOR = [
   "a[href]",
   "button:not([disabled])",
   "input:not([disabled]):not([type='hidden'])",
   "select:not([disabled])",
   "textarea:not([disabled])",
+  "details > summary:first-of-type:not([tabindex='-1'])",
   "[tabindex]:not([tabindex='-1'])",
 ].join(", ");
 
 function isFocusable(el: HTMLElement): boolean {
-  return (
-    !el.hasAttribute("hidden") &&
-    el.getAttribute("aria-hidden") !== "true" &&
-    !el.matches(":disabled")
-  );
+  if (el.hasAttribute("hidden") || el.getAttribute("aria-hidden") === "true" || el.matches(":disabled")) {
+    return false;
+  }
+  // In a closed disclosure, only its summary participates in Tab order.
+  for (let details = el.closest("details:not([open])"); details;
+    details = details.parentElement?.closest("details:not([open])") ?? null) {
+    if (!details.querySelector(":scope > summary")?.contains(el)) return false;
+  }
+  return true;
 }
 
 function focusables(container: HTMLElement): HTMLElement[] {

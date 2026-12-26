@@ -32,6 +32,36 @@ body {
   font-family: var(--font-geist-sans), var(--font-arabic), Arial, Helvetica, sans-serif;
 }
 
+@media (forced-colors: none) {
+  @supports selector(::-webkit-scrollbar) {
+    .sidebar-scrollbar::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+
+    .sidebar-scrollbar::-webkit-scrollbar-track,
+    .sidebar-scrollbar::-webkit-scrollbar-corner {
+      background: transparent;
+    }
+
+    .sidebar-scrollbar::-webkit-scrollbar-thumb {
+      border-radius: 9999px;
+      background: var(--color-zinc-500);
+    }
+
+    .sidebar-scrollbar::-webkit-scrollbar-button {
+      display: none;
+    }
+  }
+
+  @supports not selector(::-webkit-scrollbar) {
+    .sidebar-scrollbar {
+      scrollbar-width: thin;
+      scrollbar-color: var(--color-zinc-500) transparent;
+    }
+  }
+}
+
 /* Override CopilotKit's hardcoded chat font stack (defined in its @layer theme)
    so agent messages fall back to Amiri for Arabic/Quranic glyphs instead of the
    OS system font. Unlayered :root wins over @layer, no !important needed. */
@@ -45,6 +75,14 @@ body {
    direction — right-aligned text and correctly-placed trailing punctuation. */
 [data-copilotkit] p {
   unicode-bidi: plaintext;
+}
+
+.tackui-chat-textarea::placeholder {
+  color: var(--color-zinc-600);
+}
+
+.dark .tackui-chat-textarea::placeholder {
+  color: var(--color-zinc-300);
 }
 
 /* Compact mobile composer (#620).

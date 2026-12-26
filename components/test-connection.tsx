@@ -117,9 +117,11 @@ export function useTestResults() {
 export function TestBadge({
   result,
   inline = false,
+  successLabel,
 }: {
   result: TestResult;
   inline?: boolean;
+  successLabel?: string;
 }) {
   if (result.status === "idle") return null;
   if (result.status === "loading") {
@@ -135,7 +137,7 @@ export function TestBadge({
       }`}
       title={result.message}
     >
-      {ok ? "✓" : "✗"} {result.message}
+      {ok ? "✓" : "✗"} {ok ? successLabel ?? result.message : result.message}
     </span>
   );
 }

@@ -7,9 +7,11 @@
  * requires a page change. Nothing here ever renders a stored secret.
  */
 
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { BackToChat } from "@/components/back-to-chat";
 import { ConfirmDialog } from "@/components/confirm-dialog";
+import { useFocusFragment } from "@/components/use-focus-fragment";
+import { chatSetupHref, setupChatReturn } from "@/lib/agents/chat-setup";
 import type {
   ConnectionStatus,
   PublicConnection,
@@ -114,9 +116,92 @@ function capitalize(value: string): string {
   return value.charAt(0).toUpperCase() + value.slice(1);
 }
 
-export function ConnectionsPage() {
+function hasAppFields(card: ProviderCard, values: Record<string, string>): boolean {
+  return card.ui.fields.length > 0 && card.ui.fields.every((field) => values[field.key]?.trim());
+}
+
+function CallbackHttpsHint({ card }: { card: ProviderCard }) {
+  if (!card.ui.callbackRequiresHttps || callbackUrlFor(card).startsWith("https://")) return null;
+  return (
+    <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-900 dark:bg-amber-950/50 dark:text-amber-200">
+      {card.label} requires an HTTPS callback. This address uses HTTP. Ask your administrator to configure the app’s public HTTPS URL, then register the updated callback in your {card.appLabel}. If you self-host, set <code>BETTER_AUTH_URL</code> to that HTTPS origin.
+    </p>
+  );
+}
+
+function ConnectionAppForm({ card, values, busy, saving, copied, onFieldChange, onSubmit, onCopy }: {
+  card: ProviderCard;
+  values: Record<string, string>;
+  busy: boolean;
+  saving: boolean;
+  copied: boolean;
+  onFieldChange: (key: string, value: string) => void;
+  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+  onCopy: () => void;
+}) {
+  const configured = card.connection.appConfigured;
+  const callback = callbackUrlFor(card);
+
+  return (
+    <div className="space-y-4">
+      <div className="space-y-2 text-sm leading-relaxed text-zinc-600 dark:text-zinc-400">
+        {card.ui.instructions.map((instruction, index) => (
+          <div key={index} className="space-y-2">
+            <p>
+              {instruction.before}
+              {instruction.link && (
+                <>{" "}<a href={instruction.link.href} target="_blank" rel="noreferrer"
+                  className="font-medium text-blue-700 underline underline-offset-2 dark:text-blue-400">
+                  {instruction.link.label}
+                </a></>
+              )}
+              {instruction.after}
+            </p>
+            {instruction.showCallback && (
+              <>
+                <div className="flex items-start gap-2">
+                  <code className="min-w-0 flex-1 rounded-lg bg-zinc-100 px-2.5 py-2 text-xs wrap-anywhere text-zinc-800 dark:bg-zinc-900 dark:text-zinc-200">
+                    {callback}
+                  </code>
+                  <button type="button" onClick={onCopy} aria-label={copied ? "Callback URL copied" : "Copy callback URL"}
+                    className="shrink-0 rounded-lg border border-zinc-300 px-2.5 py-2 text-xs font-medium hover:bg-zinc-50 dark:border-zinc-700 dark:hover:bg-zinc-900">
+                    {copied ? "Copied" : "Copy"}
+                  </button>
+                </div>
+                {(!configured || card.connection.connected) && <CallbackHttpsHint card={card} />}
+              </>
+            )}
+          </div>
+        ))}
+      </div>
+      <form onSubmit={onSubmit} className="space-y-3">
+        {card.ui.fields.map((field) => (
+          <label key={field.key} className="block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+            {field.label}
+            <input
+              type={field.kind === "secret" ? "password" : "text"}
+              autoComplete={field.kind === "secret" ? "new-password" : "off"}
+              value={values[field.key] ?? ""}
+              onChange={(event) => onFieldChange(field.key, event.target.value)}
+              placeholder={configured ? field.replacePlaceholder : field.placeholder}
+              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+            />
+          </label>
+        ))}
+        <button type="submit" disabled={busy || !hasAppFields(card, values)}
+          className="rounded-lg bg-zinc-900 px-3 py-2 text-xs font-medium text-white disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-900">
+          {saving ? "Saving…" : configured ? "Replace app" : "Save app"}
+        </button>
+      </form>
+    </div>
+  );
+}
+
+export function ConnectionsPage({ fromAccount = false }: { fromAccount?: boolean }) {
   const [providers, setProviders] = useState<ProviderCard[] | null>(null);
   const [loading, setLoading] = useState(true);
+  const [returnTo, setReturnTo] = useState<string>();
+  useFocusFragment(!loading);
   // Parse the callback query AFTER mount: a lazy initializer reads
   // window.location on the server too, so the server and client would
   // render different notices (a hydration mismatch).
@@ -128,6 +213,7 @@ export function ConnectionsPage() {
   const [busy, setBusy] = useState<BusyState | null>(null);
   const [confirming, setConfirming] = useState<ConfirmState | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
+  const focusConnect = useRef<string | null>(null);
 
   const load = useCallback(async (): Promise<ProviderCard[] | null> => {
     try {
@@ -156,6 +242,7 @@ export function ConnectionsPage() {
     const initial = readCallbackResult();
     const wrapper = async () => {
       const cards = await load();
+      setReturnTo(setupChatReturn(window.location.search));
       if (!initial || !cards) return;
       const card = cardForResult(cards, initial);
       if (initial.result === "connected") {
@@ -168,14 +255,15 @@ export function ConnectionsPage() {
     // The OAuth callback lands back here with a status query. The route
     // already consumed the state row and stored the grant. Strip the query
     // so a reload doesn't replay stale copy.
-    if (
-      typeof window !== "undefined" &&
-      new URLSearchParams(window.location.search).has("connection")
-    ) {
+    if (initial) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("connection");
+      url.searchParams.delete("reason");
+      url.searchParams.delete("provider");
       window.history.replaceState(
         null,
         "",
-        `${window.location.pathname}${window.location.hash}`,
+        `${url.pathname}${url.search}${url.hash}`,
       );
     }
   }, [load]);
@@ -193,14 +281,6 @@ export function ConnectionsPage() {
 
   function clearForm(provider: string) {
     setForms((previous) => ({ ...previous, [provider]: {} }));
-  }
-
-  function isMissing(card: ProviderCard): boolean {
-    // The contract requires at least one app field, but a malformed or
-    // future provider payload must not enable a PUT of `{}`.
-    if (card.ui.fields.length === 0) return true;
-    const values = formValues(card.provider);
-    return card.ui.fields.some((field) => !(values[field.key] ?? "").trim());
   }
 
   async function saveApp(card: ProviderCard) {
@@ -233,8 +313,9 @@ export function ConnectionsPage() {
       }
       clearForm(card.provider);
       setNotice(
-        `${card.label} ${card.appLabel} saved. Connect your ${card.accountNoun} to finish — the app's keys are never shown again.`,
+        `${card.label} ${card.appLabel} saved. Connect your ${card.accountNoun} to finish.`,
       );
+      focusConnect.current = card.provider;
       await load();
     } catch {
       setError("Couldn't reach the server — try again shortly.");
@@ -246,7 +327,8 @@ export function ConnectionsPage() {
 
   function onSubmitApp(event: FormEvent<HTMLFormElement>, card: ProviderCard) {
     event.preventDefault();
-    if (isMissing(card)) return;
+    const values = formValues(card.provider);
+    if (busy || !hasAppFields(card, values)) return;
     if (card.connection.appConfigured) {
       // Replacing the app drops the old grant (its refresh token belongs to
       // the old app); ask before the destructive write.
@@ -271,6 +353,7 @@ export function ConnectionsPage() {
         error?: string;
       };
       if (!res.ok) {
+        if (res.status === 409) await load();
         setError(body.error ?? `Couldn't verify the connection (${res.status}).`);
         return;
       }
@@ -338,7 +421,11 @@ export function ConnectionsPage() {
               credentials are encrypted and never shown again.
             </p>
           </div>
-          <BackToChat />
+          {fromAccount ? (
+            <BackToChat href="/app/account" label="Back to settings" showLabelOnMobile />
+          ) : (
+            <BackToChat href={returnTo} label={returnTo ? "Back to conversation" : undefined} />
+          )}
         </header>
 
         {error && (
@@ -369,197 +456,135 @@ export function ConnectionsPage() {
               const cardBusy =
                 busy?.provider === card.provider ? busy.action : null;
               const anyBusy = busy !== null;
+              let afterConsent = "/app/connections";
+              if (fromAccount) {
+                afterConsent = `/app/connections?from=account#connection-${card.provider}`;
+              } else if (returnTo) {
+                afterConsent = chatSetupHref({ page: "/app/connections", provider: card.provider }, returnTo);
+              }
+              const appSaved = connection.appConfigured;
+              const showAccount = connection.connected || Boolean(connection.accountName);
+              const appForm = (
+                <ConnectionAppForm
+                  card={card}
+                  values={values}
+                  busy={anyBusy}
+                  saving={cardBusy === "save"}
+                  copied={copied === card.provider}
+                  onFieldChange={(key, value) => setField(card.provider, key, value)}
+                  onSubmit={(event) => onSubmitApp(event, card)}
+                  onCopy={() => void copyCallback(card)}
+                />
+              );
               return (
                 <section
                   key={card.provider}
-                  className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950"
+                  id={`connection-${card.provider}`}
+                  tabIndex={-1}
+                  className="scroll-mt-6 space-y-4 rounded-xl border border-zinc-200 bg-white p-4 target:outline-2 target:outline-blue-500 sm:p-5 dark:border-zinc-800 dark:bg-zinc-950"
                 >
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <h2 className="text-base font-semibold">{card.label}</h2>
-                      <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-                        {card.ui.description}
-                      </p>
+                  <header className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      {showAccount && (
+                        <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">{card.label}</p>
+                      )}
+                      <h2 className="text-lg font-semibold wrap-anywhere">
+                        {showAccount ? connection.accountName ?? card.ui.accountFallbackName : card.label}
+                      </h2>
+                      {!showAccount && (
+                        <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">{card.ui.description}</p>
+                      )}
                     </div>
-                    <span
-                      className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ${statusTone(status)}`}
-                    >
+                    <span className={`rounded-full px-2.5 py-1 text-xs font-medium ${statusTone(status)}`}>
                       {STATUS_COPY[status]}
                     </span>
-                  </div>
+                  </header>
 
                   {status === "needs_reauth" && (
-                    <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
-                      {card.label} rejected the saved grant. Connect the{" "}
-                      {card.accountNoun} again below.
+                    <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:bg-amber-950/50 dark:text-amber-200">
+                      Reconnect your {card.accountNoun} to give your agents access again.
                     </p>
                   )}
                   {connection.lastError && status !== "connected" && (
-                    <p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400">
-                      {connection.lastError}
-                    </p>
+                    <p className="text-sm text-zinc-600 dark:text-zinc-400">{connection.lastError}</p>
                   )}
 
-                  <div className="mt-4 rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
-                    <h3 className="text-sm font-medium">1. {card.appLabel}</h3>
-                    <ol className="mt-1 list-inside list-decimal space-y-1 text-xs text-zinc-500 dark:text-zinc-400">
-                      {card.ui.instructions.map((instruction, index) => (
-                        <li key={`${card.provider}-step-${index}`}>
-                          {instruction.before}
-                          {instruction.link && (
-                            <>
-                              {" "}
-                              <a
-                                href={instruction.link.href}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="font-medium text-blue-600 hover:underline dark:text-blue-400"
-                              >
-                                {instruction.link.label}
-                              </a>
-                            </>
+                  {connection.connected ? (
+                    <button type="button" onClick={() => void testConnection(card)} disabled={anyBusy}
+                      className="rounded-lg border border-zinc-300 px-3 py-2 text-xs font-medium hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-900">
+                      {cardBusy === "test" ? "Checking…" : "Check connection"}
+                    </button>
+                  ) : (
+                    <ol className="space-y-3">
+                      <li className="space-y-3 rounded-xl border border-zinc-200 p-3.5 dark:border-zinc-800">
+                        <div className="flex flex-wrap items-baseline justify-between gap-2">
+                          <h3 className="text-sm font-semibold">1. Register and save your {card.appLabel}</h3>
+                          {appSaved && (
+                            <span className="text-xs font-medium text-green-700 dark:text-green-400">App saved</span>
                           )}
-                          {instruction.after}
-                          {instruction.showCallback && (
-                            <span className="mt-1 flex items-center gap-2">
-                              <code className="min-w-0 flex-1 truncate rounded bg-zinc-100 px-2 py-1 font-mono text-[11px] text-zinc-700 dark:bg-zinc-900 dark:text-zinc-300">
-                                {callbackUrlFor(card)}
-                              </code>
-                              <button
-                                type="button"
-                                onClick={() => void copyCallback(card)}
-                                className="shrink-0 rounded-md border border-zinc-300 px-2 py-1 text-[11px] font-medium transition-colors hover:bg-zinc-50 dark:border-zinc-700 dark:hover:bg-zinc-900"
-                              >
-                                {copied === card.provider ? "Copied" : "Copy"}
-                              </button>
-                            </span>
-                          )}
-                        </li>
-                      ))}
-                    </ol>
-
-                    <form
-                      onSubmit={(event) => onSubmitApp(event, card)}
-                      className="mt-3 space-y-2"
-                    >
-                      {card.ui.fields.map((field) => (
-                        <label
-                          key={field.key}
-                          className="block text-xs font-medium text-zinc-700 dark:text-zinc-300"
-                        >
-                          {field.label}
-                          <input
-                            type={field.kind === "secret" ? "password" : "text"}
-                            autoComplete={
-                              field.kind === "secret" ? "new-password" : "off"
-                            }
-                            value={values[field.key] ?? ""}
-                            onChange={(event) =>
-                              setField(
-                                card.provider,
-                                field.key,
-                                event.target.value,
-                              )
-                            }
-                            placeholder={
-                              connection.appConfigured
-                                ? field.replacePlaceholder
-                                : field.placeholder
-                            }
-                            className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2 py-1.5 text-sm text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-                          />
-                        </label>
-                      ))}
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="submit"
-                          disabled={anyBusy || isMissing(card)}
-                          className="rounded-lg bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-900"
-                        >
-                          {cardBusy === "save" ? "Saving…" : "Save app"}
-                        </button>
-                        {connection.appConfigured && (
-                          <span className="text-[11px] text-green-700 dark:text-green-400">
-                            App saved
-                            {connection.appName
-                              ? ` (${connection.appName})`
-                              : ""}
-                          </span>
-                        )}
-                      </div>
-                    </form>
-                  </div>
-
-                  <div className="mt-3 rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
-                    <h3 className="text-sm font-medium">
-                      2. Connect your {card.accountNoun}
-                    </h3>
-                    {connection.connected ? (
-                      <div className="mt-1 space-y-2 text-xs text-zinc-500 dark:text-zinc-400">
-                        <p>
-                          {connection.accountName ??
-                            card.ui.accountFallbackName}
-                          {connection.accountId
-                            ? ` (${connection.accountId})`
-                            : ""}
-                        </p>
-                        <p>
-                          Scopes:{" "}
-                          {connection.scopes.join(", ") || "none reported"}
-                        </p>
-                        {connection.accessExpiresAt && (
-                          <p>
-                            Access token expires{" "}
-                            {new Date(
-                              connection.accessExpiresAt,
-                            ).toLocaleString()}
-                            . It refreshes automatically.
-                          </p>
-                        )}
-                        <div className="flex flex-wrap items-center gap-2 pt-1">
-                          <button
-                            type="button"
-                            onClick={() => void testConnection(card)}
-                            disabled={anyBusy}
-                            className="rounded-lg border border-zinc-300 px-3 py-1.5 text-xs font-medium disabled:opacity-50 dark:border-zinc-700"
-                          >
-                            {cardBusy === "test" ? "Checking…" : "Check again"}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setConfirming({
-                                provider: card.provider,
-                                action: "disconnect",
-                              })
-                            }
-                            disabled={anyBusy}
-                            className="rounded-lg border border-red-300 px-3 py-1.5 text-xs font-medium text-red-700 disabled:opacity-50 dark:border-red-800 dark:text-red-300"
-                          >
-                            Disconnect
-                          </button>
                         </div>
-                      </div>
-                    ) : (
-                      <div className="mt-1 space-y-2 text-xs text-zinc-500 dark:text-zinc-400">
-                        <p>{card.ui.connectCopy}</p>
-                        {connection.appConfigured ? (
-                          <a
-                            href={`${card.authorizePath}?return_to=${encodeURIComponent(
-                              "/app/connections",
-                            )}`}
-                            className="inline-block rounded-lg bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white dark:bg-zinc-100 dark:text-zinc-900"
-                          >
-                            {card.ui.connectLabel}
+                        {!appSaved && appForm}
+                      </li>
+                      <li className={`space-y-2 rounded-xl border p-3.5 ${appSaved
+                        ? "border-blue-200 bg-blue-50/50 dark:border-blue-900 dark:bg-blue-950/20"
+                        : "border-zinc-200 bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900/50"}`}>
+                        <h3 className="text-sm font-semibold">2. Authorize your {card.accountNoun}</h3>
+                        <p className="text-sm text-zinc-600 dark:text-zinc-400">
+                          {card.ui.connectCopy}
+                        </p>
+                        {appSaved && <CallbackHttpsHint card={card} />}
+                        {appSaved ? (
+                          <a href={`${card.authorizePath}?return_to=${encodeURIComponent(afterConsent)}`}
+                            ref={(link) => {
+                              if (link && focusConnect.current === card.provider) {
+                                focusConnect.current = null;
+                                link.focus();
+                              }
+                            }}
+                            className="inline-flex items-center rounded-lg bg-zinc-900 px-3 py-2 text-xs font-medium text-white dark:bg-zinc-100 dark:text-zinc-900">
+                            {status === "needs_reauth" ? `Reconnect ${card.label} ${card.accountNoun}` : card.ui.connectLabel}
                           </a>
-                        ) : (
-                          <p className="text-[11px]">
-                            {card.ui.appRequiredHint}
-                          </p>
+                        ) : <p className="text-xs text-zinc-500 dark:text-zinc-400">{card.ui.appRequiredHint}</p>}
+                      </li>
+                    </ol>
+                  )}
+
+                  {appSaved && (
+                    <details className="rounded-xl border border-zinc-200 dark:border-zinc-800">
+                      <summary className="cursor-pointer px-3.5 py-2.5 text-sm font-medium">
+                        Manage
+                      </summary>
+                      <div className="space-y-4 border-t border-zinc-100 p-3.5 dark:border-zinc-800">
+                        <div className="space-y-3">
+                          <h3 className="text-sm font-semibold">{card.appLabel} credentials</h3>
+                          {connection.appName && <p className="text-sm text-zinc-600 dark:text-zinc-400">{connection.appName}</p>}
+                          {appForm}
+                        </div>
+                        {(connection.accountId || connection.accessExpiresAt || connection.scopes.length > 0) && (
+                          <div className="space-y-2 border-t border-zinc-100 pt-3 dark:border-zinc-800">
+                            <h3 className="text-sm font-semibold">OAuth details</h3>
+                            <dl className="space-y-1.5 text-xs text-zinc-600 dark:text-zinc-400">
+                              {connection.accountId && (
+                                <div><dt className="inline font-medium">{capitalize(card.accountNoun)} ID</dt>{" "}
+                                  <dd className="inline wrap-anywhere">{connection.accountId}</dd></div>
+                              )}
+                              <div><dt className="inline font-medium">Scopes</dt>{" "}
+                                <dd className="inline wrap-anywhere">{connection.scopes.join(", ") || "None reported"}</dd></div>
+                              {connection.accessExpiresAt && (
+                                <div><dt className="inline font-medium">Access token expires</dt>{" "}
+                                  <dd className="inline">{new Date(connection.accessExpiresAt).toLocaleString()}. It refreshes automatically.</dd></div>
+                              )}
+                            </dl>
+                          </div>
                         )}
+                        <button type="button" onClick={() => setConfirming({ provider: card.provider, action: "disconnect" })}
+                          disabled={anyBusy}
+                          className="rounded-lg border border-red-300 px-3 py-2 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50 dark:border-red-800 dark:text-red-300 dark:hover:bg-red-950">
+                          Disconnect
+                        </button>
                       </div>
-                    )}
-                  </div>
+                    </details>
+                  )}
                 </section>
               );
             })}

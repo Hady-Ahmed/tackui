@@ -1,9 +1,10 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { useRouter } from "next/navigation";
+import { useState, useEffect, Suspense } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { authClient } from "@/lib/auth/auth-client";
+import { authRedirectHref, safeAuthRedirect } from "@/lib/auth/auth-redirect";
 import { SocialButton } from "@/components/social-button";
 
 interface AuthConfig {
@@ -14,9 +15,11 @@ interface AuthConfig {
   emailVerification: boolean;
 }
 
-export default function SignupPage() {
+function SignupContent() {
   const TRANSPORT_ERROR = "Couldn't reach the server — please try again.";
   const router = useRouter();
+  const redirect = safeAuthRedirect(useSearchParams().get("redirect"));
+  const signInHref = authRedirectHref("/login", redirect);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -38,7 +41,10 @@ export default function SignupPage() {
     setError(null);
     let result: Awaited<ReturnType<typeof authClient.signUp.email>>;
     try {
-      result = await authClient.signUp.email({ name, email, password });
+      result = await authClient.signUp.email({
+        name, email, password,
+        callbackURL: authRedirectHref("/verify-email", redirect),
+      });
     } catch {
       // Only the request can reject: the result branches (including the
       // success navigation) sit outside the try so a throw there is not
@@ -62,15 +68,15 @@ export default function SignupPage() {
       // Hard navigation — avoids the client-side hydration race after
       // signup. The `new URL(..., origin)` form stays non-static so the
       // relative-destination lint rule does not flag this deliberate reload;
-      // the destination is still the same-origin /app.
-      window.location.href = new URL("/app", window.location.origin).href;
+      // the destination has already been checked to be same-origin.
+      window.location.href = new URL(redirect, window.location.origin).href;
     }
   };
 
   const handleSocial = async (provider: string) => {
     setError(null);
     try {
-      await authClient.signIn.social({ provider, callbackURL: "/app" });
+      await authClient.signIn.social({ provider, callbackURL: redirect });
     } catch {
       setError(TRANSPORT_ERROR);
     }
@@ -78,9 +84,9 @@ export default function SignupPage() {
 
   useEffect(() => {
     if (config?.authDisabled) {
-      router.push("/app");
+      router.push(redirect);
     }
-  }, [config?.authDisabled, router]);
+  }, [config?.authDisabled, redirect, router]);
 
   if (showVerifyPrompt) {
     return (
@@ -102,7 +108,7 @@ export default function SignupPage() {
           <p className="text-xs text-zinc-400">
             Didn&apos;t receive an email? Check your spam folder, or
             {" "}
-            <Link href="/login" className="font-medium text-blue-600 hover:underline dark:text-blue-400">
+            <Link href={signInHref} className="font-medium text-blue-600 hover:underline dark:text-blue-400">
               try signing in
             </Link>
             {" "}to resend the verification email.
@@ -196,7 +202,7 @@ export default function SignupPage() {
         <p className="text-center text-sm text-zinc-500 dark:text-zinc-400">
           Already have an account?{" "}
           <Link
-            href="/login"
+            href={signInHref}
             className="font-medium text-blue-600 hover:underline dark:text-blue-400"
           >
             Sign in
@@ -207,4 +213,10 @@ export default function SignupPage() {
   );
 }
 
-
+export default function SignupPage() {
+  return (
+    <Suspense>
+      <SignupContent />
+    </Suspense>
+  );
+}

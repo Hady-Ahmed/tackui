@@ -15,6 +15,7 @@ import { toPublicAgent } from "@/lib/agents/agent-store";
 import { logError } from "@/lib/log/error";
 import { getCurrentUser, canManageAgents } from "@/lib/auth/context";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
+import { CatalogMcpContractUnavailable } from "@/lib/catalog/mcp-setup";
 import {
   checkAgentCountLimit,
   checkTemplateInstall,
@@ -104,6 +105,9 @@ export async function POST(
         { status: result.installed ? 201 : 200 },
       );
     } catch (err) {
+      if (err instanceof CatalogMcpContractUnavailable) {
+        return NextResponse.json({ error: err.message }, { status: 409 });
+      }
       // Same two transient conflicts as the platform path (a lost race
       // whose fallback couldn't see the winner's row; the installed row
       // vanishing mid-call) — 409, retryable.

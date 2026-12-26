@@ -76,7 +76,8 @@ effect or render. The helper module imports nothing
 
 Agents are stored in a Postgres table (`agents`, shared with the thread runner
 + Better Auth via the same `pg.Pool` — see `lib/db/pg.ts`) and managed at
-runtime via the `/agents` admin page (sidebar + icon or `/agents?add=1`) or
+runtime via the `/agents` admin page (sidebar **Add agent** → **Create an agent**
+or `/agents?add=1`) or
 the `/api/agents` REST API. No restart is needed when adding, editing, or
 removing agents — `CopilotRuntime` receives `getAgents` as a factory function,
 called per-request, so DB changes reflect immediately on the next `/run`.
@@ -400,8 +401,14 @@ always the source of truth:**
 
 Single-instance deployments (OSS self-hosters, solo mode) have no staleness —
 every write updates the local cache synchronously after the DB write.
-`useThreads` refetches on run completion and on window focus, so the sidebar
-always reflects the latest cache state.
+The sidebar reads `GET /api/threads` with an agent ID. The handler waits for
+the initial runner cache load and uses the same user and workspace visibility
+rules as the runtime. Results sort by most recent activity, with thread IDs
+breaking timestamp ties. Each page uses the last row as its cursor. The
+sidebar refreshes as runs finish, after changes, and on window focus.
+When returning from an agent editor, chat verifies the exact conversation
+against Postgres using its ID, agent, workspace and viewer. This works
+when the conversation has yet to reach the local runner cache.
 
 **Multi-instance SaaS caveat:** each instance has its OWN in-memory cache. A
 thread created on instance A won't appear in instance B's cache until B
@@ -442,30 +449,77 @@ ag-ui-langgraph), or custom — at a full URL (e.g. `http://localhost:8000/agent
 
 ## Chat UI
 
+Chat file attachments use the [chat attachment flow](chat-attachments.md).
+
 Settings and management pages share the Back to chat link. It keeps its
 accessible name when the label is visually hidden at phone widths.
 
+A fresh chat shows which agent will reply and previews its catalog tagline
+or description when available. The composer has the accessible name
+**Message** in fresh and saved conversations.
+
+The chat sidebar uses a thin scrollbar with a transparent track on desktop
+and in the mobile drawer. Browsers in forced-colors mode use their native
+scrollbar styling.
+
+The **Chat** tab contains agent switching and conversation history. The
+Agents list shows up to three rows at a time and scrolls to the rest. Agents
+are ordered by most recent selection. Agents that haven't been selected
+follow in their original workspace order. The browser remembers the order
+and selected agent for that workspace across reloads. **All agents** opens
+an alphabetical list searchable by name and description.
+**Add agent** opens links to create an agent or browse the catalog.
+**Knowledge bases** sits alongside the agents and opens the workspace's
+document library.
+The **Workspace** control above the view tabs names the active workspace,
+switches workspaces, and opens **Members**. The Members page can show a
+different workspace's roster while chat keeps its active workspace. When
+billing is configured the switcher also offers workspace creation and
+billing. The account menu opens **Account settings** for personal details,
+**API keys & tokens**, and **Connections**.
+
+Conversations start with the 25 most recent for the selected agent. **Load
+older conversations** appends another page. Each conversation's actions menu
+offers Rename and Delete, with a confirmation before deletion. **Missions**
+has its own tab and appears when missions are configured.
+
 ### Tool-result rendering
 
-Tool-call rendering uses the `useRenderTool` wildcard in
-`components/tools/tool-renders.tsx` → inline ChatGPT/Claude-style activity
-rows: status icon (spinner → ✓/✗), humanized tool name, inline arg preview;
-the expanded panel renders args as key-value rows and results as rendered
+The `useRenderTool` wildcard in `components/tools/tool-renders.tsx` displays collapsible activity rows with a
+status icon, readable tool name, and a short argument preview on wider screens.
+Three or more consecutive calls share one collapsed summary with their count
+and any failures. Assistant text, reasoning, user messages, and approval
+decisions end a group. The disclosure opens the individual calls in order.
+The expanded panel renders arguments as key-value rows and results as rendered
 markdown (`react-markdown` + `remark-gfm` — no raw HTML, safe by default
 against backend-supplied content), HTML tables (array-of-objects), pretty
 JSON, or plain text. String results that arrive JSON-escaped (literal `\n` /
 `\"` / `\uXXXX` — e.g. Agno/Tavily) are decoded first via
 `normalizeResultString` (conservative gate: zero real newlines + escape
-artifacts present). No size caps anywhere — only a visual height clip with
-Show all/Show less; `useMemo` + `React.memo` keep big results parsing once.
-Pure helpers live in `lib/tools/format.ts` (tested).
+artifacts present). Expanded arguments and results retain their full text,
+including table cells. Long sections show a height-limited preview with
+controls to show the full section or collapse it again. **Copy result** uses
+the original payload. Memoization keeps result parsing out of disclosure and
+copy interactions. Pure helpers live in `lib/tools/format.ts`.
+
+CopilotKit renders AG-UI reasoning messages separately from tool calls.
+When the agent supplies reasoning text, the violet **Reasoning** control
+expands it. Live reasoning shows **Thinking…**. History replay uses the
+settled state.
 
 ### Multi-agent switching
 
-`chat-shell.tsx` keys `CopilotChat` by `agentId + threadId` and clears the
-agent's in-memory messages on unmount — this prevents duplicate messages on
-switch, since CopilotKit's `/connect` replays all historic events and
-`AbstractAgent.apply()` appends content to existing messages.
+`chat-shell.tsx` keys the CopilotKit chat by agent and thread and clears the
+agent's in-memory state when leaving a conversation. CopilotKit uses
+`/connect` to restore an existing conversation opened from history. New
+chats get a client-generated thread ID and show the empty composer without
+opening a history stream.
+
+While CopilotKit replays a saved conversation, the composer stays in place
+and the message view hides the streaming cursor and assistant actions.
+**Opening conversation…**
+appears only if history is still loading after 200 ms. Live responses use
+the normal streaming cursor.
 
 ### Mobile viewport and the composer
 
@@ -506,9 +560,14 @@ Enter is never intercepted.
 
 ### Human-in-the-loop interrupts
 
-`useInterrupt` (CopilotKit v2) with the handlers in
-`components/hitl/approval-card.tsx` render agent interrupts as approval
-cards in the chat.
+`useInterrupt` (CopilotKit v2) and the handlers in
+`components/hitl/approval-card.tsx` render pending approval cards. When the
+run resumes, the runner matches the user's choice to the preceding interrupt
+and emits an **Approved** or **Denied** activity before the next reply. This
+records the user's choice separately from the result of the resumed tool.
+Denied decisions use a red circle with a slash and a visible **Denied** label.
+The activity plays back with the conversation. For older runs the runner
+reconstructs the same row from the recorded interrupt and resume input.
 
 ### Chat markdown tables + the Streamdown attribute bug
 
@@ -560,7 +619,7 @@ children) — render through one shared stack,
 `components/notice-stack.tsx` (#512): each wraps its card in
 `<NoticeSlot>`, which portals it into a single module-scoped host div
 appended to `document.body` on first use (the one DOM node both subtrees
-already share; the same target the account-menu dialogs portal to). The
+already share; the same target the workspace switcher dialogs portal to). The
 subtree split is why the host is plain DOM rather than a rendered
 component: there is no common React parent that owns the notices'
 content, portals need no shared one, and nothing depends on render

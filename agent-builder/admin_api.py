@@ -19,13 +19,14 @@ import os
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from agno.models.message import Message
 
 from catalog import ModelRow
 from catalog_state import CatalogState, effective_model_name, parse_model_entry
+from model_lookup import lookup_models, model_lookup_state
 
 
 class ProviderUpdate(BaseModel):
@@ -57,6 +58,7 @@ class ModelTestRequest(BaseModel):
 
 class ConnectorDiscovery(BaseModel):
     token: str = ""
+    include_parameters: bool = False
 
 
 class ConnectorUpsert(BaseModel):
@@ -100,6 +102,7 @@ def _model_providers_payload(state: CatalogState, env: Dict[str, str]) -> dict:
                 # "openai-responses" shares the "openai_api_key" key).
                 "dep_key": entry.dep_key if entry else None,
                 "env_key_set": bool(entry and entry.platform_env_key and env.get(entry.platform_env_key)),
+                "model_lookup": model_lookup_state(entry, env),
                 "models": [
                     {"id": r.id, "attrs": r.attrs, "tier": r.tier} for r in rows
                 ],
@@ -129,6 +132,7 @@ def _tools_payload(state: CatalogState) -> dict:
                     "label": slug,
                     "functions": [],
                     "credentials": [],
+                    "connection": None,
                     "deliverable": False,
                 }
             )
@@ -145,6 +149,7 @@ def _tools_payload(state: CatalogState) -> dict:
                     {"dep_key": c.dep_key, "env": c.env, "arg": c.arg, "label": c.label}
                     for c in entry.credentials
                 ],
+                "connection": entry.connection,
                 "deliverable": entry.deliverable,
             }
         )
@@ -372,16 +377,16 @@ def _test_model(state: CatalogState, env: Dict[str, str], entry: str) -> Dict[st
             test_attrs.setdefault(cap, value)
     try:
         model = _wrapper_probe(state, provider, model_id, test_attrs)
-        response = model.response(messages=[Message(role="user", content="hi")])
+        model.response(messages=[Message(role="user", content="hi")])
     except HTTPException:
         # Same rule as the PUT's probe caller: deliberate 4xx HTTPExceptions
         # pass through — the broad wrapper below is for genuine unexpected
         # errors only ("test failed: HTTPException: 400: …" helps nobody).
         raise
     except Exception as e:
-        raise HTTPException(status_code=400, detail=f"test failed: {str(e)[:300]}")
-    content = getattr(response, "content", None) or ""
-    return {"ok": True, "reply": str(content)[:200]}
+        detail = str(e).replace(env[env_key], "[redacted]")[:300]
+        raise HTTPException(status_code=400, detail=detail)
+    return {"ok": True}
 
 
 def attach_admin_routes(app: FastAPI) -> None:
@@ -433,6 +438,13 @@ def attach_admin_routes(app: FastAPI) -> None:
     def get_catalog_models(request: Request):
         return _model_providers_payload(_state(request), dict(os.environ))
 
+    @app.get("/platform/catalog/models/{provider}/lookup", name="platform_model_lookup")
+    async def get_model_lookup(provider: str, state: CatalogState = Depends(_state)):
+        entry = state.discovery.model_provider(provider)
+        if entry is None:
+            raise HTTPException(404, "This model provider is unavailable.")
+        return {"models": await lookup_models(entry, dict(os.environ))}
+
     @app.put("/platform/catalog/models", name="platform_catalog_models_put")
     def put_catalog_models(update: ModelsUpdate, request: Request):
         return _apply_models_update(_state(request), update, request)
@@ -476,9 +488,16 @@ def attach_admin_routes(app: FastAPI) -> None:
         try:
             with anyio.fail_after(8):
                 async with create_connector_toolkit(registered[0], headers) as toolkit:
+                    functions = toolkit.get_async_functions().values()
+                    if body.include_parameters:
+                        return {"tools": [
+                            {"name": fn.name, "parameters": fn.parameters}
+                            for fn in functions
+                            if fn.entrypoint is not None
+                        ]}
                     return {"tools": [
                         {"name": fn.name, "description": (fn.description or "")[:2000]}
-                        for fn in toolkit.get_async_functions().values()
+                        for fn in functions
                         if TOOL_NAME.fullmatch(fn.name)
                         and fn.entrypoint is not None and not fn.external_execution and not fn.requires_user_input
                     ]}

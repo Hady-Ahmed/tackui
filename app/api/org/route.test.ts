@@ -1,5 +1,11 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
+const flags = vi.hoisted(() => ({ saas: true }));
+vi.mock("@/lib/config/saas", () => ({
+  get SAAS_MODE() { return flags.saas; },
+  BILLING_ENABLED: true,
+}));
+
 const mockGetCurrentUser = vi.fn();
 vi.mock("@/lib/auth/context", () => ({
   getCurrentUser: (...a: unknown[]) => mockGetCurrentUser(...a),
@@ -31,6 +37,7 @@ const user = (orgId = "org-1") => ({
 });
 
 beforeEach(() => {
+  flags.saas = true;
   mockGetCurrentUser.mockReset();
   mockCheckCanCreateOrg.mockReset();
   mockQuery.mockReset();
@@ -44,8 +51,9 @@ beforeEach(() => {
     // Org list query (JOIN + LEFT JOIN subscriptions)
     return {
       rows: [
-        { id: "org-1", name: "Personal", slug: "personal", role: "owner", plan: "free", seats: null },
-        { id: "org-2", name: "My Team", slug: "my-team", role: "owner", plan: "team", seats: 5 },
+        { id: "org-1", name: "Personal", slug: "personal", role: "owner", plan: null, status: null, seats: null },
+        { id: "org-2", name: "My Team", slug: "my-team", role: "owner", plan: "team", status: "active", seats: 5 },
+        { id: "org-3", name: "Past Team", slug: "past-team", role: "member", plan: "team", status: "past_due", seats: 8 },
       ],
     };
   });
@@ -63,9 +71,21 @@ describe("GET /api/org", () => {
     const res = await GET();
     expect(res.status).toBe(200);
     const data = await res.json();
-    expect(data.orgs).toHaveLength(2);
+    expect(data.orgs).toHaveLength(3);
     expect(data.orgs[0]).toMatchObject({ id: "org-1", name: "Personal", plan: "free", seats: null, memberCount: 1 });
     expect(data.orgs[1]).toMatchObject({ id: "org-2", name: "My Team", plan: "team", seats: 5, memberCount: 3 });
+    expect(data.orgs[2]).toMatchObject({ id: "org-3", role: "member", plan: "free", seats: null });
+    expect(mockQuery).toHaveBeenNthCalledWith(1, expect.stringContaining('WHERE m."userId" = $1'), ["u1"]);
+  });
+
+  it("reports unlimited seats for each self-hosted workspace", async () => {
+    flags.saas = false;
+    mockGetCurrentUser.mockResolvedValue(user("org-2"));
+    const data = await (await GET()).json();
+    expect(data.orgs.map((org: { plan: string; seats: number | null }) => [org.plan, org.seats])).toEqual([
+      ["self-host", null], ["self-host", null], ["self-host", null],
+    ]);
+    expect(data.seats).toBeNull();
   });
 
   it("includes active org's seat info at the top level", async () => {

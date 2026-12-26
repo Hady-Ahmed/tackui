@@ -180,6 +180,15 @@ export async function register() {
       );
     }
   }
+
+  const { isStorageConfigured } = await import("@/lib/storage/client");
+  if (isStorageConfigured()) {
+    const { cleanUpChatAttachments } = await import("@/lib/attachments/store");
+    const { logWarn } = await import("@/lib/log/error");
+    const sweep = () => void cleanUpChatAttachments().catch((error) => logWarn("[attachments] cleanup failed", error));
+    sweep();
+    setInterval(sweep, 5 * 60_000).unref();
+  }
 }
 
 // Capture errors from Server Components, route handlers, middleware, and

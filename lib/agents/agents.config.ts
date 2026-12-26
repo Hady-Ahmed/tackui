@@ -7,6 +7,7 @@
 // config fields.
 
 import type { RequiredPlan } from "@/lib/catalog/catalog.config";
+import type { McpServerContract } from "@/lib/connectors/mcp-contract";
 
 export type AgentAuthMode = "none" | "jwt";
 
@@ -114,7 +115,14 @@ export interface AgentRequirements {
    * delivering a token for a connector the config never declared. The
    * name is for gate copy and display only.
    */
-  connectors: { id: string; name: string }[];
+  connectors: {
+    id: string;
+    name: string;
+    /** Catalog copies refer to the platform directory rather than an org connection. */
+    approvedMcp?: { serverId: string; sourceConnectorId: string };
+    /** Local binding on copies created before the curated runtime. */
+    catalogMcp?: McpServerContract;
+  }[];
   /**
    * The knowledge/embedding contract — present ⇔ the agent's stored
    * config references a knowledge corpus (`{provider, model}` from the
@@ -182,6 +190,7 @@ export interface BuilderUpdatePreview {
   toolsAdded: string[];
   /** Tools the sync would drop, by NAME. */
   toolsRemoved: string[];
+  connectorsChanged?: boolean;
   /**
    * The author's knowledge contract differs from the copy's own. The
    * sync NEVER transplants knowledge (the copy keeps its own corpus ref
@@ -265,6 +274,8 @@ export interface AgentEntry {
    * deleting a template leaves installed copies working.
    */
   sourceTemplateId?: string;
+  /** Install-time policy for an installed builder agent's knowledge. */
+  knowledgeLocked?: boolean;
   /**
    * Builder provenance (migration 0013). "builder" agents resolve their
    * runtime config from platform env at run time (see AgentOrigin docs).
@@ -377,6 +388,7 @@ export interface PublicAgent {
   jwtSecretStatus: AgentSecretStatus;
   jwtScopes?: string[];
   sourceTemplateId?: string;
+  knowledgeLocked?: boolean;
   /** Builder provenance (absent = "manual"). */
   origin?: AgentOrigin;
   /** Creator attribution for builder agents. */

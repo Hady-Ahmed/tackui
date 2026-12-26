@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, beforeAll, afterAll, vi } from "vitest";
-import { EventType, type BaseEvent, type Message } from "@ag-ui/core";
+import { EventType, type BaseEvent, type Message, type RunFinishedEvent, type RunStartedEvent } from "@ag-ui/core";
 import { verifyEvents, type AbstractAgent } from "@ag-ui/client";
 import { from, ReplaySubject, Subject } from "rxjs";
 import {
@@ -20,7 +20,10 @@ import { runMigrations } from "@/lib/db/migrate";
 import { useRealPostgres } from "@/lib/db/test-postgres";
 import { TEXT_LIMIT } from "@/lib/log/error";
 import { createMission } from "@/lib/missions/store";
+import { attachmentPart } from "@/lib/attachments/parts";
+import { CHAT_APPROVAL_ACTIVITY } from "./chat-approval";
 import {
+  AGENT_ATTACHMENT_TOO_LARGE_MESSAGE,
   AGENT_CREDENTIAL_UNDECRYPTABLE_MESSAGE,
   AGENT_ENDPOINT_UNREACHABLE_MESSAGE,
 } from "./run-failure-copy";
@@ -629,13 +632,37 @@ describe("PostgresAgentRunner — connect() smart replay", () => {
     runId: string,
     events: BaseEvent[],
     parentRunId: string | null = null,
+    input: object = {},
   ): Promise<unknown> {
     return query(
       `INSERT INTO agent_runs (thread_id, run_id, parent_run_id, events, input, version)
        VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, 1)`,
-      [threadId, runId, parentRunId, JSON.stringify(events), JSON.stringify({})],
+      [threadId, runId, parentRunId, JSON.stringify(events), JSON.stringify(input)],
     );
   }
+
+  it("replays a saved approval decision from before receipt events were stored", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const threadId = "t-approval";
+    const start = (runId: string): RunStartedEvent => ({ type: EventType.RUN_STARTED, threadId, runId });
+    const finish = (runId: string): RunFinishedEvent => ({ type: EventType.RUN_FINISHED, threadId, runId });
+    const pending: RunFinishedEvent = {
+      ...finish("pending"),
+      outcome: { type: "interrupt", interrupts: [{ id: "announcement", reason: "Send the announcement?" }] },
+    };
+    await insertRun(threadId, "pending", [start("pending"), pending]);
+    await insertRun(threadId, "continued", [start("continued"), finish("continued")], "pending", {
+      threadId, runId: "continued", resume: [{ interruptId: "announcement", status: "resolved", payload: { approved: true } }],
+    });
+
+    const replay = await collectReplay(threadId);
+    expect(replay.map((event) => event.type)).toEqual([
+      EventType.RUN_STARTED, EventType.RUN_FINISHED, EventType.RUN_STARTED, EventType.ACTIVITY_SNAPSHOT, EventType.RUN_FINISHED,
+    ]);
+    expect(replay[3]).toMatchObject({
+      activityType: CHAT_APPROVAL_ACTIVITY, content: { title: "Send the announcement?", approved: true },
+    });
+  });
 
   it("replay drops stray events recorded after a run's terminal event", async (ctx) => {
     ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
@@ -3195,6 +3222,38 @@ describe("PostgresAgentRunner — run lock + teardown lifecycle", () => {
     );
     expect(runError?.code).toBe("INCOMPLETE_STREAM");
     expect(JSON.stringify(failed.events)).not.toContain(raw);
+  });
+
+  it.for([false, true])("keeps an unstarted attachment send out of chat history (existing thread: %s)", async (existing, ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const threadId = "thread-with-rejected-photo";
+    const previous: Message = { id: "previous", role: "assistant", content: "Previous reply" };
+    if (existing) {
+      await seedThread(runner, threadId, "agent-a", "Existing conversation", user1.id);
+      await query("INSERT INTO thread_messages (thread_id, messages) VALUES ($1, $2::jsonb)", [threadId, JSON.stringify([previous])]);
+    }
+    const message: Message = {
+      id: "draft-photo", role: "user", content: [attachmentPart({
+        id: "afa17ef7-d013-47b9-bfa0-ea2ec9dab02a", name: "photo.jpg", mime: "image/jpeg", size: 1000,
+      })],
+    };
+    const agent = {
+      agentId: "agent-a", messages: existing ? [previous, message] : [message],
+      runAgent: async () => { throw Object.assign(new Error("Private upstream error"), { status: 413 }); },
+    } as unknown as AbstractAgent;
+    const events: BaseEvent[] = [];
+    await new Promise<void>((resolve, reject) => {
+      runWithUser(user1, () => runner.run({
+        threadId, agent, input: { ...runInput(threadId, "rejected-photo"), messages: agent.messages },
+      })).subscribe({ next: (event) => events.push(event), complete: resolve, error: reject });
+    });
+
+    expect(events).toContainEqual(expect.objectContaining({ type: EventType.RUN_ERROR, message: AGENT_ATTACHMENT_TOO_LARGE_MESSAGE }));
+    expect(await query("SELECT 1 FROM agent_runs WHERE run_id = $1", ["rejected-photo"])).toMatchObject({ rowCount: 0 });
+    const stored = await query<{ messages: Message[] }>("SELECT messages FROM thread_messages WHERE thread_id = $1", [threadId]);
+    expect(stored.rows).toEqual(existing ? [{ messages: [previous] }] : []);
+    expect(runner.listThreads().map((thread) => thread.id)).toEqual(existing ? [threadId] : []);
+    expect(await runner.isRunning({ threadId })).toBe(false);
   });
 
   it("a stop-requested run that throws still ends with the stop terminal", async (ctx) => {

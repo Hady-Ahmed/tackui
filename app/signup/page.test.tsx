@@ -26,10 +26,11 @@ import SignupPage from "./page";
  * `globals: false` disables auto-cleanup).
  */
 
-const { signUpEmail, signInSocial, router } = vi.hoisted(() => ({
+const { signUpEmail, signInSocial, router, currentRedirect } = vi.hoisted(() => ({
   signUpEmail: vi.fn(),
   signInSocial: vi.fn(),
   router: { push: vi.fn(), refresh: vi.fn() },
+  currentRedirect: { value: null as string | null },
 }));
 
 vi.mock("@/lib/auth/auth-client", () => ({
@@ -41,6 +42,7 @@ vi.mock("@/lib/auth/auth-client", () => ({
 
 vi.mock("next/navigation", () => ({
   useRouter: () => router,
+  useSearchParams: () => ({ get: () => currentRedirect.value }),
 }));
 
 const TRANSPORT_COPY = "Couldn't reach the server — please try again.";
@@ -91,6 +93,7 @@ describe("SignupPage", () => {
   let locationStub: { href: string; origin: string };
 
   beforeEach(() => {
+    currentRedirect.value = null;
     signUpEmail.mockReset();
     signInSocial.mockReset();
     router.push.mockReset();
@@ -169,6 +172,31 @@ describe("SignupPage", () => {
       expect(locationStub.href).toBe("http://localhost:3000/app"),
     );
     expect(screen.queryByText(TRANSPORT_COPY)).toBeNull();
+  });
+
+  it("carries the selected listing to email verification and the sign-in link", async () => {
+    currentRedirect.value = "/app/catalog#weather-bot";
+    signUpEmail.mockResolvedValueOnce({ error: null });
+
+    await renderSignup({ emailVerification: true });
+    expect(screen.getByRole("link", { name: "Sign in" }).getAttribute("href"))
+      .toBe("/login?redirect=%2Fapp%2Fcatalog%23weather-bot");
+    fillAndSubmitSignUp();
+
+    expect(await screen.findByText("Check your email")).toBeTruthy();
+    expect(signUpEmail).toHaveBeenCalledWith(expect.objectContaining({
+      callbackURL: "/verify-email?redirect=%2Fapp%2Fcatalog%23weather-bot",
+    }));
+  });
+
+  it("opens the selected listing immediately when email verification is off", async () => {
+    currentRedirect.value = "/app/catalog#weather-bot";
+    signUpEmail.mockResolvedValueOnce({ error: null });
+
+    await renderSignup();
+    fillAndSubmitSignUp();
+
+    await waitFor(() => expect(locationStub.href).toBe("http://localhost:3000/app/catalog#weather-bot"));
   });
 
   it("a returned sign-up error keeps the server's message, not the transport copy", async () => {

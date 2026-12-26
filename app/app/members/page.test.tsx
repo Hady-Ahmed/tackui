@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { OrgMember } from "@/lib/org-members";
+import type { OrgMembership } from "@/lib/billing/use-orgs";
 import MembersPage from "./page";
 
 /**
@@ -14,7 +15,7 @@ import MembersPage from "./page";
  * (read-only viewers, self rows, owner rows seen by non-owner
  * managers) and keeps showing the raw role text.
  *
- * The page's data hooks (session, auth config, can-manage, orgs,
+ * The page's data hooks (session, auth config, orgs,
  * billing) and the org-members wrappers are mocked at the module
  * boundary (next/navigation too); back-to-chat is stubbed. RTL cleanup
  * runs in afterEach (vitest's `globals: false` disables auto-cleanup).
@@ -23,8 +24,7 @@ import MembersPage from "./page";
  */
 
 const h = vi.hoisted(() => ({
-  // canManage mirrors useCanManageAgents' `boolean | null` contract.
-  canManage: { value: true as boolean | null },
+  role: { value: "owner" },
   sessionUserId: { value: "user-me" },
   members: {
     value: [] as Array<{
@@ -43,6 +43,12 @@ const h = vi.hoisted(() => ({
       status: string;
     }>,
   },
+  listInvitations: vi.fn(),
+  listMembers: vi.fn(),
+  leaveWorkspace: vi.fn(),
+  removeMember: vi.fn(),
+  updateMemberRole: vi.fn(),
+  otherWorkspaces: [] as OrgMembership[],
 }));
 
 // The router payload is hoisted once (the app/agents/page.test.tsx
@@ -83,38 +89,25 @@ const authConfigHook = vi.hoisted(() =>
   })),
 );
 
-const canManageHook = vi.hoisted(() =>
-  vi.fn<() => { canManage: boolean | null; loading: boolean }>(() => ({
-    canManage: h.canManage.value,
-    loading: false,
-  })),
-);
-
 const orgsHook = vi.hoisted(() =>
   vi.fn<
     () => {
-      orgs: Array<{
-        id: string;
-        name: string;
-        slug: string;
-        role: string;
-        plan: string;
-        seats: number | null;
-        memberCount: number;
-      }>;
+      orgs: OrgMembership[];
       activeOrgId: string;
       canCreateOrg: boolean;
       seats: number | null;
       memberCount: number;
+      loading: boolean;
       refresh: () => void;
     }
   >(() => ({
     orgs: [
+      ...h.otherWorkspaces,
       {
         id: "org-1",
         name: "Acme",
         slug: "acme",
-        role: "owner",
+        role: h.role.value,
         plan: "self-host",
         seats: null,
         memberCount: 0,
@@ -124,6 +117,7 @@ const orgsHook = vi.hoisted(() =>
     canCreateOrg: false,
     seats: null,
     memberCount: 0,
+    loading: false,
     refresh: () => {},
   })),
 );
@@ -138,10 +132,6 @@ vi.mock("@/lib/auth/use-auth-config", () => ({
   useAuthConfig: authConfigHook,
 }));
 
-vi.mock("@/lib/auth/use-can-manage-agents", () => ({
-  useCanManageAgents: canManageHook,
-}));
-
 vi.mock("@/lib/billing/use-orgs", () => ({ useOrgs: orgsHook }));
 
 vi.mock("@/lib/billing/use-billing", () => ({
@@ -150,16 +140,17 @@ vi.mock("@/lib/billing/use-billing", () => ({
 
 vi.mock("@/components/back-to-chat", () => ({ BackToChat: () => null }));
 
+vi.mock("@/components/invite-dialog", () => ({
+  InviteDialog: ({ open, onInvited, workspace }: { open: boolean; onInvited: () => void; workspace: OrgMembership }) => open
+    ? <button type="button" onClick={onInvited} data-workspace-id={workspace.id}>Send test invite</button> : null,
+}));
+
 vi.mock("@/lib/org-members", () => ({
-  listMembers: () => Promise.resolve({ data: h.members.value, error: null }),
-  listInvitations: () =>
-    Promise.resolve({ data: h.invitations.value, error: null }),
-  removeMember: vi.fn(() =>
-    Promise.resolve({ data: { memberId: "" }, error: null }),
-  ),
-  updateMemberRole: vi.fn(() =>
-    Promise.resolve({ data: { memberId: "" }, error: null }),
-  ),
+  listMembers: h.listMembers,
+  listInvitations: h.listInvitations,
+  leaveWorkspace: h.leaveWorkspace,
+  removeMember: h.removeMember,
+  updateMemberRole: h.updateMemberRole,
   cancelInvitation: vi.fn(() =>
     Promise.resolve({ data: { invitationId: "" }, error: null }),
   ),
@@ -193,10 +184,17 @@ async function rowFor(email: string) {
 describe("MembersPage — one role indicator per row (#491)", () => {
   beforeEach(() => {
     memberSeq = 0;
-    h.canManage.value = true;
+    h.role.value = "owner";
     h.sessionUserId.value = "user-me";
     h.members.value = [];
     h.invitations.value = [];
+    h.otherWorkspaces = [];
+    h.listMembers.mockReset().mockImplementation(async () => ({ data: h.members.value, error: null }));
+    h.listInvitations.mockReset().mockImplementation(async () => ({ data: h.invitations.value, error: null }));
+    h.leaveWorkspace.mockReset().mockResolvedValue({ data: null, error: null });
+    h.removeMember.mockReset().mockResolvedValue({ data: { memberId: "" }, error: null });
+    h.updateMemberRole.mockReset().mockResolvedValue({ data: { memberId: "" }, error: null });
+    vi.clearAllMocks();
   });
 
   afterEach(() => {
@@ -240,7 +238,7 @@ describe("MembersPage — one role indicator per row (#491)", () => {
   });
 
   it("a read-only viewer gets the badge — no select anywhere", async () => {
-    h.canManage.value = false;
+    h.role.value = "member";
     h.members.value = [
       member({
         id: "m-me",
@@ -260,6 +258,9 @@ describe("MembersPage — one role indicator per row (#491)", () => {
     renderPage();
 
     await rowFor("alice@example.com");
+    expect(h.listInvitations).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Invite member" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Leave" })).toBeTruthy();
     expect(screen.queryByRole("combobox")).toBeNull();
     // Every row still shows its role text, as the static pill.
     const badges = screen.getAllByText("member");
@@ -274,6 +275,7 @@ describe("MembersPage — one role indicator per row (#491)", () => {
     // server blocks admins from changing owners' roles, so the owner
     // row gets the badge while a regular member's row still gets the
     // select.
+    h.role.value = "admin";
     h.members.value = [
       member({
         id: "m-me",
@@ -308,6 +310,125 @@ describe("MembersPage — one role indicator per row (#491)", () => {
     // still manageable.
     const bobRow = await rowFor("bob@example.com");
     expect(within(bobRow).getByRole("combobox")).toBeTruthy();
+  });
+
+  it("keeps the roster when the invitations request fails", async () => {
+    h.members.value = [member({ email: "owner@example.com" })];
+    h.listInvitations.mockResolvedValueOnce({ data: null, error: { message: "Invitations unavailable" } });
+    renderPage();
+    expect(await rowFor("owner@example.com")).toBeTruthy();
+    expect((await screen.findByRole("alert")).textContent).toBe("Invitations unavailable");
+  });
+
+  it("lets owners invite from the roster and refreshes pending invitations after sending", async () => {
+    renderPage();
+    fireEvent.click(screen.getByRole("button", { name: "Invite member" }));
+    h.invitations.value = [{ id: "invite-1", email: "teammate@example.com", role: "member", status: "pending" }];
+    fireEvent.click(screen.getByRole("button", { name: "Send test invite" }));
+    expect(await screen.findByText("teammate@example.com")).toBeTruthy();
+  });
+
+  it("starts on the active workspace and scopes invites to the workspace being viewed", async () => {
+    h.role.value = "member";
+    h.otherWorkspaces = [{ id: "org-2", name: "Studio", slug: "studio", role: "owner", plan: "team", seats: 5, memberCount: 1 }];
+    h.listMembers.mockImplementation(async (organizationId: string) => ({
+      data: [member({ name: organizationId === "org-2" ? "Studio teammate" : "Acme teammate" })], error: null,
+    }));
+    renderPage();
+
+    const activeTab = screen.getByRole("tab", { name: "Acme", selected: true });
+    await screen.findByText("Acme teammate");
+    expect(h.listMembers).toHaveBeenCalledWith("org-1");
+    expect(h.listInvitations).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Invite member" })).toBeNull();
+
+    fireEvent.keyDown(activeTab, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(screen.getByRole("tab", { name: "Studio", selected: true }));
+    expect(screen.queryByText("Acme teammate")).toBeNull();
+    await screen.findByText("Studio teammate");
+    expect(h.listMembers).toHaveBeenLastCalledWith("org-2");
+    expect(h.listInvitations).toHaveBeenCalledWith("org-2");
+    fireEvent.click(screen.getByRole("button", { name: "Invite member" }));
+    const send = screen.getByRole("button", { name: "Send test invite" });
+    expect(send.getAttribute("data-workspace-id")).toBe("org-2");
+    h.invitations.value = [{ id: "invite-2", email: "studio@example.com", role: "member", status: "pending" }];
+    fireEvent.click(send);
+    await screen.findByText("studio@example.com");
+    expect(h.listInvitations.mock.calls).toEqual([["org-2"], ["org-2"]]);
+    expect(stableRouter.push).not.toHaveBeenCalled();
+    expect(stableRouter.refresh).not.toHaveBeenCalled();
+  });
+
+  it("keeps the active workspace when a member leaves another workspace", async () => {
+    h.otherWorkspaces = [{ id: "org-2", name: "Studio", slug: "studio", role: "member", plan: "self-host", seats: null, memberCount: 2 }];
+    h.members.value = [member({ userId: "user-me", role: "member" })];
+    renderPage();
+    fireEvent.click(screen.getByRole("tab", { name: "Studio" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Leave" }));
+    await waitFor(() => expect(screen.getByRole("tab", { name: "Acme", selected: true })).toBeTruthy());
+    expect(h.leaveWorkspace).toHaveBeenCalledWith("org-2");
+    expect(stableRouter.push).not.toHaveBeenCalled();
+  });
+
+  it("uses a workspace picker for more than four workspaces", async () => {
+    h.otherWorkspaces = [2, 3, 4, 5].map((index) => ({
+      id: `org-${index}`, name: `Team ${index}`, slug: `team-${index}`, role: "owner", plan: "free", seats: null, memberCount: 1,
+    }));
+    renderPage();
+    expect(screen.queryByRole("tablist")).toBeNull();
+    const picker = screen.getByRole("combobox", { name: "Workspace" });
+    expect((picker as HTMLSelectElement).value).toBe("org-1");
+    fireEvent.change(picker, { target: { value: "org-5" } });
+    await screen.findByText("No members found.");
+    expect(h.listMembers).toHaveBeenLastCalledWith("org-5");
+    expect(screen.queryByRole("button", { name: "Invite member" })).toBeNull();
+  });
+
+  it("describes role access and waits for confirmation before promoting a member", async () => {
+    const alice = member({ name: "Alice" });
+    h.members.value = [alice];
+    renderPage();
+    const role = within(await rowFor(alice.email)).getByRole("combobox", { name: "Role for Alice" }) as HTMLSelectElement;
+    expect(screen.getByText("What can each role do?")).toBeTruthy();
+
+    fireEvent.change(role, { target: { value: "admin" } });
+    const dialog = screen.getByRole("dialog", { name: "Change member role" });
+    expect(within(dialog).getByText(/Change Alice’s role in Acme from Member to Admin/)).toBeTruthy();
+    expect(h.updateMemberRole).not.toHaveBeenCalled();
+    expect(role.value).toBe("member");
+    const cancel = within(dialog).getByRole("button", { name: "Cancel" });
+    expect(document.activeElement).toBe(cancel);
+    fireEvent.click(cancel);
+    expect(h.updateMemberRole).not.toHaveBeenCalled();
+
+    fireEvent.change(role, { target: { value: "admin" } });
+    h.members.value = [{ ...alice, role: "admin" }];
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Change role" }));
+    await screen.findByText("Role updated.");
+    await waitFor(() => expect(role.value).toBe("admin"));
+    expect(h.updateMemberRole).toHaveBeenCalledExactlyOnceWith(alice.id, "admin", "org-1");
+  });
+
+  it("names the person and selected workspace before removing a member", async () => {
+    const alice = member({ name: "Alice" });
+    h.members.value = [alice];
+    h.otherWorkspaces = [{ id: "org-2", name: "Studio", slug: "studio", role: "owner", plan: "self-host", seats: null, memberCount: 2 }];
+    renderPage();
+    fireEvent.click(screen.getByRole("tab", { name: "Studio" }));
+    const aliceRow = await rowFor(alice.email);
+    fireEvent.click(within(aliceRow).getByRole("button", { name: "Remove" }));
+    const dialog = screen.getByRole("dialog", { name: "Remove member" });
+    expect(within(dialog).getByText(/Remove Alice from Studio/)).toBeTruthy();
+    expect(h.removeMember).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(h.removeMember).not.toHaveBeenCalled();
+
+    fireEvent.click(within(aliceRow).getByRole("button", { name: "Remove" }));
+    h.members.value = [];
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Remove member" }));
+    await waitFor(() => expect(screen.queryByText(alice.email)).toBeNull());
+    expect(screen.getByRole("status").textContent).toBe("Member removed.");
+    expect(h.removeMember).toHaveBeenCalledExactlyOnceWith(alice.id, "org-2");
   });
 
   it("the viewer's own row shows the badge — no select on self", async () => {

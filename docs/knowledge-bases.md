@@ -44,17 +44,23 @@ NEVER derive or reshape a storage_key; the store resolves it:
   (`"knowledge": {"name": "<storage_key>"}`) keep resolving unchanged.
   No config rewrites, no vector restamping, nothing re-embeds.
 
-**`shareable_on_publish`** ships with the publish batch (migration
-0019, #416): a `BOOLEAN NOT NULL DEFAULT FALSE` column — owner-controlled
-shareability for the catalog publish flow. When true, the (upcoming)
-owned-copy install flow copies the KB's corpus into the installer's org;
-when false — every pre-0019 row, via the DEFAULT — it installs empty.
-Read AT INSTALL TIME, so flips don't reach installs already made, and a
-KB whose flag was never set shares nothing. Mutable through the PATCH
-route's `shareableOnPublish` field under the same owner+org-admin gate
-as rename (any member CANNOT toggle their way into cross-org sharing);
-client-forged values are stripped on create (server-stamped like
-`createdBy` — new KBs share nothing until the owner flips the flag).
+### Sharing documents in the catalog
+
+Publishing an agent keeps its documents private by default. An author who
+owns the attached knowledge base can opt in for that listing in the publish
+form. The grant identifies the reviewed base. Switching the source attachment
+to a different base never grants permission to copy that base.
+
+Migration 0042 leaves existing listings private until their authors opt in.
+The former `shareable_on_publish` column and API field are retained for
+compatibility. They no longer grant access to documents.
+
+**Lock knowledge** is a separate listing setting. If documents are
+shared, a locked install receives a read-only copy. If sharing is off,
+the locked agent has no base and cannot attach one. The lock is saved
+on the installed agent. The copy itself remains read-only, including
+for workspace admins. After removing the agent, an owner or admin can
+delete the entire copy from Knowledge bases.
 
 ## Authz matrix (pinned — `app/api/kb/kb-authz.ts`)
 
@@ -73,17 +79,12 @@ Attaching is deliberately outside the curation gate: any org member can
 point their OWN agent at any org KB (reads are member-wide), but only
 the owner/admins change the KB itself.
 
-The UI renders the same matrix client-side (`canCurate(kb)` =
-`createdBy === viewer || canManageAgents`) — the /knowledge page hides
-mutation controls for non-curators and renders the curation panel
-read-only; the routes remain the backstop. The builder form's live view
-consumes the predicate server-side instead (#384): the attachment GET
-answers `{kb, canCurate}` with the bit derived by `canCurateKb` — the
-exact function `resolveCuratedKb` gates on, so the two can never
-disagree — and a non-curating viewer (an agent author who attached a
-colleague's KB) gets the document list read-only with a truthful
-"you can view but not change this knowledge base" note and NO
-upload/delete affordances. A stale render (role revoked,
+The UI renders the same matrix client-side. The /knowledge page hides
+mutation controls for non-curators and locked copies and renders the panel
+read-only; the routes remain the backstop. The agent editor uses the
+attachment response's server-derived `canCurate` to offer **Manage
+documents** or **View documents**. Both open the selected base on
+`/knowledge`, where document uploads and deletion take place. A stale render (role revoked,
 row deleted elsewhere) meets a 403/404, which the /knowledge page
 surfaces AND treats as a signal to re-fetch — that page heals instead
 of leaving a dead button.
@@ -242,51 +243,25 @@ for content mutations, `kbMutate` for registry writes).
 | `GET /api/kb` | The org's KB list, oldest first — bare `KbEntry[]` (id, name, storage_key, createdBy, createdAt…). **No counts** — the builder form's picker consumes this on every agent edit and must stay cheap; the /knowledge page fills counts lazily per row from the detail route. |
 | `POST /api/kb` | Create. Body `{name}` (zod: trimmed 1–100). `id`/`storageKey`/`createdBy`/`orgId` are server-stamped; client-forged values are stripped. |
 | `GET /api/kb/[id]` | Detail: `{kb, docs, usedBy}` — the row, the corpus's doc list (service read; unknown/empty corpus = `[]`), and the used-by list mapped to `{id, name}` per agent (the ref-truth scan; a failed read fails the request — fail-closed). The delete-confirm dialog lists agents from `usedBy`; the count is `usedBy.length`. The scan's `remoteAgentId` (the platform publish handle) stays server-side. |
-| `PATCH /api/kb/[id]` | Rename and/or toggle publish-shareability (`{name?, shareableOnPublish?}`, at least one required — absent keys preserve stored values, an explicit `false` still lands). Owner + org admins via `resolveCuratedKb`; storage_key stays the immutable corpus identity. Plain UPDATE, no read-merge-write. |
+| `PATCH /api/kb/[id]` | Rename a knowledge base. The legacy `shareableOnPublish` field is still accepted for compatibility. Owner + org admins via `resolveCuratedKb`; storage_key stays the immutable corpus identity. Plain UPDATE, no read-merge-write. |
 | `DELETE /api/kb/[id]` | The all-or-nothing cascade above. 503 on lock contention, 409 delete-flavored copy on a concurrent agent edit. |
 | `GET /api/kb/[id]/content` | The corpus's doc list (any org member). |
-| `POST /api/kb/[id]/content` | One multipart upload (exactly one of `file`/`text`/`url` + optional `name` + optional `chunkSize`/`chunkOverlap`). The gates ride verbatim from the agent-addressed era: content-length pre-parse cap, 10 MB post-parse cap, the format allowlist (pinned in lockstep with the service's tuple), URL shape + https-only + `assertSafeUrl` (SSRF), chunk params with `overlap < size`, URL + chunk refused at the first gate (#269). The ACTOR's embedding key resolves server-side from their credentials — the browser's body never carries one; a curator without the capability-named provider's key gets 400 with copy naming the provider, and the body carries the structured `KB_EMBEDDING_KEY_MISSING` code (this route's ONLY coded response) — both upload banners turn it into a "Manage keys →" link to `/app/credentials`, mirroring the chat 402 banner; every other error here stays code-less so the link never rides a validation failure. 202; ingest is async (the contents row lands after the response — the UI re-fetches on a delay). |
+| `POST /api/kb/[id]/content` | One multipart upload (exactly one of `file`/`text`/`url` + optional `name` + optional `chunkSize`/`chunkOverlap`). The gates ride verbatim from the agent-addressed era: content-length pre-parse cap, 10 MB post-parse cap, the format allowlist (pinned in lockstep with the service's tuple), URL shape + https-only + `assertSafeUrl` (SSRF), chunk params with `overlap < size`, URL + chunk refused at the first gate (#269). The ACTOR's embedding key resolves server-side from their credentials — the browser's body never carries one; a curator without the capability-named provider's key gets 400 with copy naming the provider, and the body carries the structured `KB_EMBEDDING_KEY_MISSING` code (this route's ONLY coded response) — both upload banners turn it into a "Manage API keys & tokens →" link to `/app/credentials`, mirroring the chat 402 banner; every other error here stays code-less so the link never rides a validation failure. 202; ingest is async (the contents row lands after the response — the UI re-fetches on a delay). |
 | `DELETE /api/kb/[id]/content/[contentId]` | Remove one doc. Idempotent service-side (`{ok: true}` on unknown ids); pure curation — no config publish, no detach machinery. |
-| `PUT/DELETE/GET /api/agents/[id]/knowledge/attachment` | The explicit attach/switch/detach + the attached-KB resolve, which also answers the viewer's curation bit and the owner's display name (`{kb, canCurate, kbOwnerName}` — `canCurate` server-derived from the same predicate `resolveCuratedKb` gates on (the builder form's live view renders read-only from it, #384); `kbOwnerName` is the KB owner's display name resolved from the Better Auth `"user"` table, #414 — the publish dialog's read-only owner line names them; null covers legacy no-owner rows and unresolvable ids, and the raw id never leaves the server). Author-only (agent-edit semantics); the lifecycle is above. |
-| `GET /api/agents/[id]/knowledge/config` + `GET /api/knowledge/config` | The capability signal's two read-only proxies (the deployment-wide embedder answer; member-readable, no author gate). |
+| `PUT/DELETE/GET /api/agents/[id]/knowledge/attachment` | The explicit attach/switch/detach + the attached-KB resolve, which also answers the viewer's curation bit and the owner's display name (`{kb, canCurate, kbOwnerName}` — `canCurate` server-derived from the same predicate `resolveCuratedKb` gates on (the builder form uses it for the document link); `kbOwnerName` is the KB owner's display name resolved from the Better Auth `"user"` table, #414 — the publish dialog's read-only owner line names them; null covers legacy no-owner rows and unresolvable ids, and the raw id never leaves the server). Author-only (agent-edit semantics); the lifecycle is above. |
+| `GET /api/agents/[id]/knowledge/config` + `GET /api/knowledge/config` | The capability signal's two read-only proxies (the deployment-wide embedder answer; member-readable, no author gate). The deployment-level route accepts `?includeKey=1` to report the embedding provider label and whether the viewer has saved its key. It returns no credential values. |
 
 ## The `/knowledge` management page
 
 KBs are resources in their own right — the page manages them SOLO, and
 it is the ONLY surface for create/rename/delete (the agent edit page is
-a picker + live view + link-out; locked decision). Per row: name, the
+an attachment picker with a document count and a link to the base). Per row: name, the
 ownership relation ("Owned by you" / "Owned by another member" / "No
 recorded owner — org admins manage it"; the roster's names aren't
 client-resolvable, the raw id rides the tooltip), doc + used-by counts
-on the meta line, the shareable-on-publish cell (#414), and the Open /
-Rename / Delete action group (curators see the latter two). The actions
-are one nowrap group (#623): an ancestor wrap can't strand Open while
-Rename and Delete drop to another line. On phones the shareable cell
-stacks above that group; from `md` up the two sit side by side at the
-row's right edge.
-
-- **Shareable on publish (#414).** Each row carries the KB's
-  `shareable_on_publish` state (the list route returns the full
-  `KbEntry`). Curators (owner + org admins — `canCurate`, the same
-  predicate the PATCH route's `resolveCuratedKb` enforces) get the
-  toggle: the flip is OPTIMISTIC (the checkbox flips before the
-  `PATCH /api/kb/[id] { shareableOnPublish }` lands) and REVERTED on
-  any failure (401 → revert + the page's `/login` hand-off; 403/404
-  after a stale render → revert + surface the error + re-fetch the
-  list to heal, same as the rename handler). Everyone else sees the
-  read-only state ("Shareable on publish: On/Off") — the fact is
-  org-visible, the control isn't. Default off: every KB shares nothing
-  until its owner says so. Turning it ON asks first (#627): the ask
-  names the consequence (future installers get a copy in their own
-  organization; copies that already exist are not recalled), and both
-  surfaces render the same copy from
-  `lib/agents/shareable-on-publish.ts`. Turning it OFF stops future
-  copies and stays one click — the privacy-safe direction never grows
-  friction. The publish dialog's inline toggle edits the SAME column
-  through the SAME route — one fact, two surfaces; the ask renders
-  inline there (the dialog already owns the page's one modal), while
-  /knowledge uses the shared ConfirmDialog with a primary-toned
-  confirm.
+on the meta line and the Open, Rename, and Delete actions. Rename and
+Delete are available to curators. Document-sharing choices are edited from
+the relevant catalog listing.
 
 - **Counts are lazy and fail-closed per row.** The list renders
   immediately from `GET /api/kb`; one detail GET per KB fills the
@@ -300,7 +275,7 @@ row's right edge.
   enabled agent's config ONCE, bucket refs per storage key: A + N
   reads), not counts-on-list.
 - **Create** (name required; the creator becomes the owner) and
-  **rename** are inline forms. **Delete** opens a confirm dialog that
+  **rename** are inline forms. Creating a base opens its detail panel. **Delete** opens a confirm dialog that
   fetches the used-by list FRESH at open time and lists the agents the
   detail scan finds by name (the scan stays narrowed for the dialog —
   see the per-scope narrowing note above), states the cascade in verbs
@@ -317,33 +292,33 @@ row's right edge.
   between attempts (the error stays on screen, Delete re-gates on the
   fresh fetch). The cascade itself re-scans
   under the lock; the scan is the truth.
-- **Curation** mirrors the builder form's live view (three upload rows,
-  the Advanced chunk disclosure, status chips + polling while
-  processing, delete-with-confirm) as a standalone panel over the KB's
-  OWN content routes. Owner + org admins mutate; other org members get
-  the read-only list with a one-line explanation. Empty KBs are legal
-  and manageable — a KB may exist before any attachment and before any
-  document lands. The panel labels its two halves (#624): "Add
-  documents" above the upload form, "Existing documents (N)" above the
-  list (count once the list resolves). Read-only viewers see only the
-  second heading — the form is curator-only, as before. Document rows give the filename its own full-width
-  line below `sm` and wrap the chip/size/date/Delete meta beneath it
-  (#622) — sharing one line squeezed the name to a few characters at
-  phone widths; `sm:basis-auto` restores the inline row on desktop. The
-  builder form's live view duplicates this markup and follows the same
-  rule. A row's description clamps to two lines through the shared
-  `ExpandableText` component (#625); when the text overflows, a
-  Show more / Show less toggle reveals it, and a short description
-  renders no control.
-- **Sidebar**: a "Knowledge bases" icon-link to `/knowledge` in the
-  chat sidebar's expanded header row (alongside Browse catalog) and in
-  the collapsed rail's bottom link group — both spots, same pattern.
+- **Curation** starts with the document list, including status, polling
+  while processing, and delete confirmation. Owners and org admins get
+  one **Add documents** button. It opens a choice of files, pasted text,
+  or a web page, with optional chunk settings for files and text.
+  The panel checks the viewer's embedding key before adding documents.
+  If the key is missing, the panel identifies the provider and opens
+  **Manage API keys & tokens** in a new tab. **Check again** checks the key without
+  leaving the open base. Other org members can view the documents.
+  On phones the filename has its own line above the status and actions.
+- **Attached agents** lists agents that use the base. **Attach to agent**
+  offers builder agents the viewer owns. If the agent already uses a
+  different base, the picker names it before the viewer confirms the
+  switch. This page's attach request sends `expectedKbId` with the reviewed
+  base ID, or `null` for an unattached agent. The route returns 409
+  if the attachment changed to a different base in the meantime.
+  **Try in chat** opens chat with the corresponding agent selected.
+- In the **agent builder**, the picker shows the selected base's
+  document count and links directly to its management panel.
+  Attachment changes apply with the rest of the agent's settings on
+  **Save changes**. The Knowledge bases page can still attach an agent
+  directly from that base.
+- **Sidebar**: **Knowledge bases** next to the agent list opens `/knowledge`.
+  The shortcut is also available when browsing all agents or viewing Missions.
+  The collapsed rail shows the link as an icon.
 
 ## Not in this batch
 
-- **Cross-org sharing, per-KB permissions, audit trails** — the
-  owner+admin model is the whole of the authz surface today.
-  (`shareable_on_publish` itself now SHIPS with the publish batch —
-  see the entity section above — but it is only the owner's consent
-  flag; the install flow that reads it, and any per-KB permission
-  model, belong to the install batch.)
+- **Per-KB permissions and audit trails** remain outside the owner and
+  org-admin curation model. Catalog sharing is limited to document copies
+  that the author approves on a specific listing.

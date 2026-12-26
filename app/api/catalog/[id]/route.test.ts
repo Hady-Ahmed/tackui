@@ -182,6 +182,31 @@ describe("PATCH /api/catalog/[id]", () => {
     expect(data.isActive).toBe(false);
   });
 
+  it("preserves a draft's publication state, authentication, and ordering when editing copy", async () => {
+    const tpl = await createTemplate({
+      ...validInput,
+      authMode: "jwt",
+      jwtSecret: "test-only-secret-for-template-routing",
+      sortOrder: 12,
+      isActive: false,
+    });
+    const res = await PATCH(
+      new Request("http://localhost/api/catalog/x", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "Renamed draft" }),
+      }),
+      ctx(tpl.id),
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      name: "Renamed draft",
+      isActive: false,
+      authMode: "jwt",
+      sortOrder: 12,
+    });
+  });
+
   it("returns 404 for a missing template", async () => {
     const res = await PATCH(
       new Request("http://localhost/api/catalog/x", {
@@ -454,12 +479,14 @@ describe("GET /api/catalog/[id] — builder-origin listings", () => {
       deleted_at: null,
     });
     let ref: string | undefined;
+    let sharedKnowledgeBaseId: string | undefined;
     if (opts.kb) {
       const kb = await createKnowledgeBase(
         { name: "Company Policies", createdBy: "author-1", shareableOnPublish: opts.kb.shareable },
         AUTHOR_ORG,
       );
       ref = kb.storageKey;
+      if (opts.kb.shareable) sharedKnowledgeBaseId = kb.id;
     }
     builderMocks.getCurrentConfig.mockResolvedValue({
       id: "comp-src-1",
@@ -476,7 +503,7 @@ describe("GET /api/catalog/[id] — builder-origin listings", () => {
       sourceAgentId: agent.id,
       authorUserId: "author-1",
       authorOrgId: AUTHOR_ORG,
-      card: { name: "Weather Pro", tagline: "Live forecasts", description: "Forecasts by city" },
+      card: { name: "Weather Pro", tagline: "Live forecasts", description: "Forecasts by city", sharedKnowledgeBaseId },
     });
     return listing.id;
   }
@@ -496,6 +523,7 @@ describe("GET /api/catalog/[id] — builder-origin listings", () => {
     expect(data.slug).toBe("weather-pro");
     expect(data.description).toBe("Forecasts by city");
     expect(data.origin).toBe("builder");
+    expect(data.sharedKnowledgeBaseId).toBeUndefined();
     expect(data.knowledge).toEqual({
       state: "copied",
       name: "Company Policies",

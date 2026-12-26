@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { PublicAgent } from "@/lib/agents/agents.config";
 import type { CatalogSurfaceEntry } from "@/lib/catalog/catalog.config";
 import CatalogPage from "./page";
 
@@ -23,6 +24,12 @@ import CatalogPage from "./page";
 
 vi.mock("@/lib/auth/use-can-manage-agents", () => ({
   useCanManageAgents: () => ({ canManage: true, loading: false }),
+}));
+vi.mock("@/lib/auth/auth-client", () => ({
+  authClient: { useSession: () => ({ data: { user: { id: "installer" } } }) },
+}));
+vi.mock("@/lib/auth/use-auth-config", () => ({
+  useAuthConfig: () => ({ config: null }),
 }));
 
 vi.mock("@/lib/billing/use-billing", () => ({
@@ -74,6 +81,8 @@ function builderEntry(
 type StubOptions = {
   /** The GET /api/catalog list answer. */
   catalog?: CatalogSurfaceEntry[];
+  agents?: PublicAgent[];
+  blockers?: unknown[];
   /** GET /api/catalog/[id] per builder card (the knowledge preview). */
   detailByListing?: Record<string, { status: number; body: unknown }>;
   /** POST install results, by template id. */
@@ -105,7 +114,10 @@ function stubFetch(options: StubOptions) {
       return json(options.catalog ?? []);
     }
     if (url === "/api/agents" && method === "GET") {
-      return json([]);
+      return json(options.agents ?? []);
+    }
+    if (url === "/api/agents/installed-agent/setup" && method === "GET") {
+      return json({ blockers: options.blockers ?? [] });
     }
     const detail = url.match(/^\/api\/catalog\/([^/]+)$/);
     if (detail && method === "GET") {
@@ -162,7 +174,7 @@ describe("CatalogPage — builder-origin cards (#414)", () => {
     // The byline: who published it, from which workspace.
     expect(screen.getByText("by Ada Lovelace · Tack UI")).toBeTruthy();
     // The owned-copy CTA (not the platform "Add to workspace").
-    expect(screen.getByRole("button", { name: "Install your own copy" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Install agent" })).toBeTruthy();
     // The platform card keeps its own framing right next to it.
     expect(screen.getByText("by Flight Finder".replace("by ", ""))).toBeTruthy();
     expect(screen.getByRole("button", { name: "Add to workspace" })).toBeTruthy();
@@ -172,9 +184,23 @@ describe("CatalogPage — builder-origin cards (#414)", () => {
     // (BYOK key, knowledge-base copy) to contradict on first run.
     expect(
       screen.getByText(
-        "Ready-to-use agents, one click to add to your workspace. Cards show what they need to run.",
+        "Add agents to your workspace. Cards show what each agent needs to run.",
       ),
     ).toBeTruthy();
+  });
+
+  it("shows the requirements together and installs without mapping an MCP server", async () => {
+    const { calls, fetchMock } = stubFetch({
+      catalog: [builderEntry({ requiresMcp: true, setupRequirements: ["OpenAI API key", "Approved docs", "Etsy connection"] })],
+      installResults: { "tpl-builder": { status: 201, body: { installed: true } } },
+    });
+    renderPage();
+    expect(await screen.findByText("OpenAI API key · Approved docs · Etsy connection")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Install agent" }));
+    expect(await screen.findByText("Weather Bot was added to your workspace.")).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "Set up MCP servers" })).toBeNull();
+    expect(calls.installs).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledWith("/api/catalog/tpl-builder/install", { method: "POST" });
   });
 
   it("null attribution falls back to the honest collective — never a raw id or an empty by", async () => {
@@ -310,8 +336,85 @@ describe("CatalogPage — builder-origin cards (#414)", () => {
     });
     renderPage();
 
-    fireEvent.click(await screen.findByRole("button", { name: "Install your own copy" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Install agent" }));
     await screen.findByText(/your workspace already has its own copy of weather bot/i);
+  });
+});
+
+const INSTALLED_COPY: PublicAgent = {
+  id: "installed-agent",
+  name: "Weather Bot",
+  description: "Forecasts by city",
+  orgId: "installing-workspace",
+  sourceTemplateId: "tpl-builder",
+  authorUserId: "installer",
+  origin: "builder",
+  authMode: "none",
+  hasJwtSecret: false,
+  jwtSecretStatus: "none",
+  requirements: {
+    model: {
+      provider: "openai-responses",
+      id: "gpt-4.1-mini",
+      name: "OpenAIResponses",
+      depKey: "openai_api_key",
+      platformTier: false,
+    },
+    tools: [],
+    connectors: [],
+  },
+};
+
+describe("CatalogPage — listing and chat handoffs", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    window.history.replaceState(null, "", "/");
+  });
+
+  const cardDetail = { "tpl-builder": { status: 200, body: { knowledge: { state: "none" } } } };
+
+  it("links to the shared setup checklist after installing a new copy", async () => {
+    stubFetch({
+      catalog: [builderEntry()],
+      detailByListing: cardDetail,
+      installResults: { "tpl-builder": { status: 201, body: { installed: true, agent: INSTALLED_COPY } } },
+      blockers: [{ kind: "secret", provider: "openai", message: "Add your own OpenAI key." }],
+    });
+    // The returned agent is usable immediately if the list refresh fails.
+    const fetchMock = vi.mocked(fetch);
+    const fetchRoute = fetchMock.getMockImplementation()!;
+    let installed = false;
+    fetchMock.mockImplementation(async (input, init) => {
+      if (String(input) === "/api/agents" && installed) return new Response(null, { status: 503 });
+      const response = await fetchRoute(input, init);
+      if (init?.method === "POST") installed = true;
+      return response;
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Install agent" }));
+    const setup = await screen.findByRole("link", { name: "Finish setup" });
+    expect(setup.getAttribute("href")).toBe("/app?agent=installed-agent");
+    expect(screen.getByText("Installed", { exact: true })).toBeTruthy();
+  });
+
+  it("focuses the linked listing and opens the workspace's installed agent when its key is saved", async () => {
+    window.history.replaceState(null, "", "/app/catalog#weather-bot");
+    stubFetch({
+      catalog: [builderEntry()],
+      agents: [INSTALLED_COPY],
+      blockers: [],
+      detailByListing: cardDetail,
+    });
+    renderPage();
+
+    const chat = await screen.findByRole("link", { name: "Open in chat" });
+    expect(chat.getAttribute("href")).toBe("/app?agent=installed-agent");
+    expect(screen.getByRole("link", { name: "Change knowledge base" }).getAttribute("href")).toBe("/agents?knowledge=installed-agent");
+    const listing = screen.getByRole("article", { name: "Weather Bot" });
+    expect(listing.id).toBe("weather-bot");
+    expect(document.activeElement).toBe(listing);
   });
 });
 

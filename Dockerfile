@@ -45,6 +45,7 @@ RUN npm run build:worker -- --standalone
 # ─── Stage 3: Runner ───────────────────────────────────────────────────────
 FROM node:24-alpine AS runner
 WORKDIR /app
+RUN apk add --no-cache poppler-utils util-linux-misc
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
 

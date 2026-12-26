@@ -1,5 +1,6 @@
 "use client";
 
+import { CREDENTIALS_PAGE_LABEL } from "@/lib/credentials/label";
 import { approvalCallsSchema } from "@/lib/missions/setup";
 
 import { useEffect, useState, type FormEvent } from "react";
@@ -33,7 +34,7 @@ const KIND_GLYPHS: Record<PublicMissionBlocker["kind"], string> = {
 const ACTION_LABELS: Record<ToolBlockerResolutionKind, string> = {
   add_to_agent: "Select tools in Plan",
   enable_toolkit: "Enable it on the platform",
-  add_connector: "Add the connector",
+  add_connector: "Set up an MCP server",
   build_integration: "Build the integration",
 };
 
@@ -47,7 +48,7 @@ const ACTION_LINKS: Partial<
   Record<ToolBlockerResolutionKind, { href: string; label: string }>
 > = {
   enable_toolkit: { href: "/admin/platform", label: "Open platform tools" },
-  add_connector: { href: "/agents", label: "Manage workspace connectors" },
+  add_connector: { href: "/app/mcp-servers", label: "Manage MCP servers" },
 };
 
 interface ConnectionAppField {
@@ -706,7 +707,7 @@ export function MissionBlockerCard({
             Stored encrypted. The value is never shown again; leave a field
             blank to keep what is already saved.{" "}
             <a href="/app/credentials" className="underline">
-              Manage credentials
+              Manage {CREDENTIALS_PAGE_LABEL}
             </a>
           </p>
           <div className="flex flex-wrap items-center gap-2">

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   deriveProviderEnabled,
+  modelEntryId,
   modelEntryText,
   providerPutEntry,
   providerStatus,
@@ -31,6 +32,13 @@ describe("modelEntryText — row prefill", () => {
     expect(
       modelEntryText({ id: "m", attrs: { max_tokens: 8192, name: "Fast" }, tier: true }),
     ).toBe("m:tier:max_tokens=8192:name=Fast");
+  });
+});
+
+describe("modelEntryId", () => {
+  it("matches added IDs without treating a provider variant as a modifier", () => {
+    expect(modelEntryId("openrouter", " openrouter: author/model:free : tier : max_tokens=200 ")).toBe("author/model:free");
+    expect(modelEntryId("openrouter", "author/model:max_tokens=200")).toBe("author/model");
   });
 });
 

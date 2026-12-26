@@ -100,7 +100,7 @@ import { renderCyclePrompt } from "./prompt";
 import { planGateOutcome } from "./gate";
 import { evaluateToolBlocker } from "./resolver";
 import { readToolBlockerRequest } from "./blockers";
-import { approvalCallsSchema } from "./setup";
+import { approvalCallsSchema, approvalToolCallIds } from "./setup";
 import { createMissionCallbackToken } from "./token";
 import { startLeaseHeartbeat, type LeaseHeartbeatHandle } from "./lease";
 import { resolveReportArtifactRefs } from "@/lib/storage/artifacts";
@@ -980,6 +980,7 @@ async function blockRunningMission(
           kind: draft.kind,
           title: draft.title,
           code: draft.payload.code ?? null,
+          ...(draft.kind === "approval" ? { toolCallIds: approvalToolCallIds(payload) } : {}),
         },
       },
     ],

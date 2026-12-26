@@ -130,6 +130,7 @@ function stubMissionFetch(options: {
   leaseStaleAfterMs?: number;
   blocker?: PublicMissionBlocker | null;
   artifacts?: PublicArtifact[];
+  latestCycle?: MissionDetailResponse["latestCycle"];
   onAction?: (
     action: string,
     body: unknown,
@@ -160,7 +161,7 @@ function stubMissionFetch(options: {
             dossier: options.dossier ?? DOSSIER,
             leaseHeartbeatAt: options.heartbeatAt ?? null,
           },
-          latestCycle: null,
+          latestCycle: options.latestCycle ?? null,
           latestReport: options.report
             ? {
                 id: "c1",
@@ -215,6 +216,9 @@ function stubMissionFetch(options: {
       ) {
         return jsonResponse(options.artifacts ?? []);
       }
+      if (method === "GET" && path === `/api/missions/${state.mission.id}/triggers`) {
+        return jsonResponse({ triggers: [] });
+      }
       if (
         method === "GET" &&
         path === `/api/missions/${state.mission.id}/messages`
@@ -240,6 +244,7 @@ function stubMissionFetch(options: {
         const body = JSON.parse(String(init?.body)) as {
           title?: string;
           emailNotifications?: boolean;
+          ownerAlerts?: boolean;
           schedule?: PublicMission["schedule"];
           constraints?: string | null;
         };
@@ -250,6 +255,7 @@ function stubMissionFetch(options: {
           ...(body.title !== undefined ? { title: body.title } : {}),
           emailNotifications:
             body.emailNotifications ?? state.mission.emailNotifications,
+          ownerAlerts: body.ownerAlerts ?? state.mission.ownerAlerts,
         };
         return jsonResponse({ mission: state.mission });
       }
@@ -384,21 +390,18 @@ describe("MissionView — header and chat", () => {
     );
 
     expect(await screen.findByText("Mission: five drafts")).toBeTruthy();
-    // The mount request asks for messages only; the newest timeline page is
-    // seeded separately (descending) for live Chat activity — never the
-    // oldest 200-event page.
+    // Opening Chat loads the conversation. Timeline loads on demand.
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/missions/m1?include=messages",
       expect.objectContaining({ signal: expect.anything() }),
     );
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+    expect(fetchMock).not.toHaveBeenCalledWith(
       "/api/missions/m1/timeline?order=desc",
       expect.objectContaining({ signal: expect.anything() }),
-    ));
+    );
     expect(screen.getByText("Running")).toBeTruthy();
     expect(screen.getAllByText(/Using Etsy/).length).toBeGreaterThan(0);
     expect(screen.getByText(/gpt-4o/)).toBeTruthy();
-    expect(screen.getByText("3 / 100")).toBeTruthy();
     // The report lands in the chat thread as the worker's settlement message;
     // the header does not duplicate it.
     expect(screen.queryByText("Latest report")).toBeNull();
@@ -525,7 +528,7 @@ describe("MissionView — header and chat", () => {
     );
   });
 
-  it("shows live activity and recent tool calls in Chat while running", async () => {
+  it("shows live status in Chat and opens tool activity in Timeline", async () => {
     const { state } = stubMissionFetch({
       initial: mission({
         status: "running",
@@ -558,11 +561,7 @@ describe("MissionView — header and chat", () => {
       name: "Mission activity",
     });
     expect(within(activity).getByText("Using etsy…")).toBeTruthy();
-    expect(
-      await within(activity).findByText("Tool call — create_draft_listing"),
-    ).toBeTruthy();
-    expect(within(activity).getByText(/Sunset print/)).toBeTruthy();
-    expect(within(activity).getByText("Artifact saved")).toBeTruthy();
+    expect(within(activity).queryByText(/Tool call|Sunset print|Artifact saved/)).toBeNull();
 
     state.mission = mission({
       status: "running",
@@ -578,6 +577,10 @@ describe("MissionView — header and chat", () => {
         ).toBeTruthy(),
       { timeout: 5_000 },
     );
+    fireEvent.click(within(activity).getByRole("button", { name: "View timeline" }));
+    const timeline = screen.getByRole("tabpanel", { name: "Timeline" });
+    expect(await within(timeline).findByText("Create draft listing")).toBeTruthy();
+    expect(within(timeline).getByText("Artifact saved")).toBeTruthy();
   }, 10_000);
 
   it("shows a queued mission's scheduled next cycle in Chat", async () => {
@@ -599,6 +602,31 @@ describe("MissionView — header and chat", () => {
     expect(
       within(activity).getByText(/wakes on its own/),
     ).toBeTruthy();
+  });
+
+  it("shows one retry notice and keeps technical details in Timeline", async () => {
+    const error = "The agent ended without a valid mission_report.";
+    const endedAt = new Date().toISOString();
+    stubMissionFetch({
+      initial: mission({ status: "queued", consecutiveFailures: 1 }),
+      latestCycle: {
+        id: "c1", seq: 1, status: "failed", wakeReason: "create", startedAt: endedAt, endedAt, report: null,
+      },
+      messages: [message({ role: "system", kind: "system", content: `Cycle failed: ${error}` })],
+      events: [
+        event({ id: 1, cycleId: "c1", type: "tool_result", payload: { result: "Raw failure details" } }),
+        event({ id: 2, cycleId: "c1", type: "cycle_failed", payload: { error } }),
+      ],
+    });
+    render(<MissionView missionId="m1" onMissionChanged={() => {}} />);
+
+    const activity = await screen.findByRole("status", { name: "Mission activity" });
+    expect(within(activity).getByText(/Last run failed\. Retrying in/)).toBeTruthy();
+    expect(screen.queryByText(/Cycle failed:|Last activity|Next cycle in/)).toBeNull();
+    expect(within(activity).queryByText("Tool result")).toBeNull();
+    fireEvent.click(within(activity).getByRole("button", { name: "View timeline" }));
+    const timeline = screen.getByRole("tabpanel", { name: "Timeline" });
+    expect(await within(timeline).findByText(error)).toBeTruthy();
   });
 
   it("pauses the composer while a blocker is open and shows the queued state on resolve", async () => {
@@ -665,7 +693,7 @@ describe("MissionView — header and chat", () => {
     await waitFor(() => expect(screen.getByText("Second update.")).toBeTruthy());
     expect(fetchMock.mock.calls.length).toBeGreaterThan(initialCalls);
     expect(fetchMock).toHaveBeenCalledWith(
-      "/api/missions/m1?include=timeline,messages&after=0&messagesAfter=1",
+      "/api/missions/m1?include=messages&messagesAfter=1",
       expect.objectContaining({ signal: expect.anything() }),
     );
     // The first message is still rendered exactly once after the merge.
@@ -1181,12 +1209,12 @@ describe("MissionView — supervision tabs", () => {
     await screen.findByText("Mission: five drafts");
 
     fireEvent.click(screen.getByRole("tab", { name: "Artifacts" }));
-    expect(await screen.findByText("draft.png")).toBeTruthy();
-    expect(screen.getByRole("img", { name: "draft.png" }).getAttribute("src")).toBe(
+    const preview = await screen.findByRole("button", { name: "Preview draft.png" });
+    expect(preview.querySelector("img")?.getAttribute("src")).toBe(
       "/api/artifacts/artifact-1",
     );
     const download = screen.getByRole("link", { name: "Download draft.png" });
-    expect(download.getAttribute("href")).toBe("/api/artifacts/artifact-1");
+    expect(download.getAttribute("href")).toBe("/api/artifacts/artifact-1?download=1");
     expect(download.getAttribute("download")).toBe("draft.png");
     expect(screen.getByText(/image\/png/)).toBeTruthy();
     expect(screen.getByText(/2\.0 KB/)).toBeTruthy();
@@ -1215,7 +1243,7 @@ describe("MissionView — supervision tabs", () => {
     await screen.findByText("Mission: five drafts");
 
     fireEvent.click(await screen.findByRole("button", { name: "View 2 artifacts" }));
-    expect(await screen.findByText("one.png")).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Preview one.png" })).toBeTruthy();
     expect(screen.getByRole("tab", { name: "Artifacts" }).getAttribute("aria-selected")).toBe(
       "true",
     );
@@ -1245,16 +1273,16 @@ describe("MissionView — supervision tabs", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Timeline" }));
     const timelinePanel = screen.getByRole("tabpanel", { name: "Timeline" });
     expect(
-      await within(timelinePanel).findByText("Tool call — mission_report"),
+      await within(timelinePanel).findByText("Mission report"),
     ).toBeTruthy();
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
       "/api/missions/m1/timeline?order=desc",
       expect.objectContaining({ signal: expect.anything() }),
     ));
     const labels = within(timelinePanel)
-      .getAllByText(/Tool call — mission_report|Mission created/)
+      .getAllByText(/Mission report|Mission created/)
       .map((node) => node.textContent);
-    expect(labels).toEqual(["Tool call — mission_report", "Mission created"]);
+    expect(labels).toEqual(["Mission report", "Mission created"]);
     // The payload is redacted before it reaches the DOM, even while the
     // native disclosure is closed.
     expect(screen.getByText(/"apiKey": "\[redacted\]"/)).toBeTruthy();
@@ -1273,7 +1301,7 @@ describe("MissionView — supervision tabs", () => {
     expect(
       await within(
         screen.getByRole("tabpanel", { name: "Timeline" }),
-      ).findByText("Report received"),
+      ).findByText("report_received"),
     ).toBeTruthy();
   }, 10_000);
 
@@ -1505,13 +1533,29 @@ it("changes a sleeping mission to weekly without starting a run", async () => {
     status: "waiting", schedule: { frequency: "daily", time: "10:00", tz: "UTC" },
   }) });
   render(<MissionView missionId="m1" onMissionChanged={() => {}} />);
-  await screen.findByText("Daily at 10:00 (UTC)");
-  fireEvent.click(screen.getByRole("tab", { name: "Plan" }));
-  fireEvent.click(screen.getByRole("button", { name: "Edit schedule" }));
+  fireEvent.click(await screen.findByRole("tab", { name: "Plan" }));
+  const plan = screen.getByRole("tabpanel", { name: "Plan" });
+  expect(within(plan).queryByText(/Check-in schedule|Early alerts|Run when something happens/i)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Mission settings" }));
+  const settings = screen.getByRole("dialog", { name: "Mission settings" });
+  expect(within(settings).getByText("Daily at 10:00 (UTC)")).toBeTruthy();
+  expect(within(settings).getByText(/The agent checks in on this schedule/)).toBeTruthy();
+  const triggers = within(settings).getByText("Run when something happens");
+  expect(triggers.closest("details")?.open).toBe(false);
+  const close = within(settings).getByRole("button", { name: "Close" });
+  expect(document.activeElement).toBe(close);
+  fireEvent.keyDown(close, { key: "Tab", shiftKey: true });
+  expect(document.activeElement).toBe(triggers);
+  fireEvent.keyDown(triggers, { key: "Tab" });
+  expect(document.activeElement).toBe(close);
+  fireEvent.click(triggers);
+  expect(await within(settings).findByRole("button", { name: "Add webhook" })).toBeTruthy();
+  fireEvent.click(within(settings).getByRole("button", { name: "Edit schedule" }));
   fireEvent.click(screen.getByRole("button", { name: "Weekly" }));
   fireEvent.change(screen.getByLabelText(/Day of week/), { target: { value: "3" } });
   fireEvent.click(screen.getByRole("button", { name: "Save schedule" }));
-  await waitFor(() => expect(screen.getAllByText("Every Wednesday at 10:00 (UTC)")).toHaveLength(2));
+  await within(settings).findByText("Every Wednesday at 10:00 (UTC)");
+  fireEvent.click(within(settings).getByRole("button", { name: "Close" }));
   fireEvent.click(screen.getByRole("button", { name: "Add constraints" }));
   fireEvent.change(screen.getByLabelText("Instructions for every future run"), {
     target: { value: "Drafts only" },
@@ -1522,21 +1566,76 @@ it("changes a sleeping mission to weekly without starting a run", async () => {
   expect(state.mission.status).toBe("waiting");
 });
 
-it("distinguishes a planned work session from the owner's scheduled report", async () => {
+it("explains the completed mission’s schedule and saves early alerts separately", async () => {
+  const { fetchMock } = stubMissionFetch({ initial: mission({ status: "completed", schedule: null }) });
+  render(<MissionView missionId="m1" onMissionChanged={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Mission settings" }));
+  const settings = within(screen.getByRole("dialog", { name: "Mission settings" }));
+  expect(settings.getByText("Until done")).toBeTruthy();
+  expect(settings.getByText(/the goal is met/)).toBeTruthy();
+  expect(settings.getByText(/After reopening it.*waiting, paused, or blocked/)).toBeTruthy();
+  expect(settings.queryByRole("button", { name: "Edit schedule" })).toBeNull();
+
+  const alerts = settings.getByRole<HTMLInputElement>("checkbox", { name: "Allow early alerts" });
+  fireEvent.click(alerts);
+  await waitFor(() => expect(alerts.checked).toBe(true));
+  expect(fetchMock).toHaveBeenCalledWith("/api/missions/m1", expect.objectContaining({
+    method: "PATCH", body: JSON.stringify({ ownerAlerts: true }),
+  }));
+  await waitFor(() => expect(alerts.disabled).toBe(false));
+  fireEvent.click(settings.getByRole("button", { name: "Close" }));
+  fireEvent.click(screen.getByRole("button", { name: "Mission settings" }));
+  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Allow early alerts" }).checked).toBe(true);
+});
+
+it("explains when schedule and early alerts can be edited during a run", async () => {
+  stubMissionFetch({ initial: mission({ status: "running", schedule: null }) });
+  render(<MissionView missionId="m1" onMissionChanged={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Mission settings" }));
+  const settings = within(screen.getByRole("dialog", { name: "Mission settings" }));
+  expect(settings.getByText(/edit the schedule when the mission is waiting, paused, or blocked/)).toBeTruthy();
+  expect(settings.queryByRole("button", { name: "Edit schedule" })).toBeNull();
+  expect(settings.getByRole<HTMLInputElement>("checkbox", { name: "Allow early alerts" }).disabled).toBe(true);
+});
+
+it("opens the schedule editor for a waiting mission without a schedule field", async () => {
+  stubMissionFetch({ initial: mission({ status: "waiting" }) });
+  render(<MissionView missionId="m1" onMissionChanged={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Mission settings" }));
+  const settings = within(screen.getByRole("dialog", { name: "Mission settings" }));
+  fireEvent.click(settings.getByRole("button", { name: "Edit schedule" }));
+  expect(settings.getByRole("button", { name: "Until done", pressed: true })).toBeTruthy();
+});
+
+it("shows task progress and the next check-in in Chat, with the task list first in Plan", async () => {
   const work = new Date(Date.now() + 10 * 60000).toISOString();
+  const checkIn = new Date(Date.now() + 3600000).toISOString();
   stubMissionFetch({
     initial: mission({
       status: "waiting", schedule: { frequency: "daily", time: "12:00", tz: "UTC" },
-      nextWakeAt: work, workWakeAt: work, nextCheckInAt: new Date(Date.now() + 3600000).toISOString(),
+      nextWakeAt: work, workWakeAt: work, nextCheckInAt: checkIn,
+      plan: [
+        { id: 1, priority: "high", step: "Review inventory", status: "done" },
+        { id: 2, priority: "medium", step: "Draft an update", status: "todo" },
+        { id: 3, priority: "low", step: "Review archived stock", status: "cancelled", note: "Out of scope" },
+      ],
     }),
     messages: [message({ kind: "check_in", content: "Four drafts this week" })],
   });
   render(<MissionView missionId="m1" onMissionChanged={() => {}} />);
   await screen.findByText(/Agent plans to work in/);
-  expect(screen.getByText(/Your update is due in/)).toBeTruthy();
+  const progress = screen.getByRole("region", { name: "Mission progress" });
+  expect(within(progress).getByText("1 of 2 done")).toBeTruthy();
+  expect(within(progress).getByText("Next check-in").nextElementSibling?.querySelector("time")?.dateTime).toBe(checkIn);
+  expect(screen.queryByText("Cycles used")).toBeNull();
   expect(screen.getByText(/Scheduled check-in/)).toBeTruthy();
   expect(screen.getByText("Four drafts this week")).toBeTruthy();
-  fireEvent.click(screen.getByRole("tab", { name: "Plan" }));
-  expect(screen.getByText("Agent’s next work session")).toBeTruthy();
-  expect(screen.getByText("Your next check-in")).toBeTruthy();
+  fireEvent.click(within(progress).getByRole("button", { name: "View plan" }));
+  const plan = screen.getByRole("tabpanel", { name: "Plan" });
+  expect(within(plan).getAllByRole("heading", { level: 2 })[0].textContent).toBe("Plan");
+  expect(within(plan).getByText("3 of 100 cycles used")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Mission settings" }));
+  const settings = screen.getByRole("dialog", { name: "Mission settings" });
+  expect(within(settings).getByText("Agent’s next work session")).toBeTruthy();
+  expect(within(settings).getByText("Your next check-in")).toBeTruthy();
 });

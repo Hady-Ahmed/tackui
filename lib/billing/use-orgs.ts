@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useSyncExternalStore } from "react";
+import type { PlanId } from "./plans";
 
 export interface OrgMembership {
   id: string;
@@ -8,7 +9,7 @@ export interface OrgMembership {
   slug: string;
   role: string;
   /** The org's plan: "free" | "pro" | "team" (or "self-host" under self-host). */
-  plan: string;
+  plan: PlanId;
   /** Seat cap for Team orgs. null = unlimited (self-host) or free/pro. */
   seats: number | null;
   /** Current member count in this org. */
@@ -24,67 +25,56 @@ export interface OrgsState {
   memberCount: number;
 }
 
-let cached: OrgsState | null = null;
+const initialState: OrgsState & { loading: boolean } = {
+  orgs: [], activeOrgId: "", canCreateOrg: false, seats: null, memberCount: 0, loading: true,
+};
+let state = initialState;
 let inflight: Promise<OrgsState | null> | null = null;
+const listeners = new Set<() => void>();
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
+function publish(next: typeof state) {
+  state = next;
+  for (const listener of listeners) listener();
+}
 
 async function fetchOrgs(): Promise<OrgsState | null> {
   try {
     const res = await fetch("/api/org");
-    if (!res.ok) return null;
-    return (await res.json()) as OrgsState;
+    return res.ok ? (await res.json()) as OrgsState : null;
   } catch {
     return null;
   }
 }
 
-/**
- * Fetches /api/org once per page load and caches the result in module
- * state (same pattern as useBilling / useCanManageAgents). Returns the
- * user's orgs + roles, the active org, whether org creation is allowed
- * (SaaS Team plan / self-host), and the active org's seat info — used by
- * the org switcher and the invite dialog.
- *
- * Call `refreshOrgs()` after an org switch / create / invite to reload
- * seat counts.
- */
-export function useOrgs(): OrgsState & { refresh: () => void } {
-  const [state, setState] = useState<OrgsState>(
-    cached ?? { orgs: [], activeOrgId: "", canCreateOrg: false, seats: null, memberCount: 0 },
-  );
+/** Reload the workspace list for every consumer, including its effective plans. */
+export function refreshOrgs(): Promise<OrgsState | null> {
+  if (!state.loading) publish({ ...state, loading: true });
+  const request = fetchOrgs().then((data) => {
+    if (inflight === request) {
+      inflight = null;
+      publish({ ...(data ?? state), loading: false });
+    }
+    return data;
+  });
+  inflight = request;
+  return request;
+}
 
+export function useOrgs(): OrgsState & { loading: boolean; refresh: () => void } {
+  const snapshot = useSyncExternalStore(subscribe, () => state, () => initialState);
   useEffect(() => {
-    if (cached) return;
-    let cancelled = false;
-    if (!inflight) inflight = fetchOrgs();
-    inflight
-      .then((o) => {
-        if (cancelled || !o) return;
-        cached = o;
-        setState(o);
-      })
-      .finally(() => {
-        inflight = null;
-      });
-    return () => {
-      cancelled = true;
-    };
+    if (!state.activeOrgId && !inflight) void refreshOrgs();
   }, []);
-
-  function refresh() {
-    inflight = fetchOrgs().then((o) => {
-      if (o) {
-        cached = o;
-        setState(o);
-      }
-      return o;
-    });
-  }
-
-  return { ...state, refresh };
+  return { ...snapshot, refresh: refreshOrgs };
 }
 
 /** Reset the cache — used after sign-out / org switch to force a refetch. */
 export function resetOrgsCache() {
-  cached = null;
   inflight = null;
+  publish(initialState);
 }

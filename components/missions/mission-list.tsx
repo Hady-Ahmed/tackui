@@ -37,12 +37,14 @@ export function MissionList({
   onSelectMission,
   onNewMission,
   collapsed = false,
+  inTab = false,
 }: {
   missions: PublicMission[];
   activeMissionId: string | null;
   onSelectMission: (id: string) => void;
   onNewMission: () => void;
   collapsed?: boolean;
+  inTab?: boolean;
 }) {
   const [showAllPast, setShowAllPast] = useState(false);
   const sorted = sortMissions(missions);
@@ -75,10 +77,10 @@ export function MissionList({
       if (active) collapsedMissions.unshift(active);
     }
     return (
-      <div className="mt-2 flex max-h-[45dvh] w-full shrink-0 flex-col items-center gap-1 overflow-y-auto border-t border-zinc-200 pt-2 dark:border-zinc-800">
-        <p className="text-[9px] font-medium uppercase tracking-wide text-zinc-400">
+      <div className={`sidebar-scrollbar mt-2 flex w-full flex-col items-center gap-1 overflow-y-auto ${inTab ? "min-h-0 flex-1" : "max-h-[45dvh] shrink-0 border-t border-zinc-200 pt-2 dark:border-zinc-800"}`}>
+        {!inTab && <p className="text-[9px] font-medium uppercase tracking-wide text-zinc-400">
           Missions
-        </p>
+        </p>}
         {collapsedMissions.map((mission) => {
           const active = activeMissionId === mission.id;
           const needsYou = missionNeedsYou(mission);
@@ -108,7 +110,7 @@ export function MissionList({
             </button>
           );
         })}
-        <button
+        {!inTab && <button
           type="button"
           onClick={onNewMission}
           title="New mission"
@@ -116,14 +118,14 @@ export function MissionList({
           className="flex h-9 w-9 items-center justify-center rounded-lg text-zinc-500 transition-colors hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
         >
           <TargetIcon />
-        </button>
+        </button>}
       </div>
     );
   }
 
   return (
-    <div className="mt-5">
-      <div className="flex items-center gap-1 px-2 py-1">
+    <div className={inTab ? "pt-1" : "mt-5"}>
+      {!inTab && <div className="flex items-center gap-1 px-2 py-1">
         <p className="text-xs font-medium uppercase tracking-wide text-zinc-400">
           Missions
         </p>
@@ -152,19 +154,19 @@ export function MissionList({
             <path d="M12 5.25a.75.75 0 0 1 .75.75v5.25H18a.75.75 0 0 1 0 1.5h-5.25V18a.75.75 0 0 1-1.5 0v-5.25H6a.75.75 0 0 1 0-1.5h5.25V6a.75.75 0 0 1 .75-.75Z" />
           </svg>
         </button>
-      </div>
+      </div>}
 
       {sorted.length === 0 ? (
-        <div className="px-3 py-2 text-xs text-zinc-400">
+        <div className="px-3 py-2 text-sm text-zinc-600 dark:text-zinc-400">
           No missions yet.{" "}
-          <button
+          {!inTab && <><button
             type="button"
             onClick={onNewMission}
             className="font-medium text-blue-600 hover:underline dark:text-blue-400"
           >
             Start one
-          </button>{" "}
-          — give an agent a goal and it will keep working in the background.
+          </button>{" "}— </>}
+          {inTab ? "Give an agent a goal" : "give an agent a goal"} and it will keep working in the background.
         </div>
       ) : (
         <>

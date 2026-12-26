@@ -79,10 +79,13 @@ import { withKeyedLock, KeyedLockUnavailableError } from "@/lib/db/keyed-lock";
 import { validationFailedResponse } from "@/lib/api/validation";
 import { resolveCuratedAgent } from "../lifecycle";
 import { canCurateKb } from "../../../../kb/kb-authz";
+import { lockedKnowledgeResponse } from "@/lib/agents/knowledge-lock";
 
 const attachBodySchema = z.object({
   kbId: z.string().min(1),
+  expectedKbId: z.string().min(1).nullable().optional(),
 });
+const detachBodySchema = attachBodySchema.pick({ expectedKbId: true });
 
 /**
  * The post-publish response — the updated agent (the builder PATCH
@@ -160,7 +163,9 @@ export async function GET(
 }
 
 /** PUT /api/agents/[id]/knowledge/attachment — attach, or switch in one
- *  publish when the agent is attached to a different KB. */
+ *  publish when the agent is attached to a different KB. If sent,
+ *  expectedKbId must match the reviewed attachment (null if unattached)
+ *  before replacing it. */
 export async function PUT(
   request: Request,
   { params }: { params: Promise<{ id: string }> },
@@ -177,6 +182,7 @@ export async function PUT(
   const resolved = await resolveCuratedAgent(id, user.orgId, user.id);
   if ("error" in resolved) return resolved.error;
   const agent = resolved.agent;
+  if (agent.knowledgeLocked) return lockedKnowledgeResponse();
 
   let body: unknown;
   try {
@@ -196,6 +202,7 @@ export async function PUT(
       { status: 404 },
     );
   }
+  if (kb.knowledgeLocked) return lockedKnowledgeResponse();
 
   // The attach's ONE capability-signal read: the frozen
   // `knowledge: {provider, model}` contract comes from this answer, the
@@ -238,9 +245,22 @@ export async function PUT(
             ),
           };
         }
+        if (fresh.knowledgeLocked) return { ok: false, error: lockedKnowledgeResponse() };
+        const expectedId = parsed.data.expectedKbId;
+        const expected = expectedId ? await getKnowledgeBase(expectedId, user.orgId) : null;
+        if (expectedId && !expected) {
+          return {
+            ok: false,
+            error: NextResponse.json(
+              { error: "This agent's knowledge base changed. Check its current attachment and try again." },
+              { status: 409 },
+            ),
+          };
+        }
         return publishKnowledgeRefDiff(agent, agent.remoteAgentId!, user.orgId, {
           ref: { name: fresh.storageKey },
           contract,
+          ...(expectedId !== undefined ? { expectedRef: expected?.storageKey ?? null } : {}),
         });
       },
     );
@@ -259,7 +279,7 @@ export async function PUT(
 /** DELETE /api/agents/[id]/knowledge/attachment — detach. The KB row and
  *  its corpus survive, reattachable by any agent. */
 export async function DELETE(
-  _request: Request,
+  request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
   const user = await getCurrentUser();
@@ -274,14 +294,34 @@ export async function DELETE(
   const resolved = await resolveCuratedAgent(id, user.orgId, user.id);
   if ("error" in resolved) return resolved.error;
   const agent = resolved.agent;
+  if (agent.knowledgeLocked) return lockedKnowledgeResponse();
+
+  let body: unknown = {};
+  if (request.body) {
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+    }
+  }
+  const parsed = detachBodySchema.safeParse(body);
+  if (!parsed.success) return validationFailedResponse(parsed.error);
 
   let outcome: KnowledgePublishOutcome;
   try {
+    const expectedId = parsed.data.expectedKbId;
+    const expected = expectedId ? await getKnowledgeBase(expectedId, user.orgId) : null;
+    if (expectedId && !expected) {
+      return NextResponse.json(
+        { error: "This agent's knowledge base changed. Check its current attachment and try again." },
+        { status: 409 },
+      );
+    }
     outcome = await publishKnowledgeRefDiff(
       agent,
       agent.remoteAgentId!,
       user.orgId,
-      { ref: null },
+      { ref: null, ...(expectedId !== undefined ? { expectedRef: expected?.storageKey ?? null } : {}) },
     );
   } catch (err) {
     return agentosErrorResponse(err);

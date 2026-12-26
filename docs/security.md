@@ -71,6 +71,10 @@ cloud-metadata endpoints.
   (fetch failed)". The upstream validation text rides in a separate `detail`
   field that only admin-gated routes (`/api/admin/platform/*`) surface; see
   docs/agent-builder.md for the contract tests.
+- **Admin model lookup** accepts a discovered provider slug. The upstream
+  destination comes from a provider definition or the deployment operator's
+  base URL configuration. The service uses server credentials, disables
+  redirects, bounds upstream responses, and omits upstream error bodies.
 
 ## Credentials & connectors stores (builder subsystem)
 
@@ -180,6 +184,20 @@ ignores ambient proxy settings for guarded connections. Self-hosters who
 intentionally attach a private MCP server set `ALLOW_PRIVATE_ENDPOINTS=true`
 on **both** TackUI and AgentOS. Set `SAAS_MODE=true` on both services for a
 hosted deployment so neither honors this opt-in.
+
+Workspace MCP connection tests and legacy catalog binding repairs use the
+guarded MCP tool-discovery transport. The approved MCP directory is writable
+only by platform admins. Approved URLs go through the same SSRF check and
+cannot contain credentials, query parameters, or fragments. Publication and
+installation compare the author’s actual workspace endpoint to the directory.
+
+Catalog copies receive a dedicated registry ID for each approved endpoint.
+The run gate rechecks approval and delivers only the current runner’s
+personal bearer token, if required. No publisher token, workspace token, or
+endpoint URL is delivered for that reference. Revoked endpoints fail closed
+even if the previous registry entry is still present. The setup-status
+route is workspace scoped and returns only readiness blockers, with no
+credential values or provider requests.
 
 ## Run-gate 402s (builder agents)
 
@@ -437,6 +455,7 @@ Enforced in route handlers, post-auth, keyed by `user.id`. Limits (see
 | `/api/catalog` GET + `/api/catalog/[id]` GET | 60/min per user (shares `agentRead`) | — |
 | `/api/catalog` POST + `/api/catalog/[id]` PATCH/DELETE + `/api/catalog/[id]/install` POST | 10/min per user (shares the `agentMutate` bucket) | — |
 | `/api/threads/[id]` PATCH/DELETE | 30/min per user (`threadMutate`) | — |
+| `/api/threads` GET | 120/min per user (`threadRead`) | — |
 | `/api/models` GET + `/api/tools` GET | 60/min per user (shares `agentRead`) | — |
 | `/api/auth/can-manage-agents` GET | 60/min per user (shares `agentRead` bucket) | — |
 | `/api/credentials` GET + `/api/connectors` GET | 60/min per user (shares `agentRead` bucket) | — |

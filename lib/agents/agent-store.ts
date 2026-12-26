@@ -12,6 +12,7 @@ import type {
 } from "./agents.config";
 import { AGENT_ORIGINS } from "./agents.config";
 import { logError, logWarn } from "@/lib/log/error";
+import { mcpServerContractSchema } from "@/lib/connectors/mcp-contract";
 
 const agentAuthModeSchema = z.enum(["none", "jwt"]);
 const agentOriginSchema = z.enum(AGENT_ORIGINS);
@@ -81,7 +82,11 @@ export const requirementsSchema = z.object({
   // copy. Pre-id snapshots (bare name strings) fail this schema and drop
   // the whole blob — fail-closed, the run gate then demands a re-save.
   connectors: z.array(
-    z.object({ id: z.string().min(1), name: z.string().min(1) }),
+    z.object({
+      id: z.string().min(1), name: z.string().min(1),
+      approvedMcp: z.object({ serverId: z.uuid(), sourceConnectorId: z.string().min(1) }).optional(),
+      catalogMcp: mcpServerContractSchema.optional(),
+    }),
   ),
   // The knowledge/embedding contract — present ⇔ the stored config
   // references a knowledge corpus. OPTIONAL WITHOUT A DEFAULT: an
@@ -183,6 +188,7 @@ interface AgentRow {
   jwt_secret: string | null;
   jwt_scopes: string | null;
   source_template_id: string | null;
+  knowledge_locked: boolean;
   installed_template_updated_at: Date | string | null;
   component_version: number | null;
   installed_source_version: number | null;
@@ -214,7 +220,7 @@ function parseRequirements(raw: unknown): AgentRequirements | undefined {
 
 const AGENT_SELECT_COLUMNS =
   `id, name, description, endpoint, org_id, auth_mode, jwt_secret, jwt_scopes,
-   source_template_id, installed_template_updated_at, component_version,
+   source_template_id, knowledge_locked, installed_template_updated_at, component_version,
    installed_source_version, template_deleted_at,
    origin, author_user_id, remote_agent_id, requirements, updated_at` as const;
 
@@ -246,6 +252,7 @@ function rowToEntry(row: AgentRow): AgentEntry {
     ...(row.source_template_id
       ? { sourceTemplateId: row.source_template_id }
       : {}),
+    ...(row.knowledge_locked ? { knowledgeLocked: true } : {}),
     ...(row.installed_template_updated_at
       ? {
           installedTemplateUpdatedAt: row.installed_template_updated_at instanceof Date
@@ -402,6 +409,7 @@ export function toPublicAgent(entry: AgentEntry): PublicAgent {
     ...(entry.sourceTemplateId !== undefined
       ? { sourceTemplateId: entry.sourceTemplateId }
       : {}),
+    ...(entry.knowledgeLocked ? { knowledgeLocked: true } : {}),
     ...(entry.installedTemplateUpdatedAt !== undefined
       ? { installedTemplateUpdatedAt: entry.installedTemplateUpdatedAt }
       : {}),

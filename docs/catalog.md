@@ -1,9 +1,13 @@
 # Agent Catalog
 
-A curated catalog of **agent templates** that workspaces can one-click
-install. The onboarding flow: share a `/catalog#slug` link → visitor
-signs up → clicks "Add to workspace" → the agent is running. Cards
-show what each agent needs to run.
+A curated catalog of **agent templates** that workspaces can install.
+Share a `/catalog#slug` link to take visitors to a specific agent. When a
+visitor selects **Get started**, signup and email verification preserve
+the listing. After sign-in, the in-app catalog opens at that agent's card
+with its install action and setup requirements.
+
+In the Chat sidebar, open **Add agent** → **Browse catalog** to browse
+templates for the current workspace.
 
 ## Two publication models (migration 0019 — `agent_templates.origin`)
 
@@ -171,6 +175,16 @@ can't stretch cards into giant uneven rows. The `/admin` template form
 surfaces the zod limits in-field (`maxLength` + live `n/200` and
 `n/2000` counters in the hints).
 
+The **Platform templates** editor starts a new template as an unpublished
+draft and shows a live catalog card preview. **Connection** contains the
+endpoint and authentication. Its check reports **Endpoint reachable** when
+the host responds, with the HTTP status available in the result's tooltip.
+**Advanced** contains plan access, usage limits, and sort order. Unpublishing
+from the list or editor requires confirmation. This hides the listing and
+pauses runs for installed copies until the template is published again.
+Editing copy preserves publication state, authentication, and ordering when
+those fields are omitted from the update.
+
 ## Builder-origin installs (owned copies, #412)
 
 Installing a builder-origin listing through the same
@@ -250,21 +264,18 @@ affordance (#435)".
   best-effort platform orphan delete (component create failure), corpus
   copy, installer KB row, agent row. A failed install leaves no
   half-copied corpus and no agent with a ref to a missing corpus.
-- **The three KB states** — resolved AT INSTALL TIME by reading the source
-  KB's `shareable_on_publish` flag then (never frozen at publish):
-  - **copied** — source KB exists and is shareable: the service's
-    `POST /platform/knowledge/copy` row-copies the corpus into a fresh
-    installer-owned KB (copy completes BEFORE the KB row/attach persist; a
-    copy 404 is a zero-row source corpus and installs as an empty copy),
-    then the KB row is created (name = the source KB's name — that IS the
-    provenance anchor; owned by the installer; `shareable_on_publish`
-    false) and attached.
-  - **empty** — source KB exists, flag false: an EMPTY installer-owned KB
-    under the same name is created and attached — no corpus copy, no
-    service call. The installed agent DECLARES knowledge (the run gate
-    demands the embedding key) but retrieval returns nothing until the
-    installer's own docs land.
-  - **none** — no knowledge: the config carries no ref, or the source KB
+- **The three KB states** are resolved at install time against the author's
+  current attachment:
+  - **copied** — the listing explicitly shares the attached base, owned
+    by the listing author. The service copies the current corpus into a
+    new installer-owned base under the shared base's name. An empty
+    source creates an empty copy.
+  - **empty** — the unlocked listing has an attachment without a valid
+    sharing grant. The install creates an empty base named for the listing.
+    The installed agent requires the embedding key and uses documents
+    the installer adds or a workspace base they select.
+  - **none** — no knowledge: a locked listing has no valid sharing grant,
+    the config carries no ref, the source KB
     row is gone (the delete cascade kept the author's snapshot
     consistent), or the deployment's knowledge capability is
     disabled/unsupported (accepted degradation — attach would be refused
@@ -284,14 +295,25 @@ affordance (#435)".
   `requirementsSchema` at the write boundary — a snapshot that wouldn't
   parse fails the install loudly, never writes an ungated row. The run
   gate therefore demands the same deps on the copy as on the source.
-- **Connectors do not transfer** — the snapshot carries the source
-  agent's connector ids verbatim, but the run gate resolves connectors
-  by id against the INSTALLING org: an installed copy of a
-  connector-using agent answers 402 until the installer's org admin
-  adds their own connector and the installer re-saves the copy selecting
-  it (the builder PATCH replaces the connector list wholesale, and a
-  re-created connector gets a new id). BYOK keys do not transfer — the
-  installer supplies their own for every dependency.
+- **MCP servers** — a builder author can publish only when all attached
+  MCP endpoints are approved under **Admin settings → MCP servers**.
+  The publish dialog names custom or unavailable servers before the form.
+  For eligible agents, the publish form names the approved servers that
+  will need a personal token from each catalog user.
+  Catalog installs and recipe updates use the platform-approved endpoint
+  directly. They do not create a workspace server, copy the author's token,
+  or ask installers to map connections. Servers configured for personal
+  authentication ask each user for a bearer token. Revoking approval hides
+  affected listings, prevents new installs and recipe updates, and pauses
+  copies that use the approved endpoint. Approving the same endpoint again
+  restores the reference. Older copies keep their original workspace
+  mappings until they update and can still repair those mappings.
+- **Setup checklist** — builder cards show which provider keys and services
+  the listing uses. You can install before connecting them. For installed
+  agents, **Finish setup** leads to chat, where missing provider keys,
+  personal tokens, and account connections appear together. The checklist
+  checks workspace and account state without contacting providers or
+  consuming run quota. The run gate rechecks readiness on send.
 - **Response** — `201 { agent, installed: true, updated: false, kb,
   kbState, template }` (`200` on the already-installed answer; `kb` is the
   created `KbEntry` or null; `kbState` ∈ `copied | empty | none`). Errors:
@@ -573,8 +595,8 @@ SaaS-only:
 
 The publish flow's designed surface is the catalog itself: a published
 listing is visible and installable in-app (`/app/catalog`) and on the
-public `/catalog` page (SaaS mode), and the author manages it from the
-agents table.
+public `/catalog` page (SaaS mode). The author manages the listing from
+the agent editor or the agents table.
 
 - **Browse list shape** — `GET /api/catalog`'s default list is the
   CATALOG SURFACE: active platform templates (existing order) followed
@@ -607,7 +629,9 @@ agents table.
   are `whitespace-nowrap` — a long slug no longer forces the name, gate
   and action cluster onto extra lines — while the endpoint column
   truncates (full URL in its `title`).
-- **The author's surfaces** — the /agents table renders the publish
+- **The author's surfaces** — the editor offers **Publish to catalog** on a
+  saved, author-owned builder agent and **Manage listing** after it goes
+  live. The /agents table also renders the publish
   affordance on author-owned builder rows (`canEditBuilderRow`, the
   exact gate the routes enforce): "Publish…" on a never/un-published
   agent, or the "Published" chip + "Unpublish" for a live listing
@@ -621,11 +645,13 @@ agents table.
   author-or-org-manager, `agentRead` bucket, answers
   `{ listing: PublicBuilderListing | null }`). A failed state read
   renders a muted retry line — never a silently hidden affordance.
-- **The publish dialog** (`components/publish-dialog.tsx`) — opened
-  from the row, it fetches the publish state and the attachment GET
+- **The publish dialog** (`components/publish-dialog.tsx`) fetches the
+  publish state and the attachment GET
   (`{ kb, canCurate, kbOwnerName }`) in parallel and renders: the
-  publish form, the published pane (`/catalog#slug` link + Edit
-  listing + Unpublish), and the unpublish confirm. The form's prefill
+  publish form, the published pane, and the unpublish confirm. Publishing
+  lands on the published pane. Its primary **View listing** link opens
+  and focuses the exact card at `/app/catalog#slug` in both deployment modes.
+  **Edit listing** and **Unpublish** are secondary actions. The form's prefill
   priority: an existing (possibly unpublished) listing's stored card
   copy — an unpublish cycle preserves the author's copy — else the
   agent's own name/description. The published pane's **Edit listing**
@@ -634,9 +660,9 @@ agents table.
   editable while published; 200 closes the dialog and updates the row
   from the response, errors surface in-pane like the form's. The form
   mode is derived from the listing state: a LIVE listing's form PATCHes
-  the edit, an unpublished one POSTs the re-publish. The attribution
-  preview "by \<you\> · \<org\>" is the session user + active org
-  (both client-side facts on the author's own surface). The confirm
+  the edit, an unpublished one POSTs the re-publish. The live card preview
+  shares the catalog card's name, icon, tagline, description, and byline
+  layout. The byline uses the session user and active org. The confirm
   copy states the truth: the listing leaves the catalog and new
   installs stop, installed workspaces keep their copy (nothing is
   deleted) but their agents pause until republish (installed copies
@@ -645,31 +671,43 @@ agents table.
   response names the listing). Focus is managed per the app-wide dialog
   contract (#503): the form panes open on their first field, the
   unpublish confirm on Cancel, Tab cycles within the dialog, and close
-  returns focus to the row control that opened it.
-  Rate-limit bodies surface as-is (retryable); network/5xx failures
-  surface the "please try again" copy. The KB section rides the form:
-  - no KB attached → no section at all;
-  - the author IS the KB owner (`kb.createdBy === currentUserId` —
-    the pinned gate; admin authors use /knowledge) → the inline
-    "Shareable on publish" toggle, optimistic through
-    `PATCH /api/kb/[id]` with revert-on-failure — the SAME column the
-    /knowledge page's toggle edits, so the two surfaces can't drift;
-  - a different owner → a read-only line naming them (the attachment
-    GET's `kbOwnerName`), falling back to "org admins" for legacy
-    no-owner rows.
-  A failed/malformed attachment read is an error with retry — never a
-  false "no KB" (fail-closed: the section would otherwise vanish
-  while a KB rides the publish).
+  returns focus to the control that opened it.
+  Rate-limit bodies surface as-is. The form labels its title field
+  **Listing name**. **Share documents** is available when the author owns
+  the attached base. **Lock knowledge** is also available without an
+  attachment. Both settings start off and save with Publish or Edit listing.
+  If the attachment can't be read, the form shows Retry.
+- **Document consent (migration 0042)** lives on
+  `agent_templates.shared_knowledge_base_id`. Existing listings default
+  to private and require explicit per-listing opt-in. The publish route
+  verifies the reviewed base is still attached and owned by the publisher.
+  Both install and sync recheck the active listing's grant and the
+  source base at copy time under the listing row lock. Revocation stops
+  future copies and leaves documents previously delivered in place.
+  Normal configuration sync is available without a document merge.
+- **Knowledge lock (migration 0043)** applies at install time. A locked
+  copy with shared documents gets a read-only corpus. A locked copy
+  without documents has no attached base or embedding-key requirement.
+  The server prevents attachment changes, edits to a locked corpus, and
+  optional document merges into locked installs. The lock on an installed
+  copy survives edits to its listing. A listing currently marked locked
+  also prevents document merges into earlier unlocked installs.
 - **Card rendering** — both surfaces share `ExpandableText` (the
   tagline/description clamps) and the `attributionLine()` string
   helper (catalog.config — client-safe). Platform cards keep the
   managed-plugin framing (category, plan badge, "Add to workspace");
   builder cards carry the attribution byline, the owned-copy framing
-  ("Install your own copy" CTA; "✓ Your copy is installed" once
-  installed — the no-op answer's `installed: false` keys the "already
+  ("Install your own copy" CTA; **Installed** once installed — the
+  no-op answer's `installed: false` keys the "already
   has its own copy" message, since the install endpoint never re-syncs
   and the sync (#434) is a separate, installer-initiated affordance),
-  and the knowledge preview.
+  and the knowledge preview. Installed cards offer **Open in chat** for
+  the workspace's own agent. If setup is still needed, the card offers
+  **Finish setup** and opens the chat checklist. Personal keys and tokens
+  link to **API keys & tokens**. Account sign-ins link to **Connections**.
+  The run gate validates dependencies before sending. Installers
+  can use **Change knowledge base** on an unlocked catalog card or Agents
+  row to pick a workspace base, detach it, or open the documents.
 - **The installer card's knowledge preview** — fetched lazily per
   builder card via `GET /api/catalog/[id]` (the live three-state
   resolution; a service read per card, like the KB page's counts).
@@ -693,6 +731,8 @@ Builder-origin listings are user-published, so the catalog needs the
 minimal flag-and-kill-switch: a report affordance and takedown with
 three authorities. No automod, no emails, no queue worker — the
 platform-admin list of open reports IS the queue.
+In Admin Catalog, select **Reports** to review this queue of
+workspace-published listings.
 
 - **Filing a report** — any authenticated member reports a builder-origin
   listing from its in-app catalog card: `POST /api/catalog/[id]/report`

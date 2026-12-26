@@ -119,6 +119,8 @@ Routes:
   → Checkout URL or the existing subscription's confirmation URL.
 - `app/api/billing/portal/route.ts` — POST (auth + `canManageAgents`)
   → Customer Portal URL.
+  Both actions use the session's active workspace and return 409 when an
+  `X-Workspace-Id` header names a different workspace.
 - `app/api/billing/webhook/route.ts` — POST (no auth — signature-verified).
   Handles `checkout.session.completed` (upsert from metadata),
   `customer.subscription.updated`/`created` (retrieve the current Subscription
@@ -133,19 +135,19 @@ Routes:
   against `getOrgIdByCustomerId` and drops mismatches (defense against
   Stripe-account compromise re-attributing subscriptions).
 - `app/api/billing/subscription/route.ts` — GET (auth) → current plan +
-  limits for the account-menu badge.
+  limits for the workspace switcher and plan-gated controls.
 - `app/api/billing/prices/route.ts` — GET (auth) → display prices for offers
   in the upgrade dialog.
 - `components/upgrade-dialog.tsx` — plan upgrade modal (Pro/Team options,
   Team seats input min 2) → POST `/api/billing/checkout` → Stripe.
   Shows which workspace is being upgraded + a tip suggesting creating a
   separate team workspace first if upgrading a personal one. Checkout
-  success redirects back to `/app?upgraded=<plan>`, where a dismissible
-  success banner (`components/upgraded-banner.tsx`) acknowledges the
-  upgrade — the plan badge itself updates when the checkout or subscription
-  update webhook lands. The banner's fallback
-  copy covers that gap. The param is stripped only on dismissal, so a
-  refresh before dismissing re-shows the banner. Cancelling the checkout
+  success redirects back to `/app?upgraded=<plan>&workspace=<id>`. The
+  banner (`components/upgraded-banner.tsx`) shows the requested plan is
+  activating until `/api/org` confirms the workspace's effective plan. It
+  checks for up to 30 seconds, updates the workspace switcher as the plan
+  changes, and offers **Check again** if activation takes longer. Dismissing
+  clears the checkout parameters. Cancelling the checkout
   instead returns to `/app?upgrade_cancelled=1`, where a sibling banner
   (`components/checkout-cancelled-banner.tsx`) reassures the user they
   haven't been charged and can upgrade anytime — same strip-on-dismiss
@@ -223,7 +225,7 @@ amounts from the configured Price IDs. See [Stripe's price management guide](htt
   (`past_due`, `unpaid`, `canceled`, `incomplete_expired` …) reads as
   **free**. The plan column alone is not authorization: a dunning org must
   not ride paid enforcement (agent caps, concurrent runs, quotas) until the
-  subscription is fixed. The account menu and member settings use the same
+  subscription is fixed. The workspace switcher and member settings use the same
   effective limits. The subscription API preserves the Stripe plan and status
   for billing management.
 - `checkAgentCountLimit(orgId)` — POST `/api/agents` rejects (402) when

@@ -91,7 +91,12 @@ describe("NewMissionDialog", () => {
     const { onCreated, onClose } = renderDialog();
 
     await chooseModel();
-    fireEvent.change(screen.getByLabelText(/Goal/), {
+    const goal = screen.getByLabelText(/Goal/);
+    const modelPicker = screen.getByLabelText("Model");
+    const schedule = screen.getByRole("group", { name: "Check-in schedule" });
+    expect(goal.compareDocumentPosition(modelPicker) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(modelPicker.compareDocumentPosition(schedule) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.change(goal, {
       target: { value: "Create five drafts." },
     });
     fireEvent.click(screen.getByRole("button", { name: "Start mission" }));
@@ -239,12 +244,14 @@ it("previews a weekly schedule and optionally defers the immediate kickoff", asy
   fireEvent.change(screen.getByLabelText(/Check-in time/), { target: { value: "10:30" } });
   fireEvent.change(screen.getByLabelText(/Schedule timezone/), { target: { value: "Europe/London" } });
   expect(screen.getByText(/Next scheduled check-in/)).toBeTruthy();
-  expect(screen.getByText(/The agent chooses when to work/)).toBeTruthy();
+  expect(screen.getByText(/The agent checks in on this schedule/)).toBeTruthy();
   fireEvent.click(screen.getByLabelText("Start working now"));
+  fireEvent.click(screen.getByLabelText("Allow early alerts"));
   fireEvent.click(screen.getByRole("button", { name: "Schedule mission" }));
   await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
   expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({
     schedule: { frequency: "weekly", weekday: 5, time: "10:30", tz: "Europe/London" },
     startOnSchedule: true,
+    ownerAlerts: true,
   });
 });

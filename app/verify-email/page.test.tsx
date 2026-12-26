@@ -25,10 +25,11 @@ import VerifyEmailPage from "./page";
  * disables auto-cleanup).
  */
 
-const { sendVerificationEmail, router, currentError } = vi.hoisted(() => ({
+const { sendVerificationEmail, router, currentError, currentRedirect } = vi.hoisted(() => ({
   sendVerificationEmail: vi.fn(),
   router: { push: vi.fn(), refresh: vi.fn() },
   currentError: { value: "invalid_token" as string | null },
+  currentRedirect: { value: null as string | null },
 }));
 
 vi.mock("@/lib/auth/auth-client", () => ({
@@ -38,7 +39,7 @@ vi.mock("@/lib/auth/auth-client", () => ({
 vi.mock("next/navigation", () => ({
   useRouter: () => router,
   useSearchParams: () => ({
-    get: (key: string) => (key === "error" ? currentError.value : null),
+    get: (key: string) => (key === "error" ? currentError.value : currentRedirect.value),
   }),
 }));
 
@@ -59,10 +60,19 @@ describe("VerifyEmailPage — resend transport failures (#597)", () => {
     router.push.mockReset();
     router.refresh.mockReset();
     currentError.value = "invalid_token";
+    currentRedirect.value = null;
   });
 
   afterEach(() => {
     cleanup();
+  });
+
+  it("continues to sign-in with the selected listing after email verification", () => {
+    currentError.value = null;
+    currentRedirect.value = "/app/catalog#weather-bot";
+    render(<VerifyEmailPage />);
+    fireEvent.click(screen.getByRole("button", { name: "Continue to sign in" }));
+    expect(router.push).toHaveBeenCalledWith("/login?redirect=%2Fapp%2Fcatalog%23weather-bot");
   });
 
   it("a resend rejection shows the transport copy and re-enables the button", async () => {

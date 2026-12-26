@@ -50,6 +50,8 @@ export interface ProviderInstruction {
 export interface ProviderUi {
   description: string;
   instructions: readonly ProviderInstruction[];
+  /** The provider only accepts HTTPS for its authorization callback. */
+  callbackRequiresHttps?: boolean;
   /** The BYO app form. Non-empty: the store's readiness gate requires an
    *  app key/secret pair, so every registered provider must collect one. */
   fields: readonly [ProviderAppField, ...ProviderAppField[]];

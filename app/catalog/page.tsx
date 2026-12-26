@@ -8,6 +8,7 @@ import {
   type CatalogSurfaceEntry,
 } from "@/lib/catalog/catalog.config";
 import { getCurrentUser } from "@/lib/auth/context";
+import { authRedirectHref } from "@/lib/auth/auth-redirect";
 import { MarketingLayout } from "@/components/marketing-layout";
 import { ExpandableText } from "@/components/expandable-text";
 
@@ -104,6 +105,7 @@ function PublicCatalogCard({
   signedIn: boolean;
 }) {
   const isBuilder = entry.origin === "builder";
+  const listingHref = `/app/catalog#${entry.slug}`;
   return (
     <div
       id={entry.slug}
@@ -179,12 +181,11 @@ function PublicCatalogCard({
           // made — the card must distinguish this from the platform
           // model's managed-plugin framing.
           <p className="mb-3 text-xs text-zinc-400">
-            You install your own copy — it runs with your own API keys. The
-            recipe stays the author&apos;s.
+            Your copy uses your own API keys or tokens. The recipe stays the author&apos;s.
           </p>
         )}
         <Link
-          href={signedIn ? "/app/catalog" : "/signup"}
+          href={signedIn ? listingHref : authRedirectHref("/signup", listingHref)}
           className={`block rounded-lg px-4 py-2 text-center text-sm font-medium transition-all active:scale-[0.98] ${
             signedIn
               ? "bg-zinc-900 text-white hover:bg-zinc-700 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200"

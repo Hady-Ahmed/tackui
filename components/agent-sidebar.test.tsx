@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import type { ReactNode } from "react";
+import type { ComponentProps } from "react";
 import { AgentSidebar } from "./agent-sidebar";
 import type { PublicAgent } from "@/lib/agents/agents.config";
 import type { PublicMission } from "@/lib/missions/public";
@@ -19,8 +19,7 @@ import type { PublicMission } from "@/lib/missions/public";
  * The tombstone ("Removed") state is pinned alongside: it is a
  * DIFFERENT state (the listing row is hard-deleted) whose copy stays
  * put — and it never carries the pause strings. Data hooks are mocked
- * at the module boundary (CopilotKit's useThreads/useAgent back the
- * conversation list; useBilling the plan gate); Link and the chrome
+ * at the module boundary (CopilotKit's useAgent supplies run events; useBilling the plan gate); Link and the chrome
  * (account menu, theme toggle) are stubbed. RTL cleanup in afterEach
  * (vitest's `globals: false` disables auto-cleanup).
  *
@@ -31,17 +30,7 @@ import type { PublicMission } from "@/lib/missions/public";
  * holds (opens on Cancel, close restores to the trigger).
  */
 
-const threadsMock = vi.hoisted(() => ({
-  threads: [] as Array<{ id: string; name: string | null }>,
-  refetchThreads: vi.fn(async () => {}),
-}));
-
 vi.mock("@copilotkit/react-core/v2", () => ({
-  useThreads: () => ({
-    threads: threadsMock.threads,
-    isLoading: false,
-    refetchThreads: threadsMock.refetchThreads,
-  }),
   useAgent: () => ({ agent: undefined }),
 }));
 
@@ -53,14 +42,14 @@ vi.mock("./account-menu", () => ({
   AccountMenu: () => null,
 }));
 
+vi.mock("./org-switcher", () => ({ OrgSwitcher: () => null }));
+
 vi.mock("./theme-toggle", () => ({
   ThemeToggle: () => null,
 }));
 
 vi.mock("next/link", () => ({
-  default: ({ href, children }: { href: string; children: ReactNode }) => (
-    <a href={href}>{children}</a>
-  ),
+  default: (props: ComponentProps<"a">) => <a {...props} />,
 }));
 
 const pausedAgent = (): PublicAgent => ({
@@ -104,6 +93,8 @@ function sidebarProps(overrides: Partial<Parameters<typeof AgentSidebar>[0]> = {
     activeMissionId: null,
     onSelectMission: () => {},
     onNewMission: () => {},
+    tab: "chat" as const,
+    onTabChange: () => {},
     collapsed: false,
     onToggleCollapse: () => {},
     mobileOpen: false,
@@ -178,21 +169,28 @@ describe("AgentSidebar — catalog pause copy is actor-neutral (#432)", () => {
 describe("AgentSidebar — the conversation delete confirm (#518)", () => {
   const thread = { id: "t-1", name: "Flight research" };
 
-  /** Thread DELETE stub — the only fetch the conversation list itself
-   *  fires (the data hooks are mocked at the module boundary). */
   function stubThreadFetch() {
-    const calls = { deletes: [] as string[] };
+    const deletes: string[] = [];
+    let threads = [thread];
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input instanceof Request ? input.url : input);
-      const method = init?.method ?? "GET";
-      if (method === "DELETE" && url.startsWith("/api/threads/")) {
-        calls.deletes.push(url);
-        return { ok: true, status: 200, json: async () => ({}) };
+      if (init?.method === "DELETE" && url === "/api/threads/t-1") {
+        deletes.push(url);
+        threads = [];
+        return new Response(null, { status: 204 });
       }
-      return { ok: false, status: 500, json: async () => ({ error: `unrouted fetch: ${method} ${url}` }) };
+      if (url.startsWith("/api/threads?")) return Response.json({ threads, nextCursor: null });
+      return Response.json({}, { status: 500 });
     });
     vi.stubGlobal("fetch", fetchMock);
-    return { calls };
+    return { deletes, fetchMock };
+  }
+
+  async function openDelete() {
+    const trigger = await screen.findByRole("button", { name: "Actions for Flight research" });
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Delete conversation Flight research" }));
+    return trigger;
   }
 
   function renderSidebarWith(overrides: { activeThreadId?: string; onNewChat?: () => void } = {}) {
@@ -208,29 +206,17 @@ describe("AgentSidebar — the conversation delete confirm (#518)", () => {
     );
   }
 
-  beforeEach(() => {
-    threadsMock.threads = [thread];
-    threadsMock.refetchThreads.mockClear();
-  });
-
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
-    threadsMock.threads = [];
   });
 
-  it("the row's Delete opens the styled confirm naming the conversation; Cancel, Escape and the backdrop never fire the DELETE", () => {
-    const { calls } = stubThreadFetch();
+  it("the row's Delete opens the styled confirm naming the conversation; Cancel, Escape and the backdrop never fire the DELETE", async () => {
+    const { deletes, fetchMock } = stubThreadFetch();
     const onNewChat = vi.fn();
     renderSidebarWith({ onNewChat });
 
-    // The sidebar renders its content for the desktop rail AND the
-    // mobile drawer (CSS-hidden, same tree) — the row action exists
-    // twice; either instance's ask is the same dialog.
-    const [trigger] = screen.getAllByRole("button", {
-      name: "Delete conversation Flight research",
-    });
-    fireEvent.click(trigger!);
+    await openDelete();
     const dialog = screen.getByRole("dialog", {
       name: 'Delete conversation "Flight research"',
     });
@@ -249,48 +235,41 @@ describe("AgentSidebar — the conversation delete confirm (#518)", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     // …and the backdrop (the overlay — the dialog panel's parent)
     // dismisses too.
-    fireEvent.click(trigger!);
+    await openDelete();
     fireEvent.click(screen.getByRole("dialog").parentElement!);
     expect(screen.queryByRole("dialog")).toBeNull();
     // …and so does the dialog's own Cancel.
-    fireEvent.click(trigger!);
+    await openDelete();
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("dialog")).toBeNull();
 
-    expect(calls.deletes).toEqual([]);
+    expect(deletes).toEqual([]);
     expect(onNewChat).not.toHaveBeenCalled();
-    expect(threadsMock.refetchThreads).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("confirming deletes: the DELETE fires exactly once, the active conversation resets, the list refetches", async () => {
-    const { calls } = stubThreadFetch();
+    const { deletes, fetchMock } = stubThreadFetch();
     const onNewChat = vi.fn();
     renderSidebarWith({ activeThreadId: "t-1", onNewChat });
 
-    const [trigger] = screen.getAllByRole("button", {
-      name: "Delete conversation Flight research",
-    });
-    fireEvent.click(trigger!);
+    await openDelete();
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" }));
-    await waitFor(() => expect(calls.deletes).toEqual(["/api/threads/t-1"]));
-    expect(calls.deletes).toHaveLength(1);
+    await waitFor(() => expect(deletes).toEqual(["/api/threads/t-1"]));
+    expect(deletes).toHaveLength(1);
     // The deleted thread was the active one — the surface starts a new
     // chat exactly as the old confirm-gated flow did.
     expect(onNewChat).toHaveBeenCalledTimes(1);
-    expect(threadsMock.refetchThreads).toHaveBeenCalled();
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
     // The dialog closes on any outcome.
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
-  it("closing the confirm returns focus to the row's Delete trigger", () => {
+  it("closing the confirm returns focus to the row actions", async () => {
     stubThreadFetch();
     renderSidebarWith();
 
-    const [trigger] = screen.getAllByRole("button", {
-      name: "Delete conversation Flight research",
-    });
-    trigger!.focus();
-    fireEvent.click(trigger!);
+    const trigger = await openDelete();
     expect(document.activeElement).not.toBe(trigger);
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" }));
     expect(document.activeElement).toBe(trigger);
@@ -334,19 +313,21 @@ describe("AgentSidebar — missions section", () => {
   }
 
   beforeEach(() => {
-    threadsMock.threads = [
-      { id: "t-regular", name: "Regular conversation" },
-      { id: "t-mission", name: "Worker run" },
-    ];
-    threadsMock.refetchThreads.mockClear();
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+      threads: [
+        { id: "t-regular", name: "Regular conversation" },
+        { id: "t-mission", name: "Worker run" },
+      ],
+      nextCursor: null,
+    })));
   });
 
   afterEach(() => {
     cleanup();
-    threadsMock.threads = [];
+    vi.unstubAllGlobals();
   });
 
-  it("filters mission threads out of the conversation list", () => {
+  it("filters mission threads out of the conversation list", async () => {
     render(
       <AgentSidebar
         {...sidebarProps({
@@ -358,21 +339,23 @@ describe("AgentSidebar — missions section", () => {
       />,
     );
 
-    expect(screen.getAllByText("Regular conversation").length).toBeGreaterThan(0);
+    expect(await screen.findByText("Regular conversation")).toBeTruthy();
     expect(screen.queryByText("Worker run")).toBeNull();
   });
 
-  it("hides the section when missions are not configured", () => {
+  it("hides the section when missions are not configured", async () => {
     render(
       <AgentSidebar
         {...sidebarProps({
           agents: [healthyAgent()],
+          activeAgent: healthyAgent().id,
           missions: [mission()],
           missionsEnabled: false,
         })}
       />,
     );
-    expect(screen.queryByText("Missions")).toBeNull();
+    await screen.findByText("Regular conversation");
+    expect(screen.queryByRole("tab", { name: "Missions" })).toBeNull();
   });
 
   it("selects a mission from the sidebar", () => {
@@ -384,6 +367,7 @@ describe("AgentSidebar — missions section", () => {
           activeAgent: healthyAgent().id,
           missions: [mission()],
           missionsEnabled: true,
+          tab: "missions",
           onSelectMission,
         })}
       />,
@@ -393,5 +377,96 @@ describe("AgentSidebar — missions section", () => {
       screen.getAllByRole("button", { name: /Mission: five drafts/ })[0]!,
     );
     expect(onSelectMission).toHaveBeenCalledWith("m1");
+  });
+
+  it("announces mission attention and moves between tabs with the arrow keys", () => {
+    const onTabChange = vi.fn();
+    const props = sidebarProps({
+      missions: [mission({ status: "blocked" })], missionsEnabled: true, onTabChange,
+    });
+    const view = render(<AgentSidebar {...props} />);
+    const chat = screen.getByRole("tab", { name: "Chat" });
+    const missions = screen.getByRole("tab", { name: "Missions, 1 mission needs attention" });
+    expect(chat.getAttribute("aria-selected")).toBe("true");
+    expect(screen.queryByRole("button", { name: "New mission" })).toBeNull();
+    fireEvent.keyDown(chat, { key: "ArrowRight" });
+    expect(onTabChange).toHaveBeenCalledWith("missions");
+    expect(document.activeElement).toBe(missions);
+    view.rerender(<AgentSidebar {...props} tab="missions" />);
+    expect(missions.getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("button", { name: "New mission" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "New chat" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Knowledge bases" }).getAttribute("href")).toBe("/knowledge");
+  });
+});
+
+describe("AgentSidebar — navigation", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it("shows every agent in the main list and keeps all-agent search alphabetical", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ threads: [], nextCursor: null })));
+    const onSelectAgent = vi.fn();
+    const agents = [
+      { ...healthyAgent(), id: "zebra", name: "Zebra" },
+      { ...healthyAgent(), id: "atlas", name: "Atlas", description: "Researches freight routes" },
+      { ...healthyAgent(), id: "lumen", name: "Lumen" },
+      { ...healthyAgent(), id: "cove", name: "Cove" },
+      { ...healthyAgent(), id: "birch", name: "Birch" },
+    ];
+    const props = sidebarProps({ agents, activeAgent: "zebra", onSelectAgent });
+    const view = render(<AgentSidebar {...props} />);
+    await screen.findByText("No conversations yet");
+    const list = screen.getByRole("list", { name: "Agents by recent use" });
+    expect(within(list).getAllByText(/^(Atlas|Birch|Cove|Lumen|Zebra)$/).map((row) => row.textContent))
+      .toEqual(["Zebra", "Atlas", "Lumen", "Cove", "Birch"]);
+    list.scrollTop = 70;
+    fireEvent.click(screen.getByRole("button", { name: "All agents 5" }));
+    const browser = screen.getByRole("region", { name: "All agents" });
+    expect(within(browser).getByRole("link", { name: "Knowledge bases" }).getAttribute("href")).toBe("/knowledge");
+    expect(within(browser).getAllByText(/^(Atlas|Birch|Cove|Lumen|Zebra)$/).map((row) => row.textContent))
+      .toEqual(["Atlas", "Birch", "Cove", "Lumen", "Zebra"]);
+    const search = within(browser).getByRole("searchbox", { name: "Search agents" });
+    expect(document.activeElement).toBe(search);
+    fireEvent.change(search, { target: { value: "freight" } });
+    expect(within(browser).getAllByRole("listitem")).toHaveLength(1);
+    fireEvent.click(within(browser).getByRole("button", { name: /Atlas/ }));
+    expect(onSelectAgent).toHaveBeenCalledWith("atlas");
+    view.rerender(<AgentSidebar {...props} activeAgent="atlas" />);
+    expect(list.scrollTop).toBe(0);
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    expect(screen.getByText("Atlas")).toBeTruthy();
+    expect(screen.getByText("Zebra")).toBeTruthy();
+    await screen.findByText("No conversations yet");
+  });
+
+  it("labels agent creation, catalog browsing and knowledge bases", () => {
+    render(<AgentSidebar {...sidebarProps()} />);
+    const agents = within(screen.getByRole("region", { name: "Agents" }));
+    expect(agents.getByRole("link", { name: "Knowledge bases" }).getAttribute("href")).toBe("/knowledge");
+    const add = agents.getByRole("button", { name: "Add agent" });
+    fireEvent.keyDown(add, { key: "ArrowDown" });
+    const menu = screen.getByRole("menu", { name: "Add agent" });
+    const create = within(menu).getByRole("menuitem", { name: "Create an agent" });
+    const catalog = within(menu).getByRole("menuitem", { name: "Browse catalog" });
+    expect(create.getAttribute("href")).toBe("/agents?add=1");
+    expect(catalog.getAttribute("href")).toBe("/app/catalog");
+    expect(document.activeElement).toBe(create);
+    fireEvent.keyDown(create, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(catalog);
+    fireEvent.keyDown(catalog, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(add);
+  });
+
+  it("places the collapsed Knowledge bases shortcut with the chat actions", () => {
+    render(<AgentSidebar {...sidebarProps({ collapsed: true, missionsEnabled: true })} />);
+    const rail = within(screen.getByRole("complementary", { name: "Collapsed sidebar" }));
+    const chat = within(rail.getByRole("tabpanel", { name: "Chat" }));
+    const link = chat.getByRole("link", { name: "Knowledge bases" });
+    expect(link.getAttribute("href")).toBe("/knowledge");
+    expect(link.getAttribute("title")).toBe("Knowledge bases");
   });
 });

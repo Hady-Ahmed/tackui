@@ -6,7 +6,8 @@ import { MODEL_ID, PROVIDER_URL } from "./scenario.mjs";
 async function openSetup(page: Page) {
   const sidebar = page.getByRole("button", { name: "Open sidebar", exact: true });
   if (await sidebar.isVisible()) await sidebar.click();
-  await page.getByRole("button", { name: "New mission", exact: true }).click();
+  await page.getByRole("tab", { name: /^Missions/ }).click();
+  await page.getByRole("tabpanel", { name: /^Missions/ }).getByRole("button", { name: "New mission", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "New mission" });
   await dialog.getByLabel("Model", { exact: true }).selectOption({ label: MODEL_ID });
   await expect(dialog.getByLabel("Agent", { exact: true })).toHaveCount(0);
@@ -76,7 +77,7 @@ for (const change of ["keep", "deselect", "remove upstream"] as const) {
       await expect(page.getByRole("checkbox", { name: "new_tool", exact: true })).not.toBeChecked();
       await page.getByRole("button", { name: "Cancel", exact: true }).click();
     }
-    await page.getByRole("tab", { name: "Chat", exact: true }).click();
+    await page.getByRole("main").getByRole("tab", { name: "Chat", exact: true }).click();
     await page.getByRole("button", { name: "Approve and continue", exact: true }).click();
     await expect.poll(async () => (await detail(page, mission)).mission.status).toBe("completed");
     expect(await calls()).toEqual(change === "keep" ? [...before, "write_order"] : before);

@@ -68,6 +68,7 @@ type StubOptions = {
   create?: RouteOutcome | RouteOutcome[];
   /** PATCH /api/catalog/[id] — the create/update form's edit or the row toggle. */
   patch?: RouteOutcome | RouteOutcome[];
+  probe?: RouteOutcome;
   templateDelete?: { status: number; body?: unknown };
   takedown?: { status: number; body?: unknown };
   dismiss?: { status: number; body?: unknown };
@@ -119,6 +120,9 @@ function stubFetch(options: StubOptions) {
       calls.reportGets += 1;
       return json(options.reports ?? []);
     }
+    if (url === "/api/agents/reachability-probe" && method === "POST" && options.probe) {
+      return respond(options.probe);
+    }
     const catalogId = url.match(/^\/api\/catalog\/([^/]+)$/);
     if (catalogId && method === "GET") {
       calls.detailGets.push(catalogId[1]!);
@@ -160,6 +164,11 @@ function renderAdmin() {
   return render(<CatalogAdmin />);
 }
 
+function renderReports() {
+  renderAdmin();
+  fireEvent.click(screen.getByRole("button", { name: /^Reports/ }));
+}
+
 /**
  * The desktop templates table. jsdom applies no CSS, so the `md:hidden`
  * mobile card list renders alongside it — row-action queries scope to the
@@ -167,6 +176,12 @@ function renderAdmin() {
  */
 function templateTable() {
   return within(screen.getByRole("table", { name: "Catalog templates" }));
+}
+
+function confirmListUnpublish(button = templateTable().getByRole("button", { name: "Unpublish" })) {
+  fireEvent.click(button);
+  const dialog = screen.getByRole("dialog", { name: /^Unpublish/ });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Unpublish" }));
 }
 
 afterEach(() => {
@@ -177,7 +192,7 @@ afterEach(() => {
 describe("CatalogAdmin — the open reports queue (#415)", () => {
   it("renders open reports: reporter, reason label + note, listing link, date, both actions", async () => {
     stubFetch({ templates: TEMPLATES, reports: [REPORT] });
-    renderAdmin();
+    renderReports();
 
     expect(await screen.findByText("Open reports (1)")).toBeTruthy();
     expect(screen.getByText("Ada Lovelace")).toBeTruthy();
@@ -192,7 +207,7 @@ describe("CatalogAdmin — the open reports queue (#415)", () => {
 
   it("an empty queue states so (the list IS the queue — nothing hidden)", async () => {
     stubFetch({ templates: TEMPLATES, reports: [] });
-    renderAdmin();
+    renderReports();
 
     // The header reads "Open reports (0)" even while the fetch is in
     // flight (the array starts empty), so it can't be the awaited
@@ -209,7 +224,7 @@ describe("CatalogAdmin — the open reports queue (#415)", () => {
       templates: TEMPLATES,
       reports: [{ ...REPORT, listingName: null, listingSlug: null, sourceAgentId: null }],
     });
-    renderAdmin();
+    renderReports();
 
     await screen.findByText("Open reports (1)");
     expect(screen.getByText("Unknown listing")).toBeTruthy();
@@ -219,7 +234,7 @@ describe("CatalogAdmin — the open reports queue (#415)", () => {
 
   it("Takedown listing opens the styled ask with the #414 copy; confirming calls the publish DELETE by the AGENT id and refetches the queue", async () => {
     const { calls } = stubFetch({ templates: TEMPLATES, reports: [REPORT] });
-    renderAdmin();
+    renderReports();
 
     // The row's click only OPENS the ask — no route call yet.
     fireEvent.click(await screen.findByRole("button", { name: "Takedown listing" }));
@@ -241,7 +256,7 @@ describe("CatalogAdmin — the open reports queue (#415)", () => {
 
   it("Cancel and Escape on the takedown ask never call the route", async () => {
     const { calls } = stubFetch({ templates: TEMPLATES, reports: [REPORT] });
-    renderAdmin();
+    renderReports();
 
     fireEvent.click(await screen.findByRole("button", { name: "Takedown listing" }));
     fireEvent.click(
@@ -263,7 +278,7 @@ describe("CatalogAdmin — the open reports queue (#415)", () => {
 
   it("Dismiss PATCHes status dismissed and refetches the queue", async () => {
     const { calls } = stubFetch({ templates: TEMPLATES, reports: [REPORT] });
-    renderAdmin();
+    renderReports();
 
     fireEvent.click(await screen.findByRole("button", { name: "Dismiss" }));
     await waitFor(() =>
@@ -278,7 +293,7 @@ describe("CatalogAdmin — the open reports queue (#415)", () => {
       reports: [REPORT],
       takedown: { status: 500, body: { error: "Couldn't unpublish the listing — please try again." } },
     });
-    renderAdmin();
+    renderReports();
 
     fireEvent.click(await screen.findByRole("button", { name: "Takedown listing" }));
     fireEvent.click(
@@ -300,7 +315,7 @@ describe("CatalogAdmin — the open reports queue (#415)", () => {
       reports: [REPORT],
       dismiss: { status: 409, body: { error: "This report was already resolved." } },
     });
-    renderAdmin();
+    renderReports();
 
     fireEvent.click(await screen.findByRole("button", { name: "Dismiss" }));
     await screen.findByText(/this report was already resolved\./i);
@@ -342,7 +357,7 @@ describe("CatalogAdmin — the open reports queue (#415)", () => {
       return json({ error: `unrouted fetch: ${method} ${url}` }, 500);
     });
     vi.stubGlobal("fetch", fetchMock);
-    renderAdmin();
+    renderReports();
 
     const takedowns = await screen.findAllByRole("button", { name: "Takedown listing" });
     const dismisses = screen.getAllByRole("button", { name: "Dismiss" });
@@ -695,6 +710,77 @@ describe("CatalogAdmin — template handler transport failures (#549)", () => {
     );
   }
 
+  it("previews the listing live, keeps the editor draft across Reports, and saves it unpublished", async () => {
+    const { fetchMock, calls } = stubFetch({ reports: [REPORT] });
+    renderAdmin();
+    expect(screen.queryByRole("heading", { name: /Open reports/ })).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: "+ New template" }));
+    fillNewTemplateForm();
+
+    const preview = within(screen.getByRole("region", { name: "Catalog card preview" }));
+    expect(preview.getByRole("heading", { name: "New Bot" })).toBeTruthy();
+    expect(preview.getByText("Does new things")).toBeTruthy();
+    expect(preview.getByText("A brand new agent.")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Reports/ }));
+    expect(await screen.findByRole("heading", { name: "Open reports (1)" })).toBeTruthy();
+    expect(screen.queryByRole("form", { name: "New platform template" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Platform templates" }));
+    expect(screen.getByRole("heading", { name: "New Bot" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
+    await waitFor(() => expect(calls.creates).toBe(1));
+    const request = fetchMock.mock.calls.find(([, init]) => init?.method === "POST");
+    expect(JSON.parse(String(request?.[1]?.body))).toMatchObject({ name: "New Bot", isActive: false });
+    await waitFor(() => expect(screen.queryByRole("form", { name: "New platform template" })).toBeNull());
+  });
+
+  it("shows Endpoint reachable in Connection and keeps the HTTP detail on hover", async () => {
+    stubFetch({ probe: { status: 200, body: { ok: true, message: "Server reachable (HTTP 405)" } } });
+    renderAdmin();
+    fireEvent.click(await screen.findByRole("button", { name: "+ New template" }));
+    fillNewTemplateForm();
+
+    const connection = within(screen.getByRole("region", { name: "Connection" }));
+    fireEvent.click(connection.getByRole("button", { name: "Test connection" }));
+    const result = await connection.findByText(/Endpoint reachable/);
+    expect(result.getAttribute("title")).toBe("Server reachable (HTTP 405)");
+    expect(screen.getByText("Advanced").closest("details")?.open).toBe(false);
+  });
+
+  it("names the template and pauses the row action until unpublish is confirmed", async () => {
+    const { calls } = stubFetch({ templates: TEMPLATES });
+    renderAdmin();
+    await screen.findAllByText("Flight Finder");
+
+    fireEvent.click(templateTable().getByRole("button", { name: "Unpublish" }));
+    const ask = screen.getByRole("dialog", { name: 'Unpublish "Flight Finder"' });
+    expect(ask.textContent).toContain("their runs pause until you publish the template again");
+    expect(calls.patches).toEqual([]);
+    fireEvent.click(within(ask).getByRole("button", { name: "Cancel" }));
+    expect(calls.patches).toEqual([]);
+
+    confirmListUnpublish();
+    await waitFor(() => expect(calls.patches).toEqual([{ id: "tpl-1", body: { isActive: false } }]));
+  });
+
+  it("confirms an unpublish from the editor before saving the other edits", async () => {
+    const { calls } = stubFetch({ templates: TEMPLATES });
+    renderAdmin();
+    await screen.findAllByText("Flight Finder");
+    fireEvent.click(templateTable().getByRole("button", { name: "Edit" }));
+    fireEvent.change(screen.getByPlaceholderText("Find cheap flights across airlines"), { target: { value: "A revised tagline" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "Published in the catalog" }));
+    fireEvent.click(screen.getByRole("button", { name: "Unpublish and save" }));
+    expect(calls.patches).toEqual([]);
+
+    const ask = screen.getByRole("dialog", { name: 'Unpublish "Flight Finder"' });
+    fireEvent.click(within(ask).getByRole("button", { name: "Unpublish and save" }));
+    await waitFor(() => expect(calls.patches).toEqual([{
+      id: "tpl-1",
+      body: expect.objectContaining({ isActive: false, tagline: "A revised tagline" }),
+    }]));
+  });
+
   it("a rejected create POST keeps the form open with its values and the transport band — a retry re-fires", async () => {
     const { calls } = stubFetch({
       templates: [],
@@ -705,7 +791,7 @@ describe("CatalogAdmin — template handler transport failures (#549)", () => {
     fireEvent.click(await screen.findByRole("button", { name: "+ New template" }));
     fillNewTemplateForm();
 
-    fireEvent.click(screen.getByRole("button", { name: "Publish template" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
     await screen.findByText("Couldn't reach the server — please try again.");
     // The write never landed — the form stays open with the typed values.
     expect(
@@ -713,7 +799,7 @@ describe("CatalogAdmin — template handler transport failures (#549)", () => {
     ).toBe("New Bot");
     // The busy lock lifted, so the same button is actionable again.
     const submit = screen.getByRole("button", {
-      name: "Publish template",
+      name: "Save draft",
     }) as HTMLButtonElement;
     expect(submit.disabled).toBe(false);
     expect(calls.creates).toBe(1);
@@ -737,11 +823,11 @@ describe("CatalogAdmin — template handler transport failures (#549)", () => {
     fireEvent.click(await screen.findByRole("button", { name: "+ New template" }));
     fillNewTemplateForm();
 
-    fireEvent.click(screen.getByRole("button", { name: "Publish template" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
     await waitFor(() => expect(calls.creates).toBe(1));
     await waitFor(() => expect(calls.templateGets).toBe(2));
     // The save succeeded — the form closed…
-    expect(screen.queryByRole("button", { name: "Publish template" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save draft" })).toBeNull();
     // …and the failed refresh owns only its own (list) band; the form's
     // action band was reset on success, so nothing competes with it
     // (#582 split).
@@ -759,11 +845,11 @@ describe("CatalogAdmin — template handler transport failures (#549)", () => {
     renderAdmin();
 
     await screen.findAllByText("Flight Finder");
-    fireEvent.click(templateTable().getByRole("button", { name: "Unpublish" }));
+    confirmListUnpublish();
     await screen.findByText("Couldn't reach the server — please try again.");
     expect(calls.patches).toEqual([{ id: "tpl-1", body: { isActive: false } }]);
 
-    fireEvent.click(templateTable().getByRole("button", { name: "Unpublish" }));
+    confirmListUnpublish();
     await waitFor(() => expect(calls.patches).toHaveLength(2));
     // Success refetches the table (the initial mount GET was the first).
     await waitFor(() => expect(calls.templateGets).toBe(2));
@@ -778,7 +864,7 @@ describe("CatalogAdmin — template handler transport failures (#549)", () => {
     renderAdmin();
 
     await screen.findAllByText("Flight Finder");
-    fireEvent.click(templateTable().getByRole("button", { name: "Unpublish" }));
+    confirmListUnpublish();
     await screen.findByText("Publish state is locked.");
   });
 
@@ -819,7 +905,7 @@ describe("CatalogAdmin — template handler transport failures (#549)", () => {
     await screen.findAllByText("Weather Bot");
     const toggles = templateTable().getAllByRole("button", { name: "Unpublish" });
     expect(toggles).toHaveLength(2);
-    fireEvent.click(toggles[0]!);
+    confirmListUnpublish(toggles[0]!);
     await waitFor(() =>
       expect((toggles[0] as HTMLButtonElement).disabled).toBe(true),
     );
@@ -851,12 +937,12 @@ describe("CatalogAdmin — template handler transport failures (#549)", () => {
     renderAdmin();
 
     await screen.findAllByText("Flight Finder");
-    fireEvent.click(templateTable().getByRole("button", { name: "Unpublish" }));
+    confirmListUnpublish();
     expect(
       await screen.findByText("Couldn't reach the server — please try again."),
     ).toBeTruthy();
 
-    fireEvent.click(templateTable().getByRole("button", { name: "Unpublish" }));
+    confirmListUnpublish();
     await waitFor(() => expect(calls.patches).toHaveLength(2));
     // The attempt-start clear plus a clean success leaves no stale band.
     await waitFor(() =>
@@ -935,18 +1021,18 @@ describe("CatalogAdmin — template handler transport failures (#549)", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "+ New template" }));
     fillNewTemplateForm();
-    fireEvent.click(screen.getByRole("button", { name: "Publish template" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
     expect(
       await screen.findByText("slug: template slugs must be unique"),
     ).toBeTruthy();
 
     // The toggle succeeds and refetches the list. That refetch owns only
     // the list band — the still-open form's rejection reason must stay.
-    fireEvent.click(templateTable().getByRole("button", { name: "Unpublish" }));
+    confirmListUnpublish();
     await waitFor(() => expect(calls.templateGets).toBe(2));
     expect(screen.getByText("slug: template slugs must be unique")).toBeTruthy();
     // Still open with the invalid values, and no list-error band.
-    expect(screen.getByRole("button", { name: "Publish template" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Save draft" })).toBeTruthy();
     expect(screen.queryByText("Couldn't load the templates.")).toBeNull();
     expect(
       screen.queryByText("Couldn't reach the server — please try again."),
@@ -984,7 +1070,7 @@ describe("CatalogAdmin — template handler transport failures (#549)", () => {
     expect(await screen.findByText("Couldn't load the templates.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "+ New template" }));
     fillNewTemplateForm();
-    fireEvent.click(screen.getByRole("button", { name: "Publish template" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
     expect(
       await screen.findByText("slug: template slugs must be unique"),
     ).toBeTruthy();
@@ -1016,12 +1102,12 @@ describe("CatalogAdmin — template handler transport failures (#549)", () => {
     await screen.findAllByText("Flight Finder");
 
     fireEvent.click(screen.getByRole("button", { name: "+ New template" }));
-    fireEvent.click(templateTable().getByRole("button", { name: "Unpublish" }));
+    confirmListUnpublish();
     expect(await screen.findByText("Publish state is locked.")).toBeTruthy();
 
     // Retry the same row while the form is still open; the success and
     // refetch must retire the stale failure band.
-    fireEvent.click(templateTable().getByRole("button", { name: "Unpublish" }));
+    confirmListUnpublish();
     await waitFor(() => expect(calls.patches).toHaveLength(2));
     await waitFor(() => expect(calls.templateGets).toBe(2));
     await waitFor(() =>
@@ -1042,12 +1128,12 @@ describe("CatalogAdmin — template handler transport failures (#549)", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "+ New template" }));
     fillNewTemplateForm();
-    fireEvent.click(screen.getByRole("button", { name: "Publish template" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
     expect(
       await screen.findByText("slug: template slugs must be unique"),
     ).toBeTruthy();
 
-    fireEvent.click(templateTable().getByRole("button", { name: "Unpublish" }));
+    confirmListUnpublish();
     expect(
       await screen.findByText("Couldn't reach the server — please try again."),
     ).toBeTruthy();
@@ -1100,7 +1186,7 @@ describe("CatalogAdmin — templates are cards on mobile, a table on desktop (#6
     await screen.findAllByText("Flight Finder");
 
     const cards = screen.getByRole("list", { name: "Catalog template cards" });
-    fireEvent.click(within(cards).getByRole("button", { name: "Unpublish" }));
+    confirmListUnpublish(within(cards).getByRole("button", { name: "Unpublish" }));
 
     await waitFor(() =>
       expect(calls.patches).toEqual([{ id: "tpl-1", body: { isActive: false } }]),

@@ -22,8 +22,17 @@ vi.mock("@/lib/agents/builder", async (importOriginal) => {
   };
 });
 
+const mockGetCredentialDecrypted = vi.fn();
+vi.mock("@/lib/credentials/credential-store", () => ({
+  getCredentialDecrypted: (...a: unknown[]) => mockGetCredentialDecrypted(...a),
+}));
+
 import { GET } from "./route";
 import { AgentosError } from "@/lib/agents/builder";
+
+const configRequest = (includeKey = false) => new Request(
+  `http://localhost/api/knowledge/config${includeKey ? "?includeKey=1" : ""}`,
+);
 
 function memberUser() {
   return { id: "user-1", role: "member", name: "u", email: null, orgId: "org-1" };
@@ -37,9 +46,10 @@ beforeEach(() => {
 describe("GET /api/knowledge/config", () => {
   it("returns 401 when not signed in", async () => {
     mockGetCurrentUser.mockImplementation(async () => null);
-    const res = await GET();
+    const res = await GET(configRequest());
     expect(res.status).toBe(401);
     expect(mockFetchKnowledgeConfig).not.toHaveBeenCalled();
+    expect(mockGetCredentialDecrypted).not.toHaveBeenCalled();
   });
 
   it("enforces the agentRead rate limit", async () => {
@@ -47,7 +57,7 @@ describe("GET /api/knowledge/config", () => {
     vi.mocked(checkUserLimit).mockReturnValueOnce(
       new Response("Rate limited", { status: 429 }) as never,
     );
-    const res = await GET();
+    const res = await GET(configRequest());
     expect(res.status).toBe(429);
   });
 
@@ -57,7 +67,7 @@ describe("GET /api/knowledge/config", () => {
       provider: "openai",
       model: "text-embedding-3-small",
     });
-    const res = await GET();
+    const res = await GET(configRequest());
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body).toEqual({
@@ -67,6 +77,26 @@ describe("GET /api/knowledge/config", () => {
     });
   });
 
+  it.each([true, false])("reports only whether the viewer's key is present (%s)", async (connected) => {
+    mockFetchKnowledgeConfig.mockResolvedValue({
+      enabled: true,
+      provider: "openai",
+      model: "text-embedding-3-small",
+    });
+    mockGetCredentialDecrypted.mockResolvedValue(connected ? { api_key: "preview-test-key" } : null);
+
+    const res = await GET(configRequest(true));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(await res.json()).toEqual({
+      enabled: true,
+      provider: "openai",
+      model: "text-embedding-3-small",
+      key: { label: "OpenAI", connected },
+    });
+    expect(mockGetCredentialDecrypted).toHaveBeenCalledWith("user-1", "openai");
+  });
+
   it("proxies the disabled/unsupported signals too — the form owns the distinction", async () => {
     mockFetchKnowledgeConfig.mockResolvedValue({
       enabled: false,
@@ -74,7 +104,7 @@ describe("GET /api/knowledge/config", () => {
       model: "",
       unsupported: true,
     });
-    const res = await GET();
+    const res = await GET(configRequest());
     expect(res.status).toBe(200);
     const body = await res.json();
     // Pass-through, NOT remapped: unsupported stays its own field so the
@@ -91,7 +121,7 @@ describe("GET /api/knowledge/config", () => {
     mockFetchKnowledgeConfig.mockRejectedValue(
       new AgentosError(503, "agentos down"),
     );
-    const res = await GET();
+    const res = await GET(configRequest());
     expect(res.status).toBe(503);
     const body = await res.json();
     expect(body.error).toBe("agentos down");
@@ -99,7 +129,7 @@ describe("GET /api/knowledge/config", () => {
 
   it("returns 502 for unexpected errors", async () => {
     mockFetchKnowledgeConfig.mockRejectedValue(new Error("boom"));
-    const res = await GET();
+    const res = await GET(configRequest());
     expect(res.status).toBe(502);
     const body = await res.json();
     expect(body.error).toContain("unavailable");

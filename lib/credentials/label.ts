@@ -16,6 +16,8 @@
  * "openai" → "OpenAI", "tavily" → "Tavily", "azure_openai" →
  * "Azure OpenAI", "z-ai" → "Z AI".
  */
+export const CREDENTIALS_PAGE_LABEL = "API keys & tokens";
+
 const LABEL_ACRONYMS: Record<string, string> = {
   ai: "AI",
   api: "API",
