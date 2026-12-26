@@ -701,10 +701,10 @@ the agent editor or the agents table.
   has its own copy" message, since the install endpoint never re-syncs
   and the sync (#434) is a separate, installer-initiated affordance),
   and the knowledge preview. Installed cards offer **Open in chat** for
-  the workspace's own agent. If the saved credential field names lack
-  a required model, embedding, or toolkit key, the card offers **Add API
-  key** and links to that provider on the API keys page. This is a
-  presence check. The run gate still validates dependencies. Installers
+  the workspace's own agent. If setup is still needed, the card offers
+  **Finish setup** and opens the chat checklist. Personal keys and tokens
+  link to **API keys & tokens**. Account sign-ins link to **Connections**.
+  The run gate validates dependencies before sending. Installers
   can use **Change knowledge base** on an unlocked catalog card or Agents
   row to pick a workspace base, detach it, or open the documents.
 - **The installer card's knowledge preview** — fetched lazily per

@@ -36,6 +36,7 @@
  * instead of leaving a dead button.
  */
 
+import { CREDENTIALS_PAGE_LABEL } from "@/lib/credentials/label";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { ExpandableText } from "@/components/expandable-text";
@@ -817,7 +818,7 @@ function KbCurationPanel({
     addDocsRef.current?.focus();
   };
 
-  /** Every action error flows through here so the "Manage keys →" flag
+  /** Every action error flows through here so the "Manage API keys & tokens →" flag
    *  can only ride the error that earned it: the upload's key-gate 400
    *  (its body carries the route's structured code). Any other error —
    *  client-side validation, a delete failure, a network blip — clears
@@ -924,7 +925,7 @@ function KbCurationPanel({
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         // The key-gate 400's structured code earns the banner its
-        // "Manage keys →" link; every other status renders plain.
+        // "Manage API keys & tokens →" link; every other status renders plain.
         setActionError(
           extractErrorMessage(data, `Upload failed (${res.status})`),
           hasKbEmbeddingKeyMissingCode(data),
@@ -1148,7 +1149,7 @@ function KbCurationPanel({
                 href="/app/credentials"
                 className="font-medium underline underline-offset-2 hover:opacity-80"
               >
-                Manage keys →
+                Manage {CREDENTIALS_PAGE_LABEL} →
               </Link>
             </>
           )}
@@ -1191,7 +1192,7 @@ function KbCurationPanel({
                   rel="noreferrer"
                   className="font-medium underline underline-offset-2 hover:opacity-80"
                 >
-                  Manage keys
+                  Manage {CREDENTIALS_PAGE_LABEL}
                 </Link>
               )}
               <button

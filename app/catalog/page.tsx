@@ -179,8 +179,7 @@ function PublicCatalogCard({
           // made — the card must distinguish this from the platform
           // model's managed-plugin framing.
           <p className="mb-3 text-xs text-zinc-400">
-            You install your own copy — it runs with your own API keys. The
-            recipe stays the author&apos;s.
+            Your copy uses your own API keys or tokens. The recipe stays the author&apos;s.
           </p>
         )}
         <Link

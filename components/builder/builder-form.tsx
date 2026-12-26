@@ -35,6 +35,7 @@
  * the agent can run").
  */
 
+import { CREDENTIALS_PAGE_LABEL } from "@/lib/credentials/label";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import type { PublicAgent } from "@/lib/agents/agents.config";
@@ -1626,7 +1627,7 @@ function KeyForm({
               href="/app/credentials"
               className="underline"
             >
-              Manage your API keys →
+              Manage {CREDENTIALS_PAGE_LABEL} →
             </Link>
           </p>
         </div>

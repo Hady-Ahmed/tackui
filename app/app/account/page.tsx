@@ -6,9 +6,10 @@ import { useRouter } from "next/navigation";
 import { BackToChat } from "@/components/back-to-chat";
 import { authClient } from "@/lib/auth/auth-client";
 import { useAuthConfig } from "@/lib/auth/use-auth-config";
+import { CREDENTIALS_PAGE_LABEL } from "@/lib/credentials/label";
 
 const accountLinks = [
-  { href: "/app/credentials?from=account", label: "API keys", description: "Provider keys your agents use to run." },
+  { href: "/app/credentials?from=account", label: CREDENTIALS_PAGE_LABEL, description: "Personal keys and tokens your agents use." },
   { href: "/app/connections?from=account", label: "Connections", description: "External accounts your agents can use." },
 ];
 

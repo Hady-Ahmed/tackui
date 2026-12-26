@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: Rename API keys to API keys & tokens.** This page holds personal
+  API keys and approved MCP tokens. Connections stays separate for account sign-ins.
+
 - **Changed: The builder’s MCP picker shows saved workspace tokens.** The
   catalog publish form explains which servers require a personal token from
   each installer.
@@ -48,11 +51,11 @@ All notable changes to this project will be documented in this file. The format 
 - **Changed: Put Knowledge bases next to Agents.** The sidebar shortcut opens
   the workspace library from the Agents area.
 
-- **Changed: Return from API keys and Connections to Account settings.**
+- **Changed: Return from API keys & tokens and Connections to Account settings.**
   Both pages show **Back to settings** when opened from Account settings.
 
 - **Added: Account settings.** Edit your display name, see your sign-in email,
-  and open API keys and Connections from one page. Workspace creation and
+  and open API keys & tokens and Connections from one page. Workspace creation and
   billing now live in the workspace switcher.
 
 - **Changed: Clarify workspace joins and permission changes.** After accepting
@@ -117,7 +120,7 @@ All notable changes to this project will be documented in this file. The format 
 
 - **Changed: Publish and launch agents from the catalog flow.** Publish from
   the editor with a live card preview, then open the exact listing. Installed
-  cards link to chat or to the API keys the agent requires.
+  cards link to chat or to setup for the keys the agent requires.
 
 - **Fixed: Close the agent editor in place.** A single Close editor control
   returns to the Agents list, and Back to chat still opens the original conversation.

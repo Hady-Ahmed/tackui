@@ -1,5 +1,6 @@
 "use client";
 
+import { CREDENTIALS_PAGE_LABEL } from "@/lib/credentials/label";
 import { useEffect, useId, useState, type ReactNode } from "react";
 import {
   filterTools, groupModelsByProvider, groupToolsByToolkit, modelKeyState, toolKeyState,
@@ -131,7 +132,7 @@ export function MissionSetupFields({
         {modelKey?.status === "missing" && (
           <p className="text-xs text-amber-700 dark:text-amber-300">
             This model needs your {modelKey.providerLabel} key.{" "}
-            <a className="underline" href="/app/credentials" target="_blank" rel="noreferrer">Open credentials</a>
+            <a className="underline" href="/app/credentials" target="_blank" rel="noreferrer">Open {CREDENTIALS_PAGE_LABEL}</a>
           </p>
         )}
         <p className="text-xs text-zinc-500 dark:text-zinc-400">Your model provider bills usage through your configured account.</p>

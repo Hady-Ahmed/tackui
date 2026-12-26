@@ -298,9 +298,9 @@ describe("POST /api/kb/[id]/content — authz and forwarding", () => {
     expect(res.status).toBe(400);
     const body = (await res.json()) as { error: string; code?: string };
     expect(body.error).toContain("OpenAI");
-    expect(body.error).toContain("API keys");
+    expect(body.error).toContain("API keys & tokens");
     // The structured code is the clients' discriminator for the banner's
-    // "Manage keys →" link (/app/credentials) — the ONLY coded response
+    // "Manage API keys & tokens →" link (/app/credentials) — the ONLY coded response
     // this route issues (#485).
     expect(body.code).toBe("KB_EMBEDDING_KEY_MISSING");
     expect(mockUploadKnowledgeContent).not.toHaveBeenCalled();

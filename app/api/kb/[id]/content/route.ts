@@ -44,6 +44,7 @@ import {
   prettifyProviderLabel,
   providerForDepKey,
 } from "@/lib/credentials/catalog";
+import { CREDENTIALS_PAGE_LABEL } from "@/lib/credentials/label";
 import { resolveCuratedKb, resolveKb } from "../../kb-authz";
 import { logError } from "@/lib/log/error";
 
@@ -336,12 +337,12 @@ export async function POST(
   if (!embeddingKey) {
     // This 400 is ONLY the key-missing case, so a dedicated structured
     // code is a clean discriminator: the upload banners pair the copy
-    // with a "Manage keys →" link to /app/credentials (the chat 402
+    // with a "Manage API keys & tokens →" link to /app/credentials (the chat 402
     // banner's affordance). Every other error on this route stays
     // code-less — the link must never ride a validation failure.
     return NextResponse.json(
       {
-        error: `This knowledge base embeds with your own ${providerLabel} key — connect one in API keys and try again.`,
+        error: `This knowledge base embeds with your own ${providerLabel} key — add one in ${CREDENTIALS_PAGE_LABEL} and try again.`,
         code: "KB_EMBEDDING_KEY_MISSING",
       },
       { status: 400 },

@@ -1012,7 +1012,7 @@ Preview facts and where they come from:
   from the tool's `provider` or derived from the dep key). The gate
   ignores `platformFallback` (tier dormancy), so a keyed tool is a
   genuine need either way. Each need renders "adds X, which needs a Y
-  key — Manage keys", linking to /app/credentials; the run gate stays
+  key — Manage API keys & tokens", linking to /app/credentials; the run gate stays
   the runtime backstop.
 
 The preview is attached only when BOTH snapshots parse (fail-closed — a
@@ -1301,7 +1301,7 @@ requirements; runners keep their keys here.
 The builder page surfaces the key state as badges (model/tool rows) and
 inline connect forms — one password input per field of the provider's
 contract, save gated on every field being filled (a partial contract
-can't be saved). The dedicated **`/app/credentials` ("API keys") page**
+can't be saved). The dedicated **`/app/credentials` ("API keys & tokens") page**
 (`components/credentials-page.tsx`, linked from Account settings) is the
 management surface: saved rows always render (multi-field rows show the
 field count) and carry an **Edit** button that opens the contract's form
@@ -1388,7 +1388,7 @@ owners and admins can still configure workspace connections for their own
 agents. Publishing checks those saved workspace endpoints against the approved
 directory. A catalog copy uses a separate platform directory ID in its
 AgentOS config. A keyless endpoint is usable immediately. A token-protected
-endpoint uses a bearer token saved by the runner in **API keys**. The
+endpoint uses a bearer token saved by the runner in **API keys & tokens**. The
 publisher’s workspace token is kept in their workspace. Removing approval
 pauses catalog copies that use the directory ID and keeps workspace
 connections in place. Re-approving the same URL restores the original ID.

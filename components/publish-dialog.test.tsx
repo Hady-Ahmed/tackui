@@ -551,7 +551,7 @@ describe("PublishDialog — publishing expectations", () => {
     vi.unstubAllGlobals();
   });
 
-  it("explains copy ownership and API keys before publishing", async () => {
+  it("explains copy ownership and personal credentials before publishing", async () => {
     stubFetch({
       publishState: { status: 200, body: { listing: null } },
       attachment: { status: 200, body: { kb: null, canCurate: false, kbOwnerName: null } },
@@ -559,7 +559,7 @@ describe("PublishDialog — publishing expectations", () => {
     renderDialog();
 
     await screen.findByText("Publish to the catalog");
-    expect(screen.getByText(/installers get their own copy and use their own api keys/i)).toBeTruthy();
+    expect(screen.getByText(/installers get their own copy and use their own api keys or tokens as needed/i)).toBeTruthy();
     expect(screen.getByText(/you manage the agent’s configuration/i)).toBeTruthy();
   });
 });

@@ -87,6 +87,7 @@ describe("CredentialsPage — the No longer supported badge vs the degraded know
 
   it("returns to Account settings when opened from there", async () => {
     await renderWith(credentialsResponse(false), true);
+    expect(screen.getByRole("heading", { name: "API keys & tokens" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "Back to settings" }).getAttribute("href")).toBe("/app/account");
     expect(screen.queryByRole("link", { name: "Back to chat" })).toBeNull();
   });

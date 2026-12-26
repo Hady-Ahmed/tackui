@@ -422,7 +422,7 @@ describe("AccountMenu — keyboard dismissal and trigger state (#606)", () => {
     expect(screen.queryByRole("button", { name: /Workspace:/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "New workspace" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Manage subscription" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "API keys" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "API keys & tokens" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Connections" })).toBeNull();
   });
 });

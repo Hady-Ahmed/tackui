@@ -158,7 +158,7 @@ configured external provider. Register the exact
 
 Open **Account settings** from the user menu in chat. `/app/account` shows
 the signed-in user's email, saves display-name edits through Better Auth's
-`updateUser`, and links to **API keys** and **Connections**. Those pages show
+`updateUser`, and links to **API keys & tokens** and **Connections**. Those pages show
 **Back to settings** when opened from this page. Better Auth
 updates the session user on save so the chat sidebar shows the new name.
 The user menu also offers pending invitations, instance admin settings when

@@ -476,7 +476,7 @@ switches workspaces, and opens **Members**. The Members page can show a
 different workspace's roster while chat keeps its active workspace. When
 billing is configured the switcher also offers workspace creation and
 billing. The account menu opens **Account settings** for personal details,
-API keys, and connections.
+**API keys & tokens**, and **Connections**.
 
 Conversations start with the 25 most recent for the selected agent. **Load
 older conversations** appends another page. Each conversation's actions menu

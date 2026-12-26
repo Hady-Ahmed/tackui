@@ -623,7 +623,7 @@ function PublishFormPane({
       <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
         {editing
           ? "Changes to the card appear in the catalog when you save."
-          : "Installers get their own copy and use their own API keys. You manage the agent’s configuration."}
+          : "Installers get their own copy and use their own API keys or tokens as needed. You manage the agent’s configuration."}
       </p>
 
       {catalogTokenServers.length > 0 && (

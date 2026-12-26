@@ -1,5 +1,6 @@
 "use client";
 
+import { CREDENTIALS_PAGE_LABEL } from "@/lib/credentials/label";
 import { approvalCallsSchema } from "@/lib/missions/setup";
 
 import { useEffect, useState, type FormEvent } from "react";
@@ -706,7 +707,7 @@ export function MissionBlockerCard({
             Stored encrypted. The value is never shown again; leave a field
             blank to keep what is already saved.{" "}
             <a href="/app/credentials" className="underline">
-              Manage credentials
+              Manage {CREDENTIALS_PAGE_LABEL}
             </a>
           </p>
           <div className="flex flex-wrap items-center gap-2">
