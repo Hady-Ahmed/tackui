@@ -13,6 +13,10 @@ management page. The service-side half (the pgvector store, the
 [agent-builder.md](./agent-builder.md) — this doc is the registry and
 its surfaces.
 
+A failed ingest shows recovery instructions for rejected embedding keys,
+provider limits, oversized chunks, or unreadable content. Raw provider
+responses stay out of the document list.
+
 ## The entity (migration `0018_knowledge_bases.sql`)
 
 `knowledge_bases` — one row per corpus:

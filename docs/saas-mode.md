@@ -4,6 +4,9 @@ The hosted SaaS instance is the *same codebase* as the OSS self-host product,
 gated by a single env var. There is no separate repo — all SaaS-only code
 paths are inert when `SAAS_MODE` is unset.
 
+If checkout cannot open, the upgrade dialog stays available for retry. The
+checkout endpoint keeps its existing protection against duplicate attempts.
+
 ## Flags
 
 `lib/config/saas.ts` — module-load consts:

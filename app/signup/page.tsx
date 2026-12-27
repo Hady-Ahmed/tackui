@@ -26,14 +26,26 @@ function SignupContent() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [config, setConfig] = useState<AuthConfig | null>(null);
+  const [configError, setConfigError] = useState(false);
+  const [configAttempt, setConfigAttempt] = useState(0);
   const [showVerifyPrompt, setShowVerifyPrompt] = useState(false);
 
   useEffect(() => {
-    fetch("/api/auth/config")
-      .then((r) => r.json())
-      .then(setConfig)
-      .catch(() => {});
-  }, []);
+    const controller = new AbortController();
+    fetch("/api/auth/config", { signal: controller.signal })
+      .then((response) => {
+        if (!response.ok) throw new Error("Sign-up options unavailable");
+        return response.json();
+      })
+      .then((options: AuthConfig) => {
+        if (!options || !Array.isArray(options.social)) throw new Error("Invalid sign-up options");
+        if (!controller.signal.aborted) setConfig(options);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setConfigError(true);
+      });
+    return () => controller.abort();
+  }, [configAttempt]);
 
   const handleEmailSignUp = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -55,7 +67,9 @@ function SignupContent() {
       setLoading(false);
     }
     if (result.error) {
-      setError(result.error.message ?? "Sign up failed");
+      setError(result.error.code === "PASSWORD_TOO_SHORT" ? "Choose a longer password."
+        : result.error.status === 429 ? "Too many attempts. Wait a few minutes and try again."
+        : "We couldn’t create your account. Check your details, or sign in if you already have an account.");
     } else if (config?.emailVerification) {
       // Better Auth automatically sends a verification email during signup
       // (when requireEmailVerification + sendVerificationEmail are configured).
@@ -76,7 +90,8 @@ function SignupContent() {
   const handleSocial = async (provider: string) => {
     setError(null);
     try {
-      await authClient.signIn.social({ provider, callbackURL: redirect });
+      const result = await authClient.signIn.social({ provider, callbackURL: redirect });
+      if (result?.error) setError("Couldn’t start sign-in with that provider. Try again.");
     } catch {
       setError(TRANSPORT_ERROR);
     }
@@ -136,6 +151,15 @@ function SignupContent() {
           </div>
         )}
 
+        {!config && (configError ? (
+          <p role="alert" className="text-sm text-zinc-600 dark:text-zinc-400">
+            Couldn’t load sign-up options.{" "}
+            <button type="button" className="font-medium underline" onClick={() => {
+              setConfigError(false);
+              setConfigAttempt((value) => value + 1);
+            }}>Try again</button>
+          </p>
+        ) : <p role="status" className="text-sm text-zinc-500">Loading sign-up options…</p>)}
         {config && (config.social.length > 0 || config.oidc) && (
           <div className="space-y-2">
             {config.social.includes("google") && (

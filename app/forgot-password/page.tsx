@@ -16,10 +16,16 @@ export default function ForgotPasswordPage() {
     setLoading(true);
     setError(null);
     try {
-      await authClient.requestPasswordReset({
+      const result = await authClient.requestPasswordReset({
         email,
         redirectTo: "/reset-password",
       });
+      if (result?.error && result.error.status !== 404) {
+        setError(result.error.status === 429
+          ? "Too many requests. Wait a few minutes before requesting another link."
+          : "We couldn’t request a reset link. Check your email address and try again.");
+        return;
+      }
     } catch {
       setError(TRANSPORT_ERROR);
       return;
@@ -42,7 +48,7 @@ export default function ForgotPasswordPage() {
         </div>
 
         {error && (
-          <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
+          <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
             {error}
           </div>
         )}

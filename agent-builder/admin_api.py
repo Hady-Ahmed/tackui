@@ -248,11 +248,11 @@ def _validate_models_update(
                 # would convert a clean 400 into a bogus
                 # "does not construct (HTTPException: …)" 400.
                 raise
-            except Exception as e:
+            except Exception:
                 raise HTTPException(
                     status_code=400,
-                    detail=f"'{raw}' does not construct ({type(e).__name__}: {str(e)[:200]})",
-                )
+                    detail="The model could not be configured. Check the model ID and attributes.",
+                ) from None
             rows.append(ModelRow(provider_slug=provider.slug, id=model_id, attrs=attrs, tier=tier))
     return providers, rows, warnings
 
@@ -383,9 +383,11 @@ def _test_model(state: CatalogState, env: Dict[str, str], entry: str) -> Dict[st
         # pass through — the broad wrapper below is for genuine unexpected
         # errors only ("test failed: HTTPException: 400: …" helps nobody).
         raise
-    except Exception as e:
-        detail = str(e).replace(env[env_key], "[redacted]")[:300]
-        raise HTTPException(status_code=400, detail=detail)
+    except Exception:
+        raise HTTPException(
+            status_code=400,
+            detail="The model test failed. Check the model ID, provider settings, and platform API key.",
+        ) from None
     return {"ok": True}
 
 

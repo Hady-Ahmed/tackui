@@ -136,15 +136,15 @@ describe("VerifyEmailPage — resend transport failures (#597)", () => {
     expect(screen.queryByText(SUCCESS_COPY)).toBeNull();
   });
 
-  it("a returned resend error keeps the server's message, not the transport copy", async () => {
+  it("rate limiting explains when the user can try again", async () => {
     sendVerificationEmail.mockResolvedValueOnce({
-      error: { message: "Too many requests" },
+      error: { status: 429, message: "Too many requests" },
     });
 
     render(<VerifyEmailPage />);
     fillAndSubmitResend();
 
-    expect(await screen.findByText("Too many requests")).toBeTruthy();
+    expect(await screen.findByText(/wait a few minutes and try again/i)).toBeTruthy();
     expect(screen.queryByText(TRANSPORT_COPY)).toBeNull();
     await waitFor(() =>
       expect(

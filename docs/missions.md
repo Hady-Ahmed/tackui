@@ -6,6 +6,12 @@ goal across many bounded **cycles** until it finishes, fails, or the user
 stops it. The web app never holds the mission open: a worker claims the
 mission, runs one cycle, records the result, and schedules the next wake.
 
+When the model provider rejects the owner’s saved key, the Mission pauses and links to API
+keys & tokens. Replace the key and use Resume to start again. If work may
+already have happened in that cycle, review the recovery state before handing
+control back.
+A temporary list failure keeps the last loaded missions visible and offers a retry.
+
 This doc covers the data foundation (schema, state machine, wake arithmetic,
 dossier, store, claim/lease recovery), the worker that executes cycles, the
 session HTTP API that launches and controls missions, the blocker cards and
@@ -92,7 +98,7 @@ full table lives in `lib/missions/state-machine.ts`; every status transition
 carries its expected current status, so a transition that lost a race returns
 "no row" rather than corrupting state.
 
-## Schema (migrations 0022, 0023, 0025, 0027–0037, 0039–0040)
+## Schema (migrations 0022, 0023, 0025, 0027–0037, 0039–0040, 0046)
 
 - **`missions`** — goal, success criteria, constraints, model, explicitly
   selected tools with per-function permissions, early-alert opt-in,

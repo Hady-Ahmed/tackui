@@ -76,16 +76,16 @@ describe("ForgotPasswordPage — transport failures (#597)", () => {
     expect(screen.queryByText(CONFIRMATION_COPY)).toBeNull();
   });
 
-  it("a returned error still advances to the confirmation, as before", async () => {
+  it("rate limiting keeps the form open and tells the user when to retry", async () => {
     requestPasswordReset.mockResolvedValueOnce({
-      error: { message: "Rate limited" },
+      error: { status: 429, message: "Rate limited" },
     });
 
     render(<ForgotPasswordPage />);
     fillAndSubmitRequest();
 
-    expect(await screen.findByText(CONFIRMATION_COPY)).toBeTruthy();
-    expect(screen.queryByText(TRANSPORT_COPY)).toBeNull();
+    expect(await screen.findByText(/wait a few minutes before requesting another link/i)).toBeTruthy();
+    expect(screen.queryByText(CONFIRMATION_COPY)).toBeNull();
     expect(screen.queryByText("Rate limited")).toBeNull();
   });
 

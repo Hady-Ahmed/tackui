@@ -43,10 +43,10 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: result.ok === true });
   } catch (err) {
     if (err instanceof AgentosError) {
-      // Admin surface: the clean user message plus the upstream validation
-      // detail (parsed) — operators need the platform's own "why".
       return NextResponse.json(
-        { error: err.message, ...(err.detail ? { detail: err.detail } : {}) },
+        { error: err.status === 400 || err.status === 422
+          ? "The model test failed. Check the model ID, provider settings, and platform API key."
+          : err.message },
         { status: err.status },
       );
     }

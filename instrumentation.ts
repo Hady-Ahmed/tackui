@@ -1,4 +1,5 @@
 import * as Sentry from "@sentry/nextjs";
+import { isExpectedFailure, serverErrorDigest } from "@/lib/observability/sentry";
 
 const PG_RETRY_INTERVAL_MS = 2_000;
 const PG_MAX_RETRIES = 15;
@@ -195,4 +196,11 @@ export async function register() {
 // proxies. Required for Sentry to receive server-side errors under the
 // App Router — without this, route-handler throws (e.g. in /api/* routes)
 // are logged by Next.js but never reach Sentry.
-export const onRequestError = Sentry.captureRequestError;
+export const onRequestError: typeof Sentry.captureRequestError = (error, request, context) => {
+  if (isExpectedFailure(error)) return;
+  Sentry.withScope((scope) => {
+    const digest = serverErrorDigest(error);
+    if (digest) scope.setTag("tackui.digest", digest);
+    Sentry.captureRequestError(error, { method: request.method, path: context.routePath, headers: {} }, context);
+  });
+};

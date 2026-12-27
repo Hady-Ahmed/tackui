@@ -199,7 +199,7 @@ describe("SignupPage", () => {
     await waitFor(() => expect(locationStub.href).toBe("http://localhost:3000/app/catalog#weather-bot"));
   });
 
-  it("a returned sign-up error keeps the server's message, not the transport copy", async () => {
+  it("a rejected sign-up offers recovery without repeating the server message", async () => {
     signUpEmail.mockResolvedValueOnce({
       error: { message: "Email already registered" },
     });
@@ -207,7 +207,8 @@ describe("SignupPage", () => {
     await renderSignup();
     fillAndSubmitSignUp();
 
-    expect(await screen.findByText("Email already registered")).toBeTruthy();
+    expect(await screen.findByText(/check your details, or sign in/i)).toBeTruthy();
+    expect(screen.queryByText("Email already registered")).toBeNull();
     expect(screen.queryByText(TRANSPORT_COPY)).toBeNull();
     expect(locationStub.href).toBe("");
   });

@@ -20,8 +20,7 @@ type MissionLimit = Extract<
 export function missionsNotConfiguredResponse(): NextResponse {
   return NextResponse.json(
     {
-      error:
-        "Missions are not configured on this deployment (MISSION_CALLBACK_SECRET is missing or too short).",
+      error: "Missions are unavailable on this deployment. Ask your administrator to enable them.",
       code: "MISSIONS_NOT_CONFIGURED",
     },
     { status: 503, headers: { "Cache-Control": "no-store" } },

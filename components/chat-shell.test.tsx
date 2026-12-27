@@ -234,6 +234,7 @@ function stubShellFetch(
     agents?: PublicAgent[];
     missions?: PublicMission[];
     missionsStatus?: number;
+    missionsErrorCode?: string;
     restoredThreads?: { id: string }[];
     setupBlockers?: unknown[];
   } = {},
@@ -272,7 +273,7 @@ function stubShellFetch(
         return {
           ok: false,
           status,
-          json: async () => ({ error: "Missions not configured" }),
+          json: async () => ({ code: options.missionsErrorCode }),
         };
       }
       return {
@@ -577,13 +578,25 @@ describe("ChatShell — mobile viewport contract", () => {
   });
 
   it("hides the missions section when the API is not configured", async () => {
-    stubShellFetch({ missionsStatus: 503 });
+    stubShellFetch({ missionsStatus: 503, missionsErrorCode: "MISSIONS_NOT_CONFIGURED" });
     render(<ChatShell />);
     await screen.findByText("Test Agent");
 
     await waitFor(() =>
       expect(screen.getByTestId("missions-enabled").textContent).toBe("false"),
     );
+  });
+
+  it("shows a retry on transient mission-list failures", async () => {
+    const fetchMock = stubShellFetch({ missionsStatus: 503 });
+    render(<ChatShell />);
+    await waitFor(() =>
+      expect(screen.getByTestId("missions-enabled").textContent).toBe("true"),
+    );
+    fireEvent.click(screen.getByTestId("missions-tab"));
+    expect(screen.getByRole("alert").textContent).toContain("Couldn’t refresh the mission list.");
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(fetchMock.mock.calls.filter(([url]) => url === "/api/missions")).toHaveLength(2));
   });
 
   it("refreshes the mission list every 15 seconds while visible", () => {

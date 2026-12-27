@@ -13,6 +13,13 @@
 > as the `agent-builder` service with its own `db-builder` Postgres —
 > both network-internal; the app is the only host-facing interface.
 
+When a model provider rejects a saved runner key, Chat links to API keys &
+tokens and can retry the accepted message. The model wrapper recognizes HTTP
+401 from Agno model errors and Gemini’s structured `API_KEY_INVALID` reason.
+AgentOS sends a fixed error code and keeps the provider response off the
+run stream. Permission failures, rate limits, and platform credentials
+follow their own error paths.
+
 Phase 1 "create your own agents" — any signed-in org member can build an
 agent on the agent builder service (identity/name, model picker, tool
 palette, MCP connectors) without touching the admin `/agents` page. The
@@ -95,9 +102,9 @@ is re-derived server-side at create/update time:
   A vendor may offer several API *doors* — agno's `openai` module ships
   the chat-completions class (`openai-chat`) and the Responses class
   (`openai-responses`), each under its own slug. Both doors share the
-  vendor's single key (`dep_key` derives from the agno module, never the
-  slug — slug math would demand an `openai-responses_api_key` nobody can
-  save), and the same model id may exist under both doors: the stored
+  same key because AgentOS declares the same `dep_key` for both.
+  AgentOS declares separate keys for Azure OpenAI and Claude on Microsoft
+  Foundry. The same model id may exist under different API doors. The stored
   component config carries `model: {id, name}` and agno's registry
   disambiguates same-id doors by the class name. Both fields are
   REQUIRED on the snapshot: a keyed model without a declared dep key is
@@ -198,29 +205,12 @@ unreachable/401/403, 503 when the platform is disabled, and AgentOS
 error statuses otherwise (`AgentosError.status` drives the route
 response).
 
-**Error copy discipline:** `AgentosError.message` is always
-end-user-safe — the platform is called "the agent builder," never
-"AgentOS," with no method/path/status framing and no raw response
-bodies — so every route may render it verbatim. The upstream
-validation text rides in `AgentosError.detail` (parsed from the
-FastAPI `detail` field), and only admin-gated routes surface it:
-`/api/admin/platform/*` return `{error, detail}`, member routes return
-`error` alone. The extracted upstream detail is always logged
-server-side for operators — with one exception: multipart (FormData)
-calls skip detail extraction entirely, because their bodies carry
-secrets (the knowledge ingest's `embedding_key`) and a service echoing
-form input in validation errors must not copy it into logs or
-`detail`; that log line keeps the method/path/status framing. The
-non-`AgentosError` catch-all in `agentosErrorResponse` (local bugs
-only — upstream text can never ride their `message`, only
-`AgentosError.detail`) logs the thrown message bounded to the same
-300-char slice, so a future rich Error thrown through a proxying
-route can't dump an unbounded payload past the discipline (#319).
-The same bound covers the route-level error log seams under
-`app/api/agents/` (#339): those sites log through `logError`
-(`lib/log/error.ts`), which bounds the thrown message to the same
-300-char slice and standardizes the `error` field into the context
-object.
+**Error copy discipline.** The HTTP client discards upstream error bodies
+and builds a user-facing message from the status and the action. Admin
+routes can add local recovery details, such as whether the providers
+half of a catalog update was already saved. Transport and unexpected
+application failures reach Sentry through the shared error reporter with
+sanitized stack locations and operation labels.
 
 The 4xx message also splits on the body kind (#285): a multipart call's
 4xx is the upload path's permanent rejection — the copy ("The agent
@@ -287,10 +277,8 @@ even when the server key is missing.
   block). The UI no longer advertises the dormant `:tier` segment, but
   the parser still accepts it for Phase 3 publishing, and stored values
   round-trip exactly. The AgentOS validates entries against its own
-  model classes (unknown attribute → 400); the platform's validation
-  text reaches the admin through `AgentosError.detail` — rendered as a
-  clean second line, no transport framing — while member surfaces only
-  ever see the sanitized message.
+  model classes. If it rejects an entry, the admin page asks the user to
+  review the selected models and attributes before trying again.
 - **A provider's enabled state is derived from its model ids** — the
   header shows a status dot + count label (● n models / ○ off; shape and
   text carry the state, not just color) instead of a checkbox. Adding
@@ -1221,17 +1209,25 @@ The runner's per-user keys for LLM providers and keyed tools. This is
 where the "one rule" is satisfied: agent definitions declare
 requirements; runners keep their keys here.
 
+**Azure OpenAI** and **Claude on Microsoft Foundry** have separate entries
+in **API keys & tokens**. Azure OpenAI Chat and Responses share the Azure
+OpenAI entry. Save the key for the Azure resource that hosts each model.
+Existing agents with the old shared Azure requirement pick up the
+service-specific requirement automatically. A previously saved Azure key
+stays in its original entry. To use either of the new entries, save the
+correct key there.
+
 - **Catalog — derived, never hardcoded** (`lib/credentials/
   catalog.ts`): the provider list comes from the agent builder service at
-  request time. LLM providers are the distinct `provider`s in
-  `GET /platform/models` (keyless providers like ollama are skipped —
-  nothing to save); tool providers come from the tools catalog's
+  request time. LLM credential providers come from the distinct
+  `dep_key` values in `GET /platform/models` (keyless providers like ollama
+  are skipped); tool providers come from the tools catalog's
   **`toolkit` slug**, with the mechanical `<provider>_api_key` dep-key
   derivation as the fallback for slug-less shapes. Each entry carries
   `kind` (drives the run gate: llm keys satisfy model requirements, tool
   keys satisfy tool requirements), `keyName` (the first credential's
   AG-UI context dep key — the AgentOS dispatcher reads it), `label`
-  (prettified from the slug — no hardcoded label map), and **`fields`**
+  (the credential provider’s display name), and **`fields`**
   — the named constructor arguments the connect form renders
   (`{key, label}[]`; multi-credential toolkits list several, their dep
   keys follow `<provider>_<field>`). Adding a tool or model provider to

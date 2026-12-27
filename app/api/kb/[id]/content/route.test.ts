@@ -434,7 +434,6 @@ describe("POST /api/kb/[id]/content — gates (moved verbatim)", () => {
       new AgentosError(
         422,
         "The agent builder couldn't accept this upload. Check the file and settings — if they look right, this format may not be supported yet.",
-        "invalid value for embedding_key: sk-owner-1",
       ),
     );
     const res = await postDoc(kb.id, textForm({ text: "x" }));

@@ -1121,6 +1121,30 @@ describe("lib/agents/run-gate — structured blockers", () => {
     expect(body.blockers).toEqual(result.blockers);
   });
 
+  it.each([
+    ["azure-openai-responses", "azure_openai", "azure_foundry_claude"],
+    ["azure-claude", "azure_foundry_claude", "azure_openai"],
+  ])("requires the saved credential for %s and forwards only that key", async (provider, ownEntry, otherEntry) => {
+    const user = { id: "user-1", orgId: "org-1", role: "user", name: "Runner", email: null };
+    const depKey = `${ownEntry}_api_key`;
+    const requirements = {
+      ...miniRequirements,
+      model: { provider, id: "azure-deployment", platformTier: false, depKey, name: "AzureModel" },
+    };
+    const otherKeys = { azure: { api_key: "legacy-shared-key" }, [otherEntry]: { api_key: "other-service-key" } };
+    mockGetCredentialSecrets.mockResolvedValue(otherKeys);
+    const { resolveBuilderRequirements } = await loadGate();
+    const blocked = await resolveBuilderRequirements(user, requirements);
+
+    expect(blocked.blockers).toMatchObject([{ code: "MODEL_KEY_MISSING", provider: ownEntry }]);
+    expect(blocked.contextItems).toEqual([]);
+
+    mockGetCredentialSecrets.mockResolvedValue({ ...otherKeys, [ownEntry]: { api_key: "this-service-key" } });
+    const ready = await resolveBuilderRequirements(user, requirements);
+    expect(ready.blockers).toEqual([]);
+    expect(ready.contextItems).toEqual([{ description: depKey, value: "this-service-key" }]);
+  });
+
   it("missing model key → a secret blocker for the VENDOR with the field to add", async () => {
     mockGetAgent.mockResolvedValue(
       builderAgent({

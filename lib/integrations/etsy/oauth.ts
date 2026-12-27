@@ -115,9 +115,9 @@ async function readError(res: Response): Promise<EtsyOAuthError> {
     // Non-JSON upstream body — the generic message below stands.
   }
   return new EtsyOAuthError(
-    res.status === 401
-      ? "Etsy rejected the OAuth grant — try connecting again."
-      : `Etsy's OAuth service answered ${res.status}${upstream ? ` (${upstream})` : ""}.`,
+    res.status === 429 ? "Etsy is limiting requests. Wait a few minutes and try again."
+      : res.status < 500 ? "Etsy rejected the connection. Check your app credentials, then reconnect."
+      : "Etsy is temporarily unavailable. Try again shortly.",
     res.status,
     upstream,
   );

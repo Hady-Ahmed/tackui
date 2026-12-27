@@ -155,10 +155,11 @@ export async function GET(
       provider,
     });
   } catch (err) {
-    logError(`[connections] ${provider} OAuth exchange failed`, err, {
-      provider,
-    });
     const reason = adapter.isOAuthError(err) ? "oauth" : "transport";
+    if (reason === "transport" || (err instanceof Error && "status" in err &&
+        typeof err.status === "number" && err.status >= 500)) {
+      logError("[connections] OAuth callback failed", err);
+    }
     return redirectWith(base, returnTo, {
       connection: "error",
       reason,

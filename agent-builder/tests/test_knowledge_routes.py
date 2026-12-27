@@ -1034,8 +1034,8 @@ def test_failed_row_carries_the_status_message(client, offline_embedder, monkeyp
     # The classified composition (reason + recovery hint), not a generic
     # "Could not upsert embedding" fallback — agno derives both from the
     # EmbeddingError's status code.
-    assert "Reason: authentication (HTTP 401)." in message
-    assert "Check the embedder's API key and permissions." in message
+    assert message == "The embedding provider rejected the API key. Check it in API keys & tokens, then upload again."
+    assert "Provider said:" not in message
 
 
 def test_completed_row_has_a_null_status_message(client, offline_embedder):

@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { PlanPriceLabels } from "@/lib/billing/prices";
-import { useBilling } from "@/lib/billing/use-billing";
+import { refreshBilling, useBilling } from "@/lib/billing/use-billing";
 import { useOrgs } from "@/lib/billing/use-orgs";
 import { ModalShell } from "@/components/modal-shell";
 import { useDialogFocus } from "@/components/use-dialog-focus";
@@ -50,7 +50,7 @@ export function UpgradeDialog({
 }
 
 function UpgradeDialogBody({ onClose }: { onClose: () => void }) {
-  const { billing } = useBilling();
+  const { billing, error: billingError } = useBilling();
   const { orgs, activeOrgId } = useOrgs();
   const activeOrgName = orgs.find((o) => o.id === activeOrgId)?.name ?? "this workspace";
   const [seats, setSeats] = useState(2);
@@ -103,12 +103,13 @@ function UpgradeDialogBody({ onClose }: { onClose: () => void }) {
   const currentPlan = billing?.plan ?? "free";
 
   async function checkout(plan: "pro" | "team") {
-    if (!activeOrgId || submitting) return;
+    if (!activeOrgId || submitting || billingError) return;
     setSubmitting(plan);
     setError(null);
     try {
       const res = await fetch("/api/billing/checkout", {
         method: "POST",
+        signal: AbortSignal.timeout(20_000),
         headers: { "Content-Type": "application/json", "X-Workspace-Id": activeOrgId },
         body: JSON.stringify(
           plan === "team" ? { plan, seats: Math.max(2, seats) } : { plan },
@@ -117,16 +118,20 @@ function UpgradeDialogBody({ onClose }: { onClose: () => void }) {
       const data = await res.json();
       if (!res.ok) {
         setError(data.error ?? "Failed to start checkout");
-        setSubmitting(null);
         return;
       }
       // Hard redirect to Stripe-hosted Checkout — only if the dialog is
       // still open; a dismissed checkout leaves the page where it was
       // (#578).
-      if (mounted.current && data.url) window.location.assign(data.url);
+      if (typeof data.url !== "string" || !data.url) {
+        setError("Checkout didn’t open. Try again to continue to payment.");
+        return;
+      }
+      if (mounted.current) window.location.assign(data.url);
     } catch {
-      setError("Network error — please try again");
-      setSubmitting(null);
+      setError("Couldn’t open checkout. Try again to continue to payment.");
+    } finally {
+      if (mounted.current) setSubmitting(null);
     }
   }
 
@@ -172,8 +177,15 @@ function UpgradeDialogBody({ onClose }: { onClose: () => void }) {
         </p>
       )}
 
+      {billingError && (
+        <p role="alert" className="mt-4 text-sm text-red-700 dark:text-red-300">
+          Couldn’t check your workspace’s subscription.{" "}
+          <button type="button" className="font-medium underline" onClick={() => void refreshBilling()}>Try again</button>
+        </p>
+      )}
+
       {error && (
-        <div className="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
+        <div role="alert" className="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
           {error}
         </div>
       )}
@@ -204,7 +216,7 @@ function UpgradeDialogBody({ onClose }: { onClose: () => void }) {
                 ) : (
                   <button
                     onClick={() => checkout(tier.id)}
-                    disabled={!activeOrgId || submitting !== null}
+                    disabled={!activeOrgId || submitting !== null || billingError}
                     className="rounded-lg bg-blue-600 px-3 py-1.5 text-sm font-medium text-white disabled:opacity-50"
                   >
                     {submitting === tier.id ? "Redirecting…" : `Upgrade to ${tier.name}`}

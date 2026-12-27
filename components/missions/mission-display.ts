@@ -92,6 +92,7 @@ const PAUSED_REASON_LABELS: Record<PausedReason, string> = {
   failures: "Paused after repeated failures",
   stalled: "Paused — no progress",
   quota: "Paused — run quota reached",
+  credential_rejected: "Paused — the model provider rejected the saved key",
   mission_config: "Paused — check the Mission setup",
   owner_unavailable: "Paused — the owner is unavailable",
   error: "Paused — an unexpected error",
@@ -143,6 +144,8 @@ export function pausedBannerText(
       return "The agent stopped making progress. Review the plan, then resume.";
     case "quota":
       return "The run quota was reached. Resume when your quota resets or your plan changes.";
+    case "credential_rejected":
+      return "The model provider rejected your saved API key. Check or replace it in API keys & tokens, then resume the mission.";
     case "mission_config":
       return "Review the model and tools in Plan, then resume.";
     case "owner_unavailable":

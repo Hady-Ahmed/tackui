@@ -47,14 +47,14 @@ from models import platform_model_class
 # module would hand every door of the vendor the FIRST door's wrapper, and
 # a responses run would silently go out as chat completions without the
 # row's attrs.
-_wrapper_cache: Dict[Tuple[type, str, Optional[str]], type] = {}
+_wrapper_cache: Dict[Tuple[type, str, Optional[str], str], type] = {}
 
 
 def _wrapper_for(entry: ModelProvider) -> Optional[type]:
-    key = (entry.cls, entry.dep_key or "", entry.platform_env_key)
+    key = (entry.cls, entry.dep_key or "", entry.platform_env_key, entry.slug)
     cls = _wrapper_cache.get(key)
     if cls is None:
-        cls = platform_model_class(entry.cls, entry.dep_key or "", entry.platform_env_key)
+        cls = platform_model_class(*key)
         _wrapper_cache[key] = cls
     return cls
 

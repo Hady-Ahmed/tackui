@@ -9,7 +9,7 @@ import { validateAttachmentFiles } from "@/lib/attachments/policy";
 import { readBoundedBytes } from "@/lib/attachments/bytes";
 import { validateAttachment } from "@/lib/attachments/validate";
 import { AttachmentError, stageAttachments } from "@/lib/attachments/store";
-import { logWarn } from "@/lib/log/error";
+import { logError } from "@/lib/log/error";
 
 const uploadTarget = z.object({
   agentId: z.string().min(1).max(200),
@@ -99,7 +99,7 @@ export async function POST(request: Request) {
     if (request.signal.aborted) return json({ error: "Upload cancelled." }, 499);
     if (signal.aborted) return json({ error: "The upload timed out. Try again." }, 408);
     if (error instanceof AttachmentError) return json({ error: error.message }, error.status);
-    logWarn("[attachments] upload failed", error);
+    logError("[attachments] upload failed", error);
     return json({ error: "The files could not be uploaded. Try again." }, 503);
   } finally {
     uploadsInFlight--;

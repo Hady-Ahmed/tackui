@@ -193,12 +193,12 @@ describe("exchangeEtsyCode", () => {
     }).catch((err: unknown) => err);
     expect(error).toBeInstanceOf(EtsyOAuthError);
     expect((error as EtsyOAuthError).status).toBe(401);
-    expect((error as EtsyOAuthError).message).toMatch(/rejected the OAuth grant/);
+    expect((error as EtsyOAuthError).message).toMatch(/rejected the connection/);
     expect((error as Error).message).not.toContain("super-secret-value");
     expect((error as Error).message).not.toContain("auth-code-value");
   });
 
-  it("includes the upstream error for other failures", async () => {
+  it("keeps the raw provider response out of the OAuth error message", async () => {
     vi.stubEnv("ETSY_OAUTH_TOKEN_URL", "https://mock.etsy.test/token");
     vi.stubGlobal(
       "fetch",
@@ -213,7 +213,7 @@ describe("exchangeEtsyCode", () => {
         redirectUri: "https://app/cb",
         requestedScopes: [],
       }),
-    ).rejects.toThrow(/answered 400 \(invalid_request\)/);
+    ).rejects.toThrow("Etsy rejected the connection. Check your app credentials, then reconnect.");
   });
 
   it("rejects a malformed success body", async () => {

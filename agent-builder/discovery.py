@@ -24,9 +24,10 @@ Rules (all fail-closed):
   chat-completions and Responses doors both appear, each under its own
   slug, and so do the generic adapters (``OpenAILike``,
   ``OpenResponses``) a self-hoster can point at their own server. The
-  scan excludes nothing; the admin enables. One vendor's doors share the
-  vendor's single credential, because ``dep_key`` derives from the agno
-  module, not the slug.
+  scan excludes nothing; the admin enables. Model credentials default
+  to one per agno module. Azure OpenAI and Foundry Claude declare
+  separate credentials because their deployments can live on different
+  Azure resources.
 
 The scan runs at boot and is cached for the process lifetime. Its output
 only changes when the agno package changes, which only happens on redeploy
@@ -45,6 +46,11 @@ from agno.utils.log import log_info
 
 # Modules that are infrastructure, not offerings.
 _MODEL_SKIP = {"base", "message", "response", "utils", "fallback", "tuning_engines"}
+_MODEL_CREDENTIAL_PROVIDERS = {
+    "azure-openai-chat": "azure_openai",
+    "azure-openai-responses": "azure_openai",
+    "azure-claude": "azure_foundry_claude",
+}
 _TOOL_SKIP = {"function", "toolkit", "decorator", "annotations", "utils"}
 
 # ``var = getenv("X")`` / ``var or getenv("X")`` / ``var = os.environ.get("X")``
@@ -110,9 +116,8 @@ class ModelProvider:
 
     A module may export several concrete classes (openai ships the
     chat-completions and Responses doors side by side). Each concrete class
-    becomes its own offering with its own slug; ``module`` stays the agno
-    module and is the CREDENTIAL identity — ``dep_key`` derives from it, so
-    every door of one vendor shares the vendor's single key.
+    becomes its own offering with its own slug. ``dep_key`` defaults to the
+    agno module and can distinguish services that use separate credentials.
     """
 
     slug: str  # "openai-chat" / "openai-responses" — the catalog + admin identity
@@ -127,7 +132,8 @@ class ModelProvider:
         """The dependency key the run client delivers the runner's key under."""
         if not self.has_api_key_field:
             return None
-        return f"{self.module}_api_key"
+        provider = _MODEL_CREDENTIAL_PROVIDERS.get(self.slug, self.module)
+        return f"{provider}_api_key"
 
 
 @dataclasses.dataclass

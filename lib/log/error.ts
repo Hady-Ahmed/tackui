@@ -1,3 +1,12 @@
+import { isExpectedFailure } from "@/lib/observability/sentry";
+
+let reportError: ((error: unknown, operation: string) => void) | undefined;
+const reported = new WeakSet<object>();
+
+export function setErrorReporter(reporter: typeof reportError): void {
+  reportError = reporter;
+}
+
 /**
  * The shared bound for any text that reaches a server log line from
  * outside tackui's own copy — one shared cap (300 chars), head kept.
@@ -171,6 +180,14 @@ export function logError(
   err: unknown,
   context: Record<string, unknown> = {},
 ): void {
+  if (reportError && !isExpectedFailure(err)) {
+    if (!err || typeof err !== "object") {
+      reportError(new Error("A non-error value was thrown"), prefix);
+    } else if (!reported.has(err)) {
+      reported.add(err);
+      reportError(err, prefix);
+    }
+  }
   console.error(
     prefix,
     { ...context, ...causeChainFields(err), error: boundedErrorField(err) },

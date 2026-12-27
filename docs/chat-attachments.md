@@ -11,6 +11,10 @@ its own. File-only messages show the attachments directly. Copy is available
 for a message that includes text. On a phone, swipe the attachment row to see
 the rest of the queued files.
 
+Once a run starts, the accepted message and its attachments stay in the
+conversation. When the model provider rejects the saved key before replying, use API keys
+& tokens to replace the key, then retry the existing message.
+
 When a missing key or connection blocks a send, following a Chat setup action
 temporarily saves the draft text and selected files in the browser. **Back to
 conversation** restores them in that tab. The saved draft expires after 24 hours.

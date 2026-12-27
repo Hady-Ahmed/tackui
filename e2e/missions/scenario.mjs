@@ -4,8 +4,11 @@ export const PROVIDER_URL = `http://127.0.0.1:${PROVIDER_PORT}`;
 export const AGENTOS_URL = `http://127.0.0.1:${AGENTOS_PORT}`;
 
 export const MODEL_ID = "e2e-mission-model";
+export const CLAUDE_MODEL_ID = "claude-sonnet-e2e";
 export const SHOP_ID = 501;
 export const LISTING_ID = 702;
+export const REJECTED_MODEL_KEY = "sk-fixture-rejected-audit-key";
+export const PRIVATE_PROVIDER_ERROR = "synthetic-provider-internal-body";
 export const MODEL_KEY = "e2e-mission-model-key";
 export const ETSY_ACCESS_TOKEN = "e2e-shop-access-token";
 export const DRAFT_TITLE = "E2E listing revision";

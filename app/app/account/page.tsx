@@ -79,7 +79,7 @@ function ProfileForm({ name, email }: { name: string; email: string }) {
     try {
       const result = await authClient.updateUser({ name: nextName });
       if (result.error) {
-        setError(result.error.message ?? "Couldn't save your name. Try again.");
+        setError("Couldn’t save your name. Check your session and try again.");
         return;
       }
       setSavedName(nextName);

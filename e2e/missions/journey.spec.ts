@@ -20,6 +20,8 @@ test("launches a scheduled mission, wakes on a webhook, approves a tool, reviews
       unexpected: string[];
     };
   }
+  const sentryEvents = async () => (await request.get(`${PROVIDER_URL}/sentry-events`)).json();
+  const priorErrors = await sentryEvents();
   await login(page);
   const mission = await test.step("Launch a daily mission and defer its first run", async () => {
     await page.getByRole("tab", { name: /^Missions/ }).click();
@@ -140,5 +142,6 @@ test("launches a scheduled mission, wakes on a webhook, approves a tool, reviews
       unexpected: [],
     });
     expect(errors).toEqual([]);
+    expect(await sentryEvents()).toEqual(priorErrors);
   });
 });

@@ -1775,9 +1775,8 @@ describe("runMission — gates and revalidation", () => {
     expect(mission?.pausedReason).toBe("error");
     expect(mission?.leaseOwner).toBeNull();
     const messages = await listMissionMessages(created.id, { limit: 100 });
-    expect(messages.some((message) => message.content.includes("gate blew up"))).toBe(
-      true,
-    );
+    expect(messages.some((message) => message.content.includes("The mission could not start its cycle."))).toBe(true);
+    expect(JSON.stringify(messages)).not.toContain("gate blew up");
   });
 
   it("pauses without retrying when AgentOS no longer has the selected model", async (ctx) => {
@@ -1796,7 +1795,7 @@ describe("runMission — gates and revalidation", () => {
       status: "paused", pausedReason: "mission_config", consecutiveFailures: 0, recoveryReview: null,
     });
     expect(await getLatestMissionCycle(mission.id)).toMatchObject({
-      status: "failed", error: "The Mission model is unavailable.",
+      status: "failed", error: "The Mission model is unavailable. Choose a current model in Plan.",
     });
     expect(runner.calls).toHaveLength(1);
   });

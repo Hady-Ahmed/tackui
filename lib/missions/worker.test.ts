@@ -122,7 +122,7 @@ describe("MissionWorker.runOnce", () => {
   });
 
   it("survives a claim failure and retries on the next tick", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const report = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const worker = new MissionWorker({
       workerId: "worker-a",
       config: config(),
@@ -136,7 +136,8 @@ describe("MissionWorker.runOnce", () => {
       },
     });
     expect(await worker.runOnce()).toBe(0);
-    expect(warn).toHaveBeenCalled();
+    expect(await worker.runOnce()).toBe(0);
+    expect(report).toHaveBeenCalledTimes(1);
   });
 
   it("does not launch a claim that arrives after stop was requested", async () => {

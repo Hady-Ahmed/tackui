@@ -4,6 +4,7 @@ import {
   AGENT_CREDENTIAL_UNDECRYPTABLE_MESSAGE,
   AGENT_ENDPOINT_UNREACHABLE_MESSAGE,
   GENERIC_RUN_FAILURE_MESSAGE,
+  MODEL_API_KEY_REJECTED,
   authorActionableRunFailureMessage,
   classifyRunFailure,
 } from "./run-failure-copy";
@@ -142,9 +143,25 @@ describe("classifyRunFailure", () => {
     });
   });
 
-  it("the generic copy is unchanged", () => {
+  it("identifies the saved key by vendor and ignores upstream exception text", () => {
+    expect(classifyRunFailure({
+      code: MODEL_API_KEY_REJECTED,
+      modelDepKey: "anthropic_api_key",
+      errorMessage: "private provider error",
+    })).toEqual({
+      code: MODEL_API_KEY_REJECTED,
+      message: "Anthropic rejected your saved API key. Check or replace it, then retry your message.",
+    });
+  });
+
+  it("accepts the older AgentOS OpenAI code during a rolling update", () => {
+    expect(classifyRunFailure({ code: "OPENAI_KEY_REJECTED", modelDepKey: "openai_api_key" }))
+      .toMatchObject({ code: MODEL_API_KEY_REJECTED, message: expect.stringContaining("OpenAI rejected") });
+  });
+
+  it("the generic copy asks the user to check the outcome before another attempt", () => {
     expect(GENERIC_RUN_FAILURE_MESSAGE).toBe(
-      "Agent failed to respond — try again shortly.",
+      "The agent didn’t finish responding. Check the conversation before retrying an action.",
     );
   });
 });

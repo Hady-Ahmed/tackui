@@ -2,6 +2,10 @@
 
 Authentication (Better Auth), access control, and workspace (org) management.
 
+Sign-in and password recovery show a next step when the request fails. If a
+workspace change cannot be confirmed, refresh the workspace or invitation list
+to check its current state before retrying.
+
 ## Overview
 
 Auth is powered by [Better Auth](https://better-auth.com) with:

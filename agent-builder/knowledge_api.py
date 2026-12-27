@@ -309,6 +309,22 @@ def _capability_payload() -> Dict[str, Any]:
     return {"enabled": True, "provider": config.provider, "model": config.model}
 
 
+def _public_ingest_status(content) -> Optional[str]:
+    status = content.status
+    if status not in (ContentStatus.FAILED, ContentStatus.PARTIAL):
+        return None
+    raw = (content.status_message or "").partition("Provider said:")[0]
+    if "authentication (HTTP " in raw:
+        return "The embedding provider rejected the API key. Check it in API keys & tokens, then upload again."
+    if "rate_limit (HTTP " in raw:
+        return "The embedding provider rate-limited the upload. Wait for its limit to reset, then try again."
+    if "content_too_large" in raw.lower():
+        return "A chunk exceeded the provider’s input limit. Try a smaller chunk size."
+    if status == ContentStatus.PARTIAL:
+        return "Some of this document could not be indexed. Review the file before uploading it again."
+    return "This document could not be indexed. Check that the file or link opens, then try again."
+
+
 def _content_entry(content) -> Dict[str, Any]:
     """One content list row in the platform payload convention (camelCase).
 
@@ -335,7 +351,7 @@ def _content_entry(content) -> Dict[str, Any]:
         "name": content.name,
         "description": (content.description or "").strip() or None,
         "status": content.status.value if content.status is not None else None,
-        "statusMessage": content.status_message or None,
+        "statusMessage": _public_ingest_status(content),
         "size": content.size,
         "createdAt": content.created_at,
         "updatedAt": content.updated_at,

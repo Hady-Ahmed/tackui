@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: Save separate keys for Azure OpenAI and Claude on Microsoft
+  Foundry.** Each adapter uses its own entry in API keys & tokens, including
+  agents created when the Azure key was shared.
+- **Fixed: Recover from rejected model API keys in Chat and Missions.** Open
+  API keys & tokens to replace the saved key, then retry the same Chat
+  message or resume the paused Mission. Drafts and queued files stay in
+  the composer when sending fails before the run starts.
+- **Fixed: Show what failed and how to recover.** Catalog loading, OAuth,
+  workspace actions, password reset, and checkout surface failures.
+  Admin and knowledge upload errors use safe recovery instructions.
+- **Security: Limit error telemetry to operational details.** Sentry receives
+  sanitized stack locations and operation labels across the browser, server,
+  Mission worker, and AgentOS. AgentOS stream errors identify the model
+  adapter. Expected cancellations and rejected saved keys are excluded
+  from error reporting, including reports from provider SDK integrations.
+
 - **Fixed: Keep the New Mission Goal field’s focus ring visible.** The
   ring stays inside the field when the form scrolls.
 

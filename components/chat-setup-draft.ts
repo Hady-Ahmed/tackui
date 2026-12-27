@@ -6,7 +6,7 @@ export type ChatSetupDraft = { text: string; files: File[] };
 export const ChatSetupDraftContext = createContext<{
   key: string;
   userId: string | null;
-  blocked: object | null;
+  failed: object | null;
   onSubmit: () => void;
   registerComposer: (read: () => ChatSetupDraft) => () => void;
   getComposerDraft: () => ChatSetupDraft | undefined;

@@ -98,12 +98,9 @@ export function deriveCredentialsCatalog(
   const catalog: CredentialsCatalog = {};
   for (const m of models) {
     if (m.requires_key === false) continue; // keyless provider (e.g. ollama)
-    // The credential provider is the VENDOR, not the catalog slug: one
-    // vendor's API doors (openai-chat + openai-responses) share the
-    // vendor's single key, declared in the platform's dep_key — so both
-    // doors collapse into one "OpenAI" entry instead of a second form the
-    // runner could never fill. dep_key is declared on every keyed model;
-    // keyless models returned above.
+    // The platform's dep_key determines the credential provider. OpenAI
+    // Chat and Responses share one entry. Azure OpenAI and Claude on
+    // Microsoft Foundry declare separate keys for their respective endpoints.
     if (!m.dep_key) {
       // A keyed model without a declared dep key is a broken platform row
       // (the catalog guarantees one). Fail closed — never slug-guess the

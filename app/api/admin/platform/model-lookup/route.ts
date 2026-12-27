@@ -23,7 +23,7 @@ export async function GET(request: NextRequest) {
     });
   } catch (error) {
     if (error instanceof AgentosError) {
-      return NextResponse.json({ error: error.detail ?? error.message }, { status: error.status });
+      return NextResponse.json({ error: error.status === 404 ? "Live model lookup is unavailable for this provider." : error.message }, { status: error.status });
     }
     logError("[admin/platform] model lookup failed", error);
     return NextResponse.json({ error: "Couldn’t load models. Try again shortly." }, { status: 502 });

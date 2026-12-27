@@ -49,6 +49,9 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy.exc import OperationalError
 
+from models import MODEL_API_KEY_REJECTED, SavedModelApiKeyRejected
+from telemetry import capture_failure, mute_run_logs, restore_run_logs
+
 from agno.agent import Agent
 from agno.knowledge.knowledge import Knowledge
 from agno.os.interfaces.agui.input import (
@@ -500,24 +503,36 @@ def build_mission_for_run(agent_os, mission_id, catalog, deps, component, select
     return agent, config, fresh_fns
 
 
-def _sanitize_wire_event(event: Any) -> Any:
-    """Client-facing wire hygiene on agno's converted AG-UI events.
+class RunStreamFailure(RuntimeError):
+    pass
 
-    agno's stream handler (agui/handlers.py ``on_run_error``) echoes the raw
-    run error into the terminal RUN_ERROR event: ``message`` carries the raw
-    exception text and ``rawEvent`` the full internal event dict. Both can
-    leak provider/infra detail (internal URLs, request ids, auth shapes) to
-    any signed-in client. Keep the event type and error code, replace the
-    message with a generic one, and drop the raw echo — the detail is already
-    in the server logs via agno's own log_error.
-    """
-    if getattr(event, "type", None) == EventType.RUN_ERROR:
-        return RunErrorEvent(
-            type=EventType.RUN_ERROR,
-            message="The agent run failed. Please try again.",
-            code=getattr(event, "code", None),
-        )
-    return event
+
+def _wire_run_failure(code: Optional[str] = None) -> RunErrorEvent:
+    return RunErrorEvent(
+        type=EventType.RUN_ERROR,
+        code=code,
+        message="The model provider rejected your saved API key." if code == MODEL_API_KEY_REJECTED
+        else "The agent run failed. Please try again.",
+    )
+
+
+def _sanitize_wire_event(event: Any, provider_slug: Optional[str] = None) -> Any:
+    if getattr(event, "type", None) != EventType.RUN_ERROR:
+        return event
+    code = getattr(event, "code", None)
+    if code == MODEL_API_KEY_REJECTED:
+        return _wire_run_failure(code)
+    if code not in {
+        "run_cancelled_error", "context_window_exceeded_error", "model_rate_limit_error",
+        "input_check_error", "output_check_error",
+    }:
+        # Agno serializes terminal exceptions before handing us the event.
+        # Capture the conversion site without forwarding its raw event or text.
+        try:
+            raise RunStreamFailure("Agent stream ended in an error")
+        except RunStreamFailure as error:
+            capture_failure(error, "agent_stream", provider_slug=provider_slug)
+    return _wire_run_failure("abort" if code == "run_cancelled_error" else None)
 
 
 async def _attach_mcp_connectors(
@@ -641,6 +656,8 @@ async def _stream_component_run(
     2. per-run MCP connectors are attached before the run starts.
     """
     run_id = run_input.run_id or str(uuid.uuid4())
+    model = getattr(agent, "model", None)
+    provider_slug = getattr(type(model), "platform_provider_slug", None)
 
     try:
         messages = run_input.messages or []
@@ -739,7 +756,7 @@ async def _stream_component_run(
                         continue
                     if event.type == EventType.RUN_FINISHED and confirmation_calls:
                         yield CustomEvent(name="mission.approval_required", value={"calls": confirmation_calls})
-                yield _sanitize_wire_event(event)
+                yield _sanitize_wire_event(event, provider_slug)
         finally:
             # Cancellation hygiene: when the client disconnects, GeneratorExit
             # is thrown into THIS generator at its yield point — the async for
@@ -758,14 +775,12 @@ async def _stream_component_run(
                 await _aclose_quietly(events_iter)
                 await _aclose_quietly(response_stream)
 
-    except Exception as e:
-        # Detail stays server-side (log_error above); the client event is
-        # generic — raw exception text can leak internal paths/URLs/keys.
-        log_error(f"dispatcher: error running component '{agent.id}': {e}")
-        yield RunErrorEvent(
-            type=EventType.RUN_ERROR,
-            message="The agent run failed. Please try again.",
-        )
+    except SavedModelApiKeyRejected:
+        yield _wire_run_failure(MODEL_API_KEY_REJECTED)
+    except Exception as error:
+        if recovery is None or not recovery.uncertain:
+            capture_failure(error, "agent_stream", provider_slug=provider_slug)
+        yield _wire_run_failure()
 
 
 async def _aclose_quietly(stream: Any) -> None:
@@ -984,6 +999,7 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
             # Credentials live for exactly this stream: set before the run,
             # reset after — model clients and toolkits resolve keys from here.
             token = set_run_credentials(deps)
+            log_token = mute_run_logs()
             attached_mcp: list = []
             discovered = {} if is_mission else None
             try:
@@ -1087,6 +1103,7 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
                 # set. Harmless across tasks today (each request task runs in
                 # its own context copy), but the finally is the correct home.
                 reset_run_credentials(token)
+                restore_run_logs(log_token)
 
         return CancellableStreamingResponse(
             event_generator(),

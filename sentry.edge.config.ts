@@ -1,4 +1,6 @@
 import * as Sentry from "@sentry/nextjs";
+import { setErrorReporter } from "@/lib/log/error";
+import { privacyOptions } from "@/lib/observability/sentry";
 
 /**
  * Sentry edge-runtime initialization.
@@ -6,9 +8,11 @@ import * as Sentry from "@sentry/nextjs";
  */
 if (process.env.SENTRY_DSN) {
   Sentry.init({
+    ...privacyOptions("edge"),
     dsn: process.env.SENTRY_DSN,
     tracesSampleRate: Number(process.env.SENTRY_TRACES_SAMPLE_RATE ?? 0.1),
     environment: process.env.NODE_ENV,
     enabled: process.env.NODE_ENV === "production",
   });
+  setErrorReporter((error, operation) => Sentry.captureException(error, { tags: { "tackui.operation": operation } }));
 }

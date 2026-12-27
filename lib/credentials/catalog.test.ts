@@ -101,16 +101,29 @@ describe("deriveCredentialsCatalog", () => {
     const doors: AgentosModel[] = [
       { provider: "openai", id: "gpt-5.6-luna", platform_tier: false, requires_key: true, dep_key: "openai_api_key", name: "OpenAIChat" },
       { provider: "openai-responses", id: "gpt-5.6-luna", platform_tier: false, requires_key: true, dep_key: "openai_api_key", name: "OpenAIResponses" },
-      { provider: "azure-openai-responses", id: "gpt-4o", platform_tier: false, requires_key: true, dep_key: "azure_api_key", name: "AzureOpenAIResponses" },
     ];
     const catalog = deriveCredentialsCatalog(doors, []);
-    expect(Object.keys(catalog).sort()).toEqual(["azure", "openai"]);
+    expect(Object.keys(catalog)).toEqual(["openai"]);
     expect(catalog.openai).toMatchObject({
       kind: "llm",
       keyName: "openai_api_key",
       label: "OpenAI",
     });
-    expect(catalog.azure.label).toBe("Azure");
+  });
+
+  it("offers distinct credentials for Azure OpenAI and Claude on Microsoft Foundry", () => {
+    const catalog = deriveCredentialsCatalog([
+      { provider: "azure-openai-chat", id: "gpt-4o", platform_tier: false, requires_key: true, dep_key: "azure_openai_api_key", name: "AzureOpenAI" },
+      { provider: "azure-openai-responses", id: "gpt-4o", platform_tier: false, requires_key: true, dep_key: "azure_openai_api_key", name: "AzureOpenAIResponses" },
+      { provider: "azure-claude", id: "claude-sonnet", platform_tier: false, requires_key: true, dep_key: "azure_foundry_claude_api_key", name: "AzureFoundryClaude" },
+    ], []);
+    expect(Object.keys(catalog)).toEqual(["azure_openai", "azure_foundry_claude"]);
+    expect(catalog.azure_openai).toMatchObject({
+      label: "Azure OpenAI", keyName: "azure_openai_api_key", fields: [{ key: "api_key", label: "API key" }],
+    });
+    expect(catalog.azure_foundry_claude).toMatchObject({
+      label: "Claude on Microsoft Foundry", keyName: "azure_foundry_claude_api_key", fields: [{ key: "api_key", label: "API key" }],
+    });
   });
 
   it("skips a keyed model that lacks a declared dep_key (fail-closed, never slug-guessed) and warns", () => {

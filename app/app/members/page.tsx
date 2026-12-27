@@ -226,7 +226,7 @@ function WorkspaceRoster({ workspace, isActive, refreshOrgs, onLeaveWorkspace }:
     ) {
       return "You don't have permission to do that.";
     }
-    return err.message ?? fallback;
+    return fallback;
   }
 
   async function confirmMemberChange() {
@@ -256,28 +256,44 @@ function WorkspaceRoster({ workspace, isActive, refreshOrgs, onLeaveWorkspace }:
   }
 
   async function onLeave(member: OrgMember) {
+    if (actioning) return;
     setActioning(member.id);
-    const res = await leaveWorkspace(organizationId);
-    setActioning(null);
-    if (res.error) {
-      setError(messageFor(res.error, "Failed to leave workspace"));
-      return;
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await leaveWorkspace(organizationId);
+      if (result.error) {
+        setError(messageFor(result.error, "Couldn’t leave the workspace. Try again."));
+        return;
+      }
+      onLeaveWorkspace();
+    } catch {
+      setError("Couldn’t confirm whether you left. Refresh your workspace list before retrying.");
+    } finally {
+      setActioning(null);
     }
-    onLeaveWorkspace();
   }
 
   async function onCancel(inv: SentInvitation) {
+    if (actioning) return;
     setActioning(inv.id);
-    const res = await cancelInvitation(inv.id);
-    setActioning(null);
-    if (res.error) {
-      setError(messageFor(res.error, "Failed to cancel invitation"));
-      return;
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await cancelInvitation(inv.id);
+      if (result.error) {
+        setError(messageFor(result.error, "Couldn’t cancel the invitation. Try again."));
+        return;
+      }
+      setNotice("Invitation cancelled.");
+      resetInvitationsCache();
+      refreshOrgs();
+      await loadPendingInvitations();
+    } catch {
+      setError("Couldn’t confirm the cancellation. Refresh pending invitations before retrying.");
+    } finally {
+      setActioning(null);
     }
-    setNotice("Invitation cancelled.");
-    resetInvitationsCache();
-    refreshOrgs();
-    await loadPendingInvitations();
   }
 
   const removing = memberChange?.type === "remove";

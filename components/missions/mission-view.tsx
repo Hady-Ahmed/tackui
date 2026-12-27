@@ -1206,6 +1206,11 @@ export function MissionView({
               lifetimeBudgetExhausted,
               hasBudgetHeadroom,
             )}
+            {mission.pausedReason === "credential_rejected" && (
+              <a className="ml-1 font-medium underline" href="/app/credentials" target="_blank" rel="noreferrer">
+                Open API keys &amp; tokens
+              </a>
+            )}
           </div>
         )}
         {mission.status === "failed" && (

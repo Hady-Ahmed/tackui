@@ -29,6 +29,7 @@ const LABEL_ACRONYMS: Record<string, string> = {
 };
 
 export function prettifyProviderLabel(provider: string): string {
+  if (provider === "azure_foundry_claude") return "Claude on Microsoft Foundry";
   return provider
     .split(/[-_]/)
     .map((word) => LABEL_ACRONYMS[word] ?? word.charAt(0).toUpperCase() + word.slice(1))

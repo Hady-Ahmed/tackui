@@ -49,8 +49,7 @@ export async function POST(request: Request) {
       signature,
       secret,
     );
-  } catch (err) {
-    logError("[billing-webhook] signature verification failed", err);
+  } catch {
     return NextResponse.json({ error: "Invalid signature" }, { status: 400 });
   }
 

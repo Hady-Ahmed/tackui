@@ -269,6 +269,10 @@ export function BuilderForm({
         setAgentError(extractErrorMessage(data, "Agent not found"));
         return;
       }
+      if (!data || typeof data.id !== "string") {
+        setAgentError("Couldn’t read the agent settings. Reopen the editor to try again.");
+        return;
+      }
       setAgent(data);
       // Prefill the edit form from the agent's requirements snapshot. The
       // instructions are read back from the AgentOS component config by

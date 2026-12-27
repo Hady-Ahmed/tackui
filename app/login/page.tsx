@@ -14,7 +14,9 @@ function LoginContent() {
   const params = useSearchParams();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(() => params.get("error")
+    ? "Sign-in with your provider didn’t finish. Try again, or use another sign-in option."
+    : null);
   const [loading, setLoading] = useState(false);
   const [needsVerification, setNeedsVerification] = useState(false);
   const [resending, setResending] = useState(false);
@@ -50,10 +52,14 @@ function LoginContent() {
       // Better Auth returns 403 when email verification is required
       // but the user's email is not verified. Show a targeted message
       // with a resend button instead of the generic error.
-      if (result.error.status === 403) {
+      if (result.error.code === "EMAIL_NOT_VERIFIED") {
         setNeedsVerification(true);
       } else {
-        setError(result.error.message ?? "Sign in failed");
+        setError(result.error.status === 401
+          ? "The email or password was incorrect. Check your details or reset your password."
+          : result.error.status === 429
+            ? "Too many sign-in attempts. Wait a few minutes and try again."
+            : "Couldn’t sign you in. Try again, or contact your workspace admin if it keeps happening.");
       }
     } else {
       // Hard navigation — avoids client-side hydration race where the
@@ -95,10 +101,11 @@ function LoginContent() {
   const handleSocial = async (provider: string) => {
     setError(null);
     try {
-      await authClient.signIn.social({
+      const result = await authClient.signIn.social({
         provider,
         callbackURL: redirect,
       });
+      if (result?.error) setError("Couldn’t start sign-in with that provider. Try again.");
     } catch {
       setError(TRANSPORT_ERROR);
     }
