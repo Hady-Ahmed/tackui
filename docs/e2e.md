@@ -237,7 +237,7 @@ In CI this is the second half of the `image` job (below).
 | agent list renders | `/agents` lists the seeded agent. |
 | catalog renders | `/app/catalog` renders — header + the settled body, seeding-agnostic since #104: the empty state or template cards, whichever the shared DB holds. |
 | builder renders | The add-agent entry point is present. |
-| platform admin renders | `/admin` is reachable for the seeded platform admin. |
+| platform admin renders | `/admin` is reachable for the seeded platform admin. Navigation has no vertical overflow and scrolls horizontally on narrow screens. |
 
 Every UI test asserts its core elements **and** a clean console: uncaught
 `pageerror`s always fail the test; `console.error` messages that are browser

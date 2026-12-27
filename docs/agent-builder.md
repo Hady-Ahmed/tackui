@@ -1559,7 +1559,9 @@ the existing recipe.
   **Open in chat** resumes it when editing that conversation's agent.
 - **`/admin`** (`app/admin/page.tsx`) — the platform admin page with
   **Catalog** (`/admin`), **Models** (`/admin?tab=models`), **Tools**
-  (`/admin?tab=tools`), and **Users** (`/admin?tab=users`). Models and Tools
+  (`/admin?tab=tools`), **MCP servers** (`/admin?tab=mcp-servers`), and
+  **Users** (`/admin?tab=users`). The tabs scroll horizontally on narrow
+  screens. Models and Tools
   render `components/platform-admin.tsx` in place with one shared Save. The
   active tab is URL state and the gate/loading branch is shared. The
   account menu's single Admin settings entry opens `/admin`; the builder's

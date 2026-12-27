@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: Remove the stray vertical scrollbar from Admin settings tabs.**
+  The tabs still scroll horizontally on narrow screens.
 - **Fixed: Save separate keys for Azure OpenAI and Claude on Microsoft
   Foundry.** Each adapter uses its own entry in API keys & tokens, including
   agents created when the Azure key was shared.
