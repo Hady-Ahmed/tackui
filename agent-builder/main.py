@@ -27,20 +27,10 @@ from uuid import UUID
 from dotenv import load_dotenv
 load_dotenv(Path(__file__).parent / ".env")
 
-# Observability — env-driven, no-op when SENTRY_DSN is unset (self-host
-# deployments run without it). Initialized BEFORE the app builds so the
-# FastAPI integration instruments the whole middleware stack. Traces are
-# off: this service's latency lives in provider streaming, not request
-# spans, and trace volume on a chat service is mostly noise.
-if os.getenv("SENTRY_DSN"):
-    import sentry_sdk
+from telemetry import init_telemetry, protect_run_logs
 
-    sentry_sdk.init(
-        dsn=os.environ["SENTRY_DSN"],
-        environment=os.getenv("SENTRY_ENVIRONMENT", os.getenv("RAILWAY_ENVIRONMENT", "production")),
-        traces_sample_rate=0.0,
-        send_default_pii=False,
-    )
+init_telemetry()
+protect_run_logs()
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError

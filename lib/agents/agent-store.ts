@@ -17,6 +17,14 @@ import { mcpServerContractSchema } from "@/lib/connectors/mcp-contract";
 const agentAuthModeSchema = z.enum(["none", "jwt"]);
 const agentOriginSchema = z.enum(AGENT_ORIGINS);
 
+// Existing snapshots identify the adapter even when they still declare the
+// former shared Azure key. Update the requirement without moving any secret.
+const legacyAzureModelDepKeys = new Map([
+  ["azure-openai-chat", "azure_openai_api_key"],
+  ["azure-openai-responses", "azure_openai_api_key"],
+  ["azure-claude", "azure_foundry_claude_api_key"],
+]);
+
 /**
  * The shape of the per-agent requirements snapshot stored with the row.
  * One schema, two consumers: `parseRequirements` gates every READ (fail
@@ -53,6 +61,10 @@ export const requirementsSchema = z.object({
     // same reason: an id-only config first-matches the registry on id,
     // which silently runs the wrong door once a same-id door exists.
     name: z.string().min(1),
+  }).transform((model) => {
+    if (model.depKey !== "azure_api_key") return model;
+    const depKey = legacyAzureModelDepKeys.get(model.provider);
+    return depKey ? { ...model, depKey } : model;
   }),
   tools: z.array(
     z.object({

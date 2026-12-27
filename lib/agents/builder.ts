@@ -45,7 +45,7 @@ import { isDeepStrictEqual } from "node:util";
 import { NextResponse } from "next/server";
 import { AGENTOS_BASE_URL, AGENTOS_ENABLED, AGENTOS_JWT_SECRET } from "@/lib/config/agentos";
 import { providerForDepKey } from "@/lib/credentials/catalog";
-import { TEXT_LIMIT, logError } from "@/lib/log/error";
+import { logError } from "@/lib/log/error";
 import type { AgentRequirements } from "./agents.config";
 import { requirementsSchema } from "./agent-store";
 
@@ -140,19 +140,12 @@ export interface AgentosTool {
   parameters?: Record<string, unknown>;
 }
 
-/** Error thrown when the AgentOS is unreachable or rejects a call.
-    `message` is always end-user-safe (no internal names, no raw bodies) —
-    it's what every route may show verbatim. `detail` carries the upstream
-    4xx/5xx validation text, parsed out of the response body when possible;
-    admin-only surfaces opt into showing it, member surfaces never do. */
+/** Carries a stable, user-facing message for AgentOS request failures. */
 export class AgentosError extends Error {
   constructor(
     /** HTTP-ish status the caller route should surface (503 when disabled). */
     readonly status: number,
     message: string,
-    /** Upstream validation detail (e.g. "test failed: … is not a valid model
-        ID") — sanitized of transport framing; admin surfaces only. */
-    readonly detail?: string,
   ) {
     super(message);
     this.name = "AgentosError";
@@ -163,29 +156,11 @@ export function isAgentosWriteUnconfirmed(error: unknown): boolean {
   return error instanceof AgentosError && (error.status === 408 || error.status >= 500);
 }
 
-/** TEXT_LIMIT (300) now lives in lib/log/error.ts — the shared bound for
-    any text that reaches a log line or an admin `detail` from outside
-    tackui's own copy, shared with the route-level log seams (#339). */
-
-/**
- * Map a service-layer error to the route response — the single place the
- * `message`-only (member surfaces) vs `detail` (admin-only surfaces)
- * boundary is enforced for AgentOS failures. Lives here (not in a route
- * file) so no route imports a route.
- */
+/** Only TackUI-authored copy crosses the API boundary. */
 export function agentosErrorResponse(err: unknown): NextResponse {
   if (err instanceof AgentosError) {
     return NextResponse.json({ error: err.message }, { status: err.status });
   }
-  // The catch-all for local bugs (a `jwt.sign` failure, a coding slip in a
-  // wrapper) — upstream SERVICE text never rides a non-AgentosError's
-  // `message`: it only enters this module via extractDetail and lands on
-  // `AgentosError.detail`, so an Error reaching this catch cannot be a
-  // service echo. (User input can still appear in a local error's message,
-  // e.g. a pg "invalid input syntax" echo — that's not service text; the
-  // message stays unredacted but bounded, below, out of copy-discipline
-  // (#319): one future rich Error thrown through a proxying route must not
-  // log an unbounded payload past the discipline.)
   logError("[builder] unexpected error (not an AgentosError)", err);
   return NextResponse.json(
     { error: "The agent builder is unavailable right now — please try again shortly." },
@@ -212,26 +187,6 @@ interface AgentosComponentResponse {
 
 export type { AgentosComponentResponse };
 
-/** Pull the human-readable validation text out of an AgentOS error body.
-    FastAPI answers {"detail": "..."}; accept a plain string too. Returns
-    undefined when nothing usable is present (empty body, non-JSON). */
-function extractDetail(raw: string): string | undefined {
-  if (!raw) return undefined;
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed === "string") return parsed.slice(0, TEXT_LIMIT) || undefined;
-    if (parsed && typeof parsed === "object") {
-      const detail = (parsed as { detail?: unknown }).detail ??
-        (parsed as { message?: unknown }).message;
-      if (typeof detail === "string" && detail.trim()) return detail.slice(0, TEXT_LIMIT);
-      if (detail != null) return JSON.stringify(detail).slice(0, TEXT_LIMIT);
-    }
-  } catch {
-    // Not JSON — FastAPI validation errors can arrive as pre-rendered text.
-  }
-  return raw.slice(0, TEXT_LIMIT) || undefined;
-}
-
 /**
  * The single AgentOS HTTP entry point. Mints a fresh service token per
  * call, throws AgentosError with a caller-safe status on any failure.
@@ -243,15 +198,8 @@ function extractDetail(raw: string): string | undefined {
  * through UNTOUCHED with no Content-Type — fetch derives the multipart
  * boundary itself. Never base64 a file into JSON.
  *
- * Error copy discipline: `message` is end-user-safe (the platform is
- * called "the agent builder" — never "the agent platform", never
- * "AgentOS", never method/path/status framing, never a raw body). The
- * upstream validation text rides in
- * `detail`, which only admin-gated routes may surface; 5xx bodies can
- * carry infra detail (agno internals, DB errors) but the same rule holds
- * — detail goes only where an operator is reading. Same boundary
- * discipline as the dispatcher's run-error sanitization (platform-os
- * commit fac65cf).
+ * Error copy is authored here. In particular, a transport failure after a write
+ * leaves its outcome unknown so callers can ask the user to reload before retrying.
  */
 export async function agentosRequest<T>(
   method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
@@ -272,11 +220,6 @@ export async function agentosRequest<T>(
   if (!/^\/[A-Za-z0-9._~/%-]*$/.test(path)) {
     throw new AgentosError(500, "Internal error building the platform request.");
   }
-  // A FormData body is passed through as-is (fetch sets the multipart
-  // boundary); anything else is JSON-serialized. The flag also gates the
-  // error path below: a form body may carry a secret (the knowledge
-  // ingest rides the creator's embedding key), so its error detail is
-  // never extracted.
   const isForm = body instanceof FormData;
   let res: Response;
   try {
@@ -292,57 +235,31 @@ export async function agentosRequest<T>(
       signal: AbortSignal.timeout(10_000),
       cache: "no-store",
     });
-  } catch {
+  } catch (error) {
+    logError("[agentos] request failed", error);
     throw new AgentosError(
       502,
       "The agent builder is unavailable right now — please try again shortly.",
     );
   }
   if (!res.ok) {
-    // Detail extraction is skipped for form bodies: the multipart ingest
-    // carries the creator's embedding key in its body ONLY (the module
-    // invariant), while extractDetail copies upstream error bodies into
-    // the server log and admin-facing `detail` — a foreign/future
-    // service that echoes form input in validation errors would copy
-    // the key with it. Skipping the whole extraction is airtight; a
-    // scrub would bet the invariant on matching every echo shape
-    // (FastAPI 422 entry arrays, encodings, truncation slices). The
-    // operator keeps the method/path/status framing on the same line.
-    const detail = isForm
-      ? undefined
-      : extractDetail(await res.text().catch(() => ""));
+    await res.body?.cancel().catch(() => undefined);
     const status = res.status === 401 || res.status === 403 ? 502 : res.status;
-    // Log the error server-side (it keeps method/path framing — that's
-    // for operators reading logs, not for the browser; form bodies skip
-    // the detail, see above).
-    console.error(`[agentos] ${method} ${path.slice(0, TEXT_LIMIT)} failed (${res.status})${detail ? `: ${detail}` : ""}`);
+    if (res.status === 401 || res.status === 403) {
+      logError("[agentos] service authentication rejected", new Error("Agent builder rejected the service credentials"));
+    }
     if (status < 500) {
-      // A form body's 4xx is the knowledge ingest's PERMANENT rejection —
-      // the service refused this exact request (file type, settings), so
-      // retrying it can never succeed (#285): the message says what to
-      // check and never advises a refresh/retry, unlike the JSON copy
-      // whose "refresh" remedy is real for stale-catalog surfaces. 408
-      // and 429 are carved out — timeout and rate-limit are TRANSIENT by
-      // the decision's own definition (retrying the same request can
-      // succeed), so they keep the retry copy. A 5xx keeps the try-again
-      // copy for both body kinds — an outage's advice is correct. The
-      // service's own text is never quoted back either way: form bodies
-      // carry no extracted detail (the key-echo invariant above), so
-      // everything shown is tackui's pre-written copy, selected from the
-      // status alone.
       const transient4xx = res.status === 408 || res.status === 429;
       throw new AgentosError(
         status,
         isForm && !transient4xx
           ? "The agent builder couldn't accept this upload. Check the file and settings — if they look right, this format may not be supported yet."
           : "The agent builder couldn't process that request. Refresh and try again.",
-        detail,
       );
     }
     throw new AgentosError(
       status,
       "The agent builder is unavailable right now — please try again shortly.",
-      detail,
     );
   }
   if (res.status === 204) return undefined as T;
@@ -351,7 +268,8 @@ export async function agentosRequest<T>(
   try {
     const text = await res.text();
     return text ? JSON.parse(text) as T : undefined as T;
-  } catch {
+  } catch (error) {
+    logError("[agentos] response could not be read", error);
     throw new AgentosError(
       502,
       "The agent builder is unavailable right now — please try again shortly.",

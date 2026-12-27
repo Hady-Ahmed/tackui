@@ -1,10 +1,11 @@
-import { betterAuth, type BetterAuthPlugin } from "better-auth";
+import { APIError, betterAuth, type BetterAuthPlugin } from "better-auth";
 import { admin, genericOAuth, organization } from "better-auth/plugins";
 import { getPoolOrTestClient, query } from "@/lib/db/pg";
 import { EMAIL_ENABLED, sendEmail } from "@/lib/email/client";
 import { verificationEmail, passwordResetEmail, invitationEmail } from "@/lib/email/templates";
 import { getMembershipLimit } from "@/lib/billing/subscription-store";
 import { TRUST_CF_CONNECTING_IP } from "@/lib/ratelimit/client-ip";
+import { logError } from "@/lib/log/error";
 import { maxFromEnv } from "@/lib/ratelimit/limits";
 import { sessionCreateBeforeHook } from "./personal-org";
 import { requireInvitationSeat } from "./workspace-invitations";
@@ -130,6 +131,13 @@ function buildPlugins(): BetterAuthPlugin[] {
 export const auth = betterAuth({
   database: getPoolOrTestClient(),
   baseURL: process.env.BETTER_AUTH_URL || "http://localhost:3000",
+  onAPIError: {
+    errorURL: "/login",
+    onError(error) {
+      if (error instanceof APIError && error.statusCode < 500) return;
+      logError("[auth] authentication request failed", error);
+    },
+  },
   // In solo mode (AUTH_DISABLED=true) no sessions are signed, so the
   // secret value is irrelevant — Better Auth still needs a string at
   // init time. In auth mode the boot throw + the AUTH_SECRET const

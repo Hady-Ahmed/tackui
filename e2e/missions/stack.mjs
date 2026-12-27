@@ -45,16 +45,25 @@ export async function startMissionStack(dbUrl, appUrl, cleanup) {
 
   const agentosDb = new URL(dbUrl);
   agentosDb.pathname = "/agentos_e2e";
-  const agentos = startChild("agentos", python, ["main.py"], {
+  const agentos = startChild("agentos", python, [resolve("e2e/missions/agentos-fixture.py")], {
     cwd: "agent-builder",
     env: {
       ...process.env,
+      ANTHROPIC_FOUNDRY_RESOURCE: undefined,
       PORT: String(AGENTOS_PORT),
       AGENT_OS_HOST: "127.0.0.1",
       DATABASE_URL: agentosDb.href,
       JWT_SECRET: AGENTOS_SECRET,
-      SENTRY_DSN: "",
+      SENTRY_DSN: `http://e2e@127.0.0.1:${new URL(PROVIDER_URL).port}/9`,
+      SENTRY_ENVIRONMENT: "e2e",
       AGNO_TELEMETRY: "false",
+      E2E_PROVIDER_URL: PROVIDER_URL,
+      ANTHROPIC_BASE_URL: PROVIDER_URL,
+      ANTHROPIC_FOUNDRY_BASE_URL: `${PROVIDER_URL}/foundry`,
+      AZURE_OPENAI_ENDPOINT: `${PROVIDER_URL}/azure`,
+      GOOGLE_GENAI_USE_VERTEXAI: "false",
+      GOOGLE_GEMINI_BASE_URL: `${PROVIDER_URL}/gemini`,
+      GROQ_BASE_URL: `${PROVIDER_URL}/groq`,
       OPENAI_BASE_URL: `${PROVIDER_URL}/v1`,
       ETSY_API_BASE_URL: PROVIDER_URL,
       ALLOW_PRIVATE_ENDPOINTS: "true",
@@ -80,6 +89,9 @@ export async function startMissionStack(dbUrl, appUrl, cleanup) {
 export function missionAppEnv(appUrl) {
   return {
     AGENTOS_BASE_URL: AGENTOS_URL,
+    SENTRY_DSN: `http://e2e@127.0.0.1:${new URL(PROVIDER_URL).port}/8`,
+    MISSION_WORKER_SENTRY_DSN: `http://e2e@127.0.0.1:${new URL(PROVIDER_URL).port}/7`,
+    SENTRY_ENVIRONMENT: "e2e",
     AGENTOS_JWT_SECRET: AGENTOS_SECRET,
     COPILOTKIT_TELEMETRY_DISABLED: "true",
     MISSION_CALLBACK_SECRET: "e2e-only-mission-callback-secret-0123456789abcdef",

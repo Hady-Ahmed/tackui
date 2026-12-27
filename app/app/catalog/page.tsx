@@ -103,7 +103,9 @@ export default function CatalogPage() {
   const atCap = maxAgents !== null && liveAgentCount >= maxAgents;
   useFocusFragment(!canManageLoading && !loading);
 
+  const [listError, setListError] = useState<string | null>(null);
   const load = useCallback(async () => {
+    setListError(null);
     try {
       const [tplRes, agentRes] = await Promise.all([
         fetch("/api/catalog"),
@@ -112,13 +114,15 @@ export default function CatalogPage() {
       if (tplRes.ok) setEntries(await tplRes.json());
       else {
         const data = await tplRes.json().catch(() => null);
-        setError(data?.error || "Couldn’t load the catalog. Refresh to try again.");
+        setListError(data?.error || "Couldn’t load the catalog.");
+        return;
       }
       if (agentRes.ok) setAgents(await agentRes.json());
+      else setListError("Couldn’t check which agents are installed in this workspace.");
     } catch {
       // A rejected list read (offline, reset connection) must not strand
       // the page on "Loading catalog..." or escape unhandled.
-      setError("Couldn't reach the server — please try again.");
+      setListError("Couldn’t load the catalog or check installed agents.");
     } finally {
       setLoading(false);
     }
@@ -261,6 +265,11 @@ export default function CatalogPage() {
             {message}
           </div>
         )}
+        {listError && (
+          <div role="alert" className="mb-6 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
+            {listError} <button type="button" className="font-medium underline" onClick={() => void load()}>Try again</button>
+          </div>
+        )}
         {error && (
           <div className="mb-6 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
             {error}
@@ -268,7 +277,7 @@ export default function CatalogPage() {
         )}
 
         {entries.length === 0 ? (
-          !error && <p className="text-sm text-zinc-400">
+          !error && !listError && <p className="text-sm text-zinc-400">
             The catalog is empty — no agents have been published yet.
           </p>
         ) : (

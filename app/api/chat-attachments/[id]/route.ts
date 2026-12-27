@@ -3,7 +3,7 @@ import { getRequestUser } from "@/lib/auth/context";
 import { getObject } from "@/lib/storage/client";
 import { getAttachmentForRead } from "@/lib/attachments/store";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
-import { logWarn } from "@/lib/log/error";
+import { logError } from "@/lib/log/error";
 
 export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const user = await getRequestUser(request);
@@ -26,7 +26,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
       "X-Content-Type-Options": "nosniff",
     } });
   } catch (error) {
-    logWarn("[attachments] read failed", error, { id: file.id });
+    logError("[attachments] read failed", error);
     return Response.json({ error: "The attachment is unavailable." }, { status: 503 });
   }
 }

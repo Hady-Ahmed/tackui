@@ -31,6 +31,7 @@ export const PAUSED_REASONS = [
   "stalled",
   "quota",
   "mission_config",
+  "credential_rejected",
   "owner_unavailable",
   "error",
 ] as const;

@@ -117,19 +117,24 @@ test.describe("smoke — surfaces render", () => {
     await login(page);
     await page.goto("/admin");
     // The admin page is gated to platform admins — the seed admin is one.
-    // The tab bar is the stable render canary. Catalog is the default.
-    await expect(
-      page.getByRole("link", { name: "Catalog", exact: true }),
-    ).toBeVisible();
-    await expect(
-      page.getByRole("link", { name: "Models", exact: true }),
-    ).toBeVisible();
-    await expect(
-      page.getByRole("link", { name: "Tools", exact: true }),
-    ).toBeVisible();
-    await expect(
-      page.getByRole("link", { name: "Users", exact: true }),
-    ).toBeVisible();
+    const sections = page.getByRole("navigation", { name: "Admin sections" });
+    const catalog = sections.getByRole("link", { name: "Catalog", exact: true });
+    const users = sections.getByRole("link", { name: "Users", exact: true });
+    await expect(catalog).toHaveAttribute("aria-current", "page");
+    await expect(sections.getByRole("link", { name: "Models", exact: true })).toBeVisible();
+    await expect(sections.getByRole("link", { name: "Tools", exact: true })).toBeVisible();
+    await expect(sections.getByRole("link", { name: "MCP servers", exact: true })).toBeVisible();
+    await expect(users).toBeInViewport();
+    const verticalOverflow = () => sections.evaluate((nav) => nav.scrollHeight - nav.clientHeight);
+    await expect.poll(verticalOverflow).toBe(0);
+    await expect(sections).toHaveCSS("overflow-y", "hidden");
+
+    await page.setViewportSize({ width: 320, height: 800 });
+    await expect.poll(() => sections.evaluate((nav) => nav.scrollWidth - nav.clientWidth)).toBeGreaterThan(0);
+    await expect.poll(verticalOverflow).toBe(0);
+    await users.scrollIntoViewIfNeeded();
+    await expect(users).toBeInViewport({ ratio: 0.95 });
+    await expect.poll(() => sections.evaluate((nav) => nav.scrollLeft)).toBeGreaterThan(0);
     expect(errors).toEqual([]);
   });
 });

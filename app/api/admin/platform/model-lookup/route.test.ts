@@ -48,9 +48,9 @@ describe("GET /api/admin/platform/model-lookup", () => {
     expect((await get("https://example.test/models")).status).toBe(400);
     expect((await get("../tools")).status).toBe(400);
     expect(mocks.lookup).not.toHaveBeenCalled();
-    mocks.lookup.mockRejectedValue(new AgentosError(404, "Unavailable", "Live lookup is unavailable."));
+    mocks.lookup.mockRejectedValue(new AgentosError(404, "Unavailable"));
     const result = await get("azure-openai-chat");
     expect(result.status).toBe(404);
-    expect(await result.json()).toEqual({ error: "Live lookup is unavailable." });
+    expect(await result.json()).toEqual({ error: "Live model lookup is unavailable for this provider." });
   });
 });

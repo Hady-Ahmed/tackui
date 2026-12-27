@@ -22,8 +22,8 @@ import { attachmentId, attachmentReferences } from "@/lib/attachments/parts";
 import { expireThreadAttachments, retainChatAttachments } from "@/lib/attachments/store";
 import { withKeyedLock } from "@/lib/db/keyed-lock";
 import { TEXT_LIMIT, logError } from "@/lib/log/error";
-import { getReservedDepKeys, getRunnerUser } from "@/lib/auth/request-context";
-import { AGENT_ATTACHMENT_TOO_LARGE_MESSAGE, authorActionableRunFailureMessage } from "./run-failure-copy";
+import { getReservedDepKeys, getRunContextItems, getRunnerUser } from "@/lib/auth/request-context";
+import { AGENT_ATTACHMENT_TOO_LARGE_MESSAGE, GENERIC_RUN_FAILURE_MESSAGE, MODEL_API_KEY_REJECTED, MODEL_API_KEY_REJECTED_MESSAGE, authorActionableRunFailureMessage, isModelApiKeyRejection } from "./run-failure-copy";
 import { approvalDecisionEvents, isApprovalDecisionEvent, stripAgentApprovalEvents, withoutApprovalMessages } from "./chat-approval";
 
 interface AgentRunRecord {
@@ -1197,6 +1197,7 @@ export class PostgresAgentRunner extends AgentRunner {
       // which spans this whole async chain — so the redaction never
       // depends on where a callback happens to run.
       const liveReserved = reservedDepKeysForRun();
+      const hasRunApiKey = getRunContextItems().some(({ description }) => description.endsWith("_api_key"));
       // OUTER safety net: everything after the lock claim runs inside this
       // try. A throw from the historic read or the pre-run parent
       // resolution previously escaped the fire-and-forget wrapper entirely
@@ -1300,6 +1301,18 @@ export class PostgresAgentRunner extends AgentRunner {
               liveReserved,
             ) as BaseEvent;
 
+            if (processedEvent.type === EventType.RUN_ERROR) {
+              const { code, message } = processedEvent as BaseEvent & { code?: string; message: string };
+              const publicCode = hasRunApiKey && isModelApiKeyRejection(code) ? MODEL_API_KEY_REJECTED
+                : code === "MISSION_MODEL_UNAVAILABLE" || code === "abort" ? code : undefined;
+              processedEvent = {
+                type: EventType.RUN_ERROR,
+                ...(publicCode ? { code: publicCode } : {}),
+                message: publicCode === MODEL_API_KEY_REJECTED ? MODEL_API_KEY_REJECTED_MESSAGE
+                  : publicCode === "MISSION_MODEL_UNAVAILABLE" ? "The Mission model is unavailable. Choose a current model in Plan."
+                  : authorActionableRunFailureMessage(message) ?? GENERIC_RUN_FAILURE_MESSAGE,
+              } as BaseEvent;
+            }
             publish(processedEvent);
             if (processedEvent.type === EventType.RUN_STARTED && !publishedDecisions) {
               for (const decision of decisions) publish(decision);
@@ -1336,7 +1349,10 @@ export class PostgresAgentRunner extends AgentRunner {
           nextSubject.error(err);
           throw err;
         }
-        logError("[runner] run failed", err, {
+        const expectedFailure = myConnection.stopRequested ||
+          authorActionableRunFailureMessage(err) !== undefined ||
+          (unstartedAttachmentDraft() && err instanceof Error && "status" in err && err.status === 413);
+        if (!expectedFailure) logError("[runner] run failed", err, {
           agentId: request.agent.agentId ?? "default",
           // Client-controlled ids (unbounded upstream z.string()) — bound
           // the logged rendering (#359). Same treatment on every runner

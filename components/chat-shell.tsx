@@ -9,11 +9,12 @@ import { MobileAwareTextArea } from "./mobile-aware-textarea";
 import { AttachmentConversationView } from "./attachment-conversation-view";
 import { HitlHandlers } from "./hitl/approval-card";
 import { ToolRenders } from "./tools/tool-renders";
+import { CREDENTIALS_PAGE_LABEL } from "@/lib/credentials/label";
 import { useBilling } from "@/lib/billing/use-billing";
 import { UpgradeDialog } from "./upgrade-dialog";
 import { MissionView } from "./missions/mission-view";
 import { NewMissionDialog } from "./missions/new-mission-dialog";
-import { classifyRunFailure } from "@/lib/agents/run-failure-copy";
+import { classifyRunFailure, isModelApiKeyRejection, MODEL_API_KEY_REJECTED } from "@/lib/agents/run-failure-copy";
 import { agentSetupItems, chatSetupHref, type AgentSetupItem, type ChatSetupAction } from "@/lib/agents/chat-setup";
 import { AgentSetupChecklist, useAgentSetup } from "./agent-setup-checklist";
 import { canConfigureInstalledMcp, canEditOwnBuilderAgent, chatHref, installedMcpHref } from "@/lib/agents/agent-navigation";
@@ -120,10 +121,8 @@ export function ChatShell() {
   const recentAgents = useRef<{ workspaceId: string; ids: string[] } | null>(null);
   const [activeThread, setActiveThread] = useState(newChatThread);
   const [missions, setMissions] = useState<PublicMission[]>([]);
-  // Hide the whole Missions section when the API is unavailable (503 =
-  // MISSION_CALLBACK_SECRET missing) rather than showing a list that can
-  // never progress.
   const [missionsEnabled, setMissionsEnabled] = useState(false);
+  const [missionsLoadError, setMissionsLoadError] = useState(false);
   const [activeMissionId, setActiveMissionId] = useState<string | null>(null);
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>("chat");
   const [newMissionOpen, setNewMissionOpen] = useState(false);
@@ -138,6 +137,7 @@ export function ChatShell() {
     msg: string;
     code: string | null;
     items: AgentSetupItem[];
+    retry?: () => Promise<void>;
   } | null>(null);
   const readComposer = useRef<(() => ChatSetupDraft) | null>(null);
   const registerComposer = useCallback((read: () => ChatSetupDraft) => {
@@ -263,6 +263,7 @@ export function ChatShell() {
   const MISSION_LIST_POLL_MS = 15_000;
   const loadMissions = useCallback(async () => {
     lastMissionsFetchAtRef.current = Date.now();
+    const requested = new URLSearchParams(window.location.search).get("mission");
     try {
       const res = await fetch("/api/missions");
       if (res.status === 401) {
@@ -270,22 +271,20 @@ export function ChatShell() {
         return;
       }
       if (!res.ok) {
-        // 503 = MISSION_CALLBACK_SECRET is missing: hide the section. Other
-        // failures keep the last known list; the next poll retries.
-        if (res.status === 503) {
+        const body = res.status === 503 ? await res.json().catch(() => null) : null;
+        if (body?.code === "MISSIONS_NOT_CONFIGURED") {
           setMissionsEnabled(false);
           setMissions([]);
+          setMissionsLoadError(false);
+          return;
         }
-        return;
+        throw new Error("Mission list request failed");
       }
-      const list = (await res.json()) as PublicMission[];
+      const list: PublicMission[] = await res.json();
+      if (!Array.isArray(list)) throw new Error("Invalid mission list");
       setMissions(list);
       setMissionsEnabled(true);
-      // Deep link: /app?mission=<id>. Stay in sync with the URL so a
-      // refresh or an OAuth return_to lands back on the open mission.
-      const requested = new URLSearchParams(window.location.search).get(
-        "mission",
-      );
+      setMissionsLoadError(false);
       if (requested) {
         if (list.some((mission) => mission.id === requested)) {
           setActiveMissionId(requested);
@@ -295,7 +294,9 @@ export function ChatShell() {
         }
       }
     } catch {
-      // Offline / tab hidden mid-flight — keep what we have.
+      setMissionsEnabled(true);
+      setMissionsLoadError(true);
+      if (requested) setSidebarTab("missions");
     }
   }, []);
 
@@ -508,6 +509,12 @@ export function ChatShell() {
             {showMissions ? (activeMission?.title ?? "Missions") : activeAgentName}
           </span>
         </div>
+        {showMissions && missionsLoadError && (
+          <div role="alert" className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
+            Couldn’t refresh the mission list.{" "}
+            <button type="button" className="font-medium underline" onClick={() => void loadMissions()}>Try again</button>
+          </div>
+        )}
         {showMissions && activeMissionId ? (
           <MissionView
             key={activeMissionId}
@@ -516,7 +523,7 @@ export function ChatShell() {
             onMissionDeleted={handleMissionDeleted}
           />
         ) : showMissions ? (
-          <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
+          missionsLoadError ? null : <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
             <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50">Missions</h2>
             <p className="text-sm text-zinc-600 dark:text-zinc-400">
               {missions.length > 0 ? "Select a mission from the sidebar." : "Set a goal for a mission to work on in the background."}
@@ -536,7 +543,7 @@ export function ChatShell() {
             {runError && !runError.items.length && (
               <div
                 role="alert"
-                className={`flex items-start justify-between gap-3 border-b px-4 py-2.5 text-sm ${
+                className={`flex flex-wrap items-start justify-between gap-3 border-b px-4 py-2.5 text-sm ${
                   runErrorIsPaywall
                     ? // Quota/plan 402 — the paywall moment, not an error:
                       // calm blue info styling keeps the Upgrade button as
@@ -548,7 +555,19 @@ export function ChatShell() {
                 <div className="min-w-0 space-y-2">
                   <p>{runError.msg}</p>
                 </div>
-                <div className="flex shrink-0 items-center gap-2">
+                <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+                  {runError.code === MODEL_API_KEY_REJECTED && (
+                    <>
+                      <a className="text-xs font-medium underline" href="/app/credentials" target="_blank" rel="noreferrer">
+                        {CREDENTIALS_PAGE_LABEL}
+                      </a>
+                      {runError.retry && (
+                        <button type="button" className="text-xs font-medium underline" onClick={() => void runError.retry?.()}>
+                          Retry message
+                        </button>
+                      )}
+                    </>
+                  )}
                   {showRunUpgrade && (
                     <button
                       type="button"
@@ -579,16 +598,17 @@ export function ChatShell() {
               <ChatSetupDraftContext.Provider value={{
                 key: draftKey,
                 userId: currentUserId,
-                blocked: runError?.code === "AGENT_REQUIREMENTS_MISSING" ? runError : null,
+                failed: runError?.code === MODEL_API_KEY_REJECTED ? null : runError,
                 onSubmit: () => { setRunError(null); setSetupError(false); setSetupOpening(false); },
                 registerComposer,
                 getComposerDraft,
               }}>
                 <AgentChat
                   agentId={activeAgent}
+                  modelDepKey={currentAgent?.requirements?.model.depKey}
                   thread={activeThread}
-                  onRunError={(msg, code, items) =>
-                    setRunError(msg ? { msg, code: code ?? null, items } : null)
+                  onRunError={(msg, code, items, retry) =>
+                    setRunError(msg ? { msg, code: code ?? null, items: items ?? [], retry } : null)
                   }
                 />
               </ChatSetupDraftContext.Provider>
@@ -631,12 +651,14 @@ export function ChatShell() {
 
 function AgentChat({
   agentId,
+  modelDepKey,
   thread,
   onRunError,
 }: {
   agentId: string;
+  modelDepKey?: string | null;
   thread: ChatThread;
-  onRunError: (msg: string, code: string | undefined, items: AgentSetupItem[]) => void;
+  onRunError: (msg: string, code?: string, items?: AgentSetupItem[], retry?: () => Promise<void>) => void;
 }) {
   const { copilotkit } = useCopilotKit();
 
@@ -683,14 +705,25 @@ function AgentChat({
           }
           const status = (error as Error & { status?: number }).status;
           const payload = (error as Error & { payload?: unknown }).payload;
-          const serverMsg =
-            payload && typeof payload === "object" && "error" in payload
-              ? String((payload as { error: unknown }).error)
-              : msg;
+          const serverMsg = payload && typeof payload === "object" && "error" in payload &&
+            typeof payload.error === "string" ? payload.error : undefined;
           const code =
             payload && typeof payload === "object" && "code" in payload
               ? String((payload as { code: unknown }).code)
-              : "";
+              : (error as Error & { code?: string }).code;
+          const agent = copilotkit.getAgent(agentId);
+          const failedMessage = agent?.messages.at(-1);
+          const retry = isModelApiKeyRejection(code) && agent && failedMessage?.role === "user"
+            ? async () => {
+              if (agent.isRunning || agent.threadId !== thread.id || agent.messages.at(-1)?.id !== failedMessage.id) return;
+              onRunError("");
+              try {
+                await copilotkit.runAgent({ agent });
+              } catch {
+                onRunError(failure.message, failure.code, [], retry);
+              }
+            }
+            : undefined;
           // HTTP-backed failures (rate limits, plan/quota gates, removed
           // agents) carry the server's human-friendly message. The 402's
           // error code is forwarded so the parent can decide banner styling
@@ -701,14 +734,20 @@ function AgentChat({
           // pass through verbatim; everything else gets the generic banner
           // — deliberately NOT the raw error message: non-HTTP errors can
           // carry internal details (URLs, stack fragments).
+          if (msg === "Thread already running" || ("context" in event &&
+            event.context?.runtimeErrorCode === "THREAD_ALREADY_RUNNING")) {
+            onRunError("Another reply is running in this conversation. Wait for it to finish, then try again.");
+            return;
+          }
           const failure = classifyRunFailure({
             status,
             serverMsg,
             code,
             errorMessage: msg,
+            modelDepKey,
           });
           onRunError(failure.message, failure.code,
-            failure.code === "AGENT_REQUIREMENTS_MISSING" ? agentSetupItems(payload) : []);
+            failure.code === "AGENT_REQUIREMENTS_MISSING" ? agentSetupItems(payload) : [], retry);
         }}
       />
     </CopilotChatConfigurationProvider>

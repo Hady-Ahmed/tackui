@@ -42,7 +42,6 @@ import {
   type AgentosTool,
 } from "@/lib/agents/builder";
 import { requirementsSchema } from "@/lib/agents/agent-store";
-import { TEXT_LIMIT } from "@/lib/log/error";
 
 function jsonResponse(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -127,10 +126,10 @@ describe("agentosRequest error discipline", () => {
     expect(err).toBeInstanceOf(AgentosError);
     expect(err.status).toBe(502);
     expect(err.message).toBe("The agent builder is unavailable right now — please try again shortly.");
-    expect(err.detail).toBeUndefined();
+    expect(err).not.toHaveProperty("detail");
   });
 
-  it("4xx → clean message + the upstream detail parsed out of the body", async () => {
+  it("4xx returns safe copy without the upstream body", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async () =>
@@ -145,27 +144,22 @@ describe("agentosRequest error discipline", () => {
     expect(err.message).toBe("The agent builder couldn't process that request. Refresh and try again.");
     expect(err.message).not.toContain("AgentOS");
     expect(err.message).not.toContain("/platform/test/model");
-    expect(err.detail).toBe("test failed: nope is not a valid model ID");
+    expect(err.message).not.toContain("test failed: nope is not a valid model ID");
   });
 
-  it("non-JSON 4xx body → detail falls back to the raw slice, message stays clean", async () => {
+  it("non-JSON 4xx body stays outside the error message", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => new Response("plain text boom", { status: 422 })),
     );
     const err = await rejection(testPlatformModel("openrouter:nope"));
     expect(err.status).toBe(422);
-    expect(err.detail).toBe("plain text boom");
+    expect(err.message).not.toContain("plain text boom");
     expect(err.message).not.toContain("boom");
   });
 
   it("a multipart body's 4xx never leaks its form values into detail or the log", async () => {
-    // The multipart ingest (uploadKnowledgeContent) carries the creator's
-    // embedding key in its body ONLY. A foreign/future service that echoes
-    // form input in validation errors would otherwise copy the key into
-    // the server log and admin-facing detail — so FormData bodies skip
-    // detail extraction entirely (airtight beats scrub-shaped). Called
-    // through the wrapper so the real ingest call site is exercised.
+    // The fixture reflects the exact fake embedding key submitted by the real upload wrapper.
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     // The mock echoes the REAL form the wrapper builds — the exported
     // ingest call site is what's pinned, not a hand-built stand-in (a
@@ -192,52 +186,16 @@ describe("agentosRequest error discipline", () => {
     );
     expect(sentKey).toBe("sk-echo-secret");
     expect(err.status).toBe(422);
-    expect(err.detail).toBeUndefined();
-    expect(errSpy).toHaveBeenCalledTimes(1);
-    const logLine = String(errSpy.mock.calls[0]?.[0]);
-    expect(logLine).toBe(
-      "[agentos] POST /platform/knowledge/abc123/content failed (422)",
-    );
+    expect(err).not.toHaveProperty("detail");
+    expect(errSpy).not.toHaveBeenCalled();
     errSpy.mockRestore();
-    // Contrast: the SAME echoed body on a JSON-body call still extracts
-    // the detail — the skip is form-scoped, not a blanket detail removal.
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () =>
-        jsonResponse(
-          { detail: "invalid value for embedding_key: sk-echo-secret" },
-          422,
-        ),
-      ),
-    );
-    const errSpy2 = vi.spyOn(console, "error").mockImplementation(() => {});
-    const jsonErr = await rejection(testPlatformModel("openrouter:nope"));
-    expect(jsonErr.detail).toBe("invalid value for embedding_key: sk-echo-secret");
-    expect(String(errSpy2.mock.calls[0]?.[0])).toContain("sk-echo-secret");
-    errSpy2.mockRestore();
   });
 
-  it("a failed DELETE's logged path bounds the client-controlled contentId (#359 audit)", async () => {
-    // contentId comes raw from the request URL param with no zod bound,
-    // so the logged path is the one place its full length could reach
-    // the server log. The logged rendering is bounded head-kept; the
-    // DELETE request itself still carries the full id (request identity
-    // is untouched — only the log line is bounded).
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => jsonResponse({ detail: "boom" }, 500)),
-    );
+  it("does not log the upstream body or a private document ID", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ detail: "upstream private content" }, 500)));
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-    const longId = "a".repeat(600) + "-TAIL-SENTINEL";
-    await rejection(
-      deleteKnowledgeContent({ componentId: "abc123", contentId: longId }),
-    );
-    const logLine = String(errSpy.mock.calls[0]?.[0]);
-    const fullPath = `/platform/knowledge/abc123/content/${longId}`;
-    expect(logLine).toBe(
-      `[agentos] DELETE ${fullPath.slice(0, TEXT_LIMIT)} failed (500): boom`,
-    );
-    expect(logLine).not.toContain("TAIL-SENTINEL");
+    await rejection(deleteKnowledgeContent({ componentId: "abc123", contentId: "private-document" }));
+    expect(errSpy).not.toHaveBeenCalled();
     errSpy.mockRestore();
   });
 
@@ -272,7 +230,7 @@ describe("agentosRequest error discipline", () => {
     // The decision's negative test, explicit: no retry advice in any form.
     expect(err.message).not.toMatch(/try again|refresh|retry/i);
     // The service's response text never rides the user-facing error.
-    expect(err.detail).toBeUndefined();
+    expect(err).not.toHaveProperty("detail");
     expect(err.message).not.toContain("sk-echo-secret");
     expect(err.message).not.toContain("embedding_key");
   });
@@ -302,7 +260,7 @@ describe("agentosRequest error discipline", () => {
       // The transient flavor never borrows the permanent copy, and the
       // echo invariant still holds on the carved-out path.
       expect(err.message).not.toContain("couldn't accept this upload");
-      expect(err.detail).toBeUndefined();
+      expect(err).not.toHaveProperty("detail");
       expect(err.message).not.toContain("sk-echo-secret");
     }
   });
@@ -321,7 +279,7 @@ describe("agentosRequest error discipline", () => {
     );
     expect(err.status).toBe(503);
     expect(err.message).toBe("The agent builder is unavailable right now — please try again shortly.");
-    expect(err.detail).toBeUndefined();
+    expect(err).not.toHaveProperty("detail");
   });
 
   it("a multipart body's upstream 401/403 remaps to 502 + the retry copy — an auth failure is never 'your upload is bad' (#285)", async () => {
@@ -343,7 +301,7 @@ describe("agentosRequest error discipline", () => {
     expect(err.message).toBe("The agent builder is unavailable right now — please try again shortly.");
   });
 
-  it("5xx → unavailable message; detail still parsed (admin surfaces only)", async () => {
+  it("5xx returns the unavailable message without upstream detail", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => jsonResponse({ detail: "db exploded" }, 500)),
@@ -351,7 +309,7 @@ describe("agentosRequest error discipline", () => {
     const err = await rejection(fetchAgentosModels());
     expect(err.status).toBe(500);
     expect(err.message).toBe("The agent builder is unavailable right now — please try again shortly.");
-    expect(err.detail).toBe("db exploded");
+    expect(err.message).not.toContain("db exploded");
   });
 
   it("upstream 401/403 (service-token failure) maps to 502 with the unavailable message", async () => {
@@ -362,7 +320,7 @@ describe("agentosRequest error discipline", () => {
     const err = await rejection(fetchAgentosModels());
     expect(err.status).toBe(502);
     expect(err.message).toBe("The agent builder is unavailable right now — please try again shortly.");
-    expect(err.detail).toBe("bad token");
+    expect(err.message).not.toContain("bad token");
   });
 
   it("refuses a path with injection-prone characters (a forgotten encodeURIComponent)", async () => {
@@ -792,12 +750,6 @@ describe("knowledge in the snapshot + config", () => {
 });
 
 describe("agentosErrorResponse non-AgentosError catch-all", () => {
-  // Upstream response text only enters builder.ts via extractDetail and
-  // rides AgentosError.detail, so a non-AgentosError through this catch
-  // is always a local bug whose message is safe to log unredacted — the
-  // pins below keep that fallback BOUNDED anyway (#319): a future rich
-  // Error thrown through a proxying route must not log an unbounded
-  // payload past the error-copy discipline.
   it("logs the message bounded to the 300-char slice and returns the generic 502 copy untouched", async () => {
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     try {

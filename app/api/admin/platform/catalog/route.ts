@@ -67,10 +67,8 @@ export async function GET() {
     return NextResponse.json(catalog);
   } catch (err) {
     if (err instanceof AgentosError) {
-      // Admin surface: the clean user message plus the upstream validation
-      // detail (parsed) — operators need the platform's own "why".
       return NextResponse.json(
-        { error: err.message, ...(err.detail ? { detail: err.detail } : {}) },
+        { error: err.message },
         { status: err.status },
       );
     }
@@ -135,21 +133,17 @@ export async function PUT(request: NextRequest) {
     });
   } catch (err) {
     if (err instanceof AgentosError) {
-      // Admin surface: the clean user message plus the upstream validation
-      // detail (parsed) — operators need the platform's own "why". When
-      // the providers half already applied, say so: a bare 400 would read
-      // as "nothing saved" when the models half is live.
       const appliedNote = providersApplied
-        ? "The model providers were saved before this failure. "
-        : "";
+        ? "The model providers were saved. The tool changes did not finish. Reload to check before retrying."
+        : null;
       return NextResponse.json(
         {
           error: isAgentosWriteUnconfirmed(err)
             ? "Couldn't confirm the catalog save. Reload to check the saved settings before retrying."
-            : err.message,
-          ...(err.detail || appliedNote
-            ? { detail: `${appliedNote}${err.detail ?? ""}`.trim() || undefined }
-            : {}),
+            : err.status === 400
+              ? "The catalog change was rejected. Check the selected providers, model settings, and tools."
+              : err.message,
+          ...(appliedNote ? { detail: appliedNote } : {}),
         },
         { status: err.status },
       );

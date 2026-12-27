@@ -5,6 +5,10 @@ related hardening details. Encryption-at-rest for agent JWT secrets is
 covered in [agent-registry.md](./agent-registry.md#encryption-at-rest-for-agent-jwt-secrets);
 auth internals in [auth-and-orgs.md](./auth-and-orgs.md).
 
+Sentry telemetry uses outbound allowlists. Request bodies and headers, user
+identity, raw provider text, breadcrumbs, and attached files are excluded
+before SDK transport.
+
 ## SSRF guard
 
 `lib/net/safe-fetch.ts` — `assertSafeUrl()` blocks endpoints that resolve to

@@ -1,4 +1,5 @@
 import * as Sentry from "@sentry/nextjs";
+import { privacyOptions } from "@/lib/observability/sentry";
 
 /**
  * Sentry client-side initialization.
@@ -14,6 +15,7 @@ import * as Sentry from "@sentry/nextjs";
  */
 if (process.env.NEXT_PUBLIC_SENTRY_DSN) {
   Sentry.init({
+    ...privacyOptions("browser"),
     dsn: process.env.NEXT_PUBLIC_SENTRY_DSN,
     tracesSampleRate: Number(process.env.NEXT_PUBLIC_SENTRY_TRACES_SAMPLE_RATE ?? 0.1),
     environment: process.env.NODE_ENV,

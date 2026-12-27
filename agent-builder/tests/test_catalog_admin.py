@@ -112,7 +112,9 @@ def test_discovery_exposes_every_concrete_door():
     assert disc.models["xai-responses"].class_name == "xAIResponses"
     assert disc.models["azure-openai-chat"].class_name == "AzureOpenAI"
     assert disc.models["azure-openai-responses"].class_name == "AzureOpenAIResponses"
-    assert disc.models["azure-openai-responses"].dep_key == "azure_api_key"
+    assert disc.models["azure-openai-chat"].dep_key == "azure_openai_api_key"
+    assert disc.models["azure-openai-responses"].dep_key == "azure_openai_api_key"
+    assert disc.models["azure-claude"].dep_key == "azure_foundry_claude_api_key"
 
 
 def test_discovery_slug_derivation_is_derived_not_picked():

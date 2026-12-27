@@ -290,7 +290,7 @@ test("a password reset through the emailed link replaces the credential", async 
 
   // The replacement, in both directions — two paced sign-in attempts:
   // the old password must STOP working…
-  await rejectedSignIn(page, email, password, /Invalid email or password/);
+  await rejectedSignIn(page, email, password, /The email or password was incorrect/);
   // …and the new one must open the app (the real login page, a real
   // session, the fresh personal workspace settling).
   await loginAs(page, email, newPassword);

@@ -379,6 +379,7 @@ See [`.env.example`](.env.example) for the full list with comments.
 | `MISSION_WORKER_CONCURRENCY` / `MISSION_MAX_CONCURRENT_PER_USER` | No | Worker claim breadth (default `4`) and per-user concurrent-cycle cap (default `1`). |
 | `MISSION_LEASE_TTL_MS` / `MISSION_HEARTBEAT_MS` | No | Worker lease TTL (default `120000`) and heartbeat (default `30000`); the TTL must exceed the heartbeat. |
 | `SENTRY_DSN` | No | Sentry DSN for server-side error tracking. No-op if unset. |
+| `MISSION_WORKER_SENTRY_DSN` | No | Sentry DSN for the Mission worker. Defaults to `SENTRY_DSN`. |
 | `NEXT_PUBLIC_SENTRY_DSN` | No | Sentry DSN for client-side error tracking (public, exposed to browser). No-op if unset. |
 | `SENTRY_TRACES_SAMPLE_RATE` | No | Transaction trace sampling rate, 0.0–1.0 (default: 0.1). Set to 0 to disable. |
 | `NEXT_PUBLIC_SENTRY_TRACES_SAMPLE_RATE` | No | Client-side trace sampling rate, 0.0–1.0 (default: 0.1). Set to 0 to disable (public, exposed to browser). |
@@ -482,6 +483,7 @@ This table mirrors the presets in `lib/ratelimit/limits.ts` — the single sourc
 The app integrates [Sentry](https://sentry.io) via `@sentry/nextjs` for automatic error capture on both server and client. It's **completely optional** — if `SENTRY_DSN` (server) and `NEXT_PUBLIC_SENTRY_DSN` (client) are not set, Sentry is a no-op and no data is sent anywhere. Self-hosters can opt out by simply not setting these env vars.
 
 - `SENTRY_DSN` — server-side DSN (kept secret)
+- `MISSION_WORKER_SENTRY_DSN` — optional Mission worker project DSN. The worker uses `SENTRY_DSN` by default.
 - `NEXT_PUBLIC_SENTRY_DSN` — client-side DSN (exposed to the browser; use Sentry's public DSN)
 - `SENTRY_TRACES_SAMPLE_RATE` / `NEXT_PUBLIC_SENTRY_TRACES_SAMPLE_RATE` — transaction trace sampling (default: 0.1 = 10%). Set to 0 to disable performance traces.
 

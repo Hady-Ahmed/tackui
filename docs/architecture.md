@@ -56,21 +56,11 @@ log selected fields instead of a thrown value apply
 the same inline `TEXT_LIMIT` bound (the fail-fast FATAL detail, the
 billing webhook's Stripe-side org-id guards, the runner's
 client-controlled threadId/runId fields, the email failure seam's
-recipient/subject, the agentos transport's failure-log path —
-client-supplied knowledge-content ids ride in it — and the app/api
-failure logs' client-controlled `url`/`endpoint` fields (the copilotkit
-runtime route's handler-error log and the reachability probe's
-fetch-failure log) (#339, #349, #351, #359, #364). The client error
-boundaries (`app/error.tsx`,
-`app/global-error.tsx`) route their thrown value through `logError` the
-same way — the stack field they log alongside the digest is a field of
-the same thrown value, so it takes the inline `TEXT_LIMIT` slice rather
-than the helper's message field; each such read of the thrown value is
-guarded (#557), so a hostile accessor degrades its field to an
-`[unrenderable …]` marker instead of throwing out of the boundary's
-effect or render. The helper module imports nothing
-(console and constants only), so the shared bound is client-bundle-safe
-(#360).
+recipient/subject, and the app/api failure logs' client-controlled
+`url`/`endpoint` fields (#339, #349, #351, #359, #364).
+
+Client render boundaries report browser crashes to Sentry and render a
+recovery action. The request hook owns server-side render failures.
 
 ## Agent registry (runtime side)
 
@@ -608,7 +598,7 @@ Two related traps:
 `app/error.tsx` + `app/global-error.tsx` — render-crash recovery UI;
 `error.tsx` handles child-segment errors inside the layout,
 `global-error.tsx` catches root layout failures (replaces `<html>`/`<body>`).
-Both call `Sentry.captureException` before rendering the fallback UI.
+The boundaries report browser errors. Next.js reports server errors through the request hook.
 
 ### Viewport notices (the shared notice stack)
 
@@ -644,6 +634,25 @@ exceptions on both server and client. No-op when `SENTRY_DSN` (server) /
 `NEXT_PUBLIC_SENTRY_DSN` (client) is not set, so self-hosters can opt out
 entirely by simply not setting the env vars.
 
+Caught failures passed to `logError` reach Sentry once per exception object.
+Next.js reports server render failures through `onRequestError`. Client
+boundaries report browser crashes and use the server digest to avoid
+reporting a serialized server crash again. The Mission worker uses
+`MISSION_WORKER_SENTRY_DSN` or falls back to `SENTRY_DSN`. Configure
+AgentOS with its own project DSN. Events carry a runtime label so workers
+and request handlers can share a project.
+
+The outbound scrubbers allow code locations, fixed operation names, and
+parameterized Next.js routes. They discard exception prose, request URLs,
+headers, bodies, user data, attachments, and breadcrumbs. Trace spans
+retain timing and operation types. AgentOS stream errors include the
+discovered model adapter slug. AgentOS reports at the run boundary and
+uses the FastAPI and Starlette integrations for unhandled framework errors.
+Provider SDK auto-instrumentation is disabled so handled rejections and
+internal SDK retries cannot produce duplicate events. Expected validation,
+cancellation, and rejected saved model keys stay in the product’s normal
+recovery path.
+
 - `instrumentation-client.ts` / `sentry.server.config.ts` /
   `sentry.edge.config.ts` — SDK init (reads DSN from env). The client init
   lives in `instrumentation-client.ts` (Next.js 16 file convention) because
@@ -651,7 +660,7 @@ entirely by simply not setting the env vars.
   bundle. The server/edge configs are imported from `instrumentation.ts`
   (runtime-guarded: nodejs imports `sentry.server.config`, edge imports
   `sentry.edge.config`). `instrumentation.ts` also exports
-  `onRequestError = Sentry.captureRequestError` so route-handler / Server
+  `onRequestError` calls `Sentry.captureRequestError` so route-handler / Server
   Component / middleware errors reach Sentry — without it, Next.js logs them
   but they never arrive. `instrumentation-client.ts` exports
   `onRouterTransitionStart = Sentry.captureRouterTransitionStart` (required

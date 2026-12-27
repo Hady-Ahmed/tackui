@@ -46,7 +46,9 @@ function ResetPasswordContent() {
       setLoading(false);
     }
     if (result.error) {
-      setFormError(result.error.message ?? "Password reset failed.");
+      setFormError(result.error.code === "INVALID_TOKEN" ? "This reset link is invalid or expired. Request a new link."
+        : result.error.code === "PASSWORD_TOO_SHORT" ? "Choose a longer password."
+        : "Couldn’t reset your password. Try again.");
     } else {
       router.push("/login");
     }

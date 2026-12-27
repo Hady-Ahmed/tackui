@@ -53,7 +53,9 @@ function VerifyEmailContent() {
       return;
     }
     if (result.error) {
-      setResendMessage(result.error.message ?? "Failed to resend verification email.");
+      setResendMessage(result.error.status === 429
+        ? "Too many requests. Wait a few minutes and try again."
+        : "Couldn’t send a new verification link. Check your email address and try again.");
     } else {
       setResendMessage("If an account exists, a new verification link has been sent.");
     }

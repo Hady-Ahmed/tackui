@@ -6,6 +6,10 @@ visitor selects **Get started**, signup and email verification preserve
 the listing. After sign-in, the in-app catalog opens at that agent's card
 with its install action and setup requirements.
 
+If the catalog or the installed-agent list cannot load, the catalog offers a
+retry. An uncertain Admin catalog save asks operators to reload and check the
+saved settings before retrying.
+
 In the Chat sidebar, open **Add agent** → **Browse catalog** to browse
 templates for the current workspace.
 

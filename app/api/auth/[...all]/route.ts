@@ -7,9 +7,17 @@ import { toNextJsHandler } from "better-auth/next-js";
 
 const handlers = toNextJsHandler(auth);
 
+function safeAuthResponse(response: Response): Response {
+  if (response.status < 500) return response;
+  return Response.json(
+    { code: "AUTH_UNAVAILABLE", message: "We couldn’t finish the request. Try again shortly." },
+    { status: response.status, headers: { "Cache-Control": "no-store" } },
+  );
+}
+
 async function GET(request: Request) {
   await ensureAuthTables();
-  return handlers.GET(request);
+  return safeAuthResponse(await handlers.GET(request));
 }
 
 async function POST(request: Request) {
@@ -19,14 +27,14 @@ async function POST(request: Request) {
     try {
       const session = await auth.api.getSession({ headers: request.headers });
       if (session?.user.email) {
-        return await serializeInvitationAcceptance(request, session.user.email, handlers.POST);
+        return safeAuthResponse(await serializeInvitationAcceptance(request, session.user.email, handlers.POST));
       }
     } catch (err) {
       logError("[auth] could not complete invitation acceptance", err);
       return Response.json({ message: "Couldn't finish accepting the invitation. Please try again." }, { status: 503 });
     }
   }
-  return handlers.POST(request);
+  return safeAuthResponse(await handlers.POST(request));
 }
 
 export { GET, POST };

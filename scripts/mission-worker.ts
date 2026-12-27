@@ -15,10 +15,23 @@
  */
 
 import { loadEnvConfig } from "@next/env";
+import * as Sentry from "@sentry/node";
+import { privacyOptions } from "../lib/observability/sentry";
+import { logError, setErrorReporter } from "../lib/log/error";
 
 async function main(): Promise<void> {
   const dev = process.env.NODE_ENV !== "production";
   loadEnvConfig(process.cwd(), dev);
+  const dsn = process.env.MISSION_WORKER_SENTRY_DSN || process.env.SENTRY_DSN;
+  if (dsn && !dev) {
+    Sentry.init({
+      ...privacyOptions("mission-worker"),
+      dsn,
+      environment: process.env.SENTRY_ENVIRONMENT || process.env.NODE_ENV,
+      integrations: (defaults) => defaults.filter(({ name }) => name !== "LocalVariables"),
+    });
+    setErrorReporter((error, operation) => Sentry.captureException(error, { tags: { "tackui.operation": operation } }));
+  }
 
   // Dynamic imports after loadEnvConfig: module-level env reads (db pool,
   // encryption, token helpers) must see the loaded values.
@@ -91,13 +104,12 @@ async function main(): Promise<void> {
     process.removeListener("SIGINT", onSigint);
     process.removeListener("SIGTERM", onSigterm);
     await getPool().end();
+    await Sentry.flush(2_000);
   }
 }
 
-main().catch((err: unknown) => {
-  console.error(
-    "[mission-worker] fatal:",
-    err instanceof Error ? err.message : err,
-  );
+main().catch(async (error: unknown) => {
+  logError("[mission-worker] startup or shutdown failed", error);
+  await Sentry.flush(2_000);
   process.exit(1);
 });

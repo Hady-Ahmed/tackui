@@ -97,15 +97,15 @@ describe("ResetPasswordPage — transport failures (#597)", () => {
     expect(router.push).not.toHaveBeenCalled();
   });
 
-  it("a returned reset error keeps the server's message, not the transport copy", async () => {
+  it("an invalid token points the user to request a new reset link", async () => {
     resetPassword.mockResolvedValueOnce({
-      error: { message: "Invalid or expired token" },
+      error: { code: "INVALID_TOKEN", message: "Invalid or expired token" },
     });
 
     render(<ResetPasswordPage />);
     fillAndSubmitReset();
 
-    expect(await screen.findByText("Invalid or expired token")).toBeTruthy();
+    expect(await screen.findByText(/this reset link is invalid or expired/i)).toBeTruthy();
     expect(screen.queryByText(TRANSPORT_COPY)).toBeNull();
     expect(router.push).not.toHaveBeenCalled();
   });

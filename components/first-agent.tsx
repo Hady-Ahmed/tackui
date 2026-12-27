@@ -21,6 +21,9 @@ export function FirstAgent() {
         const response = await fetch("/api/agents/onboarding", { signal: controller.signal });
         if (!response.ok) throw new Error("Couldn’t load agent setup options");
         const available: FirstAgentOptions = await response.json();
+        if (!available || actions.some(({ option }) => typeof available[option] !== "boolean")) {
+          throw new Error("Invalid agent setup options");
+        }
         if (!controller.signal.aborted) setOptions(available);
       } catch {
         if (!controller.signal.aborted) setOptions("error");

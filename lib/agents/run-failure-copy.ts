@@ -1,26 +1,10 @@
+import { providerForDepKey } from "@/lib/credentials/dep-keys";
+import { prettifyProviderLabel } from "@/lib/credentials/label";
+
 /**
- * User-facing copy for chat run failures, shared by the server (which
- * mints the messages) and the client (which classifies them).
- *
- * Why a shared module: the AG-UI wire has two failure paths, and the
- * only client-side signal for server-minted copy is the exact string.
- *
- * - A `RUN_ERROR` event minted by our runner crosses the wire as
- *   written: one of the actionable constants below becomes
- *   its `message` verbatim, and the event can carry a `code` (the
- *   mid-run abrupt-end finalizer sets `INCOMPLETE_STREAM`).
- * - A thrown/observable error is flattened by the CopilotKit runtime's
- *   `writeRunError` to `"Agent run failed"` with no code — only the
- *   thread-busy and thread-access-denied special cases keep a
- *   message/code — so a pre-run throw cannot carry server-minted copy.
- *
- * Both sides import the same constants: the server mints them, the
- * client exact-matches them — no arbitrary-text sniffing, and non-HTTP
- * errors still never leak internal details (URLs, stack fragments) to
- * the UI.
- *
- * Client-safe by construction: plain string constants and a pure
- * classifier, no server imports, no secrets.
+ * Client-safe copy shared by the runner and Chat. The AG-UI runtime can carry
+ * a stable code on RUN_ERROR. Author-actionable legacy messages still use an
+ * exact comparison against TackUI’s own copy.
  */
 
 /**
@@ -47,9 +31,27 @@ export const AGENT_CREDENTIAL_UNDECRYPTABLE_MESSAGE =
 export const AGENT_ATTACHMENT_TOO_LARGE_MESSAGE =
   "This agent rejected the upload size. Try smaller files or send fewer at a time.";
 
+export const MODEL_API_KEY_REJECTED = "MODEL_API_KEY_REJECTED";
+export const MODEL_API_KEY_REJECTED_MESSAGE = "The model provider rejected your saved API key.";
+export const MISSION_MODEL_API_KEY_REJECTED_MESSAGE =
+  `${MODEL_API_KEY_REJECTED_MESSAGE} Check or replace it in API keys & tokens, then resume the mission.`;
+
+/** AgentOS and the frontend can be deployed independently. */
+export function isModelApiKeyRejection(code: unknown): boolean {
+  return code === MODEL_API_KEY_REJECTED || code === "OPENAI_KEY_REJECTED";
+}
+
+function rejectedKeyMessage(modelDepKey: string | null | undefined): string {
+  if (!modelDepKey || !/^[a-z][a-z0-9_]{0,50}_api_key$/.test(modelDepKey)) {
+    return MODEL_API_KEY_REJECTED_MESSAGE;
+  }
+  const label = prettifyProviderLabel(providerForDepKey(modelDepKey));
+  return `${label} rejected your saved API key.`;
+}
+
 /** The catch-all for every failure with no better signal. */
 export const GENERIC_RUN_FAILURE_MESSAGE =
-  "Agent failed to respond — try again shortly.";
+  "The agent didn’t finish responding. Check the conversation before retrying an action.";
 
 /**
  * The author-actionable constant a failure carries, when its message is
@@ -81,11 +83,12 @@ export type RunFailureInput = {
   code?: string;
   /** The raw error message carried by the failure (RUN_ERROR message). */
   errorMessage?: string;
+  modelDepKey?: string | null;
 };
 
 export type RunFailureClassification = {
   message: string;
-  /** Only set for 402 paywall gates — drives the Upgrade affordance. */
+  /** Drives credential recovery, setup, and paywall actions. */
   code?: string;
 };
 
@@ -101,13 +104,26 @@ export function classifyRunFailure({
   serverMsg,
   code,
   errorMessage,
+  modelDepKey,
 }: RunFailureInput): RunFailureClassification {
+  if (isModelApiKeyRejection(code)) {
+    return {
+      message: `${rejectedKeyMessage(modelDepKey)} Check or replace it, then retry your message.`,
+      code: MODEL_API_KEY_REJECTED,
+    };
+  }
   if (errorMessage === AGENT_ATTACHMENT_TOO_LARGE_MESSAGE) {
     return { message: AGENT_ATTACHMENT_TOO_LARGE_MESSAGE };
   }
   const authorActionable = authorActionableRunFailureMessage(errorMessage);
   if (authorActionable) {
     return { message: authorActionable };
+  }
+  if (status === 401) {
+    return { message: "Your session expired. Sign in again, then return to this conversation." };
+  }
+  if (status === 403) {
+    return { message: "You don’t have access to this conversation or agent. Check the active workspace." };
   }
   if (status === 429 || status === 402 || status === 410) {
     // Status-specific fallbacks — a bare 402 isn't "too many requests"

@@ -212,6 +212,24 @@ describe("createAgent", () => {
     expect(loaded?.requirements).toEqual(requirements);
   });
 
+  it.each([
+    ["azure-openai-chat", "azure_openai_api_key"],
+    ["azure-openai-responses", "azure_openai_api_key"],
+    ["azure-claude", "azure_foundry_claude_api_key"],
+    ["azure-ai-foundry", "azure_api_key"],
+  ])("reads a pre-split %s model snapshot with the correct credential requirement", async (provider, depKey) => {
+    const created = await createAgent({ ...validInput, origin: "builder" }, TEST_ORG);
+    const snapshot = {
+      model: { provider, id: "azure-deployment", platformTier: false, depKey: "azure_api_key", name: "AzureModel" },
+      tools: [],
+      connectors: [],
+    };
+    await query("UPDATE agents SET requirements = $1 WHERE id = $2 AND org_id = $3",
+      [JSON.stringify(snapshot), created.id, TEST_ORG]);
+    const loaded = await getAgent(created.id, TEST_ORG);
+    expect(loaded?.requirements).toEqual({ ...snapshot, model: { ...snapshot.model, depKey } });
+  });
+
   it("keeps requiresKey absent on read when omitted (no default injected)", async () => {
     // `in` + undefined: a default(true/false) in the schema would make
     // requiresKey PRESENT on the parsed output; the gate's undefined-means-

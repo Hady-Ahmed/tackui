@@ -200,7 +200,7 @@ describe("PUT /api/admin/platform/catalog", () => {
     mockPutCatalog.mockRejectedValueOnce(new AgentosError(404, "Not Found"));
     mockPutModels.mockResolvedValue({ ok: true, revision: 7, warnings: [] });
     mockPutTools.mockRejectedValue(
-      new AgentosError(400, "The agent builder couldn't process that request. Refresh and try again.", "toolkit 'ghost' is not available on this deployment"),
+      new AgentosError(400, "The agent builder couldn't process that request. Refresh and try again."),
     );
     const res = await put({
       providers: [{ slug: "openai", enabled: true, models: ["gpt-4o-mini"] }],
@@ -208,19 +208,19 @@ describe("PUT /api/admin/platform/catalog", () => {
     });
     expect(res.status).toBe(400);
     const body = await res.json();
-    expect(body.detail).toContain("model providers were saved before this failure");
-    expect(body.detail).toContain("toolkit 'ghost'");
+    expect(body.detail).toContain("model providers were saved");
+    expect(body.detail).not.toContain("toolkit 'ghost'");
   });
 
   it("does not claim partial success when the FIRST half fails", async () => {
     mockPutModels.mockRejectedValue(
-      new AgentosError(400, "The agent builder couldn't process that request. Refresh and try again.", "bad entry"),
+      new AgentosError(400, "The agent builder couldn't process that request. Refresh and try again."),
     );
     const res = await put({
       providers: [{ slug: "openai", enabled: true, models: ["bad entry"] }],
     });
     const body = await res.json();
-    expect(body.detail).not.toContain("model providers were saved");
+    expect(body.detail).toBeUndefined();
   });
 
   it("rejects an empty update (400)", async () => {
@@ -235,12 +235,11 @@ describe("PUT /api/admin/platform/catalog", () => {
     expect(res.status).toBe(400);
   });
 
-  it("maps an AgentOS 400 to the clean message + upstream detail (the platform owns entry validation)", async () => {
+  it("gives a next step for an AgentOS rejection without exposing upstream detail", async () => {
     mockPutModels.mockRejectedValue(
       new AgentosError(
         400,
         "The agent builder couldn't process that request. Refresh and try again.",
-        "'gpt-4o-mini': unknown attribute 'max_tokes'",
       ),
     );
     const res = await put({
@@ -248,8 +247,8 @@ describe("PUT /api/admin/platform/catalog", () => {
     });
     expect(res.status).toBe(400);
     const data = await res.json();
-    expect(data.error).toBe("The agent builder couldn't process that request. Refresh and try again.");
-    expect(data.detail).toContain("max_tokes");
+    expect(data.error).toContain("Check the selected providers, model settings, and tools.");
+    expect(JSON.stringify(data)).not.toContain("max_tokes");
   });
 
   it("returns 401 without a user and 403 for a non-platform-admin", async () => {

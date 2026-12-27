@@ -17,7 +17,8 @@ export interface BillingState {
   };
 }
 
-const initialState: { billing: BillingState | null; loading: boolean } = { billing: null, loading: true };
+type BillingSnapshot = { billing: BillingState | null; loading: boolean; error: boolean };
+const initialState: BillingSnapshot = { billing: null, loading: true, error: false };
 let state = initialState;
 let inflight: Promise<void> | null = null;
 const listeners = new Set<() => void>();
@@ -28,29 +29,32 @@ function subscribe(listener: () => void): () => void {
 }
 
 async function fetchBilling(): Promise<BillingState | null> {
-  try {
-    const res = await fetch("/api/billing/subscription");
-    // 404 = billing not configured (self-host / SaaS-without-Stripe).
-    return res.ok ? (await res.json()) as BillingState : null;
-  } catch {
-    return null;
-  }
+  const res = await fetch("/api/billing/subscription", { signal: AbortSignal.timeout(15_000) });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error("Could not load subscription");
+  const data: BillingState = await res.json();
+  if (!data || typeof data.plan !== "string") throw new Error("Invalid subscription response");
+  return data;
 }
 
 /** Refresh subscription controls and agent gates after the checkout plan changes. */
 export function refreshBilling(): Promise<void> {
-  const request = fetchBilling().then((billing) => {
+  const update = (next: BillingSnapshot) => {
     if (inflight !== request) return;
     inflight = null;
-    state = { billing: billing ?? state.billing, loading: false };
+    state = next;
     for (const listener of listeners) listener();
-  });
+  };
+  const request = fetchBilling().then(
+    (billing) => update({ billing, loading: false, error: false }),
+    () => update({ billing: state.billing, loading: false, error: true }),
+  );
   inflight = request;
   return request;
 }
 
 /** Share the active workspace's subscription and limits across the page. */
-export function useBilling(): { billing: BillingState | null; loading: boolean } {
+export function useBilling(): BillingSnapshot {
   const snapshot = useSyncExternalStore(subscribe, () => state, () => initialState);
   useEffect(() => {
     if (!state.billing && !inflight) void refreshBilling();

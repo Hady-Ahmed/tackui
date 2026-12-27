@@ -37,6 +37,10 @@ import type {
 import {
   consumeBuilderRunQuota,
 } from "@/lib/agents/run-gate";
+import {
+  MISSION_MODEL_API_KEY_REJECTED_MESSAGE,
+  isModelApiKeyRejection,
+} from "@/lib/agents/run-failure-copy";
 import { unavailableToolsSchema } from "./setup";
 import { checkMissionRun, createMissionRunnerAgent } from "./execution";
 import type { RequestUser } from "@/lib/auth/request-context";
@@ -330,7 +334,7 @@ interface AttemptResult {
   timedOut: boolean;
   stopReason: AttemptStopReason | null;
   runError: string | null;
-  modelUnavailable: boolean;
+  pauseForRunError: "mission_config" | "credential_rejected" | null;
   approvalPause: ApprovalPause | null;
   pauseRequested: boolean;
   stopCommands: MissionCommand[];
@@ -509,7 +513,7 @@ function runAttempt(params: AttemptParams): Promise<AttemptResult> {
     timedOut: false,
     stopReason: null,
     runError: null,
-    modelUnavailable: false,
+    pauseForRunError: null,
     approvalPause: null,
     pauseRequested: false,
     stopCommands: [],
@@ -636,13 +640,12 @@ function runAttempt(params: AttemptParams): Promise<AttemptResult> {
           break;
         }
         case EventType.RUN_ERROR: {
-          const { message: rawMessage, code } = event as { message?: unknown; code?: unknown };
-          const message =
-            typeof rawMessage === "string"
-              ? scrubText(rawMessage, params.redactValues, 500)
-              : "Run failed";
-          result.runError = message || "Run failed";
-          result.modelUnavailable = code === "MISSION_MODEL_UNAVAILABLE";
+          const { code } = event as { code?: unknown };
+          result.pauseForRunError = isModelApiKeyRejection(code) ? "credential_rejected"
+            : code === "MISSION_MODEL_UNAVAILABLE" ? "mission_config" : null;
+          result.runError = result.pauseForRunError === "credential_rejected" ? MISSION_MODEL_API_KEY_REJECTED_MESSAGE
+            : result.pauseForRunError === "mission_config" ? "The Mission model is unavailable. Choose a current model in Plan."
+            : "The agent didn't complete this cycle.";
           params.journal.push("run_error", { message: result.runError });
           break;
         }
@@ -746,21 +749,16 @@ function runAttempt(params: AttemptParams): Promise<AttemptResult> {
       subscription = stream.subscribe({
         next: handleEvent,
         error: (err: unknown) => {
-          result.runError = scrubText(
-            err instanceof Error ? err.message : String(err),
-            params.redactValues,
-            500,
-          );
+          result.runError = err instanceof Error && err.message === "Thread already running"
+            ? "Thread already running"
+            : "The worker couldn't complete this cycle.";
           finish();
         },
         complete: finish,
       });
     } catch (err) {
-      result.runError = scrubText(
-        err instanceof Error ? err.message : String(err),
-        params.redactValues,
-        500,
-      );
+      logError("[missions] could not open the run stream", err);
+      result.runError = "The worker couldn't start this cycle.";
       finish();
       return;
     }
@@ -792,6 +790,8 @@ function pauseActivity(reason: PausedReason): string {
       return "Paused: the cycle budget is exhausted";
     case "quota":
       return "Paused: the platform-key daily quota is exhausted";
+    case "credential_rejected":
+      return "Paused: the model provider rejected the saved API key";
     case "mission_config":
       return "Paused: the agent needs configuration";
     case "owner_unavailable":
@@ -814,6 +814,8 @@ function pauseEmailReason(reason: PausedReason): string | null {
       return "the cycle budget is exhausted";
     case "quota":
       return "the platform-key daily quota is exhausted";
+    case "credential_rejected":
+      return "the model provider rejected the saved API key";
     case "mission_config":
       return "the agent needs configuration";
     case "owner_unavailable":
@@ -1131,7 +1133,7 @@ async function recordCycleFailure(
   error: string,
   redactValues: readonly string[],
   workerId: string,
-  options: { timedOut?: boolean; modelUnavailable?: boolean } = {},
+  options: { timedOut?: boolean; pauseForRunError?: AttemptResult["pauseForRunError"] } = {},
 ): Promise<RunMissionResult> {
   const safeError = scrubText(error, redactValues, 1000);
   const settled = await withTransaction(async (client) => {
@@ -1139,9 +1141,9 @@ async function recordCycleFailure(
     if (current?.leaseOwner !== workerId) return null;
     const stored = await getMissionCycle(cycle.id, client);
     if (stored?.status !== "running") return null;
-    const failures = current.consecutiveFailures + (options.modelUnavailable ? 0 : 1);
-    const review = reviewAfterFailure(cycle.id, stored.recoveryTools ?? [], options.modelUnavailable ? 0 : failures);
-    const pauseReason = review ? "failures" : options.modelUnavailable ? "mission_config" : null;
+    const failures = current.consecutiveFailures + (options.pauseForRunError ? 0 : 1);
+    const review = reviewAfterFailure(cycle.id, stored.recoveryTools ?? [], options.pauseForRunError ? 0 : failures);
+    const pauseReason = review ? "failures" : options.pauseForRunError ?? null;
     const updated = await transitionMissionTx(client, {
       id: mission.id,
       expected: "running",
@@ -1150,7 +1152,7 @@ async function recordCycleFailure(
       patch: {
         consecutiveFailures: failures,
         lastActivityAt: new Date(),
-        ...(pauseReason ? { pausedReason: pauseReason, recoveryReview: review, needsAttention: true } : {
+        ...(pauseReason ? { pausedReason: pauseReason, currentActivity: pauseActivity(pauseReason), recoveryReview: review, needsAttention: true } : {
           wakeReason: "wake" as const,
           nextWakeAt: retryWake(current, failures, new Date()),
           currentActivity: "Queued after a failed cycle",
@@ -1174,9 +1176,9 @@ async function recordCycleFailure(
   });
   if (settled?.recoveryReview) {
     await notifyMissionTransition({ mission: settled, kind: "blocked", key: `recovery:${settled.recoveryReview.id}` });
-  } else if (settled?.pausedReason === "mission_config") {
+  } else if (settled?.pausedReason === "mission_config" || settled?.pausedReason === "credential_rejected") {
     await notifyMissionTransition({
-      mission: settled, kind: "paused", key: `paused:mission_config:${cycle.id}`, reason: pauseEmailReason("mission_config"),
+      mission: settled, kind: "paused", key: `paused:${settled.pausedReason}:${cycle.id}`, reason: pauseEmailReason(settled.pausedReason),
     });
   }
   return {
@@ -1832,12 +1834,7 @@ export async function runMission(
   try {
     return await runMissionInner(claimed, options, deps);
   } catch (err) {
-    const safeMessage = scrubText(
-      err instanceof Error ? err.message : String(err),
-      [],
-      500,
-    );
-    logError("[missions] preflight failed", new Error(safeMessage), {
+    logError("[missions] preflight failed", err, {
       missionId: claimed.id.slice(0, 64),
     });
     try {
@@ -1849,7 +1846,7 @@ export async function runMission(
       ) {
         const paused = await pauseRunningMission(current, "error", {
           workerId: options.workerId,
-          detail: safeMessage || "The mission could not start its cycle.",
+          detail: "The mission could not start its cycle. Resume to retry.",
         });
         if (paused) {
           return {
@@ -2196,16 +2193,12 @@ async function runMissionInner(
         reason: "cycle_in_flight",
       };
     }
-    const safeMessage = scrubText(
-      err instanceof Error ? err.message : String(err),
-      secretValues,
-    );
-    logError("[missions] could not start the cycle", new Error(safeMessage), {
+    logError("[missions] could not start the cycle", err, {
       missionId: mission.id.slice(0, 64),
     });
     const paused = await pauseRunningMission(mission, "error", {
       workerId: options.workerId,
-      detail: safeMessage,
+      detail: "The worker could not start this cycle. Resume to retry.",
     });
     return {
       missionId: mission.id,
@@ -2452,7 +2445,7 @@ async function runMissionInner(
         attempt.runError,
         secretValues,
         options.workerId,
-        { modelUnavailable: attempt.modelUnavailable },
+        { pauseForRunError: attempt.pauseForRunError },
       );
     }
 
@@ -2567,7 +2560,7 @@ async function runMissionInner(
           retry.runError,
           secretValues,
           options.workerId,
-          { modelUnavailable: retry.modelUnavailable },
+          { pauseForRunError: retry.pauseForRunError },
         );
       }
       approvalPause = retry.approvalPause;
@@ -2740,11 +2733,7 @@ async function runMissionInner(
         reason: "cycle_in_flight",
       };
     }
-    const safeMessage = scrubText(
-      err instanceof Error ? err.message : String(err),
-      secretValues,
-    );
-    logError("[missions] cycle failed with an unexpected error", new Error(safeMessage), {
+    logError("[missions] cycle failed with an unexpected error", err, {
       missionId: mission.id.slice(0, 64),
       cycleId: cycle.id.slice(0, 64),
     });
@@ -2752,7 +2741,7 @@ async function runMissionInner(
     return await recordCycleFailure(
       mission,
       cycle,
-      safeMessage,
+      "The worker couldn’t finish this cycle.",
       secretValues,
       options.workerId,
     );

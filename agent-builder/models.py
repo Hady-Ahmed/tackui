@@ -24,7 +24,19 @@ The generic mechanism (replaces one hand-written subclass per provider):
 import dataclasses
 from typing import Any, Dict, Optional
 
+from agno.exceptions import ModelAuthenticationError, ModelProviderError
+
 from credentials import resolve_credential
+
+
+MODEL_API_KEY_REJECTED = "MODEL_API_KEY_REJECTED"
+
+
+class SavedModelApiKeyRejected(ModelAuthenticationError):
+    def __init__(self):
+        super().__init__("The model provider rejected the saved API key.")
+        self.type = MODEL_API_KEY_REJECTED
+        self.error_id = MODEL_API_KEY_REJECTED
 
 
 class PlatformMixin:
@@ -44,6 +56,7 @@ class PlatformMixin:
     # payloads (env_key_set / platform_tier gating) — never read
     # platform-side: the platform env-key fallback happens inside agno.
     platform_env_key: Optional[str] = None
+    platform_provider_slug: Optional[str] = None
 
     def _per_run_api_key(self) -> Optional[str]:
         if not self.credential_dep_key:
@@ -77,11 +90,58 @@ class PlatformMixin:
             return self._run_keyed_copy().get_async_client()
         return super().get_async_client()
 
+    def _saved_key_was_rejected(self, error: ModelProviderError | ModelAuthenticationError) -> bool:
+        if not self._per_run_api_key():
+            return False
+        if error.status_code == 401:
+            return True
+        if self.credential_dep_key != "google_api_key" or error.status_code not in (400, 403):
+            return False
 
-def platform_model_class(provider_cls: type, dep_key: str, platform_env_key: Optional[str]) -> type:
+        # Gemini can reject a key with INVALID_ARGUMENT. Match the SDK's
+        # structured reason since that status also covers bad request input.
+        from google.genai.errors import ClientError
+
+        cause = error.__cause__
+        if not isinstance(cause, ClientError) or not isinstance(cause.details, dict):
+            return False
+        payload = cause.details.get("error", cause.details)
+        details = payload.get("details") if isinstance(payload, dict) else None
+        return isinstance(details, list) and any(
+            isinstance(item, dict)
+            and item.get("@type") == "type.googleapis.com/google.rpc.ErrorInfo"
+            and item.get("reason") == "API_KEY_INVALID"
+            for item in details
+        )
+
+    async def ainvoke(self, *args, **kwargs):
+        try:
+            return await super().ainvoke(*args, **kwargs)
+        except (ModelProviderError, ModelAuthenticationError) as error:
+            if self._saved_key_was_rejected(error):
+                raise SavedModelApiKeyRejected() from None
+            raise
+
+    async def ainvoke_stream(self, *args, **kwargs):
+        try:
+            async for chunk in super().ainvoke_stream(*args, **kwargs):
+                yield chunk
+        except (ModelProviderError, ModelAuthenticationError) as error:
+            if self._saved_key_was_rejected(error):
+                raise SavedModelApiKeyRejected() from None
+            raise
+
+
+def platform_model_class(
+    provider_cls: type, dep_key: str, platform_env_key: Optional[str], provider_slug: Optional[str] = None,
+) -> type:
     """Generate the platform wrapper subclass for one discovered provider."""
     return type(
         f"Platform{provider_cls.__name__}",
         (PlatformMixin, provider_cls),
-        {"credential_dep_key": dep_key, "platform_env_key": platform_env_key},
+        {
+            "credential_dep_key": dep_key,
+            "platform_env_key": platform_env_key,
+            "platform_provider_slug": provider_slug,
+        },
     )

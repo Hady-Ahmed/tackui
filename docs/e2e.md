@@ -21,8 +21,8 @@ Use `npm run test:e2e:missions:local` to reuse those builds.
 
 The Mission harness boots the production standalone app, the production
 worker bundle, and AgentOS against one disposable PostgreSQL container
-with separate app and AgentOS databases. It enables a model and toolkit
-in AgentOS and seeds model credentials, an Etsy connection and a workspace
+with separate app and AgentOS databases. It enables fixture models and a
+toolkit in AgentOS and seeds model credentials, an Etsy connection and a workspace
 MCP connector using the app's stores. The test uses real
 browser sign-in and Mission controls. The setup journey checks phone-width
 creation, verifies model-only completion with an unchanged agent inventory,
@@ -38,6 +38,22 @@ uncertain outcome, takes over the next active run, and hands it back with
 notes. It checks that Etsy received one write, the notes reached the next
 model request, and the scheduled check-in is still pending. The dedicated
 CI job saves traces under `test-results/missions/`.
+
+The provider matrix uses the installed SDKs for Anthropic Claude, OpenAI
+Responses, Gemini, Azure OpenAI Responses, Claude on Microsoft Foundry,
+OpenRouter Responses, Groq, and DeepSeek. Each adapter streams text and a
+Mission report tool call over its own HTTP protocol. The browser checks
+that a rejected saved key keeps the Chat message available for retry and
+pauses the Mission until the user replaces the key and clicks Resume.
+A loopback Sentry collector receives actual SDK envelopes from AgentOS,
+Next.js, and the Mission worker. Each rejected key must yield zero error
+events. Each simulated upstream failure must yield exactly one sanitized
+AgentOS event identifying the adapter, even when the SDK retries the HTTP
+request. The cases use two seeded accounts and retain the normal per-user
+rate limits. The Azure cases save two distinct keys under the same account
+through API keys & tokens. Each loopback Azure endpoint accepts its own key
+and rejects the other endpoint’s key in Chat and Missions. The harness
+uses disposable credentials and local receivers.
 
 This variant uses app port 3991, AgentOS port 3996, and provider port 3997.
 The overrides are `E2E_APP_PORT`, `E2E_AGENTOS_PORT`, and
@@ -221,7 +237,7 @@ In CI this is the second half of the `image` job (below).
 | agent list renders | `/agents` lists the seeded agent. |
 | catalog renders | `/app/catalog` renders — header + the settled body, seeding-agnostic since #104: the empty state or template cards, whichever the shared DB holds. |
 | builder renders | The add-agent entry point is present. |
-| platform admin renders | `/admin` is reachable for the seeded platform admin. |
+| platform admin renders | `/admin` is reachable for the seeded platform admin. Navigation has no vertical overflow and scrolls horizontally on narrow screens. |
 
 Every UI test asserts its core elements **and** a clean console: uncaught
 `pageerror`s always fail the test; `console.error` messages that are browser
@@ -718,3 +734,10 @@ dependency delivery, a second live backend the e2e stack doesn't run.
 Same harness (`web-server.mjs` lifecycle, helpers, seeding), more tests
 per area — and every one of them that mutates data binds itself to the
 parallel-mutation rule (above).
+
+The Mission browser suite also exercises saved OpenAI and Anthropic keys rejected by
+loopback providers. It checks Chat retry and Mission Resume after key
+replacement, plus draft retention after an upload failure. Its AgentOS
+Sentry DSN points to the local fixture so the tests can verify that a
+rejected key stays quiet and an unexpected provider failure sends one
+sanitized envelope.

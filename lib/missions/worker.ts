@@ -90,6 +90,8 @@ export class MissionWorker {
   private running = false;
   private inFlight = 0;
   private recoveryTimer: NodeJS.Timeout | null = null;
+  private claimFailed = false;
+  private recoveryFailed = false;
   private recovering = false;
   private cleaningSessions = false;
   private idleWaiters: Array<() => void> = [];
@@ -152,9 +154,11 @@ export class MissionWorker {
           maxConcurrentPerUser: this.config.maxConcurrentPerUser,
         });
       } catch (err) {
-        logWarn("[missions] claim failed", err);
+        if (!this.claimFailed) logError("[missions] claim failed", err);
+        this.claimFailed = true;
         break;
       }
+      this.claimFailed = false;
       if (!mission) break;
 
       if (this.stopRequested) {
@@ -228,10 +232,10 @@ export class MissionWorker {
     this.recovering = true;
     try {
       await this.deps.recover();
+      this.recoveryFailed = false;
     } catch (err) {
-      // A transient recovery failure is logged and retried on the next tick;
-      // the lease model makes a missed pass safe.
-      logWarn("[missions] lease recovery failed", err);
+      if (!this.recoveryFailed) logError("[missions] lease recovery failed", err);
+      this.recoveryFailed = true;
     } finally {
       this.recovering = false;
     }

@@ -7,6 +7,9 @@ their agents get an access token per run. The platform never holds a
 Seller App, never has a multi-shop token, and never sees another seller's
 data.
 
+Connection failures show provider-specific recovery copy. Declined grants and
+expired access use the normal reconnect flow.
+
 The connection layer is **provider-agnostic**. A small adapter registry
 owns everything that differs between providers — consent URL, code
 exchange, refresh call, account lookup, run-time dep keys, and UI copy.

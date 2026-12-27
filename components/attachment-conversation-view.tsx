@@ -162,12 +162,13 @@ export function AttachmentConversationView(props: ViewProps) {
   const picker = useRef<HTMLInputElement>(null);
   const urls = useRef(new Set<string>());
   const transfer = useRef<AbortController>(null);
+  const submittedTextRun = useRef<{ unsubscribe(): void } | null>(null);
   const submittedText = useRef<{ value: string; previousUserId?: string } | null>(null);
   const registerComposer = setup?.registerComposer;
   const getComposerDraft = setup?.getComposerDraft;
   const setupKey = setup?.key;
   const userId = setup?.userId ?? null;
-  const blocked = setup?.blocked;
+  const failed = setup?.failed;
   const updateText = props.onInputChange;
 
   const previewFiles = useCallback((files: File[]) => files.map((file) => {
@@ -195,21 +196,16 @@ export function AttachmentConversationView(props: ViewProps) {
     return () => { active = false; };
   }, [setupKey, userId, updateText, previewFiles, getComposerDraft]);
 
-  useEffect(() => {
-    if (!agentId) return;
-    const subscription = copilotkit.getAgent(agentId)?.subscribe({
-      onRunStartedEvent: () => { submittedText.current = null; },
-    });
-    return () => subscription?.unsubscribe();
-  }, [copilotkit, agentId]);
+  useEffect(() => () => submittedTextRun.current?.unsubscribe(), []);
 
   useEffect(() => {
     const pending = submittedText.current;
-    if (!blocked || !pending) return;
+    if (!failed || !pending) return;
     submittedText.current = null;
+    submittedTextRun.current?.unsubscribe();
     if (!props.inputValue) updateText?.(pending.value);
 
-    // The run gate can reject the send after CopilotKit adds its optimistic
+    // A run can fail before it starts, after CopilotKit adds its optimistic
     // message. Remove only the matching new message from this thread.
     const agent = agentId ? copilotkit.getAgent(agentId) : null;
     if (agent?.threadId !== threadId) return;
@@ -217,7 +213,7 @@ export function AttachmentConversationView(props: ViewProps) {
     if (message && message.id !== pending.previousUserId && message.content === pending.value) {
       agent?.setMessages(agent.messages.filter((entry) => entry.id !== message.id));
     }
-  }, [blocked, agentId, threadId, copilotkit, props.inputValue, updateText]);
+  }, [failed, agentId, threadId, copilotkit, props.inputValue, updateText]);
 
   useEffect(() => {
     if (!agentId) return;
@@ -268,6 +264,14 @@ export function AttachmentConversationView(props: ViewProps) {
         value,
         previousUserId: agent?.messages.findLast((entry) => entry.role === "user")?.id,
       };
+      submittedTextRun.current?.unsubscribe();
+      submittedTextRun.current = agent?.subscribe({
+        onRunStartedEvent: ({ event }) => {
+          if (event.threadId !== threadId) return;
+          submittedText.current = null;
+          submittedTextRun.current?.unsubscribe();
+        },
+      }) ?? null;
       props.onSubmitMessage(value);
       return;
     }
@@ -286,6 +290,8 @@ export function AttachmentConversationView(props: ViewProps) {
     const data = new FormData();
     for (const entry of draft) data.append("files", entry.file);
     let started = false;
+    let runErrorShown = false;
+    let uploadFailure = "The files could not be uploaded. Try again.";
     let subscription: { unsubscribe(): void } | undefined;
     const timer = window.setTimeout(() => setProgress(true), 300);
 
@@ -295,7 +301,8 @@ export function AttachmentConversationView(props: ViewProps) {
       });
       if (!response.ok) {
         const failure = await response.json().catch(() => null);
-        throw new Error(failure?.error ?? "The files could not be uploaded. Try again.");
+        if (response.status < 500 && typeof failure?.error === "string") uploadFailure = failure.error;
+        throw new Error("Upload failed");
       }
       const { attachments }: { attachments: ChatAttachment[] } = await response.json();
       controller.signal.throwIfAborted();
@@ -304,7 +311,10 @@ export function AttachmentConversationView(props: ViewProps) {
 
       const content: InputContent[] = attachments.map(attachmentPart);
       if (value.trim()) content.unshift({ type: "text", text: value.trim() });
+      uploadFailure = "The message could not be sent. Your draft and files are still here. Try again.";
       subscription = agent.subscribe({
+        onRunErrorEvent: () => { runErrorShown = Boolean(setup); },
+        onRunFailed: () => { runErrorShown = Boolean(setup); },
         onRunStartedEvent: ({ event }) => {
           if (event.runId !== runId || controller.signal.aborted) return;
           started = true;
@@ -321,10 +331,10 @@ export function AttachmentConversationView(props: ViewProps) {
       agent.addMessage({ id: messageId, role: "user", content });
       await copilotkit.runAgent({ agent, runId });
       if (!started && !controller.signal.aborted) throw new Error("The message could not be sent. Try again.");
-    } catch (failure) {
-      if (!started && !controller.signal.aborted && agent.threadId === threadId) {
+    } catch {
+      if (!started && agent.threadId === threadId) {
         agent.setMessages(agent.messages.filter((message) => message.id !== messageId));
-        setError(failure instanceof Error ? failure.message : "The files could not be sent. Try again.");
+        if (!controller.signal.aborted && !runErrorShown) setError(uploadFailure);
       }
     } finally {
       subscription?.unsubscribe();

@@ -109,16 +109,16 @@ export async function POST(
         { status: 409 },
       );
     }
-    logError(`[connections] ${provider} connection test failed`, err, {
-      provider,
-    });
+    const providerError = adapter.isOAuthError(err);
+    if (!providerError || (err instanceof Error && "status" in err &&
+        typeof err.status === "number" && err.status >= 500)) {
+      logError("[connections] connection test failed", err);
+    }
     return NextResponse.json(
       {
-        error: adapter.isOAuthError(err)
-          ? err instanceof Error
-            ? err.message
-            : `${label} rejected the connection.`
-          : `${label} is temporarily unreachable — try again shortly.`,
+        error: providerError && err instanceof Error
+          ? err.message
+          : `${label} is temporarily unreachable. Try again shortly.`,
         code: "CONNECTION_TEST_FAILED",
       },
       { status: 502 },

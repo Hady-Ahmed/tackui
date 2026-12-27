@@ -604,7 +604,7 @@ describe("CatalogPage — load transport failure (#549)", () => {
     renderPage();
 
     expect(
-      await screen.findByText("Couldn't reach the server — please try again."),
+      await screen.findByText("Couldn’t load the catalog or check installed agents."),
     ).toBeTruthy();
     // The stuck-spinner is gone: the page shell renders.
     expect(await screen.findByText("Agent catalog")).toBeTruthy();

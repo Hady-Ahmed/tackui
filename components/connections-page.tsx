@@ -218,12 +218,16 @@ export function ConnectionsPage({ fromAccount = false }: { fromAccount?: boolean
   const load = useCallback(async (): Promise<ProviderCard[] | null> => {
     try {
       const res = await fetch("/api/connections", { cache: "no-store" });
-      const body = (await res.json().catch(() => ({}))) as ConnectionsResponse;
+      const body = (await res.json().catch(() => null)) as ConnectionsResponse | null;
       if (!res.ok) {
-        setError(body.error ?? `Couldn't load the connections (${res.status}).`);
+        setError(body?.error ?? "Couldn’t load your connections. Try again.");
         return null;
       }
-      const cards = body.providers ?? [];
+      if (!Array.isArray(body?.providers)) {
+        setError("Couldn’t load your connections. Try again.");
+        return null;
+      }
+      const cards = body.providers;
       setProviders(cards);
       setError(null);
       return cards;
@@ -243,8 +247,8 @@ export function ConnectionsPage({ fromAccount = false }: { fromAccount?: boolean
     const wrapper = async () => {
       const cards = await load();
       setReturnTo(setupChatReturn(window.location.search));
-      if (!initial || !cards) return;
-      const card = cardForResult(cards, initial);
+      if (!initial) return;
+      const card = cardForResult(cards ?? [], initial);
       if (initial.result === "connected") {
         setNotice(connectedNotice(card));
       } else {

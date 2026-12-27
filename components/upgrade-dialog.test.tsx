@@ -19,8 +19,9 @@ import { UpgradeDialog } from "./upgrade-dialog";
  * (components/publish-dialog.test.tsx).
  */
 
-const billingState = vi.hoisted(() => ({ plan: "free" }));
+const billingState = vi.hoisted(() => ({ plan: "free", error: false, refresh: vi.fn() }));
 vi.mock("@/lib/billing/use-billing", () => ({
+  refreshBilling: billingState.refresh,
   useBilling: () => ({
     billing: {
       plan: billingState.plan,
@@ -37,6 +38,7 @@ vi.mock("@/lib/billing/use-billing", () => ({
       },
     },
     loading: false,
+    error: billingState.error,
   }),
 }));
 
@@ -65,6 +67,8 @@ type DialogProps = Parameters<typeof UpgradeDialog>[0];
 
 beforeEach(() => {
   billingState.plan = "free";
+  billingState.error = false;
+  billingState.refresh.mockClear();
   vi.stubGlobal("fetch", vi.fn(() => new Promise<never>(() => {})));
 });
 
@@ -98,6 +102,16 @@ describe("UpgradeDialog — Checkout price display", () => {
     expect(await screen.findByText("$12/seat/mo")).toBeTruthy();
     expect(screen.queryByText("$10/mo")).toBeNull();
     expect(screen.getByText("Current")).toBeTruthy();
+  });
+
+  it("asks the user to retry when the workspace subscription could not be checked", () => {
+    billingState.error = true;
+    renderDialog();
+
+    expect(screen.getByRole("alert").textContent).toContain("Couldn’t check your workspace’s subscription.");
+    expect((screen.getByRole("button", { name: "Upgrade to Pro" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(billingState.refresh).toHaveBeenCalledOnce();
   });
 
   it("keeps Checkout available when Stripe prices cannot be displayed", async () => {
@@ -287,6 +301,7 @@ describe("UpgradeDialog — a checkout completion after dismissal is ignored (#5
     fireEvent.click(screen.getByRole("button", { name: /upgrade to pro/i }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledExactlyOnceWith({
       method: "POST",
+      signal: expect.any(AbortSignal),
       headers: { "Content-Type": "application/json", "X-Workspace-Id": "org-1" },
       body: JSON.stringify({ plan: "pro" }),
     }));

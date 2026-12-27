@@ -128,7 +128,7 @@ describe("LoginPage", () => {
   });
 
   it("resend-verification rejection shows the transport copy and re-enables the button", async () => {
-    signInEmail.mockResolvedValueOnce({ error: { status: 403 } });
+    signInEmail.mockResolvedValueOnce({ error: { status: 403, code: "EMAIL_NOT_VERIFIED" } });
     sendVerificationEmail.mockRejectedValueOnce(new TypeError("Failed to fetch"));
 
     render(<LoginPage />);
@@ -147,7 +147,7 @@ describe("LoginPage", () => {
   });
 
   it("a malformed resend response shows the transport copy, not the confirmation", async () => {
-    signInEmail.mockResolvedValueOnce({ error: { status: 403 } });
+    signInEmail.mockResolvedValueOnce({ error: { status: 403, code: "EMAIL_NOT_VERIFIED" } });
     sendVerificationEmail.mockResolvedValueOnce(undefined);
 
     render(<LoginPage />);
@@ -169,7 +169,7 @@ describe("LoginPage", () => {
   });
 
   it("a successful resend keeps the confirmation copy", async () => {
-    signInEmail.mockResolvedValueOnce({ error: { status: 403 } });
+    signInEmail.mockResolvedValueOnce({ error: { status: 403, code: "EMAIL_NOT_VERIFIED" } });
     sendVerificationEmail.mockResolvedValueOnce({ error: null });
 
     render(<LoginPage />);
@@ -188,7 +188,7 @@ describe("LoginPage", () => {
   });
 
   it("a returned resend error keeps the handler's fallback copy", async () => {
-    signInEmail.mockResolvedValueOnce({ error: { status: 403 } });
+    signInEmail.mockResolvedValueOnce({ error: { status: 403, code: "EMAIL_NOT_VERIFIED" } });
     sendVerificationEmail.mockResolvedValueOnce({ error: {} });
 
     render(<LoginPage />);
@@ -252,7 +252,7 @@ describe("LoginPage", () => {
     await waitFor(() => expect(locationStub.href).toBe("/app/agents"));
   });
 
-  it("a returned sign-in error keeps the server's message, not the transport copy", async () => {
+  it("invalid credentials get password recovery guidance without the upstream message", async () => {
     // A resolved `{ error }` is an HTTP response, not a transport failure:
     // the catch must never own this branch.
     signInEmail.mockResolvedValueOnce({
@@ -262,7 +262,8 @@ describe("LoginPage", () => {
     render(<LoginPage />);
     fillAndSubmitSignIn();
 
-    expect(await screen.findByText("Invalid credentials")).toBeTruthy();
+    expect(await screen.findByText(/the email or password was incorrect/i)).toBeTruthy();
+    expect(screen.queryByText("Invalid credentials")).toBeNull();
     expect(screen.queryByText(TRANSPORT_COPY)).toBeNull();
     expect(locationStub.href).toBe("");
   });
