@@ -4,6 +4,7 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Added: Find and connect apps from the Apps catalog.** Choose which apps a builder agent can use. Your connected accounts work across agents, including installed agents that ask you to connect a required app.
 - **Fixed: Remove the stray vertical scrollbar from Admin settings tabs.**
   The tabs still scroll horizontally on narrow screens.
 - **Fixed: Save separate keys for Azure OpenAI and Claude on Microsoft

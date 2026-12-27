@@ -2,7 +2,7 @@ import { chatHref } from "./agent-navigation";
 import { prettifyProviderLabel } from "@/lib/credentials/label";
 
 export type ChatSetupAction = {
-  page: "/app/credentials" | "/app/connections" | "/app/mcp-servers";
+  page: "/app/credentials" | "/app/connections" | "/app/mcp-servers" | "/app/apps";
   provider: string;
   label: string;
 };
@@ -26,7 +26,7 @@ function actionFor(blocker: Record<string, unknown>): ChatSetupAction | undefine
     return { page: "/app/credentials", provider, label: `Add ${name} ${detail}` };
   }
   if (blocker.kind === "connection" && ["app_credentials", "oauth", "scopes"].includes(String(blocker.stage))) {
-    return { page: "/app/connections", provider, label: `Connect ${name}` };
+    return { page: blocker.code === "APP_CONNECTION_REQUIRED" ? "/app/apps" : "/app/connections", provider, label: `Connect ${name}` };
   }
 }
 
@@ -51,7 +51,8 @@ export function chatSetupActions(payload: unknown): ChatSetupAction[] {
 
 export function chatSetupHref(action: Pick<ChatSetupAction, "page" | "provider">, returnTo: string): string {
   const params = new URLSearchParams({ return_to: returnTo });
-  if (action.page === "/app/mcp-servers") return `${action.page}?${params}`;
+  if (action.page === "/app/apps") params.set("app", action.provider);
+  if (action.page === "/app/mcp-servers" || action.page === "/app/apps") return `${action.page}?${params}`;
   const fragment = action.page === "/app/credentials" ? "key" : "connection";
   return `${action.page}?${params}#${fragment}-${action.provider}`;
 }

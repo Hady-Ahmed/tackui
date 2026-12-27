@@ -46,6 +46,8 @@ import { NextResponse } from "next/server";
 import { AGENTOS_BASE_URL, AGENTOS_ENABLED, AGENTOS_JWT_SECRET } from "@/lib/config/agentos";
 import { providerForDepKey } from "@/lib/credentials/catalog";
 import { logError } from "@/lib/log/error";
+import { listApps } from "@/lib/integrations/composio/client";
+import { appSlugForTool, appToolName, isAppSlug } from "@/lib/integrations/composio/contract";
 import type { AgentRequirements } from "./agents.config";
 import { requirementsSchema } from "./agent-store";
 
@@ -287,18 +289,30 @@ export async function fetchAgentosModels(): Promise<AgentosModel[]> {
 }
 
 /**
- * GET /platform/tools — the platform tool catalog. The allowlist is the
- * single source of truth: the palette renders exactly this list, and the
- * BYOK provider list is derived from it (tool providers = `requires_key`
- * dep keys; LLM providers come from the models catalog). No tackui-side
- * policy, no curated subset.
+ * A selected app uses the existing builder recipe and requirement tooling.
+ * AgentOS receives its app reference separately from native functions.
  */
-export async function fetchBuilderTools(): Promise<AgentosTool[]> {
-  const body = await agentosRequest<{ tools?: AgentosTool[] }>(
-    "GET",
-    "/platform/tools",
-  );
-  return body?.tools ?? [];
+function appTool(app: { slug: string; name: string }): AgentosTool {
+  return {
+    name: appToolName(app.slug),
+    label: app.name,
+    requires_key: null,
+    fallback_env: null,
+    platform_fallback: false,
+    toolkit: appToolName(app.slug),
+    connection: appToolName(app.slug),
+    credentials: [],
+  };
+}
+
+export async function fetchBuilderTools(includeApps = false): Promise<AgentosTool[]> {
+  const [body, apps] = await Promise.all([
+    agentosRequest<{ tools?: AgentosTool[] }>("GET", "/platform/tools"),
+    includeApps ? listApps().catch(() => {
+      throw new AgentosError(502, "Couldn’t load apps. Try again shortly.");
+    }) : [],
+  ]);
+  return [...(body?.tools ?? []), ...apps.map(appTool)];
 }
 
 /* ---------------------------------------------------------------------- */
@@ -709,17 +723,23 @@ export function buildComponentConfig(
   tools: AgentosTool[],
 ): Record<string, unknown> {
   const toolByName = new Map(tools.map((t) => [t.name, t]));
-  const resolvedTools = spec.tools.map((t) => {
+  const apps = new Map<string, { slug: string; name: string }>();
+  const resolvedTools = spec.tools.flatMap((t) => {
     const entry = toolByName.get(t.name);
     if (!entry) {
       throw new BuilderValidationError(
         `Tool "${t.name}" is not available on the platform — refresh the tool list and try again.`,
       );
     }
-    return {
+    const slug = appSlugForTool(t.name);
+    if (slug) {
+      apps.set(slug, { slug, name: entry.label });
+      return [];
+    }
+    return [{
       name: t.name,
       ...(entry.parameters ? { parameters: entry.parameters } : {}),
-    };
+    }];
   });
   return {
     id: componentId,
@@ -742,6 +762,7 @@ export function buildComponentConfig(
     // token — URLs live in the registry, tokens stay run-scoped deps.
     ...(spec.connectorIds.length ? { connectors: spec.connectorIds } : {}),
     ...(resolvedTools.length ? { tools: resolvedTools } : {}),
+    ...(apps.size ? { composio_apps: [...apps.values()] } : {}),
     ...(spec.knowledgeRef ? { knowledge: spec.knowledgeRef } : {}),
   };
 }
@@ -1086,14 +1107,18 @@ export function deriveRequirementsFromConfig(
       connectorRefs.push({ id, name });
     }
 
+    const apps = z.array(z.object({
+      slug: z.string().refine(isAppSlug),
+      name: z.string().trim().min(1).max(180),
+    })).parse(config.composio_apps ?? []).map(appTool);
     return buildRequirements(
       {
-        tools: toolNames.map((name) => ({ name })),
+        tools: [...toolNames.map((name) => ({ name })), ...apps],
         connectors: connectorRefs,
         ...(knowledgeContract ? { knowledge: knowledgeContract } : {}),
       },
       model,
-      tools,
+      [...tools, ...apps],
     );
   } catch {
     return null;

@@ -73,6 +73,7 @@ from agno.utils.log import log_error, log_warning
 
 from catalog_state import CatalogState
 from credentials import resolve_from_deps, reset_run_credentials, set_run_credentials
+from composio_apps import AppSetupError, app_functions
 
 # Imported MODULE-style, deliberately: the knowledge factory is this file's
 # test seam — tests monkeypatch ``knowledge.build_knowledge_for`` and the
@@ -969,6 +970,19 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
         if agent_and_config is None:
             raise HTTPException(status_code=404, detail="Agent not found")
         agent, stored_config, fresh_fns = agent_and_config
+        if not is_mission:
+            try:
+                verified_user = claims.get("sub") if claimed_agent_id == agent_id else None
+                fresh_fns += app_functions(
+                    stored_config.get("composio_apps"), (deps or {}).get("composio_accounts"), verified_user,
+                )
+            except AppSetupError as error:
+                return StreamingResponse(
+                    iter([encoder.encode(RunErrorEvent(
+                        type=EventType.RUN_ERROR, code="APPS_UNAVAILABLE", message=str(error),
+                    ))]),
+                    media_type="text/event-stream",
+                )
         if fresh_fns:
             agent.tools = (agent.tools or []) + fresh_fns
         # The thread id is client-supplied and becomes the session id — refuse

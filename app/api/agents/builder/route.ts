@@ -1,3 +1,4 @@
+import { appSlugForTool } from "@/lib/integrations/composio/contract";
 /**
  * Builder create route — POST /api/agents/builder.
  *
@@ -100,7 +101,7 @@ async function createBuilderAgent(
   try {
     [models, platformTools] = await Promise.all([
       fetchAgentosModels(),
-      fetchBuilderTools(),
+      fetchBuilderTools(spec.tools.some(({ name }) => appSlugForTool(name))),
     ]);
   } catch (err) {
     return agentosErrorResponse(err);

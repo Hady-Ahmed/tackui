@@ -1,3 +1,4 @@
+import { appSlugForTool } from "@/lib/integrations/composio/contract";
 import { query, withTransaction, type PgQueryable } from "@/lib/db/pg";
 import { withKeyedLock } from "@/lib/db/keyed-lock";
 import { decryptSecret, encryptSecret } from "@/lib/crypto/encrypt";
@@ -1797,7 +1798,9 @@ export async function listActiveBuilderListings(
           requires.add(`${prettifyProviderLabel(provider)} ${fields.size === 1 && fields.has("api_key") ? "API key" : "credentials"}`);
         }
         for (const tool of parsed.data.tools) {
-          if (tool.connection) requires.add(`${prettifyProviderLabel(tool.connection)} connection`);
+          const app = appSlugForTool(tool.name);
+          if (app) requires.add(`${tool.label ?? prettifyProviderLabel(app)} connection`);
+          else if (tool.connection) requires.add(`${prettifyProviderLabel(tool.connection)} connection`);
         }
       }
       for (const server of source?.approved ?? []) {

@@ -41,6 +41,9 @@ import {
 import { approvedMcpConnectorId, approvedMcpCredentialProvider, listApprovedMcpServers } from "@/lib/connectors/approved-mcp";
 import { getConnectorsByIds } from "@/lib/connectors/connector-store";
 import { resolveConnectionDeps } from "@/lib/integrations/connections";
+import { appsEnabled } from "@/lib/integrations/composio/client";
+import { appAuthorizePath, appSlugForTool, COMPOSIO_ACCOUNTS_DEP } from "@/lib/integrations/composio/contract";
+import { getActiveAppConnections } from "@/lib/integrations/composio/store";
 import { consumePlatformKeyQuota } from "@/lib/ratelimit/platform-quota";
 import { getEnforcementLimits, formatCountdown } from "@/lib/plans/enforcement";
 import { SAAS_MODE } from "@/lib/config/saas";
@@ -344,7 +347,13 @@ export async function resolveBuilderRequirements(
     Awaited<ReturnType<typeof resolveConnectionDeps>>
   >();
   const connectionBlockersSeen = new Set<string>();
+  const apps = new Map<string, string>();
   for (const tool of requirements.tools) {
+    const app = appSlugForTool(tool.name);
+    if (app) {
+      apps.set(app, tool.label ?? app);
+      continue;
+    }
     if (tool.connection) {
       let resolution = connectionResolutions.get(tool.connection);
       if (!resolution) {
@@ -401,6 +410,43 @@ export async function resolveBuilderRequirements(
         resolution: "add_to_agent",
         meta: { tool: tool.name },
       });
+    }
+  }
+
+  if (apps.size) {
+    reservedDepKeys.add(COMPOSIO_ACCOUNTS_DEP);
+    if (!appsEnabled()) {
+      addBlocker({
+        kind: "config",
+        code: "APPS_UNAVAILABLE",
+        message: "This agent needs Apps. Ask your TackUI administrator to enable them.",
+      });
+    } else {
+      try {
+        const active = await getActiveAppConnections(user.id, new Set(apps.keys()));
+        for (const [app, name] of apps) {
+          if (!active.has(app)) {
+            addBlocker({
+              kind: "connection",
+              code: "APP_CONNECTION_REQUIRED",
+              stage: "oauth",
+              provider: app,
+              providerLabel: name,
+              message: `Connect your ${name} account to run this agent.`,
+              meta: { authUrl: appAuthorizePath(app) },
+            });
+          }
+        }
+        if (!checkOnly && active.size === apps.size) {
+          contextItems.push({ description: COMPOSIO_ACCOUNTS_DEP, value: JSON.stringify(Object.fromEntries(active)) });
+        }
+      } catch {
+        addBlocker({
+          kind: "config",
+          code: "APPS_UNAVAILABLE",
+          message: "Couldn’t verify your app connections. Try again shortly.",
+        });
+      }
     }
   }
 

@@ -1,5 +1,7 @@
 # Connections (third-party OAuth)
 
+For the Composio-backed Apps catalog and per-agent app access, see [Apps](apps.md).
+
 A connection is a **personal** third-party account a builder agent acts
 through on the user's behalf. Etsy is the first provider: every seller
 registers their own Seller App (BYO), completes the PKCE OAuth flow, and

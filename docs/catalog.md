@@ -13,6 +13,8 @@ saved settings before retrying.
 In the Chat sidebar, open **Add agent** → **Browse catalog** to browse
 templates for the current workspace.
 
+Builder listings carry their selected [Apps](apps.md) into installed copies. Each runner connects the required personal accounts in Chat.
+
 ## Two publication models (migration 0019 — `agent_templates.origin`)
 
 The catalog carries two kinds of listing, and the difference is what an

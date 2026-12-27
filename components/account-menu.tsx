@@ -183,6 +183,9 @@ export function AccountMenu({ collapsed = false }: { collapsed?: boolean } = {})
         </button>
         {open && (
           <div className={popupClassName} style={popupStyle}>
+            <Link href="/app/apps" onClick={closeMenu} className={menuItem}>
+              Apps
+            </Link>
             <button
               onClick={() => {
                 router.push("/admin");
@@ -273,6 +276,9 @@ export function AccountMenu({ collapsed = false }: { collapsed?: boolean } = {})
 
       {open && (
         <div className={popupClassName} style={popupStyle}>
+          <Link href="/app/apps" onClick={closeMenu} className={menuItem}>
+            Apps
+          </Link>
           <Link href="/app/account" onClick={closeMenu} className={menuItem}>
             Account settings
           </Link>

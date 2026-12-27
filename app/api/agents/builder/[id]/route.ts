@@ -1,3 +1,4 @@
+import { appSlugForTool } from "@/lib/integrations/composio/contract";
 /**
  * Builder agent update/delete route — PATCH + DELETE /api/agents/builder/[id].
  *
@@ -220,7 +221,7 @@ async function saveBuilderAgent(
     try {
       [models, platformTools] = await Promise.all([
         fetchAgentosModels(),
-        fetchBuilderTools(),
+        fetchBuilderTools((patch.tools ?? existing.requirements?.tools ?? []).some(({ name }) => appSlugForTool(name))),
       ]);
     } catch (err) {
       return agentosErrorResponse(err);

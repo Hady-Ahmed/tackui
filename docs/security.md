@@ -9,6 +9,8 @@ Sentry telemetry uses outbound allowlists. Request bodies and headers, user
 identity, raw provider text, breadcrumbs, and attached files are excluded
 before SDK transport.
 
+App action requests go only to Composio’s fixed HTTPS API. A signed builder run supplies the user identity, the stored recipe limits the selected apps, and TackUI resolves each personal account from verified ownership. See [Apps](apps.md#run-boundary).
+
 ## SSRF guard
 
 `lib/net/safe-fetch.ts` — `assertSafeUrl()` blocks endpoints that resolve to

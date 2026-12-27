@@ -3171,6 +3171,22 @@ describe("installBuilderTemplate (owned-copy installs)", () => {
     expect(current?.knowledgeLocked).toBe(true);
   });
 
+  it("copies the app selection into an installed agent for the installer to authorize", async () => {
+    const app = {
+      name: "composio:github", label: "GitHub", connection: "composio:github", platformFallback: false,
+    };
+    await seedSource({ requirements: { ...sourceRequirements(false), tools: [app] } });
+    const config = { ...sourceConfig(), tools: [], composio_apps: [{ slug: "github", name: "GitHub" }] };
+    builderMocks.getCurrentConfig.mockResolvedValue(config);
+    const listing = await seedListing();
+
+    const result = await installBuilderTemplate(listing, OTHER_ORG, INSTALLER);
+
+    expect(createdComponentCall().config.composio_apps).toEqual(config.composio_apps);
+    expect(result.agent.requirements?.tools).toEqual([app]);
+    expect(result.agent.authorUserId).toBe(INSTALLER);
+  });
+
   it("installs an owned copy: origin builder, the INSTALLER owns it, source_template_id = listing", async () => {
     await seedSource({ withKnowledge: false });
     const listing = await seedListing();
