@@ -292,7 +292,7 @@ export async function fetchAgentosModels(): Promise<AgentosModel[]> {
  * A selected app uses the existing builder recipe and requirement tooling.
  * AgentOS receives its app reference separately from native functions.
  */
-function appTool(app: { slug: string; name: string }): AgentosTool {
+export function appTool(app: { slug: string; name: string }): AgentosTool {
   return {
     name: appToolName(app.slug),
     label: app.name,

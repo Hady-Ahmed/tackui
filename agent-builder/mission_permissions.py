@@ -5,6 +5,7 @@ import re
 
 from agno.tools import Toolkit
 from agno.tools.function import Function
+from composio_apps import is_mission_app_action
 
 TOOL_NAME = re.compile(r"[A-Za-z0-9_.:-]{1,160}")
 
@@ -13,17 +14,51 @@ def parse_selected_tools(value):
     if not isinstance(value, list) or len(value) > 500:
         raise ValueError("Invalid Mission tool selections")
     selected = {}
+    identities = set()
+    bundle_sources = set()
+    individual_sources = set()
     for tool in value:
-        if not isinstance(tool, dict) or set(tool) != {"kind", "source", "name", "permission"}:
+        if not isinstance(tool, dict):
+            raise ValueError("Invalid Mission tool selection")
+        fields = {"kind", "source", "name", "permission"}
+        is_app = tool.get("kind") == "app"
+        is_bundle = tool.get("kind") == "app_bundle"
+        if is_app or is_bundle:
+            fields.add("version")
+        if is_bundle:
+            fields.add("overrides")
+        if set(tool) != fields:
             raise ValueError("Invalid Mission tool selection")
         kind, source, name, permission = (tool[key] for key in ("kind", "source", "name", "permission"))
         if (
-            kind not in ("toolkit", "connector") or not isinstance(source, str) or not 0 < len(source) <= 200
+            kind not in ("toolkit", "connector", "app", "app_bundle") or not isinstance(source, str)
+            or not 0 < len(source) <= 200
             or not isinstance(name, str) or not TOOL_NAME.fullmatch(name) or permission not in ("allow", "ask")
-            or (kind, source, name) in selected
         ):
             raise ValueError("Invalid Mission tool selection")
-        selected[kind, source, name] = permission
+        identity = kind, source, name
+        if identity in identities:
+            raise ValueError("Duplicate Mission tool selection")
+        identities.add(identity)
+        if is_app or is_bundle:
+            version = tool["version"]
+            if not is_mission_app_action(source, "ALL_ACTIONS" if is_bundle else name, version):
+                raise ValueError("Invalid Mission app action")
+            identity += (version,)
+        if is_app:
+            individual_sources.add(source)
+        if is_bundle:
+            overrides = tool["overrides"]
+            if name != "all_actions" or not isinstance(overrides, dict) or any(
+                not is_mission_app_action(source, action, version) or policy not in ("allow", "ask", "off")
+                for action, policy in overrides.items()
+            ):
+                raise ValueError("Invalid Mission app permissions")
+            bundle_sources.add(source)
+            permission = {"default": permission, "overrides": overrides}
+        selected[identity] = permission
+    if bundle_sources & individual_sources:
+        raise ValueError("Conflicting Mission app selections")
     return selected
 
 
@@ -46,9 +81,9 @@ def _unavailable(**kwargs):
     return "This tool is unavailable under the Mission's current selection."
 
 
-def enforce_mission_tools(agent, selected, toolkit_index, connectors, internal, independent, recovery):
+def enforce_mission_tools(agent, selected, toolkit_index, connectors, internal, independent, recovery, *, apps=None):
     """Install exactly the discovered and selected functions, including on resume."""
-    available = {}
+    available = dict(apps or {})
     for fn in exposed_functions(agent.tools or []):
         entry = toolkit_index.get(fn.name)
         if entry:
@@ -61,6 +96,8 @@ def enforce_mission_tools(agent, selected, toolkit_index, connectors, internal, 
     display_names = {}
     unavailable = []
     for key, permission in selected.items():
+        if key[0] == "app_bundle":
+            continue
         fn = available.get(key)
         if not fn:
             unavailable.append(f"{key[1]} / {key[2]} is unavailable.")

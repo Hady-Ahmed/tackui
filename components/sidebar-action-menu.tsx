@@ -9,12 +9,13 @@ type Action = { label: string; ariaLabel?: string } & (
   | { onSelect: () => void; danger?: boolean }
 );
 
-export function SidebarActionMenu({ label, actions, children, className, align = "end" }: {
+export function SidebarActionMenu({ label, actions, children, className, align = "end", disabled }: {
   label: string;
   actions: Action[];
   children: ReactNode;
   className: string;
   align?: "start" | "end";
+  disabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const id = useId();
@@ -90,7 +91,7 @@ export function SidebarActionMenu({ label, actions, children, className, align =
   return (
     <>
       <button
-        type="button" ref={trigger} aria-label={label} title={label} className={className}
+        type="button" ref={trigger} aria-label={label} title={label} className={className} disabled={disabled}
         aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined}
         onClick={() => setOpen((value) => !value)}
         onKeyDown={(event) => {

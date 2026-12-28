@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { APP_ACTION, APP_ACTION_VERSION, isAppSlug } from "@/lib/integrations/composio/contract";
 
 export const missionModelSchema = z.strictObject({
   provider: z.string().trim().min(1).max(160),
@@ -14,10 +15,30 @@ const identity = {
 const missionToolSchema = z.discriminatedUnion("kind", [
   z.strictObject({ ...identity, kind: z.literal("toolkit"), permission: missionToolPermissionSchema }),
   z.strictObject({ ...identity, kind: z.literal("connector"), permission: missionToolPermissionSchema }),
+  z.strictObject({
+    kind: z.literal("app"),
+    source: z.string().refine(isAppSlug),
+    name: z.string().regex(APP_ACTION),
+    version: z.string().regex(APP_ACTION_VERSION),
+    permission: missionToolPermissionSchema,
+  }),
+  z.strictObject({
+    kind: z.literal("app_bundle"),
+    source: z.string().refine(isAppSlug),
+    name: z.literal("all_actions"),
+    version: z.string().regex(APP_ACTION_VERSION),
+    permission: missionToolPermissionSchema,
+    overrides: z.record(z.string().regex(APP_ACTION), z.enum(["allow", "ask", "off"])),
+  }),
 ]);
 export type MissionModel = z.infer<typeof missionModelSchema>;
 export type MissionTool = z.infer<typeof missionToolSchema>;
 export type MissionToolPermission = z.infer<typeof missionToolPermissionSchema>;
+export type MissionAppTool = Extract<MissionTool, { kind: "app" | "app_bundle" }>;
+
+export function isMissionAppTool(tool: MissionTool): tool is MissionAppTool {
+  return tool.kind === "app" || tool.kind === "app_bundle";
+}
 
 export function missionToolKey(tool: Pick<MissionTool, "kind" | "source" | "name">): string {
   return JSON.stringify([tool.kind, tool.source, tool.name]);
@@ -26,6 +47,12 @@ export function missionToolKey(tool: Pick<MissionTool, "kind" | "source" | "name
 export const missionToolsSchema = z.array(missionToolSchema).max(500).refine(
   (tools) => new Set(tools.map(missionToolKey)).size === tools.length,
   "Select each tool only once.",
+).refine(
+  (tools) => {
+    const bundles = new Set(tools.filter((tool) => tool.kind === "app_bundle").map((tool) => tool.source));
+    return !tools.some((tool) => tool.kind === "app" && bundles.has(tool.source));
+  },
+  "Select an app as a group or choose its actions individually.",
 );
 
 export const unavailableToolsSchema = z.array(z.string().max(570)).max(20);

@@ -1,6 +1,9 @@
 export const COMPOSIO_ACCOUNTS_DEP = "composio_accounts";
 const APP_PREFIX = "composio:";
 
+export const APP_ACTION = /^[A-Z][A-Z0-9_]{0,159}$/;
+export const APP_ACTION_VERSION = /^\d{8}_\d{1,8}$/;
+
 export function isAppSlug(value: string): boolean {
   return /^[a-z0-9][a-z0-9_-]{0,99}$/.test(value);
 }
@@ -23,6 +26,16 @@ export interface ComposioApp {
   name: string;
   description: string;
   actions: number;
+  logoUrl?: string;
+}
+
+export type AppConnectionStatus = "available" | "connected" | "reconnect";
+
+export interface ComposioAction {
+  slug: string;
+  version: string;
+  name: string;
+  description: string;
 }
 
 export function safeAppReturn(value: string | null, origin: string): string {

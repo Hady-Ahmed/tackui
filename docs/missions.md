@@ -36,6 +36,17 @@ permissions for all selected tools** applies across the Mission, including
 selections hidden by search. Review and edit the saved model and tools under
 **Plan → Model and tools → Edit setup** between runs.
 
+Open **Apps** to add several services to the same Mission. **Add** selects
+every supported action in that app version with **Allow automatically**.
+Open **Actions** to exclude actions or change a specific permission.
+**App permissions** sets the permission for all selected actions in one app,
+and **All app permissions** applies to every selected app. These controls
+preserve exclusions. Browsing a service also lets you select actions individually.
+Each app uses the same personal connection as builder chat. If the Mission
+owner still needs to connect, a connection card opens before execution.
+Use **Connect account** to sign in and resume, or **Check again** after
+connecting elsewhere.
+
 Enable early owner alerts if the Mission should share verified, important
 updates before the next check-in. Email updates have their own opt-in.
 
@@ -381,10 +392,14 @@ report queues a follow-up immediately, even after `done`. Pauses, budget
 limits, failures and open blockers still take precedence.
 
 Creation validates the model against the live catalog, selected toolkit
-functions against their catalog entries, and connector IDs against the
-caller's workspace. Each selected tool has `kind` (`toolkit` or
-`connector`), `source` (toolkit slug or connector ID), `name`, and
-`permission` (`allow` or `ask`). Tool choices replace the selection on update. `MISSION_ACTIVE_LIMIT` (default 5) caps the
+functions against their catalog entries, connector IDs against the caller's
+workspace, and app actions against the supported App catalog. Each selected
+tool has `kind` (`toolkit`, `connector`, `app`, or `app_bundle`), `source`,
+`name`, and `permission` (`allow` or `ask`). App selections record the
+Composio version. An `app_bundle` carries the default permission and any
+per-action overrides or exclusions. AgentOS discovers actions from these
+groups as needed and checks the exact version and permission on execution
+and approval resume. Tool choices replace the selection on update. `MISSION_ACTIVE_LIMIT` (default 5) caps the
 owner's `queued`/`running`/`waiting`/`blocked`/`paused` missions; terminal
 missions do not count. The active-cap read happens at request time, like the
 rate-limit env overrides (`MISSION_READ_RATE_MAX`/`MISSION_MUTATE_RATE_MAX`/
@@ -557,7 +572,7 @@ before checking again.
 ## Tool approvals
 
 AgentOS builds a fresh execution agent for each cycle and binds tool
-functions to their current toolkit or connector identity. A tool must be
+functions to their toolkit, connector, or pinned app action identity. A tool must be
 explicitly selected and present after discovery. Newly discovered functions
 are available to select in Plan. Removed functions are shown as unavailable
 and withheld at runtime. Tools requiring external execution or user-input

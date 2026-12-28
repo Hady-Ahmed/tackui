@@ -13,6 +13,7 @@ import type {
   BuilderRunResolution,
   RunGateBlocker,
 } from "@/lib/agents/run-gate";
+import { appToolName } from "@/lib/integrations/composio/contract";
 import type { BlockerKind, PausedReason } from "./types";
 
 export interface MissionGateBlockerDraft {
@@ -44,7 +45,10 @@ function summarized(blocker: RunGateBlocker): Record<string, unknown> {
     kind: blocker.kind,
     code: blocker.code,
     message: blocker.message,
-    ...(blocker.provider ? { provider: blocker.provider } : {}),
+    ...(blocker.provider ? {
+      provider: blocker.code === "APP_CONNECTION_REQUIRED" ? appToolName(blocker.provider) : blocker.provider,
+    } : {}),
+    ...(blocker.providerLabel ? { providerLabel: blocker.providerLabel } : {}),
     ...(blocker.fields
       ? { fields: blocker.fields.map((field) => ({ ...field })) }
       : {}),
@@ -75,7 +79,7 @@ export function mapRunGateBlocker(blocker: RunGateBlocker): MissionGateBlockerDr
       return {
         kind: "connection",
         title: provider
-          ? `Connect ${humanProvider(provider)}`
+          ? `Connect ${blocker.providerLabel ?? humanProvider(provider)}`
           : "Connect an account",
         detail: blocker.message,
         payload: {

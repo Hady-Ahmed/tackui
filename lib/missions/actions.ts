@@ -56,6 +56,8 @@ import {
   getConnection,
   isConnectionProvider,
 } from "@/lib/integrations/connections";
+import { appSlugForTool } from "@/lib/integrations/composio/contract";
+import { getActiveAppConnections } from "@/lib/integrations/composio/store";
 import {
   isCredentialFieldKey,
   isCredentialProvider,
@@ -65,7 +67,7 @@ import {
 import { AgentosError, BuilderValidationError } from "@/lib/agents/builder";
 import { validateMissionSetup } from "./execution";
 import { evaluateToolBlocker } from "./resolver";
-import { approvalToolCallIds } from "./setup";
+import { approvalToolCallIds, isMissionAppTool } from "./setup";
 
 export type MissionActionErrorCode =
   | "MISSION_NOT_FOUND"
@@ -658,7 +660,7 @@ function blockerNotFound(): never {
 function providerLabel(provider: string): string {
   return isConnectionProvider(provider)
     ? connectionProviderMeta(provider).label
-    : provider;
+    : appSlugForTool(provider) ?? provider;
 }
 
 function blockerResolutionMessage(
@@ -686,7 +688,7 @@ function blockerResolutionMessage(
     return `I saved the ${providerLabel(normalized.provider)} credential.`;
   }
   if (kind === "connection" && normalized.provider) {
-    return `I connected my ${providerLabel(normalized.provider)} account.`;
+    return `I connected my ${normalized.providerLabel ?? providerLabel(normalized.provider)} account.`;
   }
   return null;
 }
@@ -876,6 +878,17 @@ export async function resolveBlocker(
     }
     case "connection": {
       const provider = normalized.provider;
+      const app = provider && appSlugForTool(provider);
+      if (app) {
+        if (!mission.tools.some((tool) => isMissionAppTool(tool) && tool.source === app)) break;
+        const connected = await getActiveAppConnections(actor.userId, new Set([app])).catch(() => {
+          throw new MissionActionError(503, "MISSION_RESOLVER_UNAVAILABLE", "Couldn’t verify your app connection. Try again shortly.");
+        });
+        if (!connected.has(app)) {
+          throw new MissionActionError(409, "MISSION_BLOCKER_UNRESOLVED", normalized.message ?? "Connect this app first.");
+        }
+        break;
+      }
       if (!provider || !isConnectionProvider(provider)) {
         throw new MissionActionError(
           400,
@@ -1253,12 +1266,13 @@ export async function resolveConnectionBlockers(
   userId: string,
   provider: string,
 ): Promise<number> {
-  if (!isConnectionProvider(provider)) return 0;
-  const readiness = connectionReadiness(
-    await getConnection(userId, provider),
-    provider,
-  );
-  if (!readiness.ready) return 0;
+  const app = appSlugForTool(provider);
+  if (app) {
+    if (!(await getActiveAppConnections(userId, new Set([app]))).has(app)) return 0;
+  } else if (!isConnectionProvider(provider) ||
+    !connectionReadiness(await getConnection(userId, provider), provider).ready) {
+    return 0;
+  }
 
   const rows = await query<{ mission_id: string; blocker_id: string }>(
     `SELECT m.id AS mission_id, b.id AS blocker_id

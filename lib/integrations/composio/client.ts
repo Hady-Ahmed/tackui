@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { withKeyedLock } from "@/lib/db/keyed-lock";
-import { isAppSlug, type ComposioApp } from "./contract";
+import { APP_ACTION, APP_ACTION_VERSION, isAppSlug, type ComposioAction, type ComposioApp } from "./contract";
 
 const BASE = "https://backend.composio.dev/api/";
 const toolkit = z.object({
@@ -11,6 +11,7 @@ const toolkit = z.object({
   meta: z.object({
     description: z.string().nullish(),
     tools_count: z.number().int().nonnegative().optional(),
+    logo: z.unknown().optional(),
   }).nullish(),
 });
 const catalogPage = z.object({
@@ -58,6 +59,17 @@ async function request<T>(path: string, schema: z.ZodType<T>, init?: RequestInit
 
 let catalog: { expires: number; apps: Promise<ComposioApp[]> } | undefined;
 
+function appLogoUrl(value: unknown): string | undefined {
+  if (typeof value !== "string") return;
+  const url = URL.parse(value);
+  if (!url || url.username || url.password || url.search || url.hash) return;
+
+  const logoEndpoint = url.origin === "https://logos.composio.dev" && /^\/api\/[\w-]+$/.test(url.pathname);
+  const logoAsset = url.origin === "https://assets.composio.dev" &&
+    /^\/logos\/[\w-]+\.(?:png|svg|jpe?g|webp|ico)$/i.test(url.pathname);
+  if (logoEndpoint || logoAsset) return url.href;
+}
+
 async function loadCatalog(): Promise<ComposioApp[]> {
   const apps = new Map<string, ComposioApp>();
   let cursor: string | null | undefined;
@@ -73,6 +85,7 @@ async function loadCatalog(): Promise<ComposioApp[]> {
         name: item.name.slice(0, 180),
         description: item.meta?.description?.slice(0, 400) ?? "",
         actions: item.meta?.tools_count ?? 0,
+        logoUrl: appLogoUrl(item.meta?.logo),
       });
     }
     cursor = result.next_cursor;
@@ -90,6 +103,63 @@ export function listApps(): Promise<ComposioApp[]> {
   });
   catalog = { expires: Date.now() + 5 * 60_000, apps };
   return apps;
+}
+
+const actionPage = z.object({
+  items: z.array(z.object({
+    slug: z.string(),
+    version: z.string().nullish(),
+    name: z.string().nullish(),
+    description: z.string().nullish(),
+    is_deprecated: z.boolean().optional(),
+    input_parameters: z.unknown().optional(),
+    toolkit: z.object({ slug: z.string() }),
+  })),
+  next_cursor: z.string().nullish(),
+});
+const actionInputSchema = z.object({ type: z.literal("object") });
+const actionCatalog = new Map<string, { expires: number; actions: Promise<ComposioAction[]> }>();
+
+export function listAppActions(slug: string, version?: string): Promise<ComposioAction[]> {
+  const cacheKey = `${slug}:${version ?? "latest"}`;
+  const entry = actionCatalog.get(cacheKey);
+  if (!appsEnabled() || !isAppSlug(slug) || (version !== undefined && !APP_ACTION_VERSION.test(version))) {
+    return Promise.resolve([]);
+  }
+  if (entry && entry.expires > Date.now()) return entry.actions;
+  const actions = (async () => {
+    const available = new Map<string, ComposioAction>();
+    const params = new URLSearchParams({
+      toolkit_slug: slug, include_deprecated: "false", limit: "1000",
+    });
+    if (version) params.set(`toolkit_versions[${slug}]`, version);
+    else params.set("toolkit_versions", "latest");
+    for (let page = 0; page < 20; page++) {
+      const result = await request(`v3.1/tools?${params}`, actionPage);
+      for (const item of result.items) {
+        if (item.is_deprecated || item.toolkit.slug !== slug || !APP_ACTION.test(item.slug) ||
+          !item.version || !APP_ACTION_VERSION.test(item.version) || (version && item.version !== version) ||
+          !actionInputSchema.safeParse(item.input_parameters).success) continue;
+        available.set(item.slug, {
+          slug: item.slug,
+          version: item.version,
+          name: item.name?.trim().slice(0, 180) || item.slug,
+          description: item.description?.trim().slice(0, 400) ?? "",
+        });
+      }
+      if (!result.next_cursor) return [...available.values()];
+      params.set("cursor", result.next_cursor);
+    }
+    throw new ComposioError(502);
+  })().catch((error: unknown) => {
+    if (actionCatalog.get(cacheKey)?.actions === actions) actionCatalog.delete(cacheKey);
+    throw error;
+  });
+  for (const [key, value] of actionCatalog) {
+    if (value.expires <= Date.now()) actionCatalog.delete(key);
+  }
+  actionCatalog.set(cacheKey, { expires: Date.now() + 5 * 60_000, actions });
+  return actions;
 }
 
 async function managedConfigId(slug: string): Promise<string> {

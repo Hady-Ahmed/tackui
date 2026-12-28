@@ -84,6 +84,7 @@ export interface MissionBlockerConnectorRef {
 export interface NormalizedMissionBlocker {
   kind: BlockerKind;
   provider: string | null;
+  providerLabel: string | null;
   code: string | null;
   message: string | null;
   reason: string | null;
@@ -351,6 +352,7 @@ export function normalizeMissionBlocker(
   return {
     kind: blocker.kind,
     provider: text(source.provider),
+    providerLabel: text(source.providerLabel),
     code: text(source.code),
     message: text(source.message),
     reason: text(source.reason),

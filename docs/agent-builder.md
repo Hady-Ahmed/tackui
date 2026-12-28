@@ -1317,7 +1317,7 @@ carries that state), so the permanent-looking copy never contradicts it.
 
 ## Apps
 
-The builder’s **Apps** section selects Composio apps for a chat agent. The stored component carries app slugs and labels. The requirements snapshot carries the same selection, including when a recipe is copied into the catalog. Chat blocks before the run when the runner needs to connect one of those apps. [Apps setup and run boundary](apps.md).
+The builder’s **Apps** section selects Composio apps for a chat agent. Connected apps appear first, and search includes apps the author has yet to connect. **Selected only** shows the apps included in the agent. The stored component carries app slugs and labels. The requirements snapshot carries the same selection, including when a recipe is copied into the catalog. Chat blocks before the run when the runner needs to connect one of those apps. [Apps setup and run boundary](apps.md).
 
 ## MCP servers — `lib/connectors/connector-store.ts`
 

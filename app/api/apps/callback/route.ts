@@ -2,9 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth/context";
 import { appsEnabled, completeAppConnection } from "@/lib/integrations/composio/client";
 import { saveAppConnection } from "@/lib/integrations/composio/store";
-import { safeAppReturn } from "@/lib/integrations/composio/contract";
+import { appToolName, safeAppReturn } from "@/lib/integrations/composio/contract";
 import { appBaseUrl, withQuery } from "@/lib/integrations/oauth";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
+import { resolveConnectionBlockers } from "@/lib/missions/actions";
+import { isMissionCallbackConfigured } from "@/lib/missions/token";
+import { logWarn } from "@/lib/log/error";
 
 export async function GET(request: NextRequest) {
   const user = await getCurrentUser();
@@ -21,6 +24,11 @@ export async function GET(request: NextRequest) {
       const connection = await completeAppConnection(user.id, sessionUri);
       await saveAppConnection(user.id, connection.toolkit_slug, connection.connected_account_id);
       destination = returnTo === "/app/apps" ? withQuery(returnTo, { connection: "connected" }) : returnTo;
+      if (isMissionCallbackConfigured()) {
+        await resolveConnectionBlockers(user.id, appToolName(connection.toolkit_slug)).catch((error: unknown) => {
+          logWarn("[apps] could not resume Missions after app sign-in", error);
+        });
+      }
     } catch {
       // A rejected or already-consumed verifier must not activate a connection.
     }

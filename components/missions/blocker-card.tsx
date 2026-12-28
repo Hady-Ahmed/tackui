@@ -1,6 +1,7 @@
 "use client";
 
 import { CREDENTIALS_PAGE_LABEL } from "@/lib/credentials/label";
+import { appAuthorizePath, appSlugForTool } from "@/lib/integrations/composio/contract";
 import { approvalCallsSchema } from "@/lib/missions/setup";
 
 import { useEffect, useState, type FormEvent } from "react";
@@ -276,6 +277,7 @@ export function MissionBlockerCard({
   onRefresh?: () => void;
 }) {
   const view = normalizeMissionBlocker(blocker);
+  const app = appSlugForTool(view.provider ?? "");
   const [busy, setBusy] = useState<
     "resolve" | "secret" | "connection" | "approval" | null
   >(null);
@@ -303,7 +305,7 @@ export function MissionBlockerCard({
   const [metadataAttempt, setMetadataAttempt] = useState(0);
 
   useEffect(() => {
-    if (blocker.kind !== "connection") return;
+    if (blocker.kind !== "connection" || app) return;
     const provider = view.provider;
     let cancelled = false;
     const check = async () => {
@@ -357,7 +359,7 @@ export function MissionBlockerCard({
     return () => {
       cancelled = true;
     };
-  }, [blocker.kind, metadataAttempt, view.hasAppCredentials, view.provider]);
+  }, [app, blocker.kind, metadataAttempt, view.hasAppCredentials, view.provider]);
 
   function retryProviderMetadata() {
     setMetadataFailed(false);
@@ -576,13 +578,13 @@ export function MissionBlockerCard({
   const kindLabel =
     toolAttached ? "Tool error" : KIND_LABELS[blocker.kind];
 
-  const payloadSaysAppSaved = appSaved || view.hasAppCredentials === true;
+  const payloadSaysAppSaved = Boolean(app) || appSaved || view.hasAppCredentials === true;
   const connectionAppMissing =
     !payloadSaysAppSaved && appConfigured === false;
   const connectionAppFormVisible =
     connectionAppMissing && providerSetup !== null;
   const connectionChecking = !payloadSaysAppSaved && appConfigured === null;
-  const canConnect = Boolean(view.authUrl || providerSetup?.authorizePath);
+  const connectPath = app ? appAuthorizePath(app) : view.authUrl || providerSetup?.authorizePath;
 
   const approvalAction =
     typeof blocker.payload.action === "string" && blocker.payload.action.trim()
@@ -734,7 +736,7 @@ export function MissionBlockerCard({
         <div className="space-y-3 text-xs">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <p className="font-medium text-zinc-800 dark:text-zinc-100">
-              {providerSetup?.label ??
+              {view.providerLabel ?? providerSetup?.label ??
                 (view.provider ? providerLabel(view.provider) : "This provider")}
               {view.stage
                 ? ` — ${CONNECTION_STAGE_LABELS[view.stage] ?? view.stage.replaceAll("_", " ")}`
@@ -825,23 +827,20 @@ export function MissionBlockerCard({
           ) : (
             <div className="space-y-3">
               <p className="leading-relaxed text-zinc-600 dark:text-zinc-300">
-                {providerSetup?.connectCopy ??
+                {app ? "Connect your account to let this Mission use its selected actions." : providerSetup?.connectCopy ??
                   "The app is saved. Connect the account to approve the scopes this agent needs."}
               </p>
               <div className="flex flex-wrap items-center gap-2">
-                {canConnect && (
+                {connectPath && (
                   <button
                     type="button"
                     onClick={() => {
-                      const path =
-                        view.authUrl || providerSetup?.authorizePath;
-                      if (!path) return;
                       const returnTo = `${window.location.pathname}${window.location.search}`;
                       // An API route, not an app page: a full navigation
                       // avoids the Next router and follows the OAuth
                       // redirect the route sends back. Absolute so the
                       // internal-navigation lint rule sees a non-page target.
-                      const destination = new URL(path, window.location.origin);
+                      const destination = new URL(connectPath, window.location.origin);
                       destination.searchParams.set("return_to", returnTo);
                       window.location.assign(destination.toString());
                     }}
@@ -872,7 +871,7 @@ export function MissionBlockerCard({
           )}
           <p>
             <a
-              href="/app/connections"
+              href={app ? "/app/apps" : "/app/connections"}
               className="text-zinc-500 underline underline-offset-2 hover:text-zinc-700 dark:text-zinc-400 dark:hover:text-zinc-200"
             >
               Manage connections

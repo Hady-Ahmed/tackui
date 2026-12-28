@@ -1196,6 +1196,9 @@ export function BuilderForm({
 
         <BuilderDisclosure title="Tools" selected={form.tools.filter((name) => !appSlugForTool(name)).length} error={errors.tools}>
           <div className="space-y-2">
+            <p className="text-xs text-zinc-600 dark:text-zinc-400">
+              Add individual capabilities such as web search. Some tools require an API key.
+            </p>
             {(tools ?? []).length > 0 && (
               <input
                 type="search"

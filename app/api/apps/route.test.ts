@@ -20,6 +20,7 @@ const author = { ...runner, id: "author" };
 const origin = "https://tackui.example";
 const slug = "github";
 const appsRequest = new Request(`${origin}/api/apps`);
+const builderAppsRequest = new Request(`${origin}/api/apps?view=builder`);
 const params = { params: Promise.resolve({ slug }) };
 const chat = "/app?agent=installed&thread=conversation";
 const requirements: AgentRequirements = {
@@ -32,7 +33,16 @@ const fetchMock = vi.fn(async (input: URL | string | Request, init?: RequestInit
   const url = new URL(String(input));
   if (url.origin !== "https://backend.composio.dev") throw new Error("Unexpected origin");
   if (url.pathname === "/api/v3/toolkits") return Response.json({ items: url.searchParams.has("cursor") ? [
-    { slug: "github", name: "GitHub", composio_managed_auth_schemes: ["oauth2"], meta: { tools_count: 30 } },
+    { slug: "github", name: "GitHub", composio_managed_auth_schemes: ["oauth2"], meta: {
+      tools_count: 30, logo: "https://logos.composio.dev/api/github",
+    } },
+    { slug: "gmail", name: "Gmail", composio_managed_auth_schemes: ["oauth2"], meta: {
+      logo: "https://assets.composio.dev/logos/gmail.png",
+    } },
+    { slug: "slack", name: "Slack", composio_managed_auth_schemes: ["oauth2"], meta: {
+      logo: "https://logos.composio.dev.external.test/api/slack",
+    } },
+    { slug: "notion", name: "Notion", composio_managed_auth_schemes: ["oauth2"], meta: { logo: { invalid: true } } },
   ] : [
     { slug: "api-key-app", name: "API Key App", composio_managed_auth_schemes: ["api_key"] },
   ], next_cursor: url.searchParams.has("cursor") ? null : "next" });
@@ -85,11 +95,26 @@ afterEach(() => {
 });
 
 describe("Apps catalog and account flow", () => {
+  it("keeps both catalog views and OAuth disabled without a project key", async () => {
+    vi.stubEnv("COMPOSIO_API_KEY", undefined);
+    for (const request of [appsRequest, builderAppsRequest]) {
+      const result = await list(request);
+      expect(result.status).toBe(200);
+      expect(await result.json()).toEqual({ enabled: false, apps: [] });
+    }
+    const authorizeResult = await authorize(new NextRequest(`${origin}/api/apps/github/authorize`), params);
+    expect(authorizeResult.status).toBe(404);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("shows managed apps, starts sign-in, and verifies then returns to the same chat", async () => {
     const catalog = await list(appsRequest);
     expect(catalog.status).toBe(200);
     expect(await catalog.json()).toEqual({ enabled: true, apps: [
-      { slug, name: "GitHub", actions: 30, description: "", status: "available" },
+      { slug, name: "GitHub", actions: 30, description: "", status: "available", logoUrl: "https://logos.composio.dev/api/github" },
+      { slug: "gmail", name: "Gmail", actions: 0, description: "", status: "available", logoUrl: "https://assets.composio.dev/logos/gmail.png" },
+      { slug: "slack", name: "Slack", actions: 0, description: "", status: "available" },
+      { slug: "notion", name: "Notion", actions: 0, description: "", status: "available" },
     ] });
 
     const start = await authorize(new NextRequest(`${origin}/api/apps/github/authorize?return_to=${encodeURIComponent(chat)}`), params);
@@ -121,6 +146,34 @@ describe("Apps catalog and account flow", () => {
     expect(ready.response).toBeNull();
     expect(ready.contextItems).toEqual([{ description: "composio_accounts", value: '{"github":"ca_runner"}' }]);
     expect((await resolveBuilderRequirements(runner, requirements, true, true)).contextItems).toEqual([]);
+  });
+
+  it("shares only the current user's connection status in the full builder catalog", async () => {
+    await handleCallback("for-runner");
+    const runnerCatalog = await (await list(builderAppsRequest)).json();
+    expect(runnerCatalog.apps).toEqual(expect.arrayContaining([
+      expect.objectContaining({ slug, status: "connected" }),
+      expect.objectContaining({ slug: "notion", status: "available" }),
+    ]));
+    expect(JSON.stringify(runnerCatalog)).not.toMatch(/never-leak|ca_runner|project-key/);
+    getCurrentUser.mockResolvedValue(author);
+    expect((await (await list(builderAppsRequest)).json()).apps).toEqual(expect.arrayContaining([
+      expect.objectContaining({ slug, status: "available" }),
+    ]));
+  });
+
+  it("keeps the builder catalog usable when connection statuses cannot be verified", async () => {
+    await handleCallback("for-runner");
+    vi.stubGlobal("fetch", (input: URL | string | Request, init?: RequestInit) =>
+      new URL(String(input)).pathname.endsWith("/connected_accounts")
+        ? Promise.resolve(new Response(null, { status: 503 }))
+        : fetchMock(input, init));
+    const result = await list(builderAppsRequest);
+    expect(result.status).toBe(200);
+    const catalog = await result.json();
+    expect(catalog.apps[0]).toMatchObject({ slug, name: "GitHub" });
+    expect(catalog.apps[0]).not.toHaveProperty("status");
+    expect((await list(appsRequest)).status).toBe(502);
   });
 
   it("rejects an OAuth completion for another user and an external return destination", async () => {
