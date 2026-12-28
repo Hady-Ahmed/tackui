@@ -37,6 +37,7 @@ prompt.
 import asyncio
 import contextlib
 import copy
+import json
 import os
 import uuid
 from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
@@ -56,6 +57,7 @@ from telemetry import capture_failure, mute_run_logs, restore_run_logs
 
 from agno.agent import Agent
 from agno.knowledge.knowledge import Knowledge
+from agno.models.message import Message
 from agno.os.interfaces.agui.input import (
     extract_context,
     extract_media,
@@ -661,6 +663,7 @@ async def _stream_component_run(
     recovery: Optional[RecoveryGuard] = None,
     chat_tool_names: Optional[dict[str, str]] = None,
     app_approval_name: Optional[str] = None,
+    direct_history: Optional[List[Message]] = None,
 ) -> AsyncIterator:
     """The stock AG-UI ``run_entity`` flow, with two deliberate changes:
 
@@ -675,12 +678,16 @@ async def _stream_component_run(
         messages = run_input.messages or []
 
         # 1. Extract inputs from the AG-UI message history
-        user_input = extract_user_input(messages)
-        images, audio, videos, files = extract_media(messages)
-        tool_messages = extract_tool_messages(messages)
+        if direct_history is None:
+            user_input = extract_user_input(messages)
+            images, audio, videos, files = extract_media(messages)
+            tool_messages = extract_tool_messages(messages)
+        else:
+            user_input = direct_history
+            images = audio = videos = files = tool_messages = None
 
         # 2. Frontend tool definitions -> Agno Functions
-        client_tools = None if mission_tool_names is not None else [
+        client_tools = None if mission_tool_names is not None or direct_history is not None else [
             tool for tool in (parse_client_tools(run_input.tools) or [])
             if not tool.name.startswith(CHAT_ASK_PREFIX)
         ] or None
@@ -863,6 +870,91 @@ class CancellableStreamingResponse(StreamingResponse):
             await super().__call__(scope, receive, send)
         finally:
             await self.body_iterator.aclose()
+
+
+DIRECT_CHAT_MODEL_CONTEXT = "tackui_direct_chat_model"
+
+
+def attach_direct_chat_route(app: FastAPI, agent_os: AgentOS) -> None:
+    encoder = EventEncoder()
+
+    def run_error(code: str, message: str) -> StreamingResponse:
+        event = RunErrorEvent(type=EventType.RUN_ERROR, code=code, message=message)
+        return StreamingResponse(iter([encoder.encode(event)]), media_type="text/event-stream")
+
+    @app.post("/direct-chat", name="run_direct_chat")
+    async def run_direct_chat(request: Request, run_input: RunAgentInput):
+        claims = getattr(request.state, "claims", None)
+        scopes = claims.get("scopes") if isinstance(claims, dict) else None
+        if not isinstance(scopes, list) or "app:direct-chat" not in scopes:
+            raise HTTPException(status_code=403, detail="Not authorized to run direct chat")
+        user_id = claims.get("sub")
+        if not isinstance(user_id, str) or not user_id:
+            raise HTTPException(status_code=403, detail="Not authorized to run direct chat")
+
+        context = {item.description: item.value for item in (run_input.context or [])}
+        try:
+            selection = json.loads(context.get(DIRECT_CHAT_MODEL_CONTEXT, "null"))
+            provider, model_id = selection["provider"], selection["id"]
+            if not isinstance(provider, str) or not isinstance(model_id, str):
+                raise TypeError
+        except (KeyError, TypeError, ValueError):
+            return run_error("DIRECT_CHAT_MODEL_UNAVAILABLE", "Choose a model to continue.")
+
+        catalog: CatalogState = request.app.state.catalog
+
+        def resolve_model():
+            catalog.ensure_current(agent_os)
+            entry = catalog.model_index.get((provider, model_id))
+            if entry is None:
+                return None, None
+            definition, _, name = entry
+            if not definition.has_api_key_field or not definition.dep_key:
+                return None, None
+            model = agent_os.registry.get_model(model_id, name=name)
+            if getattr(type(model), "platform_provider_slug", None) != provider:
+                return None, None
+            return model, definition.dep_key
+
+        model, dep_key = await anyio.to_thread.run_sync(resolve_model)
+        if model is None:
+            return run_error("DIRECT_CHAT_MODEL_UNAVAILABLE", "That model is unavailable. Choose another model.")
+        key = context.get(dep_key)
+        if not key or not key.strip():
+            return run_error("DIRECT_CHAT_KEY_REQUIRED", "Add an API key for this model to send your message.")
+
+        history = []
+        for message in run_input.messages:
+            if message.role not in ("user", "assistant"):
+                continue
+            content = message.content
+            if isinstance(content, list):
+                content = "\n".join(part.text for part in content if part.type == "text")
+            if isinstance(content, str) and content.strip():
+                history.append(Message(role=message.role, content=content))
+        if not history or history[-1].role != "user":
+            return run_error("DIRECT_CHAT_MESSAGE_REQUIRED", "Enter a message to continue.")
+
+        # TackUI owns history and thread access. The AgentOS invocation has
+        # no session store, tools or client-supplied instructions.
+        agent = Agent(model=model)
+        run_input.state = {"directChatModel": {"provider": provider, "id": model_id}}
+        deps = {dep_key: key}
+
+        async def events():
+            token = set_run_credentials(deps)
+            log_token = mute_run_logs()
+            stream = _stream_component_run(agent, run_input, user_id, deps, direct_history=history)
+            try:
+                async for event in stream:
+                    yield encoder.encode(event)
+            finally:
+                with anyio.CancelScope(shield=True):
+                    await _aclose_quietly(stream)
+                restore_run_logs(log_token)
+                reset_run_credentials(token)
+
+        return CancellableStreamingResponse(events(), media_type="text/event-stream")
 
 
 def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:

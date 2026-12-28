@@ -10,6 +10,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { DIRECT_CHAT_ID } from "@/lib/agents/direct-chat";
 import { ChatShell } from "./chat-shell";
 import { loadSetupDraft, saveSetupDraft, setupDraftKey } from "./chat-setup-draft";
 import { MobileAwareTextArea } from "./mobile-aware-textarea";
@@ -49,7 +50,7 @@ const { chatProps, chatConfigurations } = vi.hoisted(() => ({
     threadId?: string;
     onError?: (event: { error: Error }) => void;
   }>,
-  chatConfigurations: [] as Array<{ threadId: string; hasExplicitThreadId: boolean }>,
+  chatConfigurations: [] as Array<{ agentId: string; threadId: string; hasExplicitThreadId: boolean }>,
 }));
 
 vi.mock("@copilotkit/react-core/v2", () => ({
@@ -71,6 +72,7 @@ vi.mock("@copilotkit/react-core/v2", () => ({
   },
   CopilotChatConfigurationProvider: ({ children, ...configuration }: {
     children: ReactNode;
+    agentId: string;
     threadId: string;
     hasExplicitThreadId: boolean;
   }) => {
@@ -81,6 +83,11 @@ vi.mock("@copilotkit/react-core/v2", () => ({
   useCopilotKit: () => ({
     copilotkit: { getAgent: () => null },
   }),
+}));
+
+vi.mock("./direct-chat", () => ({
+  DirectChatSetup: ({ children }: { children: ReactNode }) => children,
+  DirectChatView: () => null,
 }));
 
 vi.mock("./agent-sidebar", () => ({
@@ -323,6 +330,7 @@ describe("ChatShell — mobile viewport contract", () => {
     ] });
     render(<ChatShell />);
 
+    fireEvent.click(await screen.findByRole("button", { name: "Choose Briefing Desk" }));
     expect(await screen.findByRole("heading", { name: "Chat with Briefing Desk" })).toBeTruthy();
     expect(screen.getByText("Summarize the day's updates")).toBeTruthy();
 
@@ -356,7 +364,7 @@ describe("ChatShell — mobile viewport contract", () => {
     );
 
     const { container } = render(<ChatShell />);
-    await waitFor(() => expect(screen.getByText("Test Agent")).toBeTruthy());
+    await screen.findByRole("button", { name: "Choose Test Agent" });
 
     const shell = container.firstElementChild as HTMLElement;
     expect(shell.className).toContain("h-dvh");
@@ -372,12 +380,18 @@ describe("ChatShell — mobile viewport contract", () => {
     stubShellFetch();
     render(<ChatShell />);
     await screen.findByTestId("copilot-chat");
+    expect(chatConfigurations.at(-1)?.agentId).toBe(DIRECT_CHAT_ID);
+    fireEvent.click(await screen.findByRole("button", { name: "Choose Test Agent" }));
     const initial = chatConfigurations.at(-1);
-    expect(initial?.hasExplicitThreadId).toBe(false);
+    expect(initial).toMatchObject({ agentId: "agent-1", hasExplicitThreadId: false });
+    fireEvent.click(screen.getAllByRole("button", { name: "New chat with Test Agent" })[0]);
+    const agentChat = chatConfigurations.at(-1);
+    expect(agentChat).toMatchObject({ agentId: "agent-1", hasExplicitThreadId: false });
+    expect(agentChat?.threadId).not.toBe(initial?.threadId);
     const newChat = screen.getByTestId("new-chat");
     fireEvent.click(newChat);
     const next = chatConfigurations.at(-1);
-    expect(next?.hasExplicitThreadId).toBe(false);
+    expect(next).toMatchObject({ agentId: DIRECT_CHAT_ID, hasExplicitThreadId: false });
     expect(next?.threadId).not.toBe(initial?.threadId);
     fireEvent.click(newChat);
     expect(chatConfigurations.at(-1)?.threadId).not.toBe(next?.threadId);
@@ -390,10 +404,21 @@ describe("ChatShell — mobile viewport contract", () => {
     expect(chatProps.every((props) => props.threadId === undefined)).toBe(true);
   });
 
+  it("keeps agent chat available when AgentOS is disabled", async () => {
+    stubShellFetch();
+    render(<ChatShell directChatEnabled={false} />);
+    await screen.findByRole("heading", { name: "Chat with Test Agent" });
+
+    const previousThread = chatConfigurations.at(-1)?.threadId;
+    fireEvent.click(screen.getByTestId("new-chat"));
+    expect(chatConfigurations.at(-1)).toMatchObject({ agentId: "agent-1", hasExplicitThreadId: false });
+    expect(chatConfigurations.at(-1)?.threadId).not.toBe(previousThread);
+  });
+
   it("offers separate key and connection setup and includes the active conversation", async () => {
     stubShellFetch();
     render(<ChatShell />);
-    await screen.findByTestId("copilot-chat");
+    fireEvent.click(await screen.findByRole("button", { name: "Choose Test Agent" }));
     fireEvent.click(screen.getByTestId("select-thread"));
     const failure = Object.assign(new Error("Blocked"), { status: 402, payload: {
       code: "AGENT_REQUIREMENTS_MISSING",
@@ -422,6 +447,7 @@ describe("ChatShell — mobile viewport contract", () => {
       ],
     });
     render(<ChatShell />);
+    fireEvent.click(await screen.findByRole("button", { name: "Choose Demo" }));
     const checklist = await screen.findByRole("region", { name: "Finish setup" });
     expect(within(checklist).getByRole("button", { name: "Add OpenAI key" })).toBeTruthy();
     expect(within(checklist).getByRole("button", { name: "Connect Etsy" })).toBeTruthy();
@@ -436,7 +462,7 @@ describe("ChatShell — mobile viewport contract", () => {
     window.history.replaceState(null, "", "/app?agent=agent-1&thread=new-thread");
     stubShellFetch();
     render(<ChatShell />);
-    await screen.findByTestId("copilot-chat");
+    await screen.findByRole("heading", { name: "Chat with Test Agent" });
     expect(chatConfigurations.at(-1)).toMatchObject({ threadId: "new-thread", hasExplicitThreadId: false });
   });
 
@@ -444,7 +470,7 @@ describe("ChatShell — mobile viewport contract", () => {
     const fetchMock = stubShellFetch({ restoredThreads: found ? [{ id: "thread-2" }] : [] });
     window.history.replaceState(null, "", "/app?agent=agent-1&thread=thread-2");
     render(<ChatShell />);
-    await screen.findByTestId("copilot-chat");
+    await screen.findByRole("heading", { name: "Chat with Test Agent" });
     expect(fetchMock).toHaveBeenCalledWith("/api/threads?agentId=agent-1&threadId=thread-2");
     expect(chatConfigurations.at(-1)?.hasExplicitThreadId).toBe(found);
     if (found) expect(chatConfigurations.at(-1)?.threadId).toBe("thread-2");
@@ -454,7 +480,7 @@ describe("ChatShell — mobile viewport contract", () => {
       .toBe("/agents?edit=agent-1&fromAgent=agent-1&fromThread=thread-2");
   });
 
-  it("places visited agents first and restores the last selection and full order on reload", async () => {
+  it("remembers agent order and starts direct chat on reload", async () => {
     const ids = ["agent-1", "agent-2", "agent-3", "agent-4"];
     const agents = ids.map((id): PublicAgent => ({
       id, name: id, description: "Preview agent", orgId: "org-1",
@@ -472,7 +498,7 @@ describe("ChatShell — mobile viewport contract", () => {
     render(<ChatShell />);
     await screen.findByRole("button", { name: "Choose agent-4" });
     expect(screen.getByTestId("agent-order").textContent).toBe("agent-3,agent-4,agent-1,agent-2");
-    expect(screen.getByTestId("active-agent").textContent).toBe("agent-3");
+    expect(screen.getByTestId("active-agent").textContent).toBe(DIRECT_CHAT_ID);
   });
 
   it("uses a valid agent deep link before saved history and skips removed agents", async () => {
@@ -525,7 +551,7 @@ describe("ChatShell — mobile viewport contract", () => {
   it("selects a mission from the sidebar", async () => {
     stubShellFetch({ missions: [missionFixture()] });
     render(<ChatShell />);
-    await screen.findByText("Test Agent");
+    await screen.findByRole("button", { name: "Choose Test Agent" });
 
     fireEvent.click(screen.getByTestId("select-mission"));
 
@@ -566,7 +592,7 @@ describe("ChatShell — mobile viewport contract", () => {
   it("selects a newly created mission and closes the dialog", async () => {
     stubShellFetch();
     render(<ChatShell />);
-    await screen.findByText("Test Agent");
+    await screen.findByRole("button", { name: "Choose Test Agent" });
 
     fireEvent.click(screen.getByTestId("new-mission"));
     expect(screen.getByTestId("new-mission-dialog")).toBeTruthy();
@@ -580,7 +606,7 @@ describe("ChatShell — mobile viewport contract", () => {
   it("hides the missions section when the API is not configured", async () => {
     stubShellFetch({ missionsStatus: 503, missionsErrorCode: "MISSIONS_NOT_CONFIGURED" });
     render(<ChatShell />);
-    await screen.findByText("Test Agent");
+    await screen.findByRole("button", { name: "Choose Test Agent" });
 
     await waitFor(() =>
       expect(screen.getByTestId("missions-enabled").textContent).toBe("false"),

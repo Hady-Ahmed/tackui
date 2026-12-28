@@ -94,6 +94,7 @@ interface AgentSidebarProps {
   onEditNavigate?: () => void;
   onSelectAgent: (id: string) => void;
   onNewChat: () => void;
+  onNewChatInScope: () => void;
   onSelectThread: (threadId: string) => void;
   missions: PublicMission[];
   missionsEnabled: boolean;
@@ -119,6 +120,7 @@ export function AgentSidebar({
   onEditNavigate,
   onSelectAgent,
   onNewChat,
+  onNewChatInScope,
   onSelectThread,
   missions,
   missionsEnabled,
@@ -176,6 +178,8 @@ export function AgentSidebar({
     onCloseMobile();
   };
   const newChat = () => {
+    setBrowseAgents(false);
+    setSearch("");
     onNewChat();
     onCloseMobile();
   };
@@ -284,7 +288,7 @@ export function AgentSidebar({
               <ConversationList
                 key={activeAgent} agentId={activeAgent} activeThreadId={activeThreadId}
                 missionThreadIds={new Set(missions.map((mission) => mission.threadId))}
-                onSelectThread={selectThread} onNewChat={newChat}
+                onSelectThread={selectThread} onNewChat={onNewChatInScope}
               />
             )}
           </nav>

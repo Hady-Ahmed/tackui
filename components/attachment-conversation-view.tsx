@@ -148,7 +148,11 @@ function AttachmentComposer(props: ComponentProps<typeof CopilotChatInput>) {
   );
 }
 
-export function AttachmentConversationView(props: ViewProps) {
+export function AttachmentConversationView({
+  allowAttachments = true,
+  beforeSubmit,
+  ...props
+}: ViewProps & { allowAttachments?: boolean; beforeSubmit?: () => boolean }) {
   const { copilotkit } = useCopilotKit();
   const { agentId, threadId } = useCopilotChatConfiguration() ?? {};
   const setup = useContext(ChatSetupDraftContext);
@@ -216,14 +220,14 @@ export function AttachmentConversationView(props: ViewProps) {
   }, [failed, agentId, threadId, copilotkit, props.inputValue, updateText]);
 
   useEffect(() => {
-    if (!agentId) return;
+    if (!agentId || !allowAttachments) return;
     const controller = new AbortController();
     fetch(`${ATTACHMENT_PATH.slice(0, -1)}?agentId=${encodeURIComponent(agentId)}`, { signal: controller.signal })
       .then((response) => response.ok ? response.json() : undefined)
       .then((policy) => { if (!controller.signal.aborted) setPolicy(policy); })
       .catch(() => {});
     return () => controller.abort();
-  }, [agentId]);
+  }, [agentId, allowAttachments]);
 
   useEffect(() => {
     const allocatedUrls = urls.current;
@@ -256,6 +260,12 @@ export function AttachmentConversationView(props: ViewProps) {
   }
 
   async function send(value: string) {
+    if (beforeSubmit && !beforeSubmit()) {
+      // CopilotKit clears the controlled input after calling onSubmitMessage.
+      const text = props.inputValue ?? value;
+      queueMicrotask(() => updateText?.(text));
+      return;
+    }
     if (!draft.length) {
       if (!props.onSubmitMessage) return;
       setup?.onSubmit();

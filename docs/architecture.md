@@ -444,8 +444,14 @@ Chat file attachments use the [chat attachment flow](chat-attachments.md).
 Settings and management pages share the Back to chat link. It keeps its
 accessible name when the label is visually hidden at phone widths.
 
-A fresh chat shows which agent will reply and previews its catalog tagline
-or description when available. The composer has the accessible name
+With AgentOS configured, **New chat** opens a direct text conversation. It
+selects an enabled model with a saved personal API key when one is available.
+The model picker lets users change models or add a provider key. Sending
+without a key opens key setup in place and preserves the message for the user
+to send after saving. A saved agent's header offers **New chat with [agent name]**
+and its welcome screen can show its catalog tagline or description.
+
+Deployments without AgentOS keep the agent-only chat and first-agent setup. The composer has the accessible name
 **Message** in fresh and saved conversations.
 
 The chat sidebar uses a thin scrollbar with a transparent track on desktop
@@ -456,7 +462,9 @@ The **Chat** tab contains agent switching and conversation history. The
 Agents list shows up to three rows at a time and scrolls to the rest. Agents
 are ordered by most recent selection. Agents that haven't been selected
 follow in their original workspace order. The browser remembers the order
-and selected agent for that workspace across reloads. **All agents** opens
+for that workspace across reloads. On AgentOS deployments the Chat screen
+starts in direct chat unless an agent or mission deep link selects another
+conversation. **All agents** opens
 an alphabetical list searchable by name and description.
 **Add agent** opens links to create an agent or browse the catalog.
 **Knowledge bases** sits alongside the agents and opens the workspace's
@@ -468,7 +476,7 @@ billing is configured the switcher also offers workspace creation and
 billing. The account menu opens **Account settings** for personal details,
 **API keys & tokens**, and **Connections**.
 
-Conversations start with the 25 most recent for the selected agent. **Load
+Conversations start with the 25 most recent for the current direct or agent chat view. **Load
 older conversations** appends another page. Each conversation's actions menu
 offers Rename and Delete, with a confirmation before deletion. **Missions**
 has its own tab and appears when missions are configured.
@@ -496,6 +504,15 @@ CopilotKit renders AG-UI reasoning messages separately from tool calls.
 When the agent supplies reasoning text, the violet **Reasoning** control
 expands it. Live reasoning shows **Thinking…**. History replay uses the
 settled state.
+
+### Direct chat runtime
+
+`direct-chat` is a built-in CopilotKit registry entry. The application
+does not create an agent record for it. Threads use the existing Postgres
+runner and are listed under the direct chat view. The stream records the
+model selection in conversation state so the picker can restore it with
+saved history. AgentOS streams a text reply from the conversation history
+without creating an AgentOS session.
 
 ### Multi-agent switching
 

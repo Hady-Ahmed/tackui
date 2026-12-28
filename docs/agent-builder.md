@@ -1207,6 +1207,15 @@ After a Mission is deleted, the worker's service token can call
 the session's execution agent ID before deleting the session and its runs.
 A missing session is a successful no-op, so the worker can safely retry.
 
+### Direct chat and the model catalog
+
+Direct chat uses the same enabled AgentOS models and credential contracts as
+the builder. The picker offers models that take an API key, and the
+selected model resolves to the runner's saved provider key. This includes
+model adapters that share one vendor API key. The direct-chat dispatcher
+uses that key for a text conversation and does not attach agent components,
+tools, Apps or knowledge. Platform-key tier settings do not apply.
+
 ## Platform-key quota — `lib/ratelimit/platform-quota.ts`
 
 `consumePlatformKeyQuota(userId, max)` — a per-user counter over the

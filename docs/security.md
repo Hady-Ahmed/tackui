@@ -231,6 +231,16 @@ concurrent slot is acquired):
   the cap never burns a daily platform-key run; a run failing
   mid-flight still counts).
 
+### Direct chat
+
+The CopilotKit route checks the selected model against the live catalog and
+requires a decrypted key scoped to the signed-in user before acquiring a
+concurrent run slot. The virtual registry entry replaces client context
+with the validated selection and server-resolved credential. AgentOS
+requires an `app:direct-chat` token, rechecks the model and requires a
+personal key before invoking it. Direct chat uses the standard AG-UI
+runner's thread ownership, run limits and credential redaction.
+
 ## SSRF guard scope on builder routes
 
 The SSRF guard **intentionally does NOT apply** to the builder routes

@@ -71,7 +71,11 @@ vi.mock("@/lib/agents/run-gate", () => ({
   consumeBuilderRunQuota: vi.fn(),
 }));
 
+vi.mock("@/lib/agents/direct-chat-gate", () => ({ checkDirectChatRun: vi.fn() }));
+
 import { POST } from "./route";
+import { checkDirectChatRun } from "@/lib/agents/direct-chat-gate";
+import { DIRECT_CHAT_ID, DIRECT_CHAT_KEY_REQUIRED } from "@/lib/agents/direct-chat";
 import { NextResponse } from "next/server";
 import { getRequestUser, getSyntheticAdmin } from "@/lib/auth/context";
 import { isAuthDisabled } from "@/lib/auth/auth";
@@ -112,6 +116,38 @@ beforeEach(() => {
   vi.mocked(getRequestUser).mockResolvedValue(USER);
   vi.mocked(checkBuilderRunGate).mockResolvedValue(resolution());
   vi.mocked(consumeBuilderRunQuota).mockResolvedValue(null);
+});
+
+describe("copilotkit route — direct chat gate wiring", () => {
+  const directRun = () => new Request(`http://localhost:3000/api/copilotkit/agent/${DIRECT_CHAT_ID}/run`, {
+    method: "POST",
+  });
+
+  it("refuses a run before starting it when the provider key is missing", async () => {
+    vi.mocked(checkDirectChatRun).mockResolvedValue(resolution({
+      response: NextResponse.json({ code: DIRECT_CHAT_KEY_REQUIRED }, { status: 402 }),
+    }));
+
+    const response = await POST(directRun());
+
+    expect(response.status).toBe(402);
+    expect(checkDirectChatRun).toHaveBeenCalledWith(USER, expect.any(Request));
+    expect(checkBuilderRunGate).not.toHaveBeenCalled();
+    expect(acquireConcurrent).not.toHaveBeenCalled();
+    expect(runWithRunnerContext).not.toHaveBeenCalled();
+  });
+
+  it("runs through the normal limits and delivers only the resolved context", async () => {
+    const contextItems = [{ description: "openai_api_key", value: "saved-key" }];
+    const reservedDepKeys = ["openai_api_key"];
+    vi.mocked(checkDirectChatRun).mockResolvedValue(resolution({ contextItems, reservedDepKeys }));
+    vi.mocked(acquireConcurrent).mockReturnValue(vi.fn<() => void>());
+
+    expect((await POST(directRun())).status).toBe(200);
+    expect(checkUserLimit).toHaveBeenCalledWith(USER.id, "copilotkit", { max: 10 });
+    expect(runWithRunnerContext).toHaveBeenCalledWith(USER, contextItems, reservedDepKeys, expect.any(Function));
+    expect(consumeBuilderRunQuota).toHaveBeenCalledWith(USER, false);
+  });
 });
 
 describe("copilotkit route — builder run gate wiring", () => {

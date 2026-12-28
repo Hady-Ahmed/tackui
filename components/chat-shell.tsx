@@ -5,6 +5,8 @@ import { useRouter } from "next/navigation";
 import { CopilotChat, CopilotChatConfigurationProvider, useCopilotKit } from "@copilotkit/react-core/v2";
 import { AgentSidebar, type SidebarTab } from "./agent-sidebar";
 import { FirstAgent } from "./first-agent";
+import { DirectChatSetup, DirectChatView } from "./direct-chat";
+import { DIRECT_CHAT_ID, DIRECT_CHAT_KEY_REQUIRED } from "@/lib/agents/direct-chat";
 import { MobileAwareTextArea } from "./mobile-aware-textarea";
 import { AttachmentConversationView } from "./attachment-conversation-view";
 import { HitlHandlers } from "./hitl/approval-card";
@@ -14,7 +16,7 @@ import { useBilling } from "@/lib/billing/use-billing";
 import { UpgradeDialog } from "./upgrade-dialog";
 import { MissionView } from "./missions/mission-view";
 import { NewMissionDialog } from "./missions/new-mission-dialog";
-import { classifyRunFailure, isModelApiKeyRejection, MODEL_API_KEY_REJECTED } from "@/lib/agents/run-failure-copy";
+import { classifyRunFailure, GENERIC_RUN_FAILURE_MESSAGE, isModelApiKeyRejection, MODEL_API_KEY_REJECTED } from "@/lib/agents/run-failure-copy";
 import { agentSetupItems, chatSetupHref, type AgentSetupItem, type ChatSetupAction } from "@/lib/agents/chat-setup";
 import { AgentSetupChecklist, useAgentSetup } from "./agent-setup-checklist";
 import { canConfigureInstalledMcp, canEditOwnBuilderAgent, chatHref, installedMcpHref } from "@/lib/agents/agent-navigation";
@@ -106,7 +108,7 @@ function rememberAgent(workspaceId: string, id: string, recentIds: readonly stri
   return next;
 }
 
-export function ChatShell() {
+export function ChatShell({ directChatEnabled = true }: { directChatEnabled?: boolean }) {
   const router = useRouter();
   const { data: session } = authClient.useSession();
   const { config } = useAuthConfig();
@@ -117,7 +119,7 @@ export function ChatShell() {
   // distinct from the empty state so a failure is retryable instead of
   // reading as "no agents configured".
   const [loadError, setLoadError] = useState(false);
-  const [activeAgent, setActiveAgent] = useState("");
+  const [activeAgent, setActiveAgent] = useState(directChatEnabled ? DIRECT_CHAT_ID : "");
   const recentAgents = useRef<{ workspaceId: string; ids: string[] } | null>(null);
   const [activeThread, setActiveThread] = useState(newChatThread);
   const [missions, setMissions] = useState<PublicMission[]>([]);
@@ -185,7 +187,6 @@ export function ChatShell() {
       }
       if (!res.ok) {
         setLoadError(true);
-        setHasLoaded(true);
         return;
       }
       const list: PublicAgent[] = await res.json();
@@ -203,7 +204,8 @@ export function ChatShell() {
       const params = new URLSearchParams(window.location.search);
       const requested = params.get("agent");
       const requestedThread = params.get("thread");
-      const linked = requested && availableIds.has(requested) ? requested : "";
+      const linked = requested && (availableIds.has(requested) ||
+        (directChatEnabled && requested === DIRECT_CHAT_ID)) ? requested : "";
       if (linked && requestedThread) {
         // Verify the thread belongs to the viewer and agent before replay.
         // The editor can also return from a fresh chat with no saved thread.
@@ -222,21 +224,21 @@ export function ChatShell() {
       }
       if (linked) stripQueryParam("agent");
       if (requestedThread) stripQueryParam("thread");
-      const selected = linked || recentIds[0] || list[0]?.id || "";
-      if (workspaceId && selected && (linked || recentIds.length === 0)) {
-        recentIds = rememberAgent(workspaceId, selected, recentIds);
+      const defaultAgent = directChatEnabled ? DIRECT_CHAT_ID : recentIds[0] ?? list[0]?.id ?? "";
+      if (workspaceId && ((linked && linked !== DIRECT_CHAT_ID) || (!directChatEnabled && !recentIds.length && defaultAgent))) {
+        recentIds = rememberAgent(workspaceId, linked || defaultAgent, recentIds);
       }
       recentAgents.current = workspaceId ? { workspaceId, ids: recentIds } : null;
       setAgents(agentsByRecentUse(list, recentIds));
-      setActiveAgent((prev) => !linked && previous?.workspaceId === workspaceId && availableIds.has(prev) ? prev : selected);
+      setActiveAgent((prev) => linked ||
+        (previous?.workspaceId === workspaceId && availableIds.has(prev) ? prev : defaultAgent));
       setHasLoaded(true);
       setLoadError(false);
     } catch {
       // Network failure (offline, tab hidden mid-flight).
       setLoadError(true);
-      setHasLoaded(true);
     }
-  }, [router]);
+  }, [directChatEnabled, router]);
 
   // Ref indirection satisfies react-hooks/set-state-in-effect (the same
   // pattern applyStoredCollapsed uses below): the effect calls through the
@@ -338,12 +340,17 @@ export function ChatShell() {
     setRunError(null);
   }, []);
 
-  const handleNewChat = useCallback(() => {
+  const handleNewChatInScope = useCallback(() => {
     setActiveThread(newChatThread());
     setSidebarTab("chat");
     setMissionQueryParam(null);
     setRunError(null);
   }, []);
+
+  const handleNewChat = useCallback(() => {
+    if (directChatEnabled) setActiveAgent(DIRECT_CHAT_ID);
+    handleNewChatInScope();
+  }, [directChatEnabled, handleNewChatInScope]);
 
   const handleSelectThread = useCallback((threadId: string) => {
     setActiveThread({ id: threadId, restoreHistory: true });
@@ -448,6 +455,10 @@ export function ChatShell() {
     !!billing &&
     (runError?.code === "PLAN_AGENT_LOCKED" || billing.plan === "free");
 
+  function showRunError(msg: string, code?: string, items?: AgentSetupItem[], retry?: () => Promise<void>) {
+    setRunError(msg ? { msg, code: code ?? null, items: items ?? [], retry } : null);
+  }
+
   return (
     // h-dvh, not h-screen: on phones 100vh includes the strip behind the
     // browser's URL bar/toolbar, so an h-screen shell grows past the
@@ -469,6 +480,7 @@ export function ChatShell() {
         }}
         onSelectAgent={handleSelectAgent}
         onNewChat={handleNewChat}
+        onNewChatInScope={handleNewChatInScope}
         onSelectThread={handleSelectThread}
         missions={missions}
         missionsEnabled={missionsEnabled}
@@ -483,6 +495,12 @@ export function ChatShell() {
         onCloseMobile={() => setMobileOpen(false)}
       />
       <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        {!showMissions && currentAgent && (
+          <div className="hidden shrink-0 items-center justify-between gap-2 border-b border-zinc-200 px-4 py-2 md:flex dark:border-zinc-800">
+            <span className="truncate text-sm font-medium">{currentAgent.name}</span>
+            <NewAgentChatButton name={currentAgent.name} onClick={handleNewChatInScope} />
+          </div>
+        )}
         {/* Mobile top bar — hamburger + active agent name. Hidden on
             desktop (md+). shrink-0 keeps it from being squeezed when the
             message area needs the remaining height. */}
@@ -508,7 +526,16 @@ export function ChatShell() {
           <span className="truncate text-sm font-medium text-zinc-700 dark:text-zinc-200">
             {showMissions ? (activeMission?.title ?? "Missions") : activeAgentName}
           </span>
+          {!showMissions && currentAgent && (
+            <NewAgentChatButton name={currentAgent.name} onClick={handleNewChatInScope} />
+          )}
         </div>
+        {!showMissions && loadError && (
+          <div role="alert" className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
+            Couldn’t load your agents.{" "}
+            <button type="button" className="font-medium underline" onClick={() => void loadAgents()}>Try again</button>
+          </div>
+        )}
         {showMissions && missionsLoadError && (
           <div role="alert" className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
             Couldn’t refresh the mission list.{" "}
@@ -534,13 +561,16 @@ export function ChatShell() {
               </button>
             )}
           </div>
-        ) : activeAgent ? (
+        ) : !activeAgent ? (
+          loadError ? null : hasLoaded ? <FirstAgent /> :
+            <p role="status" className="m-auto text-sm text-zinc-600 dark:text-zinc-300">Loading agents…</p>
+        ) : (
           <>
             {setupItems.length > 0 && (
               <AgentSetupChecklist items={setupItems} onAction={(action) => void openSetup(action)}
                 opening={setupOpening} draftError={setupError} />
             )}
-            {runError && !runError.items.length && (
+            {runError && !runError.items.length && runError.code !== DIRECT_CHAT_KEY_REQUIRED && (
               <div
                 role="alert"
                 className={`flex flex-wrap items-start justify-between gap-3 border-b px-4 py-2.5 text-sm ${
@@ -592,8 +622,10 @@ export function ChatShell() {
                 </div>
               </div>
             )}
-            <HitlHandlers agentId={activeAgent} />
-            <ToolRenders agentId={activeAgent} />
+            {currentAgent && <>
+              <HitlHandlers agentId={activeAgent} />
+              <ToolRenders agentId={activeAgent} />
+            </>}
             <ChatAgentContext.Provider value={currentAgent}>
               <ChatSetupDraftContext.Provider value={{
                 key: draftKey,
@@ -603,40 +635,22 @@ export function ChatShell() {
                 registerComposer,
                 getComposerDraft,
               }}>
-                <AgentChat
-                  agentId={activeAgent}
-                  modelDepKey={currentAgent?.requirements?.model.depKey}
-                  thread={activeThread}
-                  onRunError={(msg, code, items, retry) =>
-                    setRunError(msg ? { msg, code: code ?? null, items: items ?? [], retry } : null)
-                  }
-                />
+                {currentAgent ? (
+                  <AgentChat
+                    agentId={activeAgent}
+                    modelDepKey={currentAgent.requirements?.model.depKey}
+                    thread={activeThread}
+                    onRunError={showRunError}
+                  />
+                ) : (
+                  <DirectChatSetup keyRequired={runError?.code === DIRECT_CHAT_KEY_REQUIRED}
+                    clearKeyError={() => setRunError((error) => error?.code === DIRECT_CHAT_KEY_REQUIRED ? null : error)}>
+                    <AgentChat agentId={DIRECT_CHAT_ID} thread={activeThread} onRunError={showRunError} />
+                  </DirectChatSetup>
+                )}
               </ChatSetupDraftContext.Provider>
             </ChatAgentContext.Provider>
           </>
-        ) : hasLoaded && loadError ? (
-          <div className="flex flex-1 flex-col items-center justify-center gap-3 text-center">
-            <p className="text-sm text-zinc-400">
-              Couldn&apos;t load your agents — check your connection and try again.
-            </p>
-            <button
-              type="button"
-              onClick={() => {
-                setLoadError(false);
-                setHasLoaded(false);
-                void loadAgents();
-              }}
-              className="rounded-lg border border-zinc-300 px-4 py-1.5 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-900"
-            >
-              Retry
-            </button>
-          </div>
-        ) : hasLoaded ? (
-          <FirstAgent />
-        ) : (
-          <div className="flex flex-1 items-center justify-center text-sm text-zinc-400">
-            Loading agents...
-          </div>
         )}
       </main>
       <UpgradeDialog open={upgradeOpen} onClose={() => setUpgradeOpen(false)} />
@@ -646,6 +660,17 @@ export function ChatShell() {
         onCreated={handleMissionCreated}
       />
     </div>
+  );
+}
+
+function NewAgentChatButton({ name, onClick }: { name: string; onClick: () => void }) {
+  return (
+    <button type="button" onClick={onClick} aria-label={`New chat with ${name}`}
+      className="ml-auto shrink-0 rounded-md border border-zinc-200 px-2.5 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
+      title={`New chat with ${name}`}>
+      <span className="md:hidden">New agent chat</span>
+      <span className="hidden md:inline">New chat with {name}</span>
+    </button>
   );
 }
 
@@ -683,7 +708,7 @@ function AgentChat({
       <CopilotChat
         agentId={agentId}
         className="min-h-0 flex-1"
-        chatView={AttachmentConversationView}
+        chatView={agentId === DIRECT_CHAT_ID ? DirectChatView : AttachmentConversationView}
         input={CHAT_INPUT_SLOT}
         welcomeScreen={CHAT_WELCOME_SLOT}
         onError={(event) => {
@@ -711,6 +736,14 @@ function AgentChat({
             payload && typeof payload === "object" && "code" in payload
               ? String((payload as { code: unknown }).code)
               : (error as Error & { code?: string }).code;
+          if (code === DIRECT_CHAT_KEY_REQUIRED) {
+            onRunError("Add an API key for this model to send your message.", code);
+            return;
+          }
+          if (agentId === DIRECT_CHAT_ID && (status === 400 || status === 404 || code === "DIRECT_CHAT_MODEL_UNAVAILABLE")) {
+            onRunError("That model is unavailable. Choose another model.");
+            return;
+          }
           const agent = copilotkit.getAgent(agentId);
           const failedMessage = agent?.messages.at(-1);
           const retry = isModelApiKeyRejection(code) && agent && failedMessage?.role === "user"
@@ -746,7 +779,10 @@ function AgentChat({
             errorMessage: msg,
             modelDepKey,
           });
-          onRunError(failure.message, failure.code,
+          const message = agentId === DIRECT_CHAT_ID && failure.message === GENERIC_RUN_FAILURE_MESSAGE
+            ? "The model didn’t finish responding. Check the conversation before trying again."
+            : failure.message;
+          onRunError(message, failure.code,
             failure.code === "AGENT_REQUIREMENTS_MISSING" ? agentSetupItems(payload) : [], retry);
         }}
       />

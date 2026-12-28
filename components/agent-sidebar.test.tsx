@@ -87,6 +87,7 @@ function sidebarProps(overrides: Partial<Parameters<typeof AgentSidebar>[0]> = {
     activeThreadId: "",
     onSelectAgent: () => {},
     onNewChat: () => {},
+    onNewChatInScope: () => {},
     onSelectThread: () => {},
     missions: [] as PublicMission[],
     missionsEnabled: false,
@@ -193,14 +194,14 @@ describe("AgentSidebar — the conversation delete confirm (#518)", () => {
     return trigger;
   }
 
-  function renderSidebarWith(overrides: { activeThreadId?: string; onNewChat?: () => void } = {}) {
+  function renderSidebarWith(overrides: { activeThreadId?: string; onNewChatInScope?: () => void } = {}) {
     return render(
       <AgentSidebar
         {...sidebarProps({
           agents: [healthyAgent()],
           activeAgent: healthyAgent().id,
           activeThreadId: overrides.activeThreadId ?? "",
-          onNewChat: overrides.onNewChat ?? (() => {}),
+          onNewChatInScope: overrides.onNewChatInScope ?? (() => {}),
         })}
       />,
     );
@@ -213,8 +214,8 @@ describe("AgentSidebar — the conversation delete confirm (#518)", () => {
 
   it("the row's Delete opens the styled confirm naming the conversation; Cancel, Escape and the backdrop never fire the DELETE", async () => {
     const { deletes, fetchMock } = stubThreadFetch();
-    const onNewChat = vi.fn();
-    renderSidebarWith({ onNewChat });
+    const onNewChatInScope = vi.fn();
+    renderSidebarWith({ onNewChatInScope });
 
     await openDelete();
     const dialog = screen.getByRole("dialog", {
@@ -244,14 +245,14 @@ describe("AgentSidebar — the conversation delete confirm (#518)", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
 
     expect(deletes).toEqual([]);
-    expect(onNewChat).not.toHaveBeenCalled();
+    expect(onNewChatInScope).not.toHaveBeenCalled();
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("confirming deletes: the DELETE fires exactly once, the active conversation resets, the list refetches", async () => {
     const { deletes, fetchMock } = stubThreadFetch();
-    const onNewChat = vi.fn();
-    renderSidebarWith({ activeThreadId: "t-1", onNewChat });
+    const onNewChatInScope = vi.fn();
+    renderSidebarWith({ activeThreadId: "t-1", onNewChatInScope });
 
     await openDelete();
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" }));
@@ -259,7 +260,7 @@ describe("AgentSidebar — the conversation delete confirm (#518)", () => {
     expect(deletes).toHaveLength(1);
     // The deleted thread was the active one — the surface starts a new
     // chat exactly as the old confirm-gated flow did.
-    expect(onNewChat).toHaveBeenCalledTimes(1);
+    expect(onNewChatInScope).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
     // The dialog closes on any outcome.
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());

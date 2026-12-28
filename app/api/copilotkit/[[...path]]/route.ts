@@ -2,6 +2,8 @@ import {
   CopilotRuntime,
   createCopilotRuntimeHandler,
 } from "@copilotkit/runtime/v2";
+import { checkDirectChatRun } from "@/lib/agents/direct-chat-gate";
+import { DIRECT_CHAT_ID } from "@/lib/agents/direct-chat";
 import { getAgents } from "@/lib/agents/registry";
 import { runner } from "@/lib/agents/runner-instance";
 import { getRequestUser, getSyntheticAdmin } from "@/lib/auth/context";
@@ -245,7 +247,7 @@ async function handler(request: Request): Promise<Response> {
         // rate limit above.
         const runAgentId = runAgentIdFromPath(pathname);
         if (runAgentId) {
-          const gated = await checkCatalogRunGates(user, runAgentId, saasPlan);
+          const gated = runAgentId === DIRECT_CHAT_ID ? null : await checkCatalogRunGates(user, runAgentId, saasPlan);
           if (gated) return gated;
           // Builder-agent gate: 402s for unsatisfiable requirements
           // (model/tool keys, connectors) and resolution of the per-run
@@ -254,7 +256,9 @@ async function handler(request: Request): Promise<Response> {
           // acquired so a gated run never holds one; the platform-key
           // quota is consumed separately AFTER the slot (a 429 at the
           // cap must not burn a daily platform-key run).
-          builderRun = await checkBuilderRunGate(user, runAgentId);
+          builderRun = runAgentId === DIRECT_CHAT_ID
+            ? await checkDirectChatRun(user, request)
+            : await checkBuilderRunGate(user, runAgentId);
           if (builderRun.response) return builderRun.response;
         }
       }
@@ -338,14 +342,16 @@ async function handler(request: Request): Promise<Response> {
     if (isRunRequest) {
       const runAgentId = runAgentIdFromPath(pathname);
       if (runAgentId) {
-        const gated = await checkCatalogRunGates(syntheticUser, runAgentId);
+        const gated = runAgentId === DIRECT_CHAT_ID ? null : await checkCatalogRunGates(syntheticUser, runAgentId);
         if (gated) return gated;
         // Builder gate in self-host: requirement 402s still apply (there
         // is no platform fallback for connector credentials or non-fallback
         // tool keys); the platform-key quota is SaaS-only and
         // short-circuits inside. Dependencies still resolve so BYOK
         // delivery works for the operator's own keys.
-        builderRun = await checkBuilderRunGate(syntheticUser, runAgentId);
+        builderRun = runAgentId === DIRECT_CHAT_ID
+          ? await checkDirectChatRun(syntheticUser, request)
+          : await checkBuilderRunGate(syntheticUser, runAgentId);
         if (builderRun.response) return builderRun.response;
       }
     }
