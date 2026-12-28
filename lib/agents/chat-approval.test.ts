@@ -12,9 +12,9 @@ const suspended: RunFinishedEvent = {
   outcome: {
     type: "interrupt",
     interrupts: [
-      { id: "first", reason: "Send the announcement?" },
-      { id: "second", reason: "Archive the draft?" },
-      { id: "cancelled", reason: "Remove the reminder?" },
+      { id: "first", toolCallId: "send", reason: "Send the announcement?" },
+      { id: "second", toolCallId: "archive", reason: "Archive the draft?" },
+      { id: "cancelled", toolCallId: "remove", reason: "Remove the reminder?" },
     ],
   },
 };
@@ -31,11 +31,17 @@ describe("approvalDecisionEvents", () => {
       ],
     });
 
-    expect(events.map(({ content }) => content)).toEqual([
+    expect(events.filter((event) => event.type === EventType.ACTIVITY_SNAPSHOT).map(({ content }) => content)).toEqual([
       { approved: true, title: "Send the announcement?" },
       { approved: false, title: "Archive the draft?" },
     ]);
-    expect(new Set(events.map((event) => event.messageId)).size).toBe(2);
+    expect(events.filter((event) => event.type === EventType.TOOL_CALL_RESULT)).toEqual([{
+      type: EventType.TOOL_CALL_RESULT,
+      toolCallId: "archive",
+      messageId: "archive-result",
+      role: "tool",
+      content: "This action was denied.",
+    }]);
   });
 
   it("supports the legacy interrupt/command format and requires a preceding prompt", () => {
@@ -53,7 +59,7 @@ describe("approvalDecisionEvents", () => {
 describe("server-owned approval activity", () => {
   const receipt = approvalDecisionEvents([suspended], {
     ...nextRun, resume: [{ interruptId: "first", status: "resolved", payload: { approved: true } }],
-  })[0];
+  }).find((event) => event.type === EventType.ACTIVITY_SNAPSHOT)!;
   const receiptMessage = { id: receipt.messageId, role: "activity" as const, activityType: receipt.activityType, content: receipt.content };
   const progress = { id: "my-progress", role: "activity" as const, activityType: "progress", content: { done: true } };
 

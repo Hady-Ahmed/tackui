@@ -64,7 +64,8 @@ function lastUserText(messages) {
 
 export const MOCK_AGENT_PORT = PORT;
 
-function emitChatActivity(send, threadId, runId, decision) {
+function emitChatActivity(send, threadId, runId, approval) {
+  const pendingToolCall = `${runId}-announcement-2-call`;
   const text = (suffix, delta) => {
     const messageId = `${runId}-${suffix}`;
     send({ type: "TEXT_MESSAGE_START", messageId, role: "assistant" });
@@ -78,11 +79,17 @@ function emitChatActivity(send, threadId, runId, decision) {
       send({ type: "TOOL_CALL_START", toolCallId, toolCallName: name, parentMessageId });
       send({ type: "TOOL_CALL_ARGS", toolCallId, delta: JSON.stringify({ milestone: "Spring release" }) });
       send({ type: "TOOL_CALL_END", toolCallId });
-      send({ type: "TOOL_CALL_RESULT", messageId: `${toolCallId}-result`, toolCallId, role: "tool", content: "Check complete" });
+      if (toolCallId !== pendingToolCall) {
+        send({ type: "TOOL_CALL_RESULT", messageId: `${toolCallId}-result`, toolCallId, role: "tool", content: "Check complete" });
+      }
     }
   };
 
-  if (typeof decision === "boolean") {
+  if (typeof approval?.payload?.approved === "boolean") {
+    if (approval.payload.approved) {
+      const toolCallId = approval.interruptId;
+      send({ type: "TOOL_CALL_RESULT", messageId: `${toolCallId}-result`, toolCallId, role: "tool", content: "Announcement preview generated." });
+    }
     text("follow-up", "The simulated workflow has resumed.");
     send({ type: "RUN_FINISHED", threadId, runId });
     return;
@@ -92,7 +99,7 @@ function emitChatActivity(send, threadId, runId, decision) {
   checks("announcement", ["draft_announcement", "validate_audience", "preview_announcement"]);
   send({
     type: "RUN_FINISHED", threadId, runId,
-    outcome: { type: "interrupt", interrupts: [{ id: `${runId}-approval`, reason: "Send the announcement?" }] },
+    outcome: { type: "interrupt", interrupts: [{ id: pendingToolCall, toolCallId: pendingToolCall, reason: "Preview the announcement?" }] },
   });
 }
 
@@ -118,7 +125,7 @@ export function startMockAgent(mockPort = PORT) {
       // then carries tool-call events after the (unchanged) text reply.
       let toolQuery = null;
       let chatActivity = false;
-      let approvalDecision;
+      let approval;
       try {
         const parsed = JSON.parse(body);
         threadId = parsed.threadId ?? threadId;
@@ -126,7 +133,7 @@ export function startMockAgent(mockPort = PORT) {
         const text = lastUserText(parsed.messages);
         if (text.includes(TOOL_TRIGGER)) toolQuery = text;
         chatActivity = text.startsWith(CHAT_ACTIVITY_TRIGGER);
-        approvalDecision = parsed.resume?.[0]?.payload?.approved;
+        approval = parsed.resume?.[0];
       } catch {
         // Malformed input — still emit a valid run so the UI shows the
         // failure mode (the client's event verification flags it).
@@ -145,7 +152,7 @@ export function startMockAgent(mockPort = PORT) {
       const messageId = `msg-${Math.random().toString(36).slice(2, 10)}`;
       send({ type: "RUN_STARTED", threadId, runId });
       if (chatActivity) {
-        emitChatActivity(send, threadId, runId, approvalDecision);
+        emitChatActivity(send, threadId, runId, approval);
         res.end();
         return;
       }

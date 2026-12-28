@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, beforeAll, afterAll, vi } from "vitest";
-import { EventType, type BaseEvent, type Message, type RunFinishedEvent, type RunStartedEvent } from "@ag-ui/core";
+import { EventType, type ActivitySnapshotEvent, type BaseEvent, type Message, type RunFinishedEvent, type RunStartedEvent, type ToolCallEndEvent, type ToolCallStartEvent } from "@ag-ui/core";
 import { verifyEvents, type AbstractAgent } from "@ag-ui/client";
 import { from, ReplaySubject, Subject } from "rxjs";
 import {
@@ -662,6 +662,35 @@ describe("PostgresAgentRunner — connect() smart replay", () => {
     expect(replay[3]).toMatchObject({
       activityType: CHAT_APPROVAL_ACTIVITY, content: { title: "Send the announcement?", approved: true },
     });
+  });
+
+  it("restores a denied tool result from older runs with a saved receipt", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const threadId = "t-denied-tool";
+    const start = (runId: string): RunStartedEvent => ({ type: EventType.RUN_STARTED, threadId, runId });
+    const finish = (runId: string): RunFinishedEvent => ({ type: EventType.RUN_FINISHED, threadId, runId });
+    const toolCallId = "read-notion";
+    const prompt = { id: "approval", toolCallId, reason: "Run NOTION_GET_PAGE_MARKDOWN?" };
+    const opened: ToolCallStartEvent = { type: EventType.TOOL_CALL_START, toolCallId, toolCallName: "request_app_action" };
+    const ended: ToolCallEndEvent = { type: EventType.TOOL_CALL_END, toolCallId };
+    const pending: RunFinishedEvent = { ...finish("pending"), outcome: { type: "interrupt", interrupts: [prompt] } };
+    await insertRun(threadId, "pending", [start("pending"), opened, ended, pending]);
+    expect((await collectReplay(threadId)).filter((event) => event.type === EventType.TOOL_CALL_RESULT)).toEqual([]);
+
+    const receipt: ActivitySnapshotEvent = {
+      type: EventType.ACTIVITY_SNAPSHOT, messageId: "tackui.approval-decision:denied:0",
+      activityType: CHAT_APPROVAL_ACTIVITY, content: { approved: false, title: prompt.reason },
+    };
+    await insertRun(threadId, "denied", [start("denied"), receipt, finish("denied")], "pending", {
+      threadId, runId: "denied", resume: [{ interruptId: prompt.id, status: "resolved", payload: { approved: false } }],
+    });
+
+    const replay = await collectReplay(threadId);
+    expect(replay.filter((event) => event.type === EventType.ACTIVITY_SNAPSHOT)).toHaveLength(1);
+    expect(replay.filter((event) => event.type === EventType.TOOL_CALL_RESULT)).toMatchObject([
+      { toolCallId, content: "This action was denied." },
+    ]);
+    expect(await verifierRejection(replay)).toBeNull();
   });
 
   it("replay drops stray events recorded after a run's terminal event", async (ctx) => {

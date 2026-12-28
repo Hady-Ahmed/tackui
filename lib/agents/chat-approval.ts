@@ -1,4 +1,4 @@
-import { EventType, type ActivitySnapshotEvent, type BaseEvent, type CustomEvent, type Message, type MessagesSnapshotEvent, type RunAgentInput, type RunFinishedEvent, type RunStartedEvent } from "@ag-ui/core";
+import { EventType, type ActivitySnapshotEvent, type BaseEvent, type CustomEvent, type Message, type MessagesSnapshotEvent, type RunAgentInput, type RunFinishedEvent, type RunStartedEvent, type ToolCallResultEvent } from "@ag-ui/core";
 import { ACTIVITY_HISTORY_METADATA, authoritativeActivityTypes } from "@ag-ui/client";
 import { z } from "zod";
 
@@ -39,17 +39,17 @@ export function isApprovalDecisionEvent(event: BaseEvent): boolean {
 export function approvalDecisionEvents(
   precedingEvents: readonly BaseEvent[],
   input: RunAgentInput,
-): ActivitySnapshotEvent[] {
+): (ActivitySnapshotEvent | ToolCallResultEvent)[] {
   const finished = precedingEvents.findLast((event) => event.type === EventType.RUN_FINISHED) as RunFinishedEvent | undefined;
   if (!finished) return [];
 
-  const decisions: z.infer<typeof approvalDecisionSchema>[] = [];
+  const decisions: (z.infer<typeof approvalDecisionSchema> & { toolCallId?: string })[] = [];
   if (finished.outcome?.type === "interrupt") {
     const resolved = new Map(input.resume?.filter((entry) => entry.status === "resolved")
       .map((entry) => [entry.interruptId, entry.payload]));
     for (const interrupt of finished.outcome.interrupts) {
       const choice = approvalChoice.safeParse(resolved.get(interrupt.id)).data;
-      if (choice) decisions.push({ ...choice, title: approvalTitle(interrupt.reason) });
+      if (choice) decisions.push({ ...choice, title: approvalTitle(interrupt.reason), toolCallId: interrupt.toolCallId });
     }
   } else if (!input.resume?.length) {
     const choice = legacyResume.safeParse(input.forwardedProps).data?.command.resume;
@@ -61,12 +61,25 @@ export function approvalDecisionEvents(
     }
   }
 
-  return decisions.map((content, index) => ({
-    type: EventType.ACTIVITY_SNAPSHOT,
-    messageId: `${approvalMessagePrefix}${input.runId}:${index}`,
-    activityType: CHAT_APPROVAL_ACTIVITY,
-    content,
-  }));
+  const events: (ActivitySnapshotEvent | ToolCallResultEvent)[] = [];
+  for (const [index, { approved, title, toolCallId }] of decisions.entries()) {
+    events.push({
+      type: EventType.ACTIVITY_SNAPSHOT,
+      messageId: `${approvalMessagePrefix}${input.runId}:${index}`,
+      activityType: CHAT_APPROVAL_ACTIVITY,
+      content: { approved, title },
+    });
+    if (!approved && toolCallId) {
+      events.push({
+        type: EventType.TOOL_CALL_RESULT,
+        toolCallId,
+        messageId: `${toolCallId}-result`,
+        role: "tool",
+        content: "This action was denied.",
+      });
+    }
+  }
+  return events;
 }
 
 export function withoutApprovalMessages(messages: Message[]): Message[] {
