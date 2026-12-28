@@ -1,4 +1,6 @@
 import { HttpAgent } from "@ag-ui/client";
+import { createHash } from "node:crypto";
+import { canonicalApprovalPolicy, hasBuilderPolicy } from "@/lib/tools/permissions";
 import type { AbstractAgent, RunAgentInput } from "@ag-ui/client";
 import { defer, map, switchMap } from "rxjs";
 import { hasFileInput, materializeChatAttachments } from "@/lib/attachments/agent-input";
@@ -135,17 +137,23 @@ export async function getAgentsForUser(
         );
         continue;
       }
-      const builderUrl = builderEndpoint(resolved.remoteAgentId);
-      if (!builderUrl) continue;
+      const endpoint = builderEndpoint(resolved.remoteAgentId);
+      const approvals = resolved.requirements?.approvals;
+      // A protected run must fail closed if AgentOS is still on an older release.
+      if (!endpoint) continue;
+      const approvalPolicy = hasBuilderPolicy(approvals)
+        ? createHash("sha256").update(canonicalApprovalPolicy(approvals)).digest("hex")
+        : undefined;
       map[entry.id] = createAgent(
         {
           ...resolved,
-          endpoint: builderUrl,
+          endpoint: approvalPolicy ? `${endpoint}/with-approvals` : endpoint,
           authMode: "jwt",
           jwtSecret: AGENTOS_JWT_SECRET,
           jwtScopes: [AGENTOS_USER_SCOPE],
         },
         user,
+        approvalPolicy,
       );
       continue;
     }
@@ -166,7 +174,7 @@ export async function getAgentsForUser(
   return map;
 }
 
-function createAgent(entry: AgentEntry, user: RequestUser): AbstractAgent {
+function createAgent(entry: AgentEntry, user: RequestUser, approvalPolicy?: string): AbstractAgent {
   const headers: Record<string, string> = {};
   // The stored secret is decrypted ON DEMAND, here — the one consumer on
   // the run path (self-managed agents; catalog installs carry the live
@@ -199,6 +207,7 @@ function createAgent(entry: AgentEntry, user: RequestUser): AbstractAgent {
         exp: number;
         scopes?: string[];
         agent_id?: string;
+        tool_approval_policy?: string;
       } = { sub: user.id, iat: now, exp: now + 3600 };
       if (entry.jwtScopes?.length) payload.scopes = entry.jwtScopes;
       // Builder runs bind the token to its target component: the dispatcher
@@ -209,6 +218,7 @@ function createAgent(entry: AgentEntry, user: RequestUser): AbstractAgent {
       // third-party backends.
       if (entry.origin === "builder" && entry.remoteAgentId) {
         payload.agent_id = entry.remoteAgentId;
+        if (approvalPolicy) payload.tool_approval_policy = approvalPolicy;
       }
       const token = jwt.sign(payload, auth.secret, {
         algorithm: "HS256",

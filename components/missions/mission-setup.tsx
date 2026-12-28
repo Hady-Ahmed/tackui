@@ -1,9 +1,12 @@
 "use client";
 
+import { BulkToolPermissionSelect } from "@/components/tool-permission-select";
+import { ToolActionPermission } from "@/components/tool-action-permission";
+import { excludedOverrides, overridePermission, selectionPermission, TOOL_PERMISSION_LABELS as OPTIONS } from "@/lib/tools/permissions";
 import { CREDENTIALS_PAGE_LABEL } from "@/lib/credentials/label";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
-  filterTools, groupModelsByProvider, groupToolsByToolkit, modelKeyState, toolKeyState,
+  filterTools, groupModelsByProvider, modelKeyState, searchToolkitGroups, toolKeyState,
   type BuilderToolOption, type CredentialsState, type PlatformModel,
 } from "@/components/builder/builder-config";
 import { BuilderToolRow, ToolkitRow } from "@/components/builder/tool-picker";
@@ -56,13 +59,16 @@ export interface MissionSetupDraft {
   tools: MissionTool[];
 }
 export const EMPTY_MISSION_SETUP: MissionSetupDraft = { model: null, tools: [] };
-const OPTIONS = { allow: "Allow automatically", ask: "Ask first" } as const;
 type MissionAppOption = ComposioApp & { status?: AppConnectionStatus };
 
 function withPermission(tool: MissionTool, permission: MissionToolPermission): MissionTool {
   if (tool.kind !== "app_bundle") return { ...tool, permission };
-  const overrides = Object.fromEntries(Object.entries(tool.overrides).filter(([, value]) => value === "off"));
+  const overrides = excludedOverrides(tool.overrides);
   return { ...tool, permission, overrides };
+}
+
+function savedPermissions(tool: MissionTool) {
+  return tool.kind === "app_bundle" ? [tool.permission, ...Object.values(tool.overrides)] : [tool.permission];
 }
 
 function appActionLabel(tool: Pick<MissionTool, "kind" | "source" | "name">) {
@@ -109,6 +115,9 @@ function MissionAppActions({ tools, onChange }: { tools: MissionTool[]; onChange
   const availableNames = new Set(available.map((action) => action.slug));
   const matches = available.filter((action) =>
     `${action.name} ${action.description} ${action.slug}`.toLowerCase().includes(actionQuery.trim().toLowerCase()));
+  const currentPermissions = bundle && actions.data
+    ? available.map((action) => selectionPermission(bundle.overrides, action.slug, bundle.permission))
+    : currentGroup.flatMap(savedPermissions);
   const selectedCount = available.filter((action) => bundle ? bundle.overrides[action.slug] !== "off" : chosen.has(action.slug)).length;
   const allSelected = available.length > 0 && selectedCount === available.length;
 
@@ -164,9 +173,7 @@ function MissionAppActions({ tools, onChange }: { tools: MissionTool[]; onChange
 
   function setActionPermission(action: ComposioAction, permission: MissionToolPermission | "off") {
     if (bundle) {
-      const overrides = { ...bundle.overrides };
-      if (permission === bundle.permission) delete overrides[action.slug];
-      else overrides[action.slug] = permission;
+      const overrides = overridePermission(bundle.overrides, action.slug, permission, bundle.permission);
       if (permission === "off" && selectedCount === 1) removeApp(source);
       else onChange(tools.map((tool) => tool === bundle ? { ...bundle, overrides } : tool));
       return;
@@ -202,7 +209,8 @@ function MissionAppActions({ tools, onChange }: { tools: MissionTool[]; onChange
               <section aria-label="Added apps" className="space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-sm font-semibold">Added apps</h3>
-                  <Permission label="Change permissions for all app actions" placeholder="All app permissions" onChange={changeAppPermissions} />
+                  <BulkToolPermissionSelect label="Change permissions for all app actions" itemLabel="All included app actions"
+                    permissions={[...groups.values()].flat().flatMap(savedPermissions)} onChange={changeAppPermissions} />
                 </div>
                 <ul className="divide-y divide-zinc-200 dark:divide-zinc-800">
                   {[...groups].map(([slug, group]) => {
@@ -231,8 +239,6 @@ function MissionAppActions({ tools, onChange }: { tools: MissionTool[]; onChange
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
                           <button type="button" className={CONTROL} onClick={() => browse(slug)} aria-label={`Review ${name} actions`}>Actions</button>
-                          <Permission label={`Change permissions for ${name} actions`} placeholder="App permissions"
-                            onChange={(permission) => changeAppPermissions(permission, slug)} />
                           <button type="button" className="min-h-9 px-1 text-xs underline" aria-label={`Remove ${name} from Mission`}
                             onClick={() => removeApp(slug)}>Remove</button>
                         </div>
@@ -300,7 +306,8 @@ function MissionAppActions({ tools, onChange }: { tools: MissionTool[]; onChange
                   {currentGroup.length > 0 && (
                     <>
                       <button type="button" className={CONTROL} onClick={() => removeApp(source)}>Clear selected actions</button>
-                      <Permission label={`Change permissions for ${currentName} actions`} placeholder="App permissions"
+                      <BulkToolPermissionSelect label={`Change permissions for all included ${currentName} actions`}
+                        itemLabel="All included actions" permissions={currentPermissions} fallback={bundle?.permission}
                         onChange={(permission) => changeAppPermissions(permission, source)} />
                     </>
                   )}
@@ -309,22 +316,13 @@ function MissionAppActions({ tools, onChange }: { tools: MissionTool[]; onChange
                   onChange={(event) => { setActionQuery(event.target.value); setLimit(6); }} className={`${CONTROL} w-full`} />
                 <ul className="divide-y divide-zinc-200 dark:divide-zinc-800">
                   {matches.slice(0, limit).map((action) => {
-                    const permission = bundle ? bundle.overrides[action.slug] ?? bundle.permission : chosen.get(action.slug)?.permission ?? "off";
+                    const permission = bundle
+                      ? selectionPermission(bundle.overrides, action.slug, bundle.permission)
+                      : chosen.get(action.slug)?.permission ?? "off";
                     return (
-                      <li key={action.slug} className="space-y-1 pb-1">
-                        <label className="flex min-h-11 cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 hover:bg-zinc-100 has-checked:bg-blue-50 dark:hover:bg-zinc-900 dark:has-checked:bg-blue-950/40">
-                          <span className="min-w-0 flex-1">
-                            <span className="block wrap-break-word text-sm font-medium">{action.name}</span>
-                            {action.description && <span className="block truncate text-xs text-zinc-600 dark:text-zinc-400">{action.description}</span>}
-                          </span>
-                          <input type="checkbox" checked={permission !== "off"} aria-label={action.name} className="size-4 shrink-0 accent-blue-600"
-                            onChange={(event) => setActionPermission(action, event.target.checked ? bundle?.permission ?? "allow" : "off")} />
-                        </label>
-                        {permission !== "off" && <div className="px-2">
-                          <Permission label={`Permission for ${action.name}`} value={permission}
-                            onChange={(next) => setActionPermission(action, next)} />
-                        </div>}
-                      </li>
+                      <ToolActionPermission key={action.slug} name={action.name} description={action.description}
+                        permission={permission} defaultPermission={bundle?.permission}
+                        onChange={(next) => setActionPermission(action, next)} />
                     );
                   })}
                 </ul>
@@ -376,10 +374,9 @@ export function MissionSetupFields({
   const model = models.data?.models.find((option) => option.provider === value.model?.provider && option.id === value.model.id);
   const modelKey = model && credentialData ? modelKeyState(model, credentials) : null;
   const picked = new Map(value.tools.map((tool) => [missionToolKey(tool), tool]));
-  const toolkitGroups = groupToolsByToolkit(filterTools(catalog.data?.tools ?? [], query)).map((group) => ({
+  const toolkitGroups = searchToolkitGroups(catalog.data?.tools ?? [], query).map((group) => ({
     ...group,
     kind: "toolkit" as const,
-    all: (catalog.data?.tools ?? []).filter((tool) => tool.toolkit === group.toolkit),
   }));
   const connectorGroups = (connectors.data?.connectors ?? []).map((connector) => {
     const all = connector.tools.map((tool) => ({
@@ -442,12 +439,9 @@ export function MissionSetupFields({
         <legend className="text-sm font-medium">Tools <span className="font-normal text-zinc-500">(optional)</span></legend>
         {selectedCount > 0 && (
           <div className="space-y-1.5 rounded-lg border border-zinc-200 bg-zinc-50 p-2.5 dark:border-zinc-800 dark:bg-zinc-950">
-            <label className="flex flex-wrap items-center justify-between gap-2 text-sm font-medium">
-              {bulkPermissionLabel}
-              <Permission label={bulkPermissionLabel} placeholder="Choose permission"
-                describedBy={`${id}-bulk-permissions`}
-                onChange={(permission) => changePermission(permission, () => true)} />
-            </label>
+            <BulkToolPermissionSelect label={bulkPermissionLabel} itemLabel="All included tools and actions"
+              permissions={value.tools.flatMap(savedPermissions)} describedBy={`${id}-bulk-permissions`}
+              onChange={(permission) => changePermission(permission, () => true)} />
             <p id={`${id}-bulk-permissions`} className="text-xs text-zinc-600 dark:text-zinc-400">
               Includes selected tools hidden by search.
             </p>
@@ -482,20 +476,19 @@ export function MissionSetupFields({
                   : [...value.tools, ...current.filter((tool) => !picked.has(missionToolKey(tool)))];
                 onChange({ ...value, tools: next });
               }}
-              actions={checked > 0 && <Permission label={`Selected ${group.label} tools`}
-                onChange={(permission) => changePermission(permission, inGroup)} />}
+              bulk={{
+                permissions: value.tools.filter(inGroup).map(({ permission }) => permission),
+                onChange: (permission) => changePermission(permission, inGroup),
+              }}
               renderTool={(tool) => {
                 const selection = asTool(tool);
                 const key = missionToolKey(selection);
                 const saved = picked.get(key);
                 return (
-                  <div key={key} className="space-y-1">
-                    <BuilderToolRow tool={tool} checked={!!saved} onToggle={() => onChange({
-                      ...value, tools: saved ? value.tools.filter((item) => missionToolKey(item) !== key) : [...value.tools, selection],
-                    })} />
-                    {saved && <div className="pl-6"><Permission label={`Permission for ${tool.label}`} value={saved.permission}
-                      onChange={(permission) => changePermission(permission, (item) => missionToolKey(item) === key)} /></div>}
-                  </div>
+                  <BuilderToolRow key={key} tool={tool} checked={!!saved} onToggle={() => onChange({
+                    ...value, tools: saved ? value.tools.filter((item) => missionToolKey(item) !== key) : [...value.tools, selection],
+                  })} permission={saved?.permission}
+                    onPermission={(permission) => changePermission(permission, (item) => missionToolKey(item) === key)} />
                 );
               }}
             />
@@ -511,26 +504,6 @@ export function MissionSetupFields({
         ))}
       </fieldset>
     </div>
-  );
-}
-
-function Permission({ label, value, placeholder = label, describedBy, onChange }: {
-  label: string;
-  value?: MissionToolPermission;
-  placeholder?: string;
-  describedBy?: string;
-  onChange: (permission: MissionToolPermission) => void;
-}) {
-  return (
-    <select aria-label={label} aria-describedby={describedBy} className={`${CONTROL} max-w-full`} value={value ?? ""}
-      onChange={(event) => {
-        const permission = event.target.value;
-        if (permission === "allow" || permission === "ask") onChange(permission);
-      }}>
-      {value === undefined && <option value="">{placeholder}</option>}
-      <option value="allow">{OPTIONS.allow}</option>
-      <option value="ask">{OPTIONS.ask}</option>
-    </select>
   );
 }
 

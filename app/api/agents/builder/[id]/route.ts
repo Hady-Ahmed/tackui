@@ -1,3 +1,4 @@
+import { builderApprovalsSchema } from "@/lib/tools/permissions";
 import { appSlugForTool } from "@/lib/integrations/composio/contract";
 /**
  * Builder agent update/delete route — PATCH + DELETE /api/agents/builder/[id].
@@ -24,6 +25,7 @@ import {
   builderUpdateBodySchema,
   type BuilderUpdateInput,
   buildComponentConfig,
+  resolveBuilderApprovals,
   buildRequirements,
   type AgentosModel,
   fetchAgentosModels,
@@ -163,6 +165,7 @@ async function saveBuilderAgent(
     patch.instructions !== undefined ||
     patch.model !== undefined ||
     patch.tools !== undefined ||
+    patch.approvals !== undefined ||
     patch.connectors !== undefined;
   const configChanged = definitionChanged || patch.knowledgeBase !== undefined;
 
@@ -381,16 +384,21 @@ async function saveBuilderAgent(
       }
     }
     try {
+      const saved = builderApprovalsSchema.optional().safeParse(currentConfig?.tool_approvals);
+      if (!saved.success) throw new BuilderValidationError("The saved tool approval settings are invalid.");
+      const approvals = resolveBuilderApprovals(
+        patch.approvals, currentConfig ? saved.data : existing.requirements?.approvals, tools, connectorRefs,
+      );
       nextConfig = buildComponentConfig(
         remoteAgentId,
-        { ...spec, connectorIds, ...(knowledgeRef ? { knowledgeRef } : {}) },
+        { ...spec, approvals, connectorIds, ...(knowledgeRef ? { knowledgeRef } : {}) },
         model,
         platformTools,
       );
       // Same tool validation as buildComponentConfig — guarded too so a
       // stale tool name can never escape as a raw 500.
       nextRequirements = buildRequirements(
-        { ...spec, ...(knowledge ? { knowledge } : {}) },
+        { ...spec, approvals, ...(knowledge ? { knowledge } : {}) },
         model,
         platformTools,
       );

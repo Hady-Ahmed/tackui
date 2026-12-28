@@ -43,7 +43,9 @@ from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
 import anyio
 
-from ag_ui.core import CustomEvent, EventType, RunAgentInput, RunErrorEvent, RunStartedEvent, StateSnapshotEvent
+from ag_ui.core import (
+    CustomEvent, EventType, RunAgentInput, RunErrorEvent, RunFinishedInterruptOutcome, RunStartedEvent, StateSnapshotEvent,
+)
 from ag_ui.encoder import EventEncoder
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
@@ -74,7 +76,7 @@ from agno.utils.log import log_error, log_warning
 from catalog_state import CatalogState
 from credentials import resolve_from_deps, reset_run_credentials, set_run_credentials
 from composio_apps import (
-    REQUEST_MISSION_APP_ACTION, AppSetupError, app_functions, is_mission_app_action, mission_app_bundle_tools,
+    REQUEST_MISSION_APP_ACTION, AppSetupError, chat_app_session, is_mission_app_action, mission_app_bundle_tools,
     mission_app_functions,
 )
 
@@ -88,6 +90,10 @@ import knowledge as knowledge_store
 # monkeypatch, and the dispatcher must see the patched version at run time.
 import mission_tools
 from mission_permissions import enforce_mission_tools, parse_selected_tools
+from chat_approvals import (
+    ChatApprovalError, ChatToolApprovals, apply_chat_tool_approvals, chat_resume_messages, make_chat_interrupt,
+)
+from tool_permissions import CHAT_ASK_PREFIX
 from mission_recovery import RecoveryGuard, UNCERTAIN_TOOL_OUTCOME
 
 # Cap for each MCP connector handshake during run attach. A hung endpoint
@@ -653,6 +659,8 @@ async def _stream_component_run(
     mission_tool_names: Optional[dict[str, str]] = None,
     unavailable_tools: Optional[list[str]] = None,
     recovery: Optional[RecoveryGuard] = None,
+    chat_tool_names: Optional[dict[str, str]] = None,
+    app_approval_name: Optional[str] = None,
 ) -> AsyncIterator:
     """The stock AG-UI ``run_entity`` flow, with two deliberate changes:
 
@@ -672,7 +680,10 @@ async def _stream_component_run(
         tool_messages = extract_tool_messages(messages)
 
         # 2. Frontend tool definitions -> Agno Functions
-        client_tools = None if mission_tool_names is not None else parse_client_tools(run_input.tools) or None
+        client_tools = None if mission_tool_names is not None else [
+            tool for tool in (parse_client_tools(run_input.tools) or [])
+            if not tool.name.startswith(CHAT_ASK_PREFIX)
+        ] or None
 
         yield RunStartedEvent(type=EventType.RUN_STARTED, thread_id=run_input.thread_id, run_id=run_id)
 
@@ -696,6 +707,8 @@ async def _stream_component_run(
         )
 
         # 4. Resume (frontend executed external tools) or fresh run
+        if chat_tool_names is not None:
+            tool_messages = await chat_resume_messages(agent, run_input, user_id, tool_messages, chat_tool_names)
         if tool_messages:
             response_stream = await resume_paused_run(
                 entity=agent,
@@ -720,6 +733,7 @@ async def _stream_component_run(
             )
 
         confirmation_calls = []
+        chat_interrupts = []
 
         async def observe_pauses():
             async for chunk in response_stream:
@@ -746,6 +760,16 @@ async def _stream_component_run(
                             "action": action,
                             "args": args,
                         })
+                if chat_tool_names and isinstance(chunk, RunPausedEvent):
+                    for requirement in chunk.active_requirements:
+                        call = requirement.tool_execution
+                        if (
+                            requirement.pause_type == "confirmation" and call and call.tool_call_id
+                            and call.tool_name in chat_tool_names
+                        ):
+                            chat_interrupts.append(make_chat_interrupt(
+                                chunk.run_id, call, chat_tool_names, app_approval_name,
+                            ))
                 yield chunk
             if recovery is not None and recovery.uncertain:
                 raise RuntimeError(UNCERTAIN_TOOL_OUTCOME)
@@ -766,6 +790,8 @@ async def _stream_component_run(
                         continue
                     if event.type == EventType.RUN_FINISHED and confirmation_calls:
                         yield CustomEvent(name="mission.approval_required", value={"calls": confirmation_calls})
+                if event.type == EventType.RUN_FINISHED and chat_interrupts:
+                    event.outcome = RunFinishedInterruptOutcome(type="interrupt", interrupts=chat_interrupts)
                 yield _sanitize_wire_event(event, provider_slug)
         finally:
             # Cancellation hygiene: when the client disconnects, GeneratorExit
@@ -787,6 +813,8 @@ async def _stream_component_run(
 
     except SavedModelApiKeyRejected:
         yield _wire_run_failure(MODEL_API_KEY_REJECTED)
+    except ChatApprovalError as error:
+        yield RunErrorEvent(type=EventType.RUN_ERROR, code="APPROVAL_UNAVAILABLE", message=str(error))
     except Exception as error:
         if recovery is None or not recovery.uncertain:
             capture_failure(error, "agent_stream", provider_slug=provider_slug)
@@ -847,6 +875,7 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
     encoder = EventEncoder()
 
     @app.post("/mission-runs/{agent_id}", name="run_mission")
+    @app.post("/agui/{agent_id}/with-approvals", name="run_stored_component_with_approvals")
     @app.post("/agui/{agent_id}", name="run_stored_component")
     async def run_stored_component(request: Request, agent_id: str, run_input: RunAgentInput):
         # Identity is server-resolved: the JWT sub wins; forwarded user_id is
@@ -979,16 +1008,29 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
         if agent_and_config is None:
             raise HTTPException(status_code=404, detail="Agent not found")
         agent, stored_config, fresh_fns = agent_and_config
+        chat_session = None
+        chat_approvals = ChatToolApprovals()
         if not is_mission:
             try:
+                chat_approvals = ChatToolApprovals.from_config(stored_config)
+                expected_policy = claims.get("tool_approval_policy") if isinstance(claims, dict) else None
+                if expected_policy is not None or request.scope["route"].name == "run_stored_component_with_approvals":
+                    if claimed_agent_id != agent_id or expected_policy != chat_approvals.fingerprint():
+                        raise ChatApprovalError("This agent's approval settings are updating. Try again shortly.")
                 verified_user = claims.get("sub") if claimed_agent_id == agent_id else None
-                fresh_fns += app_functions(
+                chat_session = chat_app_session(
                     stored_config.get("composio_apps"), (deps or {}).get("composio_accounts"), verified_user,
+                    frozenset(name.removeprefix("composio:") for name in chat_approvals.tools if name.startswith("composio:")),
+                    {name.removeprefix("composio:"): overrides for name, overrides in chat_approvals.app_actions.items()},
                 )
-            except AppSetupError as error:
+                if chat_session is not None:
+                    fresh_fns += chat_session.functions()
+            except (AppSetupError, ChatApprovalError) as error:
                 return StreamingResponse(
                     iter([encoder.encode(RunErrorEvent(
-                        type=EventType.RUN_ERROR, code="APPS_UNAVAILABLE", message=str(error),
+                        type=EventType.RUN_ERROR,
+                        code="APPS_UNAVAILABLE" if isinstance(error, AppSetupError) else "APPROVAL_UNAVAILABLE",
+                        message=str(error),
                     ))]),
                     media_type="text/event-stream",
                 )
@@ -1024,7 +1066,9 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
             token = set_run_credentials(deps)
             log_token = mute_run_logs()
             attached_mcp: list = []
-            discovered = {} if is_mission else None
+            discovered = {} if is_mission or chat_approvals.connectors or chat_approvals.mcp_tools else None
+            connector_index = catalog.connector_index if catalog is not None else {}
+            app_session = chat_session
             try:
                 # MCP connectors connect per run (inside the stream, where the
                 # credential context is live) and close when the stream ends.
@@ -1062,10 +1106,8 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
                                 agent,
                                 wire_connectors,
                                 attached_mcp,
-                                **({"discovered": discovered} if is_mission else {}),
-                                connector_index=(
-                                    catalog.connector_index if catalog is not None else {}
-                                ),
+                                **({"discovered": discovered} if discovered is not None else {}),
+                                connector_index=connector_index,
                             )
                 if is_mission:
                     guard = mission_tools.mission_recovery_guard(deps)
@@ -1074,7 +1116,7 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
                         apps = {} if guard.report_only else await mission_app_functions(
                             selected, deps.get("composio_accounts"), claims["sub"],
                         )
-                        bundles = mission_app_bundle_tools(
+                        bundles, app_session = mission_app_bundle_tools(
                             selected, deps.get("composio_accounts"), claims["sub"], independent, guard,
                         )
                     except AppSetupError as error:
@@ -1097,7 +1139,14 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
                         mission_tool_names=names, unavailable_tools=unavailable, recovery=guard,
                     )
                 else:
-                    inner = _stream_component_run(agent, run_input, user_id=user_id, deps=deps)
+                    app_approval_name = chat_session.approval_function_name if chat_session else None
+                    names = apply_chat_tool_approvals(
+                        agent, chat_approvals, discovered or {}, connector_index, app_approval_name,
+                    )
+                    inner = _stream_component_run(
+                        agent, run_input, user_id=user_id, deps=deps,
+                        chat_tool_names=names, app_approval_name=app_approval_name,
+                    )
                 try:
                     async for event in inner:
                         yield encoder.encode(event)
@@ -1114,6 +1163,9 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
                     with anyio.CancelScope(shield=True):
                         await _aclose_quietly(inner)
             finally:
+                if app_session is not None:
+                    with anyio.CancelScope(shield=True):
+                        await app_session.close()
                 if attached_mcp:
                     # Cancellation-safety: closing MCP sessions must not be
                     # skipped when the request task is cancelled mid-stream

@@ -30,6 +30,7 @@ import {
   builderCreateBodySchema,
   type BuilderCreateInput,
   buildComponentConfig,
+  resolveBuilderApprovals,
   buildRequirements,
   createAgentosComponent,
   deleteAgentosComponent,
@@ -146,9 +147,10 @@ async function createBuilderAgent(
   let config: Record<string, unknown>;
   let requirements;
   try {
+    const approvals = resolveBuilderApprovals(spec.approvals, undefined, spec.tools, referencedConnectors);
     config = buildComponentConfig(
       remoteAgentId,
-      { ...spec, connectorIds, knowledgeRef: knowledge?.ref },
+      { ...spec, approvals, connectorIds, knowledgeRef: knowledge?.ref },
       model,
       platformTools,
     );
@@ -161,6 +163,7 @@ async function createBuilderAgent(
     requirements = buildRequirements(
       {
         ...spec,
+        approvals,
         connectors: referencedConnectors.map((row) => ({ id: row.id, name: row.name })),
         knowledge: knowledge?.contract,
       },

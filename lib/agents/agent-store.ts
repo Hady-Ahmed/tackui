@@ -1,3 +1,4 @@
+import { builderApprovalsSchema } from "@/lib/tools/permissions";
 import { randomUUID } from "node:crypto";
 import { query, withTransaction } from "@/lib/db/pg";
 import { decryptSecret, encryptSecret, isEncrypted } from "@/lib/crypto/encrypt";
@@ -36,6 +37,7 @@ const legacyAzureModelDepKeys = new Map([
  * instead of silently ungateing the agent later.
  */
 export const requirementsSchema = z.object({
+  approvals: builderApprovalsSchema.optional(),
   model: z.object({
     provider: z.string().min(1),
     id: z.string().min(1),

@@ -1,3 +1,6 @@
+import { useId } from "react";
+import { BulkToolPermissionSelect, ToolPermissionSelect } from "@/components/tool-permission-select";
+import type { ToolPermission } from "@/lib/tools/permissions";
 import { ExpandableText } from "@/components/expandable-text";
 import type { BuilderToolOption, ToolkitGroup, ToolKeyState, toolKeyState } from "./builder-config";
 
@@ -28,7 +31,7 @@ export function ToolkitRow({
   onExpand,
   onConnect,
   renderTool,
-  actions,
+  bulk,
   total = group.tools.length,
   externalConnectionLink = false,
 }: {
@@ -43,7 +46,7 @@ export function ToolkitRow({
   onToggle: () => void;
   onExpand: () => void;
   onConnect: () => void;
-  actions?: React.ReactNode;
+  bulk?: { permissions: ToolPermission[]; onChange: (permission: ToolPermission) => void };
   total?: number;
   externalConnectionLink?: boolean;
   renderTool: (tool: BuilderToolOption) => React.ReactNode;
@@ -117,10 +120,13 @@ export function ToolkitRow({
             allowed to wrap: at phone widths it takes its own line
             (right-aligned) instead of crowding out the toolkit name. */}
         {keyState && <KeyBadge state={keyState} onConnect={onConnect} externalConnectionLink={externalConnectionLink} />}
-        {actions}
       </div>
       {expanded && (
         <div className="space-y-2 border-t border-zinc-200 px-3 py-2 dark:border-zinc-700">
+          {bulk && bulk.permissions.length > 0 && (
+            <BulkToolPermissionSelect label={`Change permissions for all included ${group.label} tools`}
+              itemLabel="All included tools" permissions={bulk.permissions} onChange={bulk.onChange} />
+          )}
           {group.tools.map(renderTool)}
         </div>
       )}
@@ -144,48 +150,59 @@ export function BuilderToolRow({
   tool,
   checked,
   onToggle,
+  permission,
+  onPermission,
   keyState,
   onConnect,
 }: {
   tool: BuilderToolOption;
   checked: boolean;
   onToggle: () => void;
+  permission?: ToolPermission;
+  onPermission?: (permission: ToolPermission) => void;
   /** Set only inside the degenerate "Other tools" group — real toolkits
    *  keep the shared toolkit-level badge and badge-free rows. */
   keyState?: ToolKeyState | null;
   onConnect?: () => void;
 }) {
+  const checkboxId = useId();
   return (
-    <label
-      className={`flex flex-wrap cursor-pointer items-start gap-x-2 gap-y-1 rounded-lg border px-3 py-2 text-sm transition-colors hover:bg-zinc-50 dark:hover:bg-zinc-900 ${
+    <div
+      className={`flex flex-wrap items-start gap-x-2 gap-y-1 rounded-lg border px-3 py-2 text-sm transition-colors hover:bg-zinc-50 dark:hover:bg-zinc-900 ${
         checked
           ? "border-blue-200 dark:border-blue-900"
           : "border-zinc-200 dark:border-zinc-700"
       }`}
     >
-      <input
-        type="checkbox"
-        checked={checked}
-        aria-label={tool.label}
-        onChange={onToggle}
-        className="mt-0.5 h-4 w-4 shrink-0 rounded border-zinc-300 text-blue-600 dark:border-zinc-600"
-      />
-      <div className="min-w-[7rem] flex-1">
-        <span className="block truncate font-medium text-zinc-900 dark:text-zinc-50">
-          {tool.label}
-        </span>
-        {tool.description ? (
-          <ExpandableText
-            text={tool.description}
-            lines={2}
-            className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400"
-          />
-        ) : null}
+      <div className="flex min-w-[9rem] flex-1 items-start gap-2">
+        <input
+          id={checkboxId}
+          type="checkbox"
+          checked={checked}
+          aria-label={tool.label}
+          onChange={onToggle}
+          className="mt-0.5 h-4 w-4 shrink-0 rounded border-zinc-300 text-blue-600 dark:border-zinc-600"
+        />
+        <div className="min-w-[7rem] flex-1">
+          <label htmlFor={checkboxId} className="block cursor-pointer truncate font-medium text-zinc-900 dark:text-zinc-50">
+            {tool.label}
+          </label>
+          {tool.description ? (
+            <ExpandableText
+              text={tool.description}
+              lines={2}
+              className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400"
+            />
+          ) : null}
+        </div>
       </div>
       {keyState ? (
         <KeyBadge state={keyState} onConnect={onConnect ?? (() => {})} />
       ) : null}
-    </label>
+      {checked && onPermission && (
+        <ToolPermissionSelect label={`Permission for ${tool.label}`} value={permission} onChange={onPermission} />
+      )}
+    </div>
   );
 }
 

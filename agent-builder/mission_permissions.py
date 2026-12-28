@@ -1,11 +1,9 @@
 """Mission capabilities, bound to a source and a function before every run."""
-import hashlib
-import json
 import re
 
-from agno.tools import Toolkit
 from agno.tools.function import Function
 from composio_apps import is_mission_app_action
+from tool_permissions import can_confirm, exposed_functions, scoped_function_name, set_tool_confirmation
 
 TOOL_NAME = re.compile(r"[A-Za-z0-9_.:-]{1,160}")
 
@@ -62,19 +60,7 @@ def parse_selected_tools(value):
     return selected
 
 
-def mission_function_name(key):
-    # A parked call must never bind to a different connector/toolkit that
-    # publishes the same function name. Keep names valid for model APIs.
-    digest = hashlib.sha256(json.dumps(key).encode()).hexdigest()[:20]
-    return f"{re.sub(r'[^A-Za-z0-9_-]', '_', key[2])[:42]}__{digest}"
-
-
-def exposed_functions(sources):
-    for source in sources:
-        if isinstance(source, Toolkit):
-            yield from source.get_async_functions().values()
-        elif isinstance(source, Function):
-            yield source
+mission_function_name = scoped_function_name
 
 
 def _unavailable(**kwargs):
@@ -102,16 +88,14 @@ def enforce_mission_tools(agent, selected, toolkit_index, connectors, internal, 
         if not fn:
             unavailable.append(f"{key[1]} / {key[2]} is unavailable.")
             continue
-        if fn.external_execution or fn.requires_user_input or fn.entrypoint is None:
+        if not can_confirm(fn):
             unavailable.append(f"{key[1]} / {key[2]} cannot run with Mission permissions.")
             continue
         if recovery.report_only or (permission == "ask" and independent):
             continue
         function = fn._per_run_copy()
         function.name = mission_function_name(key)
-        function.requires_confirmation = permission == "ask"
-        function.approval_type = "required" if function.requires_confirmation else None
-        function.cache_results = False
+        set_tool_confirmation(function, permission == "ask")
         recovery.guard_tool(function, display_name=fn.name)
         recovery.hold_on_tool_error(function)
         allowed[function.name] = function

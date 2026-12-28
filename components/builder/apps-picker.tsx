@@ -2,6 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import type { ToolOverrides, ToolPermission, ToolSelectionPermission } from "@/lib/tools/permissions";
+import { BuilderCapabilityPermissions } from "./capability-permissions";
 import { AppLogo } from "@/components/app-logo";
 import { appToolName, matchesApp, type AppConnectionStatus, type ComposioApp } from "@/lib/integrations/composio/contract";
 
@@ -15,9 +17,13 @@ function connectionRank(status: BuilderApp["status"]) {
   return 2;
 }
 
-export function BuilderAppsPicker({ selected, toggle }: {
+export function BuilderAppsPicker({ selected, toggle, permissionFor, setPermission, actionOverrides, setActionPermission }: {
   selected: { slug: string; name: string }[];
   toggle: (tool: string) => void;
+  permissionFor?: (tool: string) => ToolPermission;
+  setPermission?: (tool: string, permission: ToolPermission) => void;
+  actionOverrides?: Record<string, ToolOverrides>;
+  setActionPermission?: (app: string, action: string, permission: ToolSelectionPermission) => void;
 }) {
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [open, setOpen] = useState(selected.length > 0);
@@ -93,8 +99,8 @@ export function BuilderAppsPicker({ selected, toggle }: {
         {matches.length > 0 && (
           <ul className="divide-y divide-zinc-200/80 dark:divide-zinc-800">
             {matches.slice(0, limit).map((app) => (
-              <li key={app.slug}>
-                <label className="flex min-h-12 cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 hover:bg-zinc-100 has-checked:bg-blue-50 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-blue-500 dark:hover:bg-zinc-900 dark:has-checked:bg-blue-950/40">
+              <li key={app.slug} className="flex flex-wrap items-center gap-x-2">
+                <label className="flex min-h-12 min-w-44 flex-1 cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 hover:bg-zinc-100 has-checked:bg-blue-50 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-blue-500 dark:hover:bg-zinc-900 dark:has-checked:bg-blue-950/40">
                   <AppLogo key={app.logoUrl} name={app.name} logoUrl={app.logoUrl} compact />
                   <span className="min-w-0 flex-1">
                     <span className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
@@ -112,6 +118,13 @@ export function BuilderAppsPicker({ selected, toggle }: {
                       toggle(appToolName(app.slug));
                     }} className="size-4 shrink-0 accent-blue-600" />
                 </label>
+                {chosen.has(app.slug) && setActionPermission && (
+                  <BuilderCapabilityPermissions kind="app" source={app.slug} name={app.name}
+                    permission={permissionFor?.(appToolName(app.slug)) ?? "allow"}
+                    overrides={actionOverrides?.[appToolName(app.slug)]}
+                    onBulkChange={setPermission ? (permission) => setPermission(appToolName(app.slug), permission) : undefined}
+                    onChange={(action, permission) => setActionPermission(appToolName(app.slug), action, permission)} />
+                )}
               </li>
             ))}
           </ul>

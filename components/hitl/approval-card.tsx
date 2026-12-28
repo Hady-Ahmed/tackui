@@ -1,6 +1,7 @@
 "use client";
 
 import { useInterrupt } from "@copilotkit/react-core/v2";
+import { useState } from "react";
 import type { z } from "zod";
 import { CHAT_APPROVAL_ACTIVITY, approvalDecisionSchema, approvalTitle, legacyApprovalPrompt } from "@/lib/agents/chat-approval";
 
@@ -11,13 +12,28 @@ interface HitlHandlersProps {
 export function HitlHandlers({ agentId }: HitlHandlersProps) {
   useInterrupt({
     agentId,
-    render: ({ event, interrupt, resolve }) => {
+    render: ({ event, interrupts, resolve }) => {
+      if (interrupts?.length) {
+        return (
+          <>
+            {interrupts.map((interrupt) => (
+              <ApprovalCard
+                key={interrupt.id}
+                title={approvalTitle(interrupt.reason)}
+                description={interrupt.message ?? "The agent is requesting your approval to proceed."}
+                onApprove={() => resolve({ approved: true }, interrupt.id)}
+                onDeny={() => resolve({ approved: false }, interrupt.id)}
+              />
+            ))}
+          </>
+        );
+      }
       const legacy = legacyApprovalPrompt(event.value);
       return (
         <ApprovalCard
-          title={approvalTitle(interrupt?.reason ?? legacy?.reason)}
+          title={approvalTitle(legacy?.reason)}
           description={
-            interrupt?.message ?? legacy?.message ??
+            legacy?.message ??
             "The agent is requesting your approval to proceed."
           }
           onApprove={() => resolve({ approved: true })}
@@ -77,24 +93,37 @@ function ApprovalCard({
   onApprove: () => void;
   onDeny: () => void;
 }) {
+  const [decision, setDecision] = useState<boolean | null>(null);
+  function submit(approved: boolean) {
+    setDecision(approved);
+    if (approved) onApprove();
+    else onDeny();
+  }
+
   return (
     <div className="my-2 rounded-xl border border-amber-200 bg-amber-50 p-4 dark:border-amber-800 dark:bg-amber-950">
       <h3 className="text-sm font-semibold text-amber-900 dark:text-amber-200">
         {title}
       </h3>
-      <p className="mt-1 text-sm text-amber-700 dark:text-amber-300">
+      <p className="mt-1 wrap-anywhere text-sm text-amber-700 dark:text-amber-300">
         {description}
       </p>
       <div className="mt-3 flex gap-2">
         <button
-          onClick={onApprove}
-          className="rounded-lg bg-green-600 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-green-700"
+          type="button"
+          onClick={() => submit(true)}
+          disabled={decision !== null}
+          aria-pressed={decision === true}
+          className="rounded-lg bg-green-600 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-green-700 disabled:opacity-50 aria-pressed:opacity-100"
         >
           Approve
         </button>
         <button
-          onClick={onDeny}
-          className="rounded-lg bg-zinc-200 px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-300 dark:bg-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-600"
+          type="button"
+          onClick={() => submit(false)}
+          disabled={decision !== null}
+          aria-pressed={decision === false}
+          className="rounded-lg bg-zinc-200 px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-300 disabled:opacity-50 aria-pressed:opacity-100 dark:bg-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-600"
         >
           Deny
         </button>

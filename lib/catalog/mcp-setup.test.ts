@@ -3,7 +3,7 @@ import { ensurePlatformConnectors } from "@/lib/connectors/platform-sync";
 import { discoverMcpTools } from "@/lib/connectors/mcp-discovery";
 import { getConnectorsByIds, listConnectors, type Connector } from "@/lib/connectors/connector-store";
 import { listApprovedMcpServers } from "@/lib/connectors/approved-mcp";
-import { bindCatalogMcp, legacyMcpContracts, resolveCatalogMcp, setConfigMcpServers } from "./mcp-setup";
+import { bindCatalogMcp, legacyMcpContracts, resolveCatalogMcp, setConfigMcpServers, withCatalogMcpSettings } from "./mcp-setup";
 
 vi.mock("@/lib/connectors/platform-sync", () => ({ ensurePlatformConnectors: vi.fn() }));
 vi.mock("@/lib/connectors/mcp-discovery", () => ({ discoverMcpTools: vi.fn() }));
@@ -76,9 +76,41 @@ describe("catalog MCP setup", () => {
     expect(config).toEqual({ instructions: ["Recipe"] });
   });
 
+  it("carries Ask first to the curated binding even when two connectors share the same endpoint", async () => {
+    const second = { ...author, id: "author-docs-alt" };
+    vi.mocked(getConnectorsByIds).mockResolvedValue(new Map([[author.id, author], [second.id, second]]));
+    const source = {
+      model: { provider: "ollama", id: "local", name: "Local", platformTier: false, depKey: null },
+      tools: [],
+      connectors: [author, second].map(({ id, name }) => ({ id, name })),
+      approvals: { tools: [], connectors: [second.id] },
+    };
+    const refs = await resolveCatalogMcp(source.connectors, "author", source.approvals.connectors);
+    const bound = withCatalogMcpSettings(source, refs);
+    const config = {};
+    setConfigMcpServers(config, bound.connectors, bound.approvals);
+    expect(config).toEqual({
+      connectors: ["approved-curated-docs"],
+      tool_approvals: { tools: [], connectors: ["approved-curated-docs"] },
+    });
+  });
+
   it("uses a stored contract when repairing a copy whose original server changed", async () => {
     const binding = { id: local.id, name: local.name, catalogMcp: required };
     expect(legacyMcpContracts([binding])).toEqual([required]);
     expect(discoverMcpTools).not.toHaveBeenCalled();
+  });
+
+  it("remaps per-tool permissions to the installed connector", async () => {
+    const source = {
+      model: { provider: "ollama", id: "local", name: "Local", platformTier: false, depKey: null },
+      tools: [],
+      connectors: [{ id: author.id, name: author.name }],
+      approvals: { tools: [], connectors: [], mcpTools: { [author.id]: { search_docs: "ask" as const } } },
+    };
+    const refs = await resolveCatalogMcp(source.connectors, "author", [], source.approvals.mcpTools);
+    expect(withCatalogMcpSettings(source, refs).approvals?.mcpTools).toEqual({
+      "approved-curated-docs": { search_docs: "ask" },
+    });
   });
 });

@@ -9,7 +9,7 @@ Sentry telemetry uses outbound allowlists. Request bodies and headers, user
 identity, raw provider text, breadcrumbs, and attached files are excluded
 before SDK transport.
 
-App action requests go only to Composio’s fixed HTTPS API. A signed builder run supplies the user identity, the stored recipe limits the selected apps, and TackUI resolves each personal account from verified ownership. See [Apps](apps.md#run-boundary).
+App action requests go only to Composio’s fixed HTTPS API. A signed run supplies the builder runner's or Mission owner's identity, the saved configuration limits the selected apps, and TackUI resolves each personal account from verified ownership. AgentOS filters Mission discovery results and rechecks the saved action permission and pinned version before dispatch. See [Apps](apps.md#run-boundary).
 
 ## SSRF guard
 
@@ -312,6 +312,10 @@ Additional controls on the run path
   register. That's why the first wall (tackui's strip) matters less here
   than it did when URLs rode the wire — the registry closed the value
   half of the primitive.
+- **Builder chat approvals** come from the published component. TackUI signs
+  the expected policy and sends protected runs to an approval-aware endpoint.
+  AgentOS matches the policy before the run and accepts approval responses only
+  for the saved calls in that user's agent and thread.
 - **Mission tool permissions** come from the worker's server-injected
   mission context. AgentOS enforces them on the final per-run function list
   after MCP discovery and again for approval continuations. A dedicated

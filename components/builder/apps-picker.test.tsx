@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { appSlugForTool } from "@/lib/integrations/composio/contract";
@@ -50,5 +50,40 @@ describe("Builder apps picker", () => {
     fireEvent.click(selected);
     expect(screen.getByText("No apps selected for this agent.")).toBeTruthy();
     expect(document.activeElement).toBe(filter);
+  });
+
+  it("uses one bulk control in Actions and supports individual permissions and exclusions", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => Response.json(
+      url.endsWith("/actions") ? { actions: [
+        { slug: "NOTION_GET_PAGE", name: "Get page" },
+        { slug: "NOTION_CREATE_PAGE", name: "Create page" },
+        { slug: "NOTION_UPDATE_PAGE", name: "Update page" },
+      ] } : { enabled: true, apps },
+    )));
+    const change = vi.fn();
+    const setPermission = vi.fn();
+    render(<BuilderAppsPicker selected={[notion]} toggle={vi.fn()} setActionPermission={change} setPermission={setPermission}
+      actionOverrides={{ "composio:notion": { NOTION_CREATE_PAGE: "ask", NOTION_UPDATE_PAGE: "off" } }} />);
+    await screen.findByText("Connected");
+    expect(screen.queryByRole("combobox")).toBeNull();
+    const disclosure = screen.getByLabelText("Review Notion actions").closest("details")!;
+    await act(async () => { disclosure.open = true; });
+    const bulk = screen.getByRole<HTMLSelectElement>("combobox", { name: "Change permissions for all included Notion actions" });
+    const read = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Permission for Get page" });
+    expect(bulk.selectedOptions[0].textContent).toBe("Mixed permissions");
+    const search = screen.getByRole("searchbox", { name: "Search Notion actions" });
+    fireEvent.change(search, { target: { value: "Get page" } });
+    expect(bulk.selectedOptions[0].textContent).toBe("Mixed permissions");
+    fireEvent.change(search, { target: { value: "" } });
+    fireEvent.change(bulk, { target: { value: "ask" } });
+    expect(setPermission).toHaveBeenCalledWith("composio:notion", "ask");
+    expect(read.value).toBe("allow");
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Update page" }).checked).toBe(false);
+    fireEvent.change(read, { target: { value: "ask" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "Create page" }));
+    expect(change.mock.calls).toEqual([
+      ["composio:notion", "NOTION_GET_PAGE", "ask"],
+      ["composio:notion", "NOTION_CREATE_PAGE", "off"],
+    ]);
   });
 });

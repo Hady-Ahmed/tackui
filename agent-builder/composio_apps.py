@@ -5,13 +5,17 @@ import json
 import os
 import re
 from collections import defaultdict
+from itertools import zip_longest
 
+import anyio
 import httpx
 from agno.tools.function import Function
+from tool_permissions import CHAT_ASK_PREFIX, scoped_function_name, selection_permission, set_tool_confirmation
 
 _API = "https://backend.composio.dev/api/v3.1"
 _APP = re.compile(r"[a-z0-9][a-z0-9_-]{0,99}")
 _ACCOUNT = re.compile(r"ca_[A-Za-z0-9_-]+")
+_SESSION = re.compile(r"trs_[A-Za-z0-9_-]{1,128}")
 _ACTION = re.compile(r"[A-Z][A-Z0-9_]{0,199}")
 _VERSION = re.compile(r"\d{8}_\d+")
 _RESULT_LIMIT = 80_000
@@ -41,6 +45,29 @@ async def _request(key: str, method: str, path: str, **kwargs) -> dict | None:
         return None
 
 
+def _valid_action(tool, app, version):
+    if not isinstance(tool, dict) or tool.get("is_deprecated"):
+        return False
+    toolkit, slug = tool.get("toolkit"), tool.get("slug")
+    actual_version, parameters = tool.get("version"), tool.get("input_parameters")
+    return (
+        isinstance(toolkit, dict) and toolkit.get("slug") == app
+        and isinstance(slug, str) and _ACTION.fullmatch(slug) is not None
+        and isinstance(actual_version, str) and _VERSION.fullmatch(actual_version) is not None
+        and actual_version == version
+        and isinstance(parameters, dict) and parameters.get("type") == "object"
+    )
+
+
+def _search_result(actions):
+    if actions:
+        return json.dumps({"actions": actions})
+    return json.dumps({
+        "actions": [],
+        "hint": "No actions matched this search. Try a shorter phrase for one operation.",
+    })
+
+
 def _authorized_accounts(apps, accounts, verified_user):
     key = os.environ.get("COMPOSIO_API_KEY", "").strip()
     if not key:
@@ -65,15 +92,22 @@ async def _execute(key, account, user, action, version, arguments):
     })
     if not response or response.get("successful") is not True:
         return None
-    result = json.dumps(response.get("data"), ensure_ascii=False)
+    return _bounded_result(response.get("data"))
+
+
+def _bounded_result(data):
+    result = json.dumps(data, ensure_ascii=False)
     if len(result) > _RESULT_LIMIT:
         return json.dumps({"truncated": True, "preview": result[:_RESULT_LIMIT]}, ensure_ascii=False)
     return result
 
 
-def app_functions(declared: object, accounts: object, verified_user: object) -> list[Function]:
+def chat_app_session(
+    declared: object, accounts: object, verified_user: object, approval_apps: frozenset[str] = frozenset(),
+    action_overrides: dict | None = None,
+) -> "ComposioSession | None":
     if declared is None or declared == []:
-        return []
+        return None
     if not isinstance(declared, list):
         raise AppSetupError("The agent’s app selection is invalid.")
     apps: list[str] = []
@@ -83,58 +117,208 @@ def app_functions(declared: object, accounts: object, verified_user: object) -> 
             raise AppSetupError("The agent’s app selection is invalid.")
         apps.append(slug)
     key, allowed_accounts = _authorized_accounts(apps, accounts, verified_user)
-    discovered: dict[tuple[str, str], str] = {}
+    return ComposioSession(key, allowed_accounts, verified_user, approval_apps, action_overrides)
 
-    async def find_app_actions(app: str, query: str) -> str:
-        """Find actions in an app and return the argument schema for each match."""
-        if app not in allowed_accounts:
-            return json.dumps({"error": "This app is outside the agent’s selection."})
-        response = await _request(key, "GET", "tools", params={
-            "toolkit_slug": app,
-            "query": query[:240],
-            "limit": 8,
-            "toolkit_versions": "latest",
-            "include_deprecated": "false",
+
+class ComposioSession:
+    def __init__(
+        self, key: str, accounts: dict[str, str], user: str, approval_apps: frozenset[str] = frozenset(),
+        action_overrides: dict | None = None,
+    ):
+        self._key = key
+        self._accounts = accounts
+        self._user = user
+        self._session_id: str | None = None
+        self._lock = asyncio.Lock()
+        self._discovered: set[tuple[str, str]] = set()
+        self._approval_apps = approval_apps & accounts.keys()
+        self._action_overrides = {app: overrides for app, overrides in (action_overrides or {}).items() if app in accounts}
+        asks = self._approval_apps | {app for app, overrides in self._action_overrides.items() if "ask" in overrides.values()}
+        binding = ("app", user, "request_app_action", sorted((app, accounts[app]) for app in asks))
+        if self._action_overrides:
+            binding += (sorted((app, sorted(actions.items())) for app, actions in self._action_overrides.items()),)
+        self.approval_function_name = scoped_function_name(
+            binding, prefix=CHAT_ASK_PREFIX,
+        ) if asks else None
+
+    def _permission(self, app, action):
+        return selection_permission(
+            "ask" if app in self._approval_apps else "allow", self._action_overrides.get(app, {}), action,
+        )
+
+    async def _open(self) -> str | None:
+        async with self._lock:
+            if self._session_id is None:
+                # Capture the session ID even if the stream is cancelled during creation.
+                # The stream closes the session in its cancellation-shielded cleanup.
+                with anyio.CancelScope(shield=True):
+                    response = await _request(self._key, "POST", "tool_router/session", json={
+                        "user_id": self._user,
+                        "toolkits": {"enable": list(self._accounts)},
+                        "connected_accounts": {app: [account] for app, account in self._accounts.items()},
+                        "multi_account": {"enable": True, "require_explicit_selection": True},
+                        "manage_connections": {"enable": False},
+                        "instant": False,
+                        "workbench": {"enable": False},
+                        "proxy_execute": {"enable": False},
+                        "execute": {"enable_multi_execute": False},
+                    })
+                    session_id = response.get("session_id") if response else None
+                    if isinstance(session_id, str) and _SESSION.fullmatch(session_id):
+                        self._session_id = session_id
+            return self._session_id
+
+    async def close(self) -> None:
+        session_id, self._session_id = self._session_id, None
+        self._discovered.clear()
+        if session_id is not None:
+            await _request(self._key, "DELETE", f"tool_router/session/{session_id}", timeout=5)
+
+    async def search(self, app: str, queries: list[str]):
+        if app not in self._accounts:
+            raise AppSetupError("This app is outside the run’s selection.")
+        if not 1 <= len(queries) <= 5 or any(not isinstance(query, str) or not query.strip() for query in queries):
+            raise AppSetupError("Provide one to five plain-language action queries.")
+        session_id = await self._open()
+        if session_id is None:
+            raise AppSetupError(
+                "Couldn’t start the app session. Ask your TackUI admin to check the Composio Session permissions."
+            )
+        response = await _request(self._key, "POST", f"tool_router/session/{session_id}/search", json={
+            "queries": [{"use_case": f"{app}: {query.strip()[:300]}"} for query in queries],
         })
-        items = response.get("items") if response else None
-        if not isinstance(items, list):
-            return json.dumps({"error": "Couldn’t look up actions for this app."})
+        schemas = response.get("tool_schemas") if response else None
+        if not isinstance(schemas, dict):
+            raise AppSetupError("Couldn’t look up actions for this app.")
+        # Keep the provider's recommendations, and recheck the app boundary
+        # before exposing any schema or accepting a subsequent execution.
+        available = {
+            action: schema for action, schema in schemas.items()
+            if _ACTION.fullmatch(action) and not action.startswith("COMPOSIO_")
+            and _schema_matches(schema, app, action)
+        }
+        return _recommendations(response, available)
+
+    async def find_app_actions(self, app: str, queries: list[str]) -> str:
+        """Find actions and their input schemas using Composio's natural-language search."""
+        try:
+            candidates = await self.search(app, queries)
+        except AppSetupError as error:
+            return json.dumps({"error": str(error)})
+        candidates = {action: schema for action, schema in candidates.items() if self._permission(app, action) != "off"}
+        missing = [action for action, schema in candidates.items() if not _has_input_schema(schema)][:8]
+        if missing:
+            candidates.update(await self._action_schemas(app, missing, self._session_id))
+
         matches = []
-        for tool in items[:8]:
-            if not isinstance(tool, dict) or tool.get("is_deprecated"):
-                continue
-            toolkit = tool.get("toolkit")
-            action, version = tool.get("slug"), tool.get("version")
-            if (not isinstance(toolkit, dict) or toolkit.get("slug") != app or
-                not isinstance(action, str) or not _ACTION.fullmatch(action) or
-                not isinstance(version, str) or not _VERSION.fullmatch(version)):
+        for action, schema in candidates.items():
+            if not _has_input_schema(schema):
                 continue
             result = {
                 "action": action,
-                "description": tool.get("description"),
-                "arguments_schema": tool.get("input_parameters"),
+                "description": schema.get("description"),
+                "arguments_schema": schema["input_schema"],
             }
+            if self.approval_function_name:
+                result["execute_with"] = (
+                    self.approval_function_name if self._permission(app, action) == "ask" else "run_app_action"
+                )
             if len(json.dumps(result)) > _RESULT_LIMIT // 8:
                 continue
-            discovered[(app, action)] = version
+            self._discovered.add((app, action))
             matches.append(result)
-        return json.dumps({"actions": matches})
+            if len(matches) == 8:
+                break
+        return _search_result(matches)
 
-    async def run_app_action(app: str, action: str, arguments: dict) -> str:
-        """Run a discovered action using the current user's connected account."""
-        version = discovered.get((app, action))
-        if version is None or app not in allowed_accounts:
+    async def run_app_action(self, app: str, action: str, arguments: dict) -> str:
+        """Run an action found in this session using the connected account."""
+        permission = self._permission(app, action)
+        if permission == "ask":
+            return json.dumps({"error": "Use the approval tool returned by find_app_actions for this action."})
+        if permission == "off":
+            return json.dumps({"error": "This action is excluded by the agent's permissions."})
+        if self._session_id is None or (app, action) not in self._discovered:
             return json.dumps({"error": "Find the action in an enabled app before running it."})
-        result = await _execute(key, allowed_accounts[app], verified_user, action, version, arguments)
-        if result is None:
+        return await self._execute_action(self._session_id, app, action, arguments)
+
+    async def request_app_action(self, app: str, action: str, arguments: dict) -> str:
+        """Ask for approval to run an action returned by find_app_actions."""
+        if app not in self._accounts or self._permission(app, action) != "ask" or not _ACTION.fullmatch(action) or action.startswith("COMPOSIO_"):
+            return json.dumps({"error": "This action is unavailable under the app's current permissions."})
+        # Agno invokes this entrypoint only after confirmation of its saved
+        # arguments. Reopen the user's scoped Session and verify the exact
+        # action still belongs to this app before executing.
+        session_id = await self._open()
+        if session_id is None or action not in await self._action_schemas(app, [action], session_id):
+            return json.dumps({"error": "Couldn’t verify the approved app action."})
+        return await self._execute_action(session_id, app, action, arguments)
+
+    async def _action_schemas(self, app, actions, session_id):
+        response = await _request(self._key, "POST", f"tool_router/session/{session_id}/execute_meta", json={
+            "slug": "COMPOSIO_GET_TOOL_SCHEMAS",
+            "arguments": {"tool_slugs": actions},
+        })
+        data = response.get("data") if response and response.get("result_type") == "completed" else None
+        schemas = data.get("tool_schemas") if isinstance(data, dict) else None
+        if not isinstance(schemas, dict):
+            return {}
+        return {
+            action: schemas[action] for action in actions
+            if _schema_matches(schemas.get(action), app, action) and _has_input_schema(schemas[action])
+        }
+
+    async def _execute_action(self, session_id, app, action, arguments):
+        response = await _request(self._key, "POST", f"tool_router/session/{session_id}/execute", json={
+            "tool_slug": action,
+            "account": self._accounts[app],
+            "arguments": arguments,
+        })
+        if not response or response.get("result_type") != "completed" or response.get("error"):
             return json.dumps({
                 "error": "The app action did not confirm success. Check the app before retrying a change.",
             })
-        return result
+        return _bounded_result(response.get("data"))
 
-    find = Function.from_callable(find_app_actions)
-    find.description = "Find supported actions and argument schemas for enabled apps: " + ", ".join(apps)
-    return [find, Function.from_callable(run_app_action)]
+    def functions(self) -> list[Function]:
+        find = Function.from_callable(self.find_app_actions)
+        find.description = (
+            "Discover actions and input schemas for an enabled app. Describe each operation "
+            "in a separate plain-language query, including prerequisite lookups. Enabled apps: "
+            + ", ".join(self._accounts) + "."
+        )
+        functions = [find, Function.from_callable(self.run_app_action)]
+        if self.approval_function_name:
+            find.description += " Call the execution tool specified by execute_with."
+            request = Function.from_callable(self.request_app_action, name=self.approval_function_name)
+            functions.append(set_tool_confirmation(request, True))
+        return functions
+
+
+def _has_input_schema(schema):
+    parameters = schema.get("input_schema")
+    return (isinstance(parameters, dict) and parameters.get("type") == "object"
+            and schema.get("hasFullSchema") is not False)
+
+
+def _schema_matches(schema, app, action):
+    toolkit = schema.get("toolkit") if isinstance(schema, dict) else None
+    return isinstance(toolkit, str) and toolkit.lower() == app and schema.get("tool_slug") == action
+
+
+def _recommendations(response, schemas):
+    results = response.get("results")
+    if not isinstance(results, list):
+        return schemas
+    ordered = {}
+    for field in ("primary_tool_slugs", "related_tool_slugs"):
+        recommendations = [result[field] for result in results
+                           if isinstance(result, dict) and isinstance(result.get(field), list)]
+        for group in zip_longest(*recommendations):
+            for action in group:
+                if isinstance(action, str) and action in schemas:
+                    ordered[action] = schemas[action]
+    return ordered | schemas
 
 
 def _mission_function(key, account, user, action, version, tool):
@@ -151,6 +335,23 @@ def _mission_function(key, account, user, action, version, tool):
     )
 
 
+async def _pinned_app_tools(key, app, version, actions):
+    if not actions:
+        return {}
+    response = await _request(key, "GET", "tools", params={
+        "tool_slugs": ",".join(actions),
+        f"toolkit_versions[{app}]": version,
+        "limit": len(actions),
+        "include_deprecated": "false",
+    })
+    items = response.get("items") if response else None
+    if not isinstance(items, list):
+        return None
+    allowed = set(actions)
+    return {tool["slug"]: tool for tool in items
+            if _valid_action(tool, app, version) and tool["slug"] in allowed}
+
+
 async def mission_app_functions(selected, accounts, verified_user):
     groups = defaultdict(list)
     for identity in selected:
@@ -164,29 +365,13 @@ async def mission_app_functions(selected, accounts, verified_user):
 
     async def load(app, version, actions):
         async with concurrency:
-            response = await _request(key, "GET", "tools", params={
-                "tool_slugs": ",".join(actions),
-                f"toolkit_versions[{app}]": version,
-                "limit": len(actions),
-                "include_deprecated": "false",
-            })
-        items = response.get("items") if response else None
-        if not isinstance(items, list):
-            return {}
-        functions = {}
-        for tool in items:
-            if not isinstance(tool, dict) or tool.get("is_deprecated"):
-                continue
-            toolkit, action = tool.get("toolkit"), tool.get("slug")
-            parameters = tool.get("input_parameters")
-            if (not isinstance(toolkit, dict) or toolkit.get("slug") != app or action not in actions
-                or tool.get("version") != version or not isinstance(parameters, dict)
-                or parameters.get("type") != "object"):
-                continue
-            functions["app", app, action, version] = _mission_function(
+            tools = await _pinned_app_tools(key, app, version, actions)
+        return {
+            ("app", app, action, version): _mission_function(
                 key, allowed_accounts[app], verified_user, action, version, tool,
             )
-        return functions
+            for action, tool in (tools or {}).items()
+        }
 
     batches = await asyncio.gather(*(
         load(app, version, actions[offset:offset + 25])
@@ -199,8 +384,9 @@ async def mission_app_functions(selected, accounts, verified_user):
 def mission_app_bundle_tools(selected, accounts, verified_user, independent, recovery):
     bundles = {identity[1]: (identity[3], policy) for identity, policy in selected.items() if identity[0] == "app_bundle"}
     if recovery.report_only or not bundles:
-        return []
+        return [], None
     key, allowed_accounts = _authorized_accounts(bundles, accounts, verified_user)
+    session = ComposioSession(key, allowed_accounts, verified_user)
     modes = {mode for _, policy in bundles.values() for mode in (policy["default"], *policy["overrides"].values())}
     modes.discard("off")
     if independent:
@@ -213,47 +399,40 @@ def mission_app_bundle_tools(selected, accounts, verified_user, independent, rec
         if bundle is None or bundle[0] != version:
             return None
         policy = bundle[1]
-        return policy["overrides"].get(action, policy["default"])
+        return selection_permission(policy["default"], policy["overrides"], action)
 
-    def matches(tool, app, action, version):
-        if not isinstance(tool, dict) or tool.get("is_deprecated"):
-            return False
-        toolkit, parameters = tool.get("toolkit"), tool.get("input_parameters")
-        return (
-            tool.get("slug") == action and tool.get("version") == version
-            and isinstance(toolkit, dict) and toolkit.get("slug") == app
-            and isinstance(parameters, dict) and parameters.get("type") == "object"
-        )
-
-    async def find_mission_app_actions(app: str, query: str) -> str:
+    async def find_mission_app_actions(app: str, queries: list[str]) -> str:
         """Find enabled actions in a Mission app. Use the returned version, schema and execution tool."""
         bundle = bundles.get(app)
         if bundle is None:
             return json.dumps({"error": "This app is outside the Mission’s selection."})
         version = bundle[0]
-        response = await _request(key, "GET", "tools", params={
-            "toolkit_slug": app, f"toolkit_versions[{app}]": version, "query": query[:240],
-            "limit": 32, "include_deprecated": "false",
-        })
-        items = response.get("items") if response else None
-        if not isinstance(items, list):
-            return json.dumps({"error": "Couldn’t look up actions for this app."})
+        try:
+            recommendations = await session.search(app, queries)
+        except AppSetupError as error:
+            return json.dumps({"error": str(error)})
+        actions = [action for action in recommendations if permission(app, action, version) in modes][:25]
+        # Sessions suggest current actions. The Mission's saved version is
+        # authoritative for the schema that is shown and the action that runs.
+        tools = await _pinned_app_tools(key, app, version, actions)
+        if tools is None:
+            return json.dumps({"error": "Couldn’t load actions in the Mission’s pinned app version."})
         results = []
-        for tool in items:
-            action = tool.get("slug") if isinstance(tool, dict) else None
-            mode = permission(app, action, version)
-            if mode not in modes or not matches(tool, app, action, version):
+        for action in actions:
+            tool = tools.get(action)
+            if tool is None:
                 continue
             result = {
                 "action": action, "version": version, "description": tool.get("description"),
                 "arguments_schema": tool["input_parameters"],
-                "execute_with": REQUEST_MISSION_APP_ACTION if mode == "ask" else "run_mission_app_action",
+                "execute_with": REQUEST_MISSION_APP_ACTION if permission(app, action, version) == "ask"
+                else "run_mission_app_action",
             }
             if len(json.dumps(result)) <= _RESULT_LIMIT // 8:
                 results.append(result)
             if len(results) == 8:
                 break
-        return json.dumps({"actions": results})
+        return _search_result(results)
 
     async def execute(mode, app, action, version, arguments):
         # Recheck the exact selection on every invocation, including a resumed
@@ -261,7 +440,7 @@ def mission_app_bundle_tools(selected, accounts, verified_user, independent, rec
         if mode not in modes or permission(app, action, version) != mode:
             return json.dumps({"error": "This action is unavailable under the Mission’s current permissions."})
         tool = await _request(key, "GET", f"tools/{action}", params={"version": version})
-        if not matches(tool, app, action, version):
+        if not _valid_action(tool, app, version) or tool["slug"] != action:
             return json.dumps({"error": "This app action is unavailable."})
         result = await _execute(key, allowed_accounts[app], verified_user, action, version, arguments)
         if result is None:
@@ -277,15 +456,17 @@ def mission_app_bundle_tools(selected, accounts, verified_user, independent, rec
         return await execute("ask", app, action, version, arguments)
 
     find = Function.from_callable(find_mission_app_actions)
-    find.description += " Mission apps: " + ", ".join(bundles) + "."
+    find.description = (
+        "Discover actions for a Mission app using one plain-language query per operation. "
+        "Use the returned version and execution tool. Mission apps: " + ", ".join(bundles) + "."
+    )
     functions = [find]
     for mode, entrypoint in (("allow", run_mission_app_action), ("ask", request_mission_app_action)):
         if mode not in modes:
             continue
         function = Function.from_callable(entrypoint)
-        function.requires_confirmation = mode == "ask"
-        function.approval_type = "required" if function.requires_confirmation else None
+        set_tool_confirmation(function, mode == "ask")
         recovery.guard_tool(function)
         recovery.hold_on_tool_error(function)
         functions.append(function)
-    return functions
+    return functions, session

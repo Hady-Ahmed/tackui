@@ -1,4 +1,5 @@
 import type { AgentRequirements } from "@/lib/agents/agents.config";
+import { canonicalApprovalPolicy, type ToolOverrides } from "@/lib/tools/permissions";
 import { getConnectorsByIds, listConnectors } from "@/lib/connectors/connector-store";
 import type { McpSelections, McpServerContract, McpSetup, McpToolContract } from "@/lib/connectors/mcp-contract";
 import { approvedMcpConnectorId, approvedMcpForUrl, listApprovedMcpServers } from "@/lib/connectors/approved-mcp";
@@ -19,7 +20,12 @@ export class CatalogMcpContractUnavailable extends Error {
   }
 }
 
-export async function resolveCatalogMcp(refs: ConnectorRefs, authorOrgId: string): Promise<ConnectorRefs> {
+export async function resolveCatalogMcp(
+  refs: ConnectorRefs,
+  authorOrgId: string,
+  askFirst: string[] = [],
+  mcpTools: Record<string, ToolOverrides> = {},
+): Promise<ConnectorRefs> {
   if (!refs.length) return [];
   const [sourceServers, curated] = await Promise.all([
     getConnectorsByIds(authorOrgId, refs.map(({ id }) => id)),
@@ -33,7 +39,28 @@ export async function resolveCatalogMcp(refs: ConnectorRefs, authorOrgId: string
     }
     return { ...server, id: approvedMcpConnectorId(server.id), serverId: server.id, sourceConnectorId: id };
   });
-  const unique = [...new Map(approved.map((server) => [server.id, server])).values()];
+  const byId = new Map<string, (typeof approved)[number]>();
+  for (const server of approved) {
+    // Two workspace bindings may point at the same curated server.
+    const previous = byId.get(server.id);
+    if (previous) {
+      const existing = mcpTools[previous.sourceConnectorId] ?? {};
+      const incoming = mcpTools[server.sourceConnectorId] ?? {};
+      if (Object.keys(existing).length || Object.keys(incoming).length) {
+        const policy = (id: string, overrides: ToolOverrides) => canonicalApprovalPolicy({
+          tools: [], connectors: askFirst.includes(id) ? ["server"] : [], mcpTools: { server: overrides },
+        });
+        if (policy(previous.sourceConnectorId, existing) !== policy(server.sourceConnectorId, incoming)) {
+          throw new CatalogMcpContractUnavailable(server.name, "This listing references the same MCP endpoint with different tool permissions. Use one binding or match their permissions before publishing.");
+        }
+      }
+    }
+    if (previous && askFirst.includes(previous.sourceConnectorId) && !askFirst.includes(server.sourceConnectorId)) {
+      continue;
+    }
+    byId.set(server.id, server);
+  }
+  const unique = [...byId.values()];
   await ensurePlatformConnectors(unique);
   return unique.map(({ id, name, serverId, sourceConnectorId }) => ({
     id, name, approvedMcp: { serverId, sourceConnectorId },
@@ -136,7 +163,40 @@ export async function bindCatalogMcp(
   return bindings;
 }
 
-export function setConfigMcpServers(config: Record<string, unknown>, refs: ConnectorRefs) {
+export function setConfigMcpServers(
+  config: Record<string, unknown>,
+  refs: ConnectorRefs,
+  approvals?: AgentRequirements["approvals"],
+) {
   if (refs.length) config.connectors = refs.map(({ id }) => id);
   else delete config.connectors;
+  if (approvals) config.tool_approvals = approvals;
+}
+
+/** Preserve approval policy when an install or repair replaces an MCP ID. */
+export function withCatalogMcpSettings(
+  requirements: AgentRequirements,
+  refs: ConnectorRefs,
+): AgentRequirements {
+  const next = { ...requirements, connectors: refs };
+  if (requirements.approvals) {
+    const previousByContract = new Map(requirements.connectors.map((ref) => [ref.catalogMcp?.id, ref.id]));
+    const approvedIds = new Set(requirements.approvals.connectors);
+    function previousId(ref: ConnectorRefs[number]) {
+      return ref.catalogMcp ? previousByContract.get(ref.catalogMcp.id) : ref.approvedMcp?.sourceConnectorId;
+    }
+    const mcpTools = Object.fromEntries(refs.flatMap((ref) => {
+      const groups = requirements.approvals?.mcpTools;
+      const overrides = groups?.[previousId(ref) ?? ref.id] ?? groups?.[ref.id];
+      return overrides ? [[ref.id, overrides]] : [];
+    }));
+    next.approvals = {
+      ...requirements.approvals,
+      connectors: refs.filter((ref) => {
+        return approvedIds.has(ref.id) || approvedIds.has(previousId(ref) ?? "");
+      }).map(({ id }) => id),
+      ...(requirements.approvals.mcpTools ? { mcpTools } : {}),
+    };
+  }
+  return next;
 }

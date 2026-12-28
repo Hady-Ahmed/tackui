@@ -246,6 +246,14 @@ describe("POST /api/agents/builder", () => {
     expect(body.error).toContain("not-a-connector");
   });
 
+  it("rejects approval settings for an unselected tool", async () => {
+    const res = await POST(post({
+      ...validBody,
+      approvals: { tools: ["composio:notion"], connectors: [] },
+    }));
+    expect(res.status).toBe(400);
+  });
+
   it("returns 402 when the org agent cap is reached", async () => {
     vi.mocked(checkAgentCountLimit).mockResolvedValue(
       NextResponse.json({ error: "Agent cap reached" }, { status: 402 }),
@@ -373,18 +381,24 @@ describe("POST /api/agents/builder", () => {
   // LAST: this file has no per-test mock clearing (see the not-called
   // assertions above), so any test that lets mockCreateComponent fire must
   // come after them. This one calls it by design.
-  it("publishes config connectors as IDS (registry keys) and registers them belt-and-braces", async () => {
+  it("publishes and stores approvals using the selected tool names and stable connector IDs", async () => {
     const row = await upsertConnector({
       orgId: testOrg,
       name: "github",
       url: "https://mcp.example.com/gh",
     });
-    const res = await POST(post({ ...validBody, connectors: ["github"] }));
+    const res = await POST(post({
+      ...validBody,
+      connectors: ["github"],
+      approvals: { tools: ["web_search"], connectors: ["github"], mcpTools: { github: { create_issue: "off" } } },
+    }));
     expect(res.status).toBe(201);
     // The published config references the connector's ID — the platform
     // registry's key namespace — never the org-facing name.
     const config = mockCreateComponent.mock.calls.at(-1)![0].config as Record<string, unknown>;
     expect(config.connectors).toEqual([row.id]);
+    const approvals = { tools: ["web_search"], connectors: [row.id], mcpTools: { [row.id]: { create_issue: "off" } } };
+    expect(config.tool_approvals).toEqual(approvals);
     expect(mockEnsurePlatformConnectors).toHaveBeenLastCalledWith([
       { id: row.id, url: row.url, name: "github" },
     ]);
@@ -393,6 +407,7 @@ describe("POST /api/agents/builder", () => {
     // name is for gate copy.
     const body = await res.json();
     const stored = await getAgent(body.id, testOrg);
+    expect(stored?.requirements?.approvals).toEqual(approvals);
     expect(stored?.requirements?.connectors).toEqual([
       { id: row.id, name: "github" },
     ]);

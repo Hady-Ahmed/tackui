@@ -455,6 +455,24 @@ describe("getAgents", () => {
       expect(decoded.scopes).toEqual(["app:user"]);
     });
 
+    it("dispatches protected builder agents to the approval route with the signed policy", async () => {
+      vi.mocked(listAgents).mockResolvedValue([
+        aguiEntry({
+          id: "b1", origin: "builder", remoteAgentId: "r1",
+          requirements: {
+            model: { provider: "ollama", id: "local", name: "Local", platformTier: false, depKey: null },
+            tools: [{ name: "add", platformFallback: false }], connectors: [],
+            approvals: { tools: ["add"], connectors: [] },
+          },
+        }),
+      ]);
+      const agents = await getAgents(new Request("http://localhost"));
+      const agent = agents.b1 as unknown as { url: string; headers: Record<string, string> };
+      expect(agent.url).toBe("http://localhost:7778/agui/r1/with-approvals");
+      const decoded = jwt.verify(agent.headers.Authorization.replace("Bearer ", ""), "test-agentos-secret") as jwt.JwtPayload;
+      expect(decoded.tool_approval_policy).toBe("5b94f612d8a435a1d53c202ae5084559e5d619177b2bb360f85069fa12f5191d");
+    });
+
     it("manual/template tokens carry no agent_id claim", async () => {
       vi.mocked(listAgents).mockResolvedValue([
         aguiEntry({ id: "ag1", authMode: "jwt", jwtSecret: TEST_SECRET, origin: "manual" }),

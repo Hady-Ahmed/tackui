@@ -277,6 +277,25 @@ describe("PATCH /api/agents/builder/[id]", () => {
     expect(res.status).toBe(400);
   });
 
+  it("preserves saved approvals on a partial patch and accepts an explicit reset", async () => {
+    const row = await upsertConnector({ orgId: testOrg, name: "team-docs", url: "https://docs.example.test/mcp" });
+    const approvals = { tools: [], connectors: [row.id] };
+    mockGetCurrentConfig.mockResolvedValue({ instructions: ["base prompt"], tool_approvals: approvals });
+    const withConnector = await createFixture({
+      requirements: { ...agent.requirements!, connectors: [{ id: row.id, name: row.name }], approvals },
+    });
+
+    const edited = await patchAgent(withConnector.id, { instructions: "New prompt" });
+    expect(edited.status).toBe(200);
+    expect(mockUpdateConfig.mock.calls.at(-1)?.[1]).toMatchObject({ tool_approvals: approvals });
+    expect((await getAgent(withConnector.id, testOrg))?.requirements?.approvals).toEqual(approvals);
+
+    const reset = await patchAgent(withConnector.id, { approvals: { tools: [], connectors: [] } });
+    expect(reset.status).toBe(200);
+    expect(mockUpdateConfig.mock.calls.at(-1)?.[1]).not.toHaveProperty("tool_approvals");
+    expect((await getAgent(withConnector.id, testOrg))?.requirements?.approvals).toBeUndefined();
+  });
+
   it("returns 404 when the AgentOS component is deleted", async () => {
     mockGetComponent.mockResolvedValue({ ...componentFixture(), deleted_at: 123 });
     const res = await patchAgent(agent.id, { name: "Renamed" });
