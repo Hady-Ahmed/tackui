@@ -365,6 +365,7 @@ See [`.env.example`](.env.example) for the full list with comments.
 | `DATABASE_URL` | Yes | Postgres connection string (e.g. `postgres://user:pass@localhost:5432/dbname`) |
 | `AGENTOS_BASE_URL` | No | Base URL of the agent builder service (e.g. `http://agent-builder:7778`). Setting this alone activates the builder; when unset the builder is disabled (builder routes return 503 and the UI shows a disabled state). No trailing slash. |
 | `AGENTOS_JWT_SECRET` | No | JWT secret shared with the agent builder (HS256). Required whenever `AGENTOS_BASE_URL` is set — the builder UI works without it, but every run fails auth at the dispatcher until the secret is configured (a boot warning is logged). In the compose stacks this same variable is fed to the builder container as its `JWT_SECRET`. |
+| `COMPOSIO_API_KEY` | No | Enables Apps for builder agents and Missions. Configure keys from the same Composio project in the web app, Mission worker, and AgentOS and set the project’s callback identity verifier. Docker Compose passes the optional key to all three services. See [Apps](docs/apps.md#enable-apps). |
 | `BETTER_AUTH_SECRET` | Yes (unless `AUTH_DISABLED=true`) | Secret for signing session cookies. Generate with `openssl rand -hex 32`. The app refuses to boot without it when auth is enabled. |
 | `BETTER_AUTH_URL` | Yes (unless `AUTH_DISABLED=true`) | Public base URL of the app (e.g. `http://localhost:3000`) |
 | `AUTH_DISABLED` | No | Set to `true` to skip login (solo mode). **Never use this in any deployment exposed to the internet or shared users.** |

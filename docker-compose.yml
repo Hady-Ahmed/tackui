@@ -94,6 +94,7 @@ services:
       DB_ENCRYPTION_KEY: ${DB_ENCRYPTION_KEY:-}
       AGENTOS_BASE_URL: ${AGENTOS_BASE_URL:-http://agent-builder:7778}
       AGENTOS_JWT_SECRET: ${AGENTOS_JWT_SECRET:-}
+      COMPOSIO_API_KEY: ${COMPOSIO_API_KEY:-}
       # Private artifact bucket (MinIO). The app proxies downloads; the
       # bucket itself is never public. Path-style addressing is required
       # for MinIO and off for S3/R2.
@@ -151,6 +152,7 @@ services:
       DB_ENCRYPTION_KEY: ${DB_ENCRYPTION_KEY:-}
       AGENTOS_BASE_URL: ${AGENTOS_BASE_URL:-http://agent-builder:7778}
       AGENTOS_JWT_SECRET: ${AGENTOS_JWT_SECRET:-}
+      COMPOSIO_API_KEY: ${COMPOSIO_API_KEY:-}
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       EMAIL_FROM: ${EMAIL_FROM:-}
       MISSION_WORKER_SENTRY_DSN: ${MISSION_WORKER_SENTRY_DSN:-}
@@ -207,6 +209,7 @@ services:
     environment:
       DATABASE_URL: postgresql://agentos:${AGENTOS_DB_PASSWORD:-agentos}@db-builder:5432/agentos
       JWT_SECRET: ${AGENTOS_JWT_SECRET:-}
+      COMPOSIO_API_KEY: ${COMPOSIO_API_KEY:-}
       AGENT_OS_HOST: 0.0.0.0
       AGENT_OS_PORT: "7778"
       SENTRY_DSN: ${AGENTOS_SENTRY_DSN:-}

@@ -35,6 +35,8 @@
  * the agent can run").
  */
 
+import { appSlugForTool } from "@/lib/integrations/composio/contract";
+import { BuilderAppsPicker } from "./apps-picker";
 import { CREDENTIALS_PAGE_LABEL } from "@/lib/credentials/label";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
@@ -1183,8 +1185,20 @@ export function BuilderForm({
           )}
         </div>
 
-        <BuilderDisclosure title="Tools" selected={form.tools.length} error={errors.tools}>
+        <BuilderAppsPicker
+          selected={form.tools.flatMap((name) => {
+            const slug = appSlugForTool(name);
+            if (!slug) return [];
+            return [{ slug, name: agent?.requirements?.tools.find((tool) => tool.name === name)?.label ?? slug }];
+          })}
+          toggle={toggleTool}
+        />
+
+        <BuilderDisclosure title="Tools" selected={form.tools.filter((name) => !appSlugForTool(name)).length} error={errors.tools}>
           <div className="space-y-2">
+            <p className="text-xs text-zinc-600 dark:text-zinc-400">
+              Add individual capabilities such as web search. Some tools require an API key.
+            </p>
             {(tools ?? []).length > 0 && (
               <input
                 type="search"

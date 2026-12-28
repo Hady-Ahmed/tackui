@@ -248,6 +248,12 @@ no Docker required, no cleanup between runs (see `vitest.config.mjs`).
   `lib/integrations/providers/<provider>.ts` and is registered in
   `providers/index.ts` — don't add provider branches to the store, routes,
   broker, or connections page. See docs/connections.md.
+- **Composio Apps use the runner’s verified account and the agent’s app
+  selection.** Only the signed-in callback may save a connected account
+  after Composio completes identity verification. An agent recipe carries
+  app metadata only. The gate owns `composio_accounts`, and AgentOS checks
+  its own stored selection against the signed run identity before it
+  exposes actions. See [Apps](docs/apps.md).
 - **AG-UI protocol spec:** https://docs.ag-ui.com — see
   [Events](https://docs.ag-ui.com/concepts/events),
   [Messages](https://docs.ag-ui.com/concepts/messages), and
@@ -308,6 +314,7 @@ full how-it-works detail this file deliberately omits:
   storage_key identity, the authz matrix, the explicit attach/detach lifecycle
   and the delete cascade, migration/backfill, the route map, the `/knowledge`
   management page
+- **`docs/apps.md`** — Composio Apps catalog, personal sign-in, and per-agent action access
 - **`docs/connections.md`** — per-user third-party OAuth connections (Etsy
   first): the BYO Seller App model, migration 0024, PKCE authorize/callback,
   the access-token broker, `requirements.tools[].connection` + run-gate

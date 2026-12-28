@@ -5,7 +5,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from "vitest";
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { useRealPostgres } from "@/lib/db/test-postgres";
 import { runMigrations } from "@/lib/db/migrate";
 import { query } from "@/lib/db/pg";
@@ -50,6 +50,7 @@ import { POST as retryPOST } from "./[id]/retry/route";
 import { POST as recoveryPOST } from "./[id]/recovery/route";
 import { POST as toolAttemptPOST } from "@/app/api/internal/missions/[id]/tool-attempts/route";
 import { POST as triggerDeliveryPOST } from "@/app/api/internal/mission-triggers/[triggerId]/route";
+import { GET as appCallbackGET } from "@/app/api/apps/callback/route";
 import { createMissionCallbackToken } from "@/lib/missions/token";
 import { POST as budgetPOST } from "./[id]/budget/route";
 import { POST as resolvePOST } from "./[id]/blockers/[bid]/resolve/route";
@@ -1860,6 +1861,43 @@ describe("connection blocker auto-resolve", () => {
 
     expect((await getMission(mission.id))?.status).toBe("blocked");
     expect(await getOpenMissionBlocker(mission.id)).not.toBeNull();
+  });
+
+  itPg("resumes only the Apps blocker when the owner completes app sign-in", async () => {
+    const app = await seedBlockedMission({
+      kind: "connection",
+      payload: { provider: "composio:etsy", providerLabel: "Etsy", code: "APP_CONNECTION_REQUIRED" },
+      tools: [{ kind: "app", source: "etsy", name: "ETSY_GET_SHOP", version: "20261211_00", permission: "ask" }],
+    });
+    const legacy = await seedBlockedMission({ kind: "connection", payload: { provider: "etsy" } });
+    const origin = "https://tackui.example";
+    const returnTo = `/app?mission=${app.mission.id}`;
+    vi.stubEnv("COMPOSIO_API_KEY", "preview-project-key");
+    vi.stubEnv("BETTER_AUTH_URL", origin);
+    const fetchMock = vi.fn((input: URL) => {
+      if (input.origin !== "https://backend.composio.dev") throw new Error("Unexpected origin");
+      if (input.pathname.endsWith("/complete_auth")) {
+        return Response.json({ connected_account_id: "ca_mission_etsy", toolkit_slug: "etsy" });
+      }
+      expect(input.searchParams.get("user_ids")).toBe(USER.id);
+      return Response.json({ items: [
+        { id: "ca_mission_etsy", user_id: USER.id, toolkit: { slug: "etsy" }, status: "ACTIVE" },
+      ] });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const result = await appCallbackGET(new NextRequest(`${origin}/api/apps/callback?session_uri=session-for-owner`, {
+        headers: { cookie: `tackui_app_return=${encodeURIComponent(returnTo)}` },
+      }));
+      expect(result.headers.get("location")).toBe(origin + returnTo);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect((await getMission(app.mission.id))?.status).toBe("queued");
+      expect(await getOpenMissionBlocker(app.mission.id)).toBeNull();
+      expect((await getMission(legacy.mission.id))?.status).toBe("blocked");
+      expect(await getOpenMissionBlocker(legacy.mission.id)).not.toBeNull();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("ignores an unknown provider", async () => {

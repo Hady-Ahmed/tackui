@@ -73,6 +73,10 @@ from agno.utils.log import log_error, log_warning
 
 from catalog_state import CatalogState
 from credentials import resolve_from_deps, reset_run_credentials, set_run_credentials
+from composio_apps import (
+    REQUEST_MISSION_APP_ACTION, AppSetupError, app_functions, is_mission_app_action, mission_app_bundle_tools,
+    mission_app_functions,
+)
 
 # Imported MODULE-style, deliberately: the knowledge factory is this file's
 # test seam — tests monkeypatch ``knowledge.build_knowledge_for`` and the
@@ -484,7 +488,7 @@ def build_mission_for_run(agent_os, mission_id, catalog, deps, component, select
         "instructions": component.get("instructions", []),
         "add_history_to_context": True,
         "num_history_runs": 10,
-        "connectors": [source for kind, source, _ in selected if kind == "connector"],
+        "connectors": [key[1] for key in selected if key[0] == "connector"],
         "tools": [
             tool for tool in component.get("tools", [])
             if (entry := catalog.fn_index.get(tool["name"])) is not None
@@ -731,10 +735,16 @@ async def _stream_component_run(
                         call = requirement.tool_execution
                         if requirement.pause_type != "confirmation" or not call or not call.tool_name or not call.tool_call_id:
                             raise ValueError("Unsupported mission approval requirement")
+                        action = mission_tool_names.get(call.tool_name, call.tool_name)
+                        args = call.tool_args
+                        if call.tool_name == REQUEST_MISSION_APP_ACTION and isinstance(args, dict) and is_mission_app_action(
+                            args.get("app"), args.get("action"), args.get("version"),
+                        ):
+                            action = args["action"]
                         confirmation_calls.append({
                             "toolCallId": call.tool_call_id,
-                            "action": mission_tool_names.get(call.tool_name, call.tool_name),
-                            "args": call.tool_args,
+                            "action": action,
+                            "args": args,
                         })
                 yield chunk
             if recovery is not None and recovery.uncertain:
@@ -969,6 +979,19 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
         if agent_and_config is None:
             raise HTTPException(status_code=404, detail="Agent not found")
         agent, stored_config, fresh_fns = agent_and_config
+        if not is_mission:
+            try:
+                verified_user = claims.get("sub") if claimed_agent_id == agent_id else None
+                fresh_fns += app_functions(
+                    stored_config.get("composio_apps"), (deps or {}).get("composio_accounts"), verified_user,
+                )
+            except AppSetupError as error:
+                return StreamingResponse(
+                    iter([encoder.encode(RunErrorEvent(
+                        type=EventType.RUN_ERROR, code="APPS_UNAVAILABLE", message=str(error),
+                    ))]),
+                    media_type="text/event-stream",
+                )
         if fresh_fns:
             agent.tools = (agent.tools or []) + fresh_fns
         # The thread id is client-supplied and becomes the session id — refuse
@@ -1046,9 +1069,22 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
                             )
                 if is_mission:
                     guard = mission_tools.mission_recovery_guard(deps)
+                    independent = bool(mission_context.get("independent_work"))
+                    try:
+                        apps = {} if guard.report_only else await mission_app_functions(
+                            selected, deps.get("composio_accounts"), claims["sub"],
+                        )
+                        bundles = mission_app_bundle_tools(
+                            selected, deps.get("composio_accounts"), claims["sub"], independent, guard,
+                        )
+                    except AppSetupError as error:
+                        yield encoder.encode(RunErrorEvent(
+                            type=EventType.RUN_ERROR, code="APPS_UNAVAILABLE", message=str(error),
+                        ))
+                        return
                     names, unavailable = enforce_mission_tools(
-                        agent, selected, catalog.fn_index, discovered, mission_fns,
-                        bool(mission_context.get("independent_work")), guard,
+                        agent, selected, catalog.fn_index, discovered, [*mission_fns, *bundles],
+                        independent, guard, apps=apps,
                     )
                     if unavailable and not guard.report_only:
                         agent.instructions = [

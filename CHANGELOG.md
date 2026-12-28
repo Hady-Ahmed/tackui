@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Added: Use multiple Apps in Missions.** Add all actions in an app at once, manage their permissions together, and connect each app independently. New app actions run automatically by default.
+- **Added: Find and connect apps from the Apps catalog.** Browse compact rows with app logos and manage connected apps at the top. The builder shows connected apps first and lets you search and select any supported app. Your connected accounts work across agents, including installed agents that ask you to connect a required app.
 - **Fixed: Remove the stray vertical scrollbar from Admin settings tabs.**
   The tabs still scroll horizontally on narrow screens.
 - **Fixed: Save separate keys for Azure OpenAI and Claude on Microsoft

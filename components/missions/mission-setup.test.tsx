@@ -12,6 +12,17 @@ function renderPicker(tools = [tool("orders", "Lookup"), tool("orders", "Update"
   initial = EMPTY_MISSION_SETUP) {
   vi.stubGlobal("fetch", vi.fn(async (path: string) => Response.json(
     path === "/api/tools" ? { tools } :
+      path === "/api/apps?view=builder" ? { enabled: true, apps: [
+        { slug: "notion", name: "Notion", description: "Workspace pages", status: "connected" },
+        { slug: "slack", name: "Slack", description: "Team messages", status: "available" },
+      ] } :
+      path === "/api/missions/apps/slack/actions" ? { actions: Array.from({ length: 167 }, (_, n) => ({
+        slug: `SLACK_ACTION_${n}`, version: "20261211_01", name: `Slack action ${n}`, description: "",
+      })) } :
+      path.startsWith("/api/missions/apps/notion/actions") ? { actions: [
+        { slug: "NOTION_FETCH_BLOCK_CONTENTS", version: "20261211_00", name: "Fetch Notion blocks", description: "Read page blocks" },
+        { slug: "NOTION_CREATE_NOTION_PAGE", version: "20261211_00", name: "Create Notion page", description: "Create a page" },
+      ] } :
       path === "/api/missions/connectors" ? { connectors: [] } :
         path === "/api/models" ? { models: [] } : { credentials: [], catalog: {} },
   )));
@@ -27,6 +38,63 @@ function renderPicker(tools = [tool("orders", "Lookup"), tool("orders", "Update"
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+
+function openApps() {
+  const details = screen.getByText("Apps", { selector: "summary span" }).closest("details")!;
+  details.open = true;
+  fireEvent(details, new Event("toggle"));
+}
+
+it("browses without selecting an app and lets users individually select and approve actions", async () => {
+  const changed = renderPicker();
+  openApps();
+  fireEvent.click(await screen.findByRole("button", { name: "Browse Notion actions" }));
+  fireEvent.change(await screen.findByRole("searchbox", { name: "Search app actions" }), { target: { value: "read" } });
+  expect(changed).not.toHaveBeenCalled();
+  expect(screen.queryByRole("checkbox", { name: "Create Notion page" })).toBeNull();
+  fireEvent.click(screen.getByRole("checkbox", { name: "Fetch Notion blocks" }));
+  const selection = { kind: "app", source: "notion", name: "NOTION_FETCH_BLOCK_CONTENTS", version: "20261211_00", permission: "allow" };
+  expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({ tools: [selection] }));
+  fireEvent.change(screen.getByRole("combobox", { name: "Permission for Fetch Notion blocks" }), { target: { value: "ask" } });
+  expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({ tools: [{ ...selection, permission: "ask" }] }));
+  fireEvent.click(screen.getByRole("button", { name: "Select all 2 actions" }));
+  expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({ tools: [{
+    kind: "app_bundle", source: "notion", name: "all_actions", version: "20261211_00", permission: "allow",
+    overrides: { NOTION_FETCH_BLOCK_CONTENTS: "ask" },
+  }] }));
+});
+
+it("adds multiple whole apps, preserves exclusions across bulk permission changes, and offers independent sign-in", async () => {
+  const changed = renderPicker();
+  openApps();
+  fireEvent.click(await screen.findByRole("button", { name: "Add Notion" }));
+  await screen.findByRole("button", { name: "Review Notion actions" });
+  fireEvent.click(screen.getByRole("button", { name: "Add Slack" }));
+  await screen.findByRole("button", { name: "Review Slack actions" });
+  const notion = { kind: "app_bundle", source: "notion", name: "all_actions", version: "20261211_00", permission: "allow", overrides: {} };
+  const slack = { ...notion, source: "slack", version: "20261211_01" };
+  expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({ tools: [notion, slack] }));
+  expect(screen.getByRole("link", { name: "Connect Slack" }).getAttribute("href")).toContain("/api/apps/slack/authorize");
+
+  fireEvent.click(screen.getByRole("button", { name: "Review Notion actions" }));
+  const excluded = await screen.findByRole<HTMLInputElement>("checkbox", { name: "Create Notion page" });
+  expect(excluded.checked).toBe(true);
+  fireEvent.click(excluded);
+  fireEvent.click(screen.getByRole("button", { name: "Browse apps" }));
+  fireEvent.change(screen.getByRole("combobox", { name: "Change permissions for all app actions" }), { target: { value: "ask" } });
+  expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({ tools: [
+    { ...notion, permission: "ask", overrides: { NOTION_CREATE_NOTION_PAGE: "off" } },
+    { ...slack, permission: "ask" },
+  ] }));
+  fireEvent.change(screen.getByRole("combobox", { name: "Change permissions for Slack actions" }), { target: { value: "allow" } });
+  expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({ tools: [
+    { ...notion, permission: "ask", overrides: { NOTION_CREATE_NOTION_PAGE: "off" } }, slack,
+  ] }));
+  fireEvent.change(screen.getByRole("combobox", { name: "Change permissions for all tools and app actions" }), { target: { value: "allow" } });
+  expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({ tools: [
+    { ...notion, overrides: { NOTION_CREATE_NOTION_PAGE: "off" } }, slack,
+  ] }));
 });
 
 it("changes one tool, one toolkit and the full selection without adding unselected tools", async () => {

@@ -785,3 +785,40 @@ describe("agentosErrorResponse non-AgentosError catch-all", () => {
     }
   });
 });
+
+describe("builder app selections", () => {
+  const model: AgentosModel = {
+    provider: "ollama", id: "local", name: "Local", platform_tier: false, requires_key: false,
+    dep_key: null,
+  };
+  const github: AgentosTool = {
+    name: "composio:github",
+    label: "GitHub",
+    toolkit: "composio:github",
+    connection: "composio:github",
+    requires_key: null,
+    fallback_env: null,
+    platform_fallback: false,
+    credentials: [],
+  };
+  const spec = {
+    name: "Project agent",
+    instructions: "Work on issues",
+    tools: [{ name: github.name }],
+    connectorIds: [],
+    connectors: [],
+  };
+
+  it("stores the app selection without credentials and restores it into the requirements snapshot", () => {
+    const config = buildComponentConfig("agent", spec, model, [github]);
+    expect(config.composio_apps).toEqual([{ slug: "github", name: "GitHub" }]);
+    expect(config).not.toHaveProperty("tools");
+    const requirements = buildRequirements(spec, model, [github]);
+    expect(requirements.tools[0]).toMatchObject({ name: github.name, connection: github.connection });
+    expect(deriveRequirementsFromConfig(config, [model], [], new Map())).toEqual(requirements);
+  });
+
+  it("rejects app selections outside the catalog", () => {
+    expect(() => buildComponentConfig("agent", spec, model, [])).toThrow(BuilderValidationError);
+  });
+});

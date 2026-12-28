@@ -9,6 +9,7 @@ import { useAuthConfig } from "@/lib/auth/use-auth-config";
 import { CREDENTIALS_PAGE_LABEL } from "@/lib/credentials/label";
 
 const accountLinks = [
+  { href: "/app/apps?from=account", label: "Apps", description: "Find apps and connect accounts your agents can use." },
   { href: "/app/credentials?from=account", label: CREDENTIALS_PAGE_LABEL, description: "Personal keys and tokens your agents use." },
   { href: "/app/connections?from=account", label: "Connections", description: "External accounts your agents can use." },
 ];

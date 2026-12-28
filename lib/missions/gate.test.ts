@@ -50,6 +50,23 @@ describe("mapRunGateBlocker", () => {
     });
   });
 
+  it("keeps an Apps OAuth blocker distinct from a legacy provider with the same name", () => {
+    const draft = mapRunGateBlocker({
+      kind: "connection",
+      code: "APP_CONNECTION_REQUIRED",
+      message: "Connect your Etsy account.",
+      provider: "etsy",
+      providerLabel: "Etsy",
+      meta: { authUrl: "/api/apps/etsy/authorize" },
+    });
+    expect(draft.title).toBe("Connect Etsy");
+    expect(draft.payload).toMatchObject({
+      provider: "composio:etsy",
+      authUrl: "/api/apps/etsy/authorize",
+      code: "APP_CONNECTION_REQUIRED",
+    });
+  });
+
   it("maps connector/tool blockers and input blockers", () => {
     const tool = mapRunGateBlocker({
       kind: "tool",

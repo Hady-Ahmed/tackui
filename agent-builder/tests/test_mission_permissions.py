@@ -23,7 +23,7 @@ def tool(name, effects=None, **kwargs):
     return Function(name=name, entrypoint=handler, skip_entrypoint_processing=True, **kwargs)
 
 
-def surface(*, tools=None, remote=None, selected=None, independent=False, report_only=False):
+def surface(*, tools=None, remote=None, selected=None, independent=False, report_only=False, apps=None):
     agent = SimpleNamespace(tools=tools)
     toolkit = Toolkit(name="remote")
     toolkit.async_functions = {fn.name: fn for fn in remote or []}
@@ -34,7 +34,7 @@ def surface(*, tools=None, remote=None, selected=None, independent=False, report
     )
     names, unavailable = enforce_mission_tools(
         agent, selected or {}, {fn.name: SimpleNamespace(module="catalog") for fn in tools or []},
-        {"orders": toolkit}, [REPORT], independent, recovery,
+        {"orders": toolkit}, [REPORT], independent, recovery, apps=apps,
     )
     return agent, names, unavailable
 
@@ -111,3 +111,24 @@ def test_duplicate_selection_is_rejected():
     selection = {"kind": "connector", "source": "orders", "name": "write", "permission": "ask"}
     with pytest.raises(ValueError):
         parse_selected_tools([selection, selection])
+
+
+async def test_mission_app_approval_cannot_resume_with_a_different_version():
+    selection = {"kind": "app", "source": "notion", "name": "NOTION_FETCH_BLOCK_CONTENTS",
+                 "version": "20251201_00", "permission": "ask"}
+    old = next(iter(parse_selected_tools([selection])))
+    current = parse_selected_tools([{**selection, "version": "20251202_00"}])
+    new = next(iter(current))
+    action = tool(selection["name"])
+    agent, _, _ = surface(selected=current, apps={new: action})
+    parked = ToolExecution(
+        tool_name=mission_function_name(old), tool_call_id="parked", confirmed=True, requires_confirmation=True,
+    )
+    allowed = {fn.name: fn for fn in await agent.aget_tools(run_response=SimpleNamespace(tools=[parked]))}
+    assert parked.confirmed is False
+    assert allowed[parked.tool_name].entrypoint is not action.entrypoint
+    assert allowed[mission_function_name(new)].requires_confirmation
+    independent, _, _ = surface(selected=current, apps={new: action}, independent=True)
+    assert [fn.name for fn in await independent.aget_tools()] == ["mission_report"]
+    with pytest.raises(ValueError):
+        parse_selected_tools([{**selection, "version": "latest"}])

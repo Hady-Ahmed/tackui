@@ -135,6 +135,7 @@ const TOMBSTONE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
  */
 export const UNCONDITIONAL_RESERVED_DEP_KEYS = [
   "mcp_connectors",
+  "composio_accounts",
   "mission_context",
   "mission_callback_token",
 ] as const;
