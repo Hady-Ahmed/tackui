@@ -9,7 +9,7 @@ const tool = (toolkit: string, name: string) => ({
 });
 
 function renderPicker(tools = [tool("orders", "Lookup"), tool("orders", "Update"), tool("files", "Archive"), tool("files", "Find")],
-  initial = EMPTY_MISSION_SETUP) {
+  initial = EMPTY_MISSION_SETUP, connectors: { id: string; name: string; tools: { name: string }[] }[] = []) {
   vi.stubGlobal("fetch", vi.fn(async (path: string) => Response.json(
     path === "/api/tools" ? { tools } :
       path === "/api/apps?view=builder" ? { enabled: true, apps: [
@@ -23,7 +23,7 @@ function renderPicker(tools = [tool("orders", "Lookup"), tool("orders", "Update"
         { slug: "NOTION_FETCH_BLOCK_CONTENTS", version: "20261211_00", name: "Fetch Notion blocks", description: "Read page blocks" },
         { slug: "NOTION_CREATE_NOTION_PAGE", version: "20261211_00", name: "Create Notion page", description: "Create a page" },
       ] } :
-      path === "/api/missions/connectors" ? { connectors: [] } :
+      path === "/api/missions/connectors" ? { connectors } :
         path === "/api/models" ? { models: [] } : { credentials: [], catalog: {} },
   )));
   const onChange = vi.fn();
@@ -87,7 +87,11 @@ it("adds multiple whole apps, preserves exclusions across bulk permission change
     { ...notion, permission: "ask", overrides: { NOTION_CREATE_NOTION_PAGE: "off" } },
     { ...slack, permission: "ask" },
   ] }));
-  fireEvent.change(screen.getByRole("combobox", { name: "Change permissions for Slack actions" }), { target: { value: "allow" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review Slack actions" }));
+  const slackBulk = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Change permissions for all included Slack actions" });
+  expect(slackBulk.value).toBe("ask");
+  fireEvent.change(slackBulk, { target: { value: "allow" } });
+  expect(slackBulk.value).toBe("allow");
   expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({ tools: [
     { ...notion, permission: "ask", overrides: { NOTION_CREATE_NOTION_PAGE: "off" } }, slack,
   ] }));
@@ -110,7 +114,7 @@ it("changes one tool, one toolkit and the full selection without adding unselect
     { kind: "toolkit", source: "files", name: "Archive", permission: "ask" },
   ] }));
 
-  fireEvent.change(screen.getByLabelText("Selected Files tools"), { target: { value: "allow" } });
+  fireEvent.change(screen.getByLabelText("Change permissions for all included Files tools"), { target: { value: "allow" } });
   expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({ tools: [
     { kind: "toolkit", source: "orders", name: "Lookup", permission: "allow" },
     { kind: "toolkit", source: "files", name: "Archive", permission: "allow" },
@@ -127,6 +131,45 @@ it("changes one tool, one toolkit and the full selection without adding unselect
   fireEvent.change(search, { target: { value: "" } });
   expect((screen.getByRole<HTMLInputElement>("checkbox", { name: "Update" })).checked).toBe(false);
   expect((screen.getByRole<HTMLInputElement>("checkbox", { name: "Find" })).checked).toBe(false);
+});
+
+it("shows mixed app permissions and updates only included actions", async () => {
+  const changed = renderPicker();
+  openApps();
+  fireEvent.click(await screen.findByRole("button", { name: "Add Notion" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Review Notion actions" }));
+  const bulk = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Change permissions for all included Notion actions" });
+  expect(bulk.value).toBe("allow");
+  fireEvent.change(screen.getByRole("combobox", { name: "Permission for Create Notion page" }), { target: { value: "ask" } });
+  expect(bulk.selectedOptions[0].textContent).toBe("Mixed permissions");
+  fireEvent.click(screen.getByRole("checkbox", { name: "Create Notion page" }));
+  fireEvent.change(bulk, { target: { value: "ask" } });
+  expect(bulk.value).toBe("ask");
+  expect(changed.mock.lastCall?.[0].tools).toEqual([
+    expect.objectContaining({ permission: "ask", overrides: { NOTION_CREATE_NOTION_PAGE: "off" } }),
+  ]);
+});
+
+it("changes selected MCP tools in bulk, including those hidden by search", async () => {
+  const changed = renderPicker(undefined, EMPTY_MISSION_SETUP, [{
+    id: "workspace-docs", name: "Workspace docs",
+    tools: [{ name: "Search docs" }, { name: "Publish docs" }, { name: "Delete docs" }],
+  }]);
+  fireEvent.click(await screen.findByRole("button", { name: "Expand Workspace docs" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Search docs" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Publish docs" }));
+  fireEvent.change(screen.getByLabelText("Permission for Search docs"), { target: { value: "allow" } });
+  const bulk = screen.getByRole<HTMLSelectElement>("combobox", { name: "Change permissions for all included Workspace docs tools" });
+  expect(bulk.selectedOptions[0].textContent).toBe("Mixed permissions");
+  fireEvent.change(screen.getByRole("searchbox", { name: "Search tools" }), { target: { value: "Search docs" } });
+  expect(screen.queryByRole("checkbox", { name: "Publish docs" })).toBeNull();
+  expect(bulk.selectedOptions[0].textContent).toBe("Mixed permissions");
+  fireEvent.change(bulk, { target: { value: "allow" } });
+  expect(bulk.value).toBe("allow");
+  expect(changed.mock.lastCall?.[0].tools).toEqual([
+    { kind: "connector", source: "workspace-docs", name: "Search docs", permission: "allow" },
+    { kind: "connector", source: "workspace-docs", name: "Publish docs", permission: "allow" },
+  ]);
 });
 
 it("selects the current toolkit and keeps newly discovered functions unchecked on reopen", async () => {

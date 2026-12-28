@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Added: Approval settings for builder chat.** Choose **Allow automatically** or **Ask first** for individual app actions, built-in tools, and MCP tools. Change permissions in bulk per app, toolkit, or MCP server in the builder and Mission Plan. Review pending calls in Chat.
+- **Changed: Use Composio Sessions to find app actions in builder chat and Missions.** Chat runs actions through the same Session. Missions run actions at the saved app version with the owner's connection and approval rules. AgentOS's Composio key needs Session management and Session tool execution permissions.
 - **Added: Use multiple Apps in Missions.** Add all actions in an app at once, manage their permissions together, and connect each app independently. New app actions run automatically by default.
 - **Added: Find and connect apps from the Apps catalog.** Browse compact rows with app logos and manage connected apps at the top. The builder shows connected apps first and lets you search and select any supported app. Your connected accounts work across agents, including installed agents that ask you to connect a required app.
 - **Fixed: Remove the stray vertical scrollbar from Admin settings tabs.**

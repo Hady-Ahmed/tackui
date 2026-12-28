@@ -818,6 +818,13 @@ describe("builder app selections", () => {
     expect(deriveRequirementsFromConfig(config, [model], [], new Map())).toEqual(requirements);
   });
 
+  it("round-trips app approvals through the published config", () => {
+    const approvals = { tools: [], connectors: [], appActions: { [github.name]: { GITHUB_CREATE_ISSUE: "ask" as const } } };
+    const config = buildComponentConfig("agent", { ...spec, approvals }, model, [github]);
+    expect(config.tool_approvals).toEqual(approvals);
+    expect(deriveRequirementsFromConfig(config, [model], [], new Map())?.approvals).toEqual(approvals);
+  });
+
   it("rejects app selections outside the catalog", () => {
     expect(() => buildComponentConfig("agent", spec, model, [])).toThrow(BuilderValidationError);
   });

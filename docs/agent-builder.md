@@ -402,6 +402,27 @@ keys, their budget, and the palette now groups by toolkit with an info
 note on the Tools header explaining the context/cost tradeoff), while
 `BUILDER_CONNECTORS_MAX` keeps the tools cap's 10 for MCP servers.
 
+### Chat tool approvals
+
+Each selected app, toolkit, and MCP server has a bulk permission. Open **Actions**
+for an app, expand a toolkit, or open **Tools** for an MCP server to set **Allow
+automatically** or **Ask first** on individual items. Clear an item's checkbox
+to exclude it. A bulk change applies to every included item in that group,
+including items hidden by search. The bulk selector shows **Mixed permissions**
+when included items differ. Existing agents without saved permissions and new
+selections use automatic execution by default.
+
+**Ask first** stops before the call runs and shows its inputs on the Chat
+approval card. The user can approve or deny each pending call. AgentOS
+continues the saved call with its original arguments and rechecks the current
+permission. For an App it also checks that the same personal account is still
+connected. If the saved call is no longer available, the user can ask the agent
+to try again.
+
+The builder saves approval settings with the published component and the local
+requirements snapshot. Protected runs use an AgentOS endpoint that requires
+the saved settings to match the policy in the signed run token.
+
 ## Create flow — `POST /api/agents/builder`
 
 Member-accessible (any signed-in org member; unlike the admin
@@ -1317,7 +1338,7 @@ carries that state), so the permanent-looking copy never contradicts it.
 
 ## Apps
 
-The builder’s **Apps** section selects Composio apps for a chat agent. Connected apps appear first, and search includes apps the author has yet to connect. **Selected only** shows the apps included in the agent. The stored component carries app slugs and labels. The requirements snapshot carries the same selection, including when a recipe is copied into the catalog. Chat blocks before the run when the runner needs to connect one of those apps. [Apps setup and run boundary](apps.md).
+The builder’s **Apps** section selects Composio apps for a chat agent. Connected apps appear first, and search includes apps the author has yet to connect. **Selected only** shows the apps included in the agent. The stored component carries app slugs and labels. The requirements snapshot carries the same selection, including when a recipe is copied into the catalog. Chat blocks before the run when the runner needs to connect one of those apps. When the model first looks up an action, AgentOS opens a Composio Session scoped to the selected apps and the runner's verified connections. It closes the Session after the run. [Apps setup and run boundary](apps.md).
 
 ## MCP servers — `lib/connectors/connector-store.ts`
 

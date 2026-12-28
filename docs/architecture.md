@@ -558,6 +558,9 @@ records the user's choice separately from the result of the resumed tool.
 Denied decisions use a red circle with a slash and a visible **Denied** label.
 The activity plays back with the conversation. For older runs the runner
 reconstructs the same row from the recorded interrupt and resume input.
+Builder agents use this flow for [Ask first settings](agent-builder.md#chat-tool-approvals).
+If Agno pauses with several requests, Chat shows one card per call and sends the
+decisions together.
 
 ### Chat markdown tables + the Streamdown attribute bug
 

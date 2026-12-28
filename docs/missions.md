@@ -42,6 +42,10 @@ Open **Actions** to exclude actions or change a specific permission.
 **App permissions** sets the permission for all selected actions in one app,
 and **All app permissions** applies to every selected app. These controls
 preserve exclusions. Browsing a service also lets you select actions individually.
+For whole-app selections, the Mission looks up actions for its goal in a
+Composio Session scoped to the selected apps and the owner's accounts. AgentOS
+filters the results by the saved permissions and loads action schemas at the
+pinned app version.
 Each app uses the same personal connection as builder chat. If the Mission
 owner still needs to connect, a connection card opens before execution.
 Use **Connect account** to sign in and resume, or **Check again** after
@@ -571,6 +575,13 @@ before checking again.
 
 ## Tool approvals
 
+Mission Plan uses the same permission controls as the agent builder. Each app,
+toolkit, and MCP server has a bulk selector and individual permissions. A bulk
+change applies to every included item in the group, including items hidden by
+search. The selector shows **Mixed permissions** when included items differ.
+New toolkit and MCP tool selections start with **Ask first**. New app actions
+start with **Allow automatically**.
+
 AgentOS builds a fresh execution agent for each cycle and binds tool
 functions to their toolkit, connector, or pinned app action identity. A tool must be
 explicitly selected and present after discovery. Newly discovered functions
@@ -598,7 +609,10 @@ The dispatcher keeps `mission_report`, `recall_mission_memory`, and
   `resume_paused_run`. AgentOS resolves each call against the current
   selection and discovery. Removing or deselecting a tool prevents an
   accepted call from executing, even if another connector exposes a function
-  with the same name. Accept continues eligible calls. Denial returns a
+  with the same name. An approved App action runs with the Mission owner's
+  verified connection and the pinned version in the original call. Changing
+  that version or excluding the action prevents the parked call from executing.
+  Accept continues eligible calls. Denial returns a
   tool result the model can react to, so it can propose a safe alternative
   rather than retrying the write. The resume charges budget once. If other
   cycles ran in the meantime, the continuation is linked to the original

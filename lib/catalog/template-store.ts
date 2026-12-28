@@ -1,6 +1,7 @@
 import { appSlugForTool } from "@/lib/integrations/composio/contract";
 import { query, withTransaction, type PgQueryable } from "@/lib/db/pg";
 import { withKeyedLock } from "@/lib/db/keyed-lock";
+import { approvalPolicyMatches } from "@/lib/tools/permissions";
 import { decryptSecret, encryptSecret } from "@/lib/crypto/encrypt";
 import { logError } from "@/lib/log/error";
 import {
@@ -45,7 +46,7 @@ import { providerForDepKey } from "@/lib/credentials/catalog";
 import { prettifyProviderLabel } from "@/lib/credentials/label";
 import { resolveOpenReportsForListingIn } from "./report-store";
 import { catalogMcpEligibility } from "./mcp-publication";
-import { resolveCatalogMcp, setConfigMcpServers } from "./mcp-setup";
+import { resolveCatalogMcp, setConfigMcpServers, withCatalogMcpSettings } from "./mcp-setup";
 import { z } from "zod";
 import type {
   AgentTemplate,
@@ -1961,7 +1962,7 @@ async function readBuilderSourceSnapshot(
     throw new BuilderSourceUnavailableError(listing.id);
   }
   const config = await getAgentosCurrentConfig(source.remoteAgentId);
-  if (!config) {
+  if (!config || !approvalPolicyMatches(config.tool_approvals, source.requirements.approvals)) {
     throw new BuilderSourceUnavailableError(listing.id);
   }
   return { source, component, config, ref: knowledgeRefOf(config) };
@@ -2105,10 +2106,10 @@ export async function installBuilderTemplate(
   const { ref } = snapshot;
   const sourceRequirements = snapshot.source.requirements!;
   const requirements = sourceRequirements.connectors.length
-    ? {
-        ...sourceRequirements,
-        connectors: await resolveCatalogMcp(sourceRequirements.connectors, snapshot.source.orgId),
-      }
+    ? withCatalogMcpSettings(sourceRequirements, await resolveCatalogMcp(
+        sourceRequirements.connectors, snapshot.source.orgId, sourceRequirements.approvals?.connectors,
+        sourceRequirements.approvals?.mcpTools,
+      ))
     : sourceRequirements;
 
   // The capability signal is read ONLY when the config references a corpus
@@ -2304,7 +2305,7 @@ export async function installBuilderTemplate(
       id: remoteAgentId,
       name: listing.name,
     };
-    setConfigMcpServers(config, requirements.connectors);
+    setConfigMcpServers(config, requirements.connectors, requirements.approvals);
     if (kbState === "none") {
       delete config.knowledge;
     } else {

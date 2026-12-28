@@ -522,7 +522,7 @@ def test_mcp_teardown_survives_request_cancellation(app, client, monkeypatch):
         first_chunk = asyncio.Event()
         body_sent = asyncio.Event()
 
-        async def hang_stream(agent, run_input, user_id=None, deps=None):
+        async def hang_stream(agent, run_input, user_id=None, deps=None, **approval_context):
             # One real event through the real encoder, then hang mid-stream
             # until the (simulated disconnect) cancellation arrives.
             yield RunStartedEvent(thread_id=run_input.thread_id, run_id=run_input.run_id)

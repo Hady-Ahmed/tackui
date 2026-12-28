@@ -6,6 +6,7 @@
 // demanded, re-add the column + adapter in the same migration as its
 // config fields.
 
+import type { BuilderApprovals } from "@/lib/tools/permissions";
 import type { RequiredPlan } from "@/lib/catalog/catalog.config";
 import type { McpServerContract } from "@/lib/connectors/mcp-contract";
 
@@ -46,6 +47,7 @@ export type AgentOrigin = (typeof AGENT_ORIGINS)[number];
  * AgentOS round-trip.
  */
 export interface AgentRequirements {
+  approvals?: BuilderApprovals;
   /**
    * Model requirements snapshot — sourced from the platform models catalog
    * at create/update time. `requiresKey` mirrors the catalog's wire field:

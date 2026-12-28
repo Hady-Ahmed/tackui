@@ -193,6 +193,10 @@ those fields are omitted from the update.
 
 ## Builder-origin installs (owned copies, #412)
 
+Installed builder agents keep the author's chat approval settings, including
+the permission for an MCP server when that server is rebound during install
+or sync.
+
 Installing a builder-origin listing through the same
 `POST /api/catalog/[id]/install` endpoint creates an **owned copy** in the
 installer's org — never a managed reference. The copy is a real

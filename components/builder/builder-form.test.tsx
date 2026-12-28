@@ -778,9 +778,37 @@ describe("BuilderForm — the Tools palette name spans (#483, #619)", () => {
     expect(toolChecks().every((c) => !c.checked)).toBe(true);
   });
 
-  it("connector rows give the name and URL their own lines — the name keeps its full text in the DOM", () => {
+  it("updates a toolkit's selected tools in bulk, including selections hidden by search", () => {
+    render(<BuilderForm {...builderProps({ tools: [
+      ...TOOLKIT_TOOLS,
+      { ...TOOLKIT_TOOLS[0], name: "tavily_map", label: "Map pages" },
+    ] })} />);
+    fireEvent.click(screen.getByText("Tools", { selector: "summary span" }));
+    fireEvent.click(screen.getByRole("button", { name: "Expand Tavily" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Extract (Tavily)" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Web search (Tavily)" }));
+    const bulk = screen.getByRole<HTMLSelectElement>("combobox", { name: "Change permissions for all included Tavily tools" });
+    expect(bulk.value).toBe("allow");
+    fireEvent.change(screen.getByRole("combobox", { name: "Permission for Extract (Tavily)" }), { target: { value: "ask" } });
+    expect(bulk.selectedOptions[0].textContent).toBe("Mixed permissions");
+
+    const search = screen.getByRole("searchbox", { name: "Search tools" });
+    fireEvent.change(search, { target: { value: "Extract" } });
+    expect(screen.queryByRole("checkbox", { name: "Web search (Tavily)" })).toBeNull();
+    expect(bulk.selectedOptions[0].textContent).toBe("Mixed permissions");
+    fireEvent.change(bulk, { target: { value: "ask" } });
+    expect(bulk.value).toBe("ask");
+    fireEvent.change(search, { target: { value: "" } });
+    expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Permission for Web search (Tavily)" }).value).toBe("ask");
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Map pages" }).checked).toBe(false);
+  });
+
+  it("keeps the full connector name visible and puts its one bulk permission control inside Tools", async () => {
     const connectorName = "context7-docs-server";
     const connectorUrl = "https://mcp.context7.com/mcp";
+    vi.stubGlobal("fetch", vi.fn().mockImplementation((url: string) => Promise.resolve(Response.json(
+      url.endsWith("/tools") ? { tools: [{ name: "search_docs" }] } : {},
+    ))));
     render(
       <BuilderForm
         {...builderProps({
@@ -805,6 +833,16 @@ describe("BuilderForm — the Tools palette name spans (#483, #619)", () => {
     fireEvent.click(summary);
     fireEvent.click(screen.getByRole("checkbox", { name: new RegExp(connectorName) }));
     expect(summary.textContent).toContain("1 selected");
+    expect(screen.queryByRole("combobox", { name: `Permission for ${connectorName}` })).toBeNull();
+    const disclosure = screen.getByLabelText(`Review ${connectorName} tools`).closest("details")!;
+    await act(async () => { disclosure.open = true; });
+    const bulk = screen.getByRole<HTMLSelectElement>("combobox", { name: `Change permissions for all included ${connectorName} tools` });
+    const toolPermission = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Permission for search_docs" });
+    expect(toolPermission.value).toBe("allow");
+    expect(bulk.value).toBe("allow");
+    fireEvent.change(bulk, { target: { value: "ask" } });
+    expect(bulk.value).toBe("ask");
+    expect(toolPermission.value).toBe("ask");
     const name = screen.getByText(connectorName);
     const url = screen.getByText(connectorUrl);
     const row = name.closest("label")!;

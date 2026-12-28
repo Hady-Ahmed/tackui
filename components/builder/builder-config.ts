@@ -13,6 +13,10 @@
  * send one).
  */
 
+import type { AgentRequirements } from "@/lib/agents/agents.config";
+import { canonicalApprovalPolicy, hasBuilderPolicy, type BuilderApprovals } from "@/lib/tools/permissions";
+import { prettifyProviderLabel as prettySlug } from "@/lib/credentials/label";
+
 /** One model from GET /api/models (the AgentOS platform catalog). */
 export interface PlatformModel {
   provider: string;
@@ -91,6 +95,30 @@ export interface BuilderFormState {
   model: { provider: string; id: string } | null;
   tools: string[];
   connectors: string[];
+  approvals?: BuilderApprovals;
+}
+
+export function builderFormApprovals(requirements?: AgentRequirements | null): BuilderApprovals | undefined {
+  const approvals = requirements?.approvals;
+  if (!approvals) return undefined;
+  return {
+    ...approvals,
+    connectors: requirements.connectors.filter(({ id }) => approvals.connectors.includes(id)).map(({ name }) => name),
+    ...(approvals.mcpTools ? { mcpTools: Object.fromEntries(requirements.connectors.flatMap(({ id, name }) =>
+      approvals.mcpTools?.[id] ? [[name, approvals.mcpTools[id]]] : [],
+    )) } : {}),
+  };
+}
+
+export function withoutSelections(form: BuilderFormState, kind: "tools" | "connectors", names: string[]): BuilderFormState {
+  const selections = form[kind].filter((name) => !names.includes(name));
+  if (!form.approvals) return { ...form, [kind]: selections };
+  const policy = { ...form.approvals, [kind]: form.approvals[kind].filter((name) => !names.includes(name)) };
+  const group = kind === "tools" ? "appActions" : "mcpTools";
+  if (policy[group]) {
+    policy[group] = Object.fromEntries(Object.entries(policy[group]).filter(([name]) => !names.includes(name)));
+  }
+  return { ...form, [kind]: selections, approvals: policy };
 }
 
 /** The POST /api/agents/builder body shape (zod-validated server-side). */
@@ -101,6 +129,7 @@ export interface BuilderCreateWire {
   model: { provider: string; id: string };
   tools: { name: string }[];
   connectors: string[];
+  approvals?: BuilderApprovals;
 }
 
 /**
@@ -117,6 +146,7 @@ export type BuilderUpdateWire = {
   model?: { provider: string; id: string };
   tools?: { name: string }[];
   connectors?: string[];
+  approvals?: BuilderApprovals;
 };
 
 /** Models grouped by provider, sorted by provider then model id. */
@@ -260,7 +290,6 @@ export function staleModelCopy(
  * fallback matches the catalog's labels exactly, "openai" → "OpenAI"
  * included). */
 export { prettifyProviderLabel as prettySlug } from "@/lib/credentials/label";
-import { prettifyProviderLabel as prettySlug } from "@/lib/credentials/label";
 
 export function providerMeta(
   catalog: CredentialCatalog,
@@ -451,6 +480,12 @@ export function groupToolsByToolkit(
   ];
 }
 
+export function searchToolkitGroups(tools: BuilderToolOption[], query: string) {
+  return groupToolsByToolkit(tools)
+    .map((group) => ({ ...group, all: group.tools, tools: filterTools(group.tools, query) }))
+    .filter((group) => group.tools.length > 0);
+}
+
 /**
  * Palette search — case-insensitive substring match on the label (the
  * human-facing name), the description (the summary text — arg/return
@@ -513,6 +548,7 @@ export function buildCreatePayload(form: BuilderFormState): BuilderCreateWire {
     model: form.model ?? { provider: "", id: "" },
     tools: form.tools.map((name) => ({ name })),
     connectors: form.connectors,
+    ...(hasBuilderPolicy(form.approvals) ? { approvals: form.approvals } : {}),
   };
 }
 
@@ -567,6 +603,10 @@ export function buildUpdatePayload(
     [...form.connectors].sort().join(",") !== [...original.connectors].sort().join(",")
   )
     patch.connectors = form.connectors;
+  const approvals = form.approvals ?? { tools: [], connectors: [] };
+  if (canonicalApprovalPolicy(approvals) !== canonicalApprovalPolicy(original.approvals)) {
+    patch.approvals = approvals;
+  }
   return patch;
 }
 

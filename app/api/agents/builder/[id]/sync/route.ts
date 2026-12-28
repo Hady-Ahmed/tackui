@@ -56,6 +56,7 @@
  * pinned amendment). No SSRF guard: nothing here accepts a backend URL.
  */
 import { NextResponse } from "next/server";
+import { approvalPolicyMatches } from "@/lib/tools/permissions";
 import { z } from "zod";
 import { getAgent, stampAgentComponentVersion, toPublicAgent } from "@/lib/agents/agent-store";
 import {
@@ -93,6 +94,7 @@ import {
   legacyMcpContracts,
   resolveCatalogMcp,
   setConfigMcpServers,
+  withCatalogMcpSettings,
 } from "@/lib/catalog/mcp-setup";
 
 /** The gate copy for every "the source can't be synced" state — the
@@ -349,6 +351,9 @@ export async function POST(
     id: row.remoteAgentId,
     name: row.name,
   };
+  if (!approvalPolicyMatches(nextConfig.tool_approvals, recipe.approvals)) {
+    return NextResponse.json({ error: "This agent's approval settings are updating. Try again shortly." }, { status: 409 });
+  }
   if (!repairMcp) {
     delete nextConfig.knowledge;
     if (installerRef) nextConfig.knowledge = installerRef;
@@ -381,11 +386,10 @@ export async function POST(
             current: recipe.connectors, selections: mcpServers, requireChoice: true,
           }),
         ]
-      : await resolveCatalogMcp(recipe.connectors, listing.authorOrgId);
-    setConfigMcpServers(nextConfig, connectors);
-    nextRequirements = repairMcp
-      ? { ...recipe, connectors }
-      : syncRequirementsSnapshot({ ...recipe, connectors }, knowledge);
+      : await resolveCatalogMcp(recipe.connectors, listing.authorOrgId, recipe.approvals?.connectors, recipe.approvals?.mcpTools);
+    const bound = withCatalogMcpSettings(recipe, connectors);
+    setConfigMcpServers(nextConfig, connectors, bound.approvals);
+    nextRequirements = repairMcp ? bound : syncRequirementsSnapshot(bound, knowledge);
   } catch (err) {
     if (err instanceof CatalogMcpSetupRequired) {
       return NextResponse.json({ code: "MCP_SETUP_REQUIRED", error: err.message, mcpSetup: err.setup }, { status: 409 });

@@ -39,6 +39,7 @@
  *    history flags must always be present (sessions live Agno-side).
  */
 
+import { builderApprovalsSchema, hasBuilderPolicy, type BuilderApprovals } from "@/lib/tools/permissions";
 import jwt from "jsonwebtoken";
 import { z } from "zod";
 import { isDeepStrictEqual } from "node:util";
@@ -602,6 +603,7 @@ export async function copyKnowledgeCorpus(
 /* ---------------------------------------------------------------------- */
 
 const builderCreateFields = {
+  approvals: builderApprovalsSchema.optional(),
   name: z.string().trim().min(1).max(100),
   description: z.string().trim().min(1).max(300),
   /** System prompt — stored as the config's single instructions entry. */
@@ -649,6 +651,7 @@ export const builderUpdateBodySchema = z
     instructions: builderCreateFields.instructions.optional(),
     model: builderCreateFields.model.optional(),
     tools: builderCreateFields.tools.optional(),
+    approvals: builderCreateFields.approvals,
     connectors: builderCreateFields.connectors.optional(),
     knowledgeBase: z.object({
       id: z.string().min(1).max(200).nullable(),
@@ -693,6 +696,39 @@ export function resolveBuilderModel(
  * validation error; parameters json-schemas come from the catalog, never
  * the wire.
  */
+/** Translate workspace names from the form to the stable IDs used at runtime. */
+export function resolveBuilderApprovals(
+  requested: BuilderApprovals | undefined,
+  saved: BuilderApprovals | undefined,
+  tools: { name: string }[],
+  connectors: { id: string; name: string }[],
+): BuilderApprovals | undefined {
+  const toolNames = new Set(tools.map(({ name }) => name));
+  const connectorKeys = new Map(connectors.map(({ id, name }) => [requested ? name : id, id]));
+  const source = requested ?? saved;
+  if (!source) return undefined;
+  const selectedTools = [...new Set(source.tools.filter((name) => toolNames.has(name)))];
+  const selectedConnectors = [...new Set(source.connectors.flatMap((key) => connectorKeys.get(key) ?? []))];
+  const appActions = Object.entries(source.appActions ?? {}).filter(([name]) => toolNames.has(name));
+  const mcpTools = Object.entries(source.mcpTools ?? {}).flatMap(([name, overrides]) => {
+    const id = connectorKeys.get(name);
+    return id === undefined ? [] : [[id, overrides] as const];
+  });
+  if (requested && (selectedTools.length !== new Set(source.tools).size ||
+    selectedConnectors.length !== new Set(source.connectors).size ||
+    appActions.length !== Object.keys(source.appActions ?? {}).length ||
+    mcpTools.length !== Object.keys(source.mcpTools ?? {}).length)) {
+    throw new BuilderValidationError("Approval settings must refer to selected apps, tools, or MCP servers.");
+  }
+  const policy = {
+    tools: selectedTools,
+    connectors: selectedConnectors,
+    ...(appActions.length ? { appActions: Object.fromEntries(appActions) } : {}),
+    ...(mcpTools.length ? { mcpTools: Object.fromEntries(mcpTools) } : {}),
+  };
+  return hasBuilderPolicy(policy) ? policy : undefined;
+}
+
 export function buildComponentConfig(
   componentId: string,
   spec: {
@@ -708,6 +744,7 @@ export function buildComponentConfig(
      * never carries one.
      */
     connectorIds: string[];
+    approvals?: BuilderApprovals;
     /**
      * The knowledge ref to carry in the config — the agent's explicit
      * knowledge attachment, read from the current config and passed
@@ -763,6 +800,7 @@ export function buildComponentConfig(
     ...(spec.connectorIds.length ? { connectors: spec.connectorIds } : {}),
     ...(resolvedTools.length ? { tools: resolvedTools } : {}),
     ...(apps.size ? { composio_apps: [...apps.values()] } : {}),
+    ...(spec.approvals ? { tool_approvals: spec.approvals } : {}),
     ...(spec.knowledgeRef ? { knowledge: spec.knowledgeRef } : {}),
   };
 }
@@ -788,6 +826,7 @@ export function buildRequirements(
     tools: Array<{ name: string }>;
     /** Resolved connector refs — the org's stable ids + org-facing names. */
     connectors: Array<{ id: string; name: string }>;
+    approvals?: BuilderApprovals;
     /**
      * The knowledge contract attached in this same save — present ⇔ the
      * config being published carries the knowledge ref. `{provider,
@@ -878,6 +917,7 @@ export function buildRequirements(
     // reference (stored config + dispatcher wire contract), the name is
     // for gate copy.
     connectors: spec.connectors,
+    ...(spec.approvals ? { approvals: spec.approvals } : {}),
     // The knowledge contract — present ⇔ the published config references
     // the corpus. Absent must stay absent (no default materializes): the
     // run gate reads this field's PRESENCE as "this agent needs the
@@ -1115,6 +1155,7 @@ export function deriveRequirementsFromConfig(
       {
         tools: [...toolNames.map((name) => ({ name })), ...apps],
         connectors: connectorRefs,
+        approvals: builderApprovalsSchema.optional().parse(config.tool_approvals),
         ...(knowledgeContract ? { knowledge: knowledgeContract } : {}),
       },
       model,

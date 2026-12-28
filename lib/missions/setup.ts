@@ -1,3 +1,4 @@
+import { toolFunctionNameSchema, toolPermissionSchema, toolSelectionPermissionSchema } from "@/lib/tools/permissions";
 import { z } from "zod";
 import { APP_ACTION, APP_ACTION_VERSION, isAppSlug } from "@/lib/integrations/composio/contract";
 
@@ -6,34 +7,34 @@ export const missionModelSchema = z.strictObject({
   id: z.string().trim().min(1).max(250),
 });
 
-export const missionToolNameSchema = z.string().regex(/^[A-Za-z0-9_.:-]{1,160}$/);
-export const missionToolPermissionSchema = z.enum(["allow", "ask"]);
+export const missionToolNameSchema = toolFunctionNameSchema;
+export { toolPermissionSchema as missionToolPermissionSchema };
 const identity = {
   source: z.string().min(1).max(200),
   name: missionToolNameSchema,
 };
 const missionToolSchema = z.discriminatedUnion("kind", [
-  z.strictObject({ ...identity, kind: z.literal("toolkit"), permission: missionToolPermissionSchema }),
-  z.strictObject({ ...identity, kind: z.literal("connector"), permission: missionToolPermissionSchema }),
+  z.strictObject({ ...identity, kind: z.literal("toolkit"), permission: toolPermissionSchema }),
+  z.strictObject({ ...identity, kind: z.literal("connector"), permission: toolPermissionSchema }),
   z.strictObject({
     kind: z.literal("app"),
     source: z.string().refine(isAppSlug),
     name: z.string().regex(APP_ACTION),
     version: z.string().regex(APP_ACTION_VERSION),
-    permission: missionToolPermissionSchema,
+    permission: toolPermissionSchema,
   }),
   z.strictObject({
     kind: z.literal("app_bundle"),
     source: z.string().refine(isAppSlug),
     name: z.literal("all_actions"),
     version: z.string().regex(APP_ACTION_VERSION),
-    permission: missionToolPermissionSchema,
-    overrides: z.record(z.string().regex(APP_ACTION), z.enum(["allow", "ask", "off"])),
+    permission: toolPermissionSchema,
+    overrides: z.record(z.string().regex(APP_ACTION), toolSelectionPermissionSchema),
   }),
 ]);
 export type MissionModel = z.infer<typeof missionModelSchema>;
 export type MissionTool = z.infer<typeof missionToolSchema>;
-export type MissionToolPermission = z.infer<typeof missionToolPermissionSchema>;
+export type MissionToolPermission = z.infer<typeof toolPermissionSchema>;
 export type MissionAppTool = Extract<MissionTool, { kind: "app" | "app_bundle" }>;
 
 export function isMissionAppTool(tool: MissionTool): tool is MissionAppTool {

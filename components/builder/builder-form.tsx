@@ -35,6 +35,8 @@
  * the agent can run").
  */
 
+import { excludedOverrides, overridePermission, type ToolPermission, type ToolSelectionPermission } from "@/lib/tools/permissions";
+import { BuilderCapabilityPermissions } from "./capability-permissions";
 import { appSlugForTool } from "@/lib/integrations/composio/contract";
 import { BuilderAppsPicker } from "./apps-picker";
 import { CREDENTIALS_PAGE_LABEL } from "@/lib/credentials/label";
@@ -56,15 +58,15 @@ import { useBilling } from "@/lib/billing/use-billing";
 import {
   BUILDER_CONNECTORS_MAX,
   buildCreatePayload,
+  builderFormApprovals,
   catalogEmptyCopy,
   catalogErrorCopy,
   createBlockedByEmptyModels,
   buildEditPayload,
   extractErrorMessage,
-  filterTools,
   findModel,
   groupModelsByProvider,
-  groupToolsByToolkit,
+  searchToolkitGroups,
   hasProcessingDocs,
   KNOWLEDGE_ATTACHMENT_MALFORMED_ERROR,
   KNOWLEDGE_CAPABILITY_MALFORMED_ERROR,
@@ -79,6 +81,7 @@ import {
   staleModelCopy,
   toolKeyState,
   validateBuilderForm,
+  withoutSelections,
   type BuilderFormState,
   type BuilderToolOption,
   type CredentialsState,
@@ -295,6 +298,7 @@ export function BuilderForm({
         // The form's connector state holds org-facing NAMES; the snapshot
         // carries {id, name} pairs.
         connectors: req?.connectors.map((c) => c.name) ?? [],
+        approvals: builderFormApprovals(req),
       });
     } catch {
       // Without this, edit mode strands on "Loading…" forever.
@@ -509,9 +513,7 @@ export function BuilderForm({
   const toolsEmptyCopy = catalogEmptyCopy("tools", tools, toolsError);
   // The palette's rendered groups — the loaded catalog under the search
   // query. Empty list ≠ empty catalog: the no-match state is its own copy.
-  const visibleGroups = tools
-    ? groupToolsByToolkit(filterTools(tools, toolQuery))
-    : [];
+  const visibleGroups = searchToolkitGroups(tools ?? [], toolQuery);
 
   const knowledgeCap = knowledgeCapabilityState(knowledgeCapability, knowledgeCapabilityError);
   const kbListRequestedRef = useRef(false);
@@ -556,6 +558,7 @@ export function BuilderForm({
         // vocabulary); the snapshot carries {id, name} pairs — map to
         // names so the edit diff compares like with like.
         connectors: agent.requirements.connectors.map((c) => c.name),
+        approvals: builderFormApprovals(agent.requirements),
       }
     : null;
 
@@ -575,10 +578,49 @@ export function BuilderForm({
     setForm((prev) => ({ ...prev, ...patch }));
   };
 
+  function permissionFor(kind: "tools" | "connectors", name: string): ToolPermission {
+    return form.approvals?.[kind].includes(name) ? "ask" : "allow";
+  }
+
+  function setPermission(kind: "tools" | "connectors", name: string, permission: ToolPermission) {
+    setPermissions(kind, [name], permission);
+  }
+
+  function setPermissions(kind: "tools" | "connectors", names: string[], permission: ToolPermission) {
+    setSavedNotice(false);
+    setForm((prev) => {
+      const approvals = prev.approvals ?? { tools: [], connectors: [] };
+      const included = new Set(names.filter((name) => prev[kind].includes(name)));
+      const selected = approvals[kind].filter((key) => !included.has(key));
+      if (permission === "ask") selected.push(...included);
+      const group = kind === "tools" ? "appActions" : "mcpTools";
+      const overrides = approvals[group];
+      return { ...prev, approvals: {
+        ...approvals,
+        [kind]: selected,
+        ...(overrides ? { [group]: Object.fromEntries(
+          Object.entries(overrides).map(([source, entries]) => [source, included.has(source) ? excludedOverrides(entries) : entries]),
+        ) } : {}),
+      } };
+    });
+  }
+
+  function setActionPermission(kind: "tools" | "connectors", source: string, action: string, permission: ToolSelectionPermission) {
+    setSavedNotice(false);
+    setForm((prev) => {
+      const approvals = prev.approvals ?? { tools: [], connectors: [] };
+      const group = kind === "tools" ? "appActions" : "mcpTools";
+      const fallback = approvals[kind].includes(source) ? "ask" : "allow";
+      const overrides = { ...approvals[group] };
+      const actions = overridePermission(overrides[source] ?? {}, action, permission, fallback);
+      return { ...prev, approvals: { ...approvals, [group]: { ...overrides, [source]: actions } } };
+    });
+  }
+
   const toggleTool = (name: string) => {
     setSavedNotice(false);
     setForm((prev) => {
-      if (prev.tools.includes(name)) return { ...prev, tools: prev.tools.filter((t) => t !== name) };
+      if (prev.tools.includes(name)) return withoutSelections(prev, "tools", [name]);
       return { ...prev, tools: [...prev.tools, name] };
     });
   };
@@ -587,12 +629,12 @@ export function BuilderForm({
    *  unchecked = none (the easy path); the drill-in panel curates
    *  individuals. Computed inside the updater so rapid clicks never
    *  act on a stale form.tools. */
-  const toggleToolkit = (group: ToolkitGroup) => {
+  const toggleToolkit = (tools: BuilderToolOption[]) => {
     setSavedNotice(false);
-    const names = group.tools.map((t) => t.name);
+    const names = tools.map((t) => t.name);
     setForm((prev) => {
       if (names.every((n) => prev.tools.includes(n)))
-        return { ...prev, tools: prev.tools.filter((n) => !names.includes(n)) };
+        return withoutSelections(prev, "tools", names);
       const set = new Set(prev.tools);
       for (const n of names) set.add(n);
       return { ...prev, tools: [...set] };
@@ -611,7 +653,7 @@ export function BuilderForm({
     setSavedNotice(false);
     setForm((prev) => {
       if (prev.connectors.includes(name))
-        return { ...prev, connectors: prev.connectors.filter((c) => c !== name) };
+        return withoutSelections(prev, "connectors", [name]);
       if (prev.connectors.length >= BUILDER_CONNECTORS_MAX) return prev;
       return { ...prev, connectors: [...prev.connectors, name] };
     });
@@ -1192,6 +1234,10 @@ export function BuilderForm({
             return [{ slug, name: agent?.requirements?.tools.find((tool) => tool.name === name)?.label ?? slug }];
           })}
           toggle={toggleTool}
+          permissionFor={(name) => permissionFor("tools", name)}
+          setPermission={(name, permission) => setPermission("tools", name, permission)}
+          actionOverrides={form.approvals?.appActions}
+          setActionPermission={(app, action, permission) => setActionPermission("tools", app, action, permission)}
         />
 
         <BuilderDisclosure title="Tools" selected={form.tools.filter((name) => !appSlugForTool(name)).length} error={errors.tools}>
@@ -1212,9 +1258,9 @@ export function BuilderForm({
             {visibleGroups.map((group) => {
               // Partial selections (edit-mode snapshots) show the
               // checkbox's mixed state; full = all, none = unchecked.
-              const checked = group.tools.filter((t) =>
+              const included = group.all.filter((t) =>
                 form.tools.includes(t.name),
-              ).length;
+              );
               // Real toolkits share one credential contract, so the badge
               // derives once per toolkit — from any member. The degenerate
               // "Other tools" group can mix contracts, so it gets no badge
@@ -1228,11 +1274,16 @@ export function BuilderForm({
                 <ToolkitRow
                   key={group.toolkit || "other-tools"}
                   group={group}
-                  checked={checked}
+                  checked={included.length}
+                  total={group.all.length}
                   expanded={open}
                   keyState={keyState}
-                  onToggle={() => toggleToolkit(group)}
+                  onToggle={() => toggleToolkit(group.all)}
                   onExpand={() => toggleToolkitExpand(group)}
+                  bulk={{
+                    permissions: included.map(({ name }) => permissionFor("tools", name)),
+                    onChange: (permission) => setPermissions("tools", group.all.map(({ name }) => name), permission),
+                  }}
                   onConnect={() => {
                     // Same guard KeyBadge renders by — only a catalog-known
                     // provider gets a Connect flow (a drifted slug would
@@ -1255,6 +1306,8 @@ export function BuilderForm({
                         tool={tool}
                         checked={form.tools.includes(tool.name)}
                         onToggle={() => toggleTool(tool.name)}
+                        permission={permissionFor("tools", tool.name)}
+                        onPermission={(permission) => setPermission("tools", tool.name, permission)}
                         keyState={toolKey}
                         onConnect={() => {
                           // Same guard KeyBadge renders by — only a
@@ -1330,36 +1383,45 @@ export function BuilderForm({
               </p>
             ) : (
               (connectors ?? []).map((c) => (
-                <label
+                <div
                   key={c.name}
-                  className="flex cursor-pointer items-start gap-2 rounded-lg border border-zinc-200 px-3 py-2 text-sm transition-colors hover:bg-zinc-50 dark:border-zinc-700 dark:hover:bg-zinc-900"
+                  className="flex flex-wrap items-center gap-2 rounded-lg border border-zinc-200 px-3 py-2 text-sm dark:border-zinc-700"
                 >
-                  <input
-                    type="checkbox"
-                    checked={form.connectors.includes(c.name)}
-                    onChange={() => toggleConnector(c.name)}
-                    className="mt-0.5 h-4 w-4 shrink-0 rounded border-zinc-300 text-blue-600 dark:border-zinc-600"
-                  />
-                  {/* Name and URL get their own lines: on one line at
-                      phone widths the two truncating spans both collapsed
-                      to a few characters ("conte…" / "https://mcp.conte…")
-                      and the row stopped identifying its connector (#619). */}
-                  <span className="min-w-0 flex-1">
-                    <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                      <span className="min-w-0 break-all font-medium text-zinc-900 dark:text-zinc-50">
-                        {c.name}
-                      </span>
-                      {c.hasToken ? (
-                        <span className="shrink-0 rounded-full bg-zinc-100 px-1.5 py-0.5 text-[10px] font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
-                          Workspace token saved
+                  <label className="flex min-w-40 flex-1 cursor-pointer items-start gap-2">
+                    <input
+                      type="checkbox"
+                      checked={form.connectors.includes(c.name)}
+                      onChange={() => toggleConnector(c.name)}
+                      className="mt-0.5 h-4 w-4 shrink-0 rounded border-zinc-300 text-blue-600 dark:border-zinc-600"
+                    />
+                    {/* Name and URL get their own lines: on one line at
+                        phone widths the two truncating spans both collapsed
+                        to a few characters ("conte…" / "https://mcp.conte…")
+                        and the row stopped identifying its connector (#619). */}
+                    <span className="min-w-0 flex-1">
+                      <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                        <span className="min-w-0 break-all font-medium text-zinc-900 dark:text-zinc-50">
+                          {c.name}
                         </span>
-                      ) : null}
+                        {c.hasToken ? (
+                          <span className="shrink-0 rounded-full bg-zinc-100 px-1.5 py-0.5 text-[10px] font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+                            Workspace token saved
+                          </span>
+                        ) : null}
+                      </span>
+                      <span className="mt-0.5 block truncate text-xs text-zinc-400">
+                        {c.url}
+                      </span>
                     </span>
-                    <span className="mt-0.5 block truncate text-xs text-zinc-400">
-                      {c.url}
-                    </span>
-                  </span>
-                </label>
+                  </label>
+                  {form.connectors.includes(c.name) && (
+                    <BuilderCapabilityPermissions kind="mcp" source={c.name} name={c.name}
+                      permission={permissionFor("connectors", c.name)}
+                      overrides={form.approvals?.mcpTools?.[c.name]}
+                      onBulkChange={(permission) => setPermission("connectors", c.name, permission)}
+                      onChange={(tool, permission) => setActionPermission("connectors", c.name, tool, permission)} />
+                  )}
+                </div>
               ))
             )}
             {(connectors ?? []).length > 0 && !canManage && (
