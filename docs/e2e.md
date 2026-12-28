@@ -512,14 +512,14 @@ pid-liveness-gated" above.
 
 ## Tier 2 — chat depth (built: `e2e/chat.spec.ts`, #101)
 
-The first Tier 2 file: three tests over the same harness, growing chat
-behaviors the Tier 1 round-trip can't reach. The smoke suite stays frozen at
-its 8 tests.
+The first Tier 2 file covers chat behaviors beyond the Tier 1 round-trip.
+The smoke suite stays frozen at its 8 tests.
 
 | Test | Proves |
 | --- | --- |
 | conversation survives a reload | Send → reply → full reload → reopen from the sidebar; user message + reply render again. The conversation-history contract (threads API + `PostgresAgentRunner` + `/connect` replay) through the real cookie gate. Thread ids are not client-persisted, so the reload alone shows a fresh empty chat — reopening the sidebar thread IS the persistence assertion. |
 | tool call renders in the bubble | The mock agent's `"use the tool"` trigger makes the run carry AG-UI tool-call events; the wildcard tool render (`components/tools/tool-renders.tsx`) shows the humanized name inside the assistant bubble, and expanding it renders args (key-value rows) + the result through the react-markdown path. |
+| approve or deny a paused tool | The pending tool has no result. Approving shows its output and denying shows the denial in its details. The receipt and tool result remain visible when reopening the conversation. |
 | two exchanges stay ordered | Two send/reply cycles in one thread render in DOM order: user1, reply1, user2, reply2 (the second send waits for the run to finalize — the sidebar entry appearing — so it can't race the per-thread run lock). |
 
 Notes:

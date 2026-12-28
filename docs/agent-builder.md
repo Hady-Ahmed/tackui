@@ -414,10 +414,11 @@ selections use automatic execution by default.
 
 **Ask first** stops before the call runs and shows its inputs on the Chat
 approval card. The user can approve or deny each pending call. AgentOS
-continues the saved call with its original arguments and rechecks the current
+continues an approved call with its original arguments and rechecks the current
 permission. For an App it also checks that the same personal account is still
-connected. If the saved call is no longer available, the user can ask the agent
-to try again.
+connected. A denial skips the action and shows **This action was denied.** in
+the tool details. If the saved call is no longer available, the user can ask
+the agent to try again.
 
 The builder saves approval settings with the published component and the local
 requirements snapshot. Protected runs use an AgentOS endpoint that requires

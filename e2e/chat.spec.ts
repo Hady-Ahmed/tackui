@@ -70,6 +70,11 @@ test.describe("chat — tool activity and approval decisions", () => {
       const narration = page.getByText(/^The readiness checks are complete\./);
       const receipt = page.getByText(decision, { exact: true });
       const followUp = page.getByText("The simulated workflow has resumed.", { exact: true });
+      const gatedTool = page.getByRole("button", { name: /^Preview announcement/ });
+      const approvedResult = page.getByText("Announcement preview generated.", { exact: true });
+      const deniedResult = page.getByText("This action was denied.", { exact: true });
+      const result = action === "Approve" ? approvedResult : deniedResult;
+      const otherResult = action === "Approve" ? deniedResult : approvedResult;
 
       await expect(activity).toHaveCount(2);
       await expect(page.getByRole("button", { name: /^Read release notes/ })).toHaveCount(0);
@@ -78,11 +83,15 @@ test.describe("chat — tool activity and approval decisions", () => {
       await expect(page.getByRole("button", { name: /^Draft announcement/ })).toHaveCount(0);
       await activity.last().click();
       await expect(page.getByRole("button", { name: /^Draft announcement/ })).toBeVisible();
+      await gatedTool.click();
+      await expect(page.getByText("Result", { exact: true })).toHaveCount(0);
 
       const resumed = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith("/run"));
       await page.getByRole("button", { name: action, exact: true }).click();
       await expect(receipt).toBeVisible();
       await expect(followUp).toBeVisible();
+      await expect(result).toBeVisible();
+      await expect(otherResult).toHaveCount(0);
       await (await resumed).finished();
 
       await page.reload();
@@ -95,6 +104,10 @@ test.describe("chat — tool activity and approval decisions", () => {
         "3 tool calls", await narration.textContent() ?? "", "3 tool calls", decision, await followUp.textContent() ?? "",
       ]);
       await expect(page.getByRole("button", { name: action, exact: true })).toHaveCount(0);
+      await activity.last().click();
+      await gatedTool.click();
+      await expect(result).toBeVisible();
+      await expect(otherResult).toHaveCount(0);
       expect(errors).toEqual([]);
     });
   }

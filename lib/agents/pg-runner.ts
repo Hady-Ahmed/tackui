@@ -16,7 +16,7 @@ import {
   RunStartedEvent,
   compactEvents,
 } from "@ag-ui/client";
-import type { Message } from "@ag-ui/core";
+import type { Message, RunFinishedEvent, ToolCallResultEvent } from "@ag-ui/core";
 import { query, withTransaction } from "@/lib/db/pg";
 import { attachmentId, attachmentReferences } from "@/lib/attachments/parts";
 import { expireThreadAttachments, retainChatAttachments } from "@/lib/attachments/store";
@@ -325,8 +325,8 @@ export function redactReservedEvent<E extends object>(
  *   cleaned. TOOL_CALL_RESULT is the one event the verifier does NOT
  *   gate on activeness (it only registers the result's messageId — and
  *   mints that message's owner unconditionally, newest mint wins, #343),
- *   but a result for an id this run never tracked is dropped under the
- *   same never-replay-a-stray policy; the mint happens BEFORE the stray
+ *   but a result is kept only for a tracked call or a call left pending
+ *   by an approval interrupt. The mint happens BEFORE the stray
  *   drop, because the dropped event's owner record is exactly what gates
  *   the stream's later TEXT/REASONING tag checks. Message ids are keyed
  *   plainly; step
@@ -367,6 +367,7 @@ function buildReplayEvents(
   let runFinished = false;
   const openMessageIds = new Set<string>();
   const openToolCalls = new Map<string, { hasEnd: boolean; hasResult: boolean }>();
+  const pausedToolCalls = new Set<string>();
   // Open REASONING_* sequences. REASONING_START opens a reasoning block
   // identified by its messageId; REASONING_MESSAGE_START opens a reasoning
   // message INSIDE the block under its own messageId (the runtime's
@@ -479,7 +480,7 @@ function buildReplayEvents(
         (msg as { subagentRunId?: unknown }).subagentRunId === null,
     );
 
-  const closeOpenSequences = (): void => {
+  const closeOpenSequences = (pendingTools?: ReadonlySet<string>): void => {
     // Closure order: inner sequences first — reasoning messages, then
     // reasoning blocks, then text messages, then tool calls — and the
     // outer STEP_* sequence last, mirroring the nesting (a step wraps a
@@ -506,7 +507,10 @@ function buildReplayEvents(
       if (!info.hasEnd) {
         out.push({ type: EventType.TOOL_CALL_END, toolCallId } as unknown as BaseEvent);
       }
-      if (!info.hasResult) {
+      if (info.hasResult) continue;
+      if (pendingTools?.has(toolCallId)) {
+        pausedToolCalls.add(toolCallId);
+      } else {
         out.push({
           type: EventType.TOOL_CALL_RESULT,
           toolCallId,
@@ -617,12 +621,16 @@ function buildReplayEvents(
       continue;
     }
     if (event.type === EventType.RUN_FINISHED) {
+      const outcome = (event as RunFinishedEvent).outcome;
+      const pendingTools = outcome?.type === "interrupt"
+        ? new Set(outcome.interrupts.flatMap(({ toolCallId }) => toolCallId ? [toolCallId] : []))
+        : undefined;
       if (openRun) {
         // Close anything the run left open before its terminator — a
         // no-op for well-formed runs (their sequences are already closed)
         // and a repair for records where open traffic precedes the
         // terminator.
-        closeOpenSequences();
+        closeOpenSequences(pendingTools);
         out.push(event);
         openRun = null;
         openMessageIds.clear();
@@ -643,7 +651,7 @@ function buildReplayEvents(
         // segment as finished so post-terminal strays are dropped and
         // stale ids can't leak into the next segment's synthesized
         // closures.
-        closeOpenSequences();
+        closeOpenSequences(pendingTools);
         out.push(event);
         runFinished = true;
       }
@@ -816,7 +824,7 @@ function buildReplayEvents(
       if (typeof id === "string" && (!info || info.hasEnd)) continue;
       if (info) info.hasEnd = true;
     } else if (event.type === EventType.TOOL_CALL_RESULT) {
-      // A result for an id this run never tracked is a stray — dropped
+      // A result for an id never tracked or paused is a stray — dropped
       // (the verifier itself accepts a stray TOOL_CALL_RESULT — it only
       // registers the result's messageId — but the policy is uniform:
       // never replay a stray). A tracked id's result is kept and marks
@@ -842,7 +850,7 @@ function buildReplayEvents(
       }
       const id = (event as { toolCallId?: unknown }).toolCallId;
       const info = typeof id === "string" ? openToolCalls.get(id) : undefined;
-      if (typeof id === "string" && !info) continue;
+      if (typeof id === "string" && !pausedToolCalls.delete(id) && !info) continue;
       if (info) info.hasResult = true;
     } else if (event.type === EventType.MESSAGES_SNAPSHOT) {
       // Authoritative owner seed (#343): the snapshot restates the whole
@@ -1515,11 +1523,14 @@ export class PostgresAgentRunner extends AgentRunner {
     const runsById = new Map(historicRuns.map((run) => [run.run_id, run]));
     const allHistoricEvents: BaseEvent[] = [];
     for (const run of historicRuns) {
-      // Older runs have the original resume input and preceding interrupt,
-      // but no receipt event. Project the same activity during replay.
+      // Saved resume inputs can backfill missing receipts and denied results.
       const precedingRun = run.parent_run_id ? runsById.get(run.parent_run_id) : undefined;
-      const decisions = precedingRun && !run.events.some(isApprovalDecisionEvent)
+      const decisions = precedingRun
         ? approvalDecisionEvents(precedingRun.events, run.input)
+          .filter((decision) => decision.type === EventType.ACTIVITY_SNAPSHOT
+            ? !run.events.some(isApprovalDecisionEvent)
+            : !run.events.some((event) => event.type === EventType.TOOL_CALL_RESULT &&
+              (event as ToolCallResultEvent).toolCallId === decision.toolCallId))
         : [];
       let insertedDecisions = false;
       for (const event of run.events) {
