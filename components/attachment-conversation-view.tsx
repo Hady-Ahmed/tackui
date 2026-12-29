@@ -5,7 +5,7 @@ import {
 } from "@copilotkit/react-core/v2";
 import type { InputContent } from "@ag-ui/core";
 import {
-  createContext, forwardRef, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentProps,
+  createContext, forwardRef, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode,
 } from "react";
 import { attachmentPart } from "@/lib/attachments/parts";
 import {
@@ -20,6 +20,8 @@ import { ChatSetupDraftContext, clearSetupDraft, loadSetupDraft } from "./chat-s
 type DraftFile = { id: string; file: File; url: string };
 type ViewProps = ComponentProps<typeof CopilotChat.View>;
 type ComposerControls = {
+  actions?: ReactNode;
+  allowAttachments: boolean;
   draft: DraftFile[];
   sending: boolean;
   progress: boolean;
@@ -50,7 +52,9 @@ function FilePickerButton({ disabled, onAddFile }: ComponentProps<typeof Copilot
 
 function AttachmentSendButton(props: ComponentProps<typeof CopilotChatInput.SendButton>) {
   const submit = useContext(Submit);
-  return <CopilotChatInput.SendButton {...props} {...(submit ? { disabled: false, onClick: submit } : {})} />;
+  const actions = useContext(Controls)?.actions;
+  const sendButton = <CopilotChatInput.SendButton {...props} {...(submit ? { disabled: false, onClick: submit } : {})} />;
+  return actions ? <div className="flex items-center gap-1">{actions}{sendButton}</div> : sendButton;
 }
 
 const AttachmentTextArea = forwardRef<HTMLTextAreaElement, ComponentProps<typeof MobileAwareTextArea>>(
@@ -75,6 +79,10 @@ const AttachmentTextArea = forwardRef<HTMLTextAreaElement, ComponentProps<typeof
     );
   },
 );
+
+function EmptyAttachmentButton() {
+  return null;
+}
 
 function AttachmentComposer(props: ComponentProps<typeof CopilotChatInput>) {
   const controls = useContext(Controls);
@@ -138,10 +146,11 @@ function AttachmentComposer(props: ComponentProps<typeof CopilotChatInput>) {
       )}
       <CopilotChatInput
         {...props}
+        data-composer-actions={controls?.actions ? "" : undefined}
         onAddFile={controls?.sending ? undefined : props.onAddFile}
         onSubmitMessage={controls?.sending ? undefined : props.onSubmitMessage}
         textArea={AttachmentTextArea}
-        addMenuButton={FilePickerButton}
+        addMenuButton={controls?.allowAttachments === false ? EmptyAttachmentButton : FilePickerButton}
         sendButton={AttachmentSendButton}
       />
     </Submit.Provider>
@@ -151,8 +160,9 @@ function AttachmentComposer(props: ComponentProps<typeof CopilotChatInput>) {
 export function AttachmentConversationView({
   allowAttachments = true,
   beforeSubmit,
+  composerActions,
   ...props
-}: ViewProps & { allowAttachments?: boolean; beforeSubmit?: () => boolean }) {
+}: ViewProps & { allowAttachments?: boolean; beforeSubmit?: () => boolean; composerActions?: ReactNode }) {
   const { copilotkit } = useCopilotKit();
   const { agentId, threadId } = useCopilotChatConfiguration() ?? {};
   const setup = useContext(ChatSetupDraftContext);
@@ -369,7 +379,10 @@ export function AttachmentConversationView({
         add(Array.from(event.currentTarget.files ?? []));
         event.currentTarget.value = "";
       }} />
-      <Controls.Provider value={{ draft, sending, progress, error, cancel: () => transfer.current?.abort(), remove, submit: send }}>
+      <Controls.Provider value={{
+        actions: composerActions, allowAttachments, draft, sending, progress, error,
+        cancel: () => transfer.current?.abort(), remove, submit: send,
+      }}>
         <ConversationChatView
           {...props}
           input={AttachmentComposer}

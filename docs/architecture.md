@@ -446,7 +446,9 @@ accessible name when the label is visually hidden at phone widths.
 
 With AgentOS configured, **New chat** opens a direct text conversation. It
 selects an enabled model with a saved personal API key when one is available.
-The model picker lets users change models or add a provider key. Sending
+The composer’s model picker sits beside Send and lets users change models
+or add a provider key. On narrow screens both controls sit below the message
+field in the same composer. Sending
 without a key opens key setup in place and preserves the message for the user
 to send after saving. A saved agent's header offers **New chat with [agent name]**
 and its welcome screen can show its catalog tagline or description.

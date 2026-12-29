@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { useState, type ComponentProps } from "react";
+import type { CopilotChatInput } from "@copilotkit/react-core/v2";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ConversationChatView } from "./conversation-chat-view";
@@ -12,7 +13,18 @@ const { addContext, removeContext } = vi.hoisted(() => ({
 vi.mock("@copilotkit/react-core/v2", () => {
   const copilotkit = { addContext, removeContext, getAgent: () => null };
   return {
-    CopilotChatInput: {},
+    CopilotChatInput: Object.assign(
+      ({ value, onChange, onSubmitMessage, sendButton: Send }: ComponentProps<typeof CopilotChatInput>) => (
+        <form aria-label="Message composer">
+          <textarea aria-label="Message" value={value} onChange={(event) => onChange?.(event.target.value)} />
+          {typeof Send === "function" && <Send onClick={() => {
+            onSubmitMessage?.(value?.trim() ?? "");
+            onChange?.("");
+          }} />}
+        </form>
+      ),
+      { SendButton: (props: ComponentProps<"button">) => <button {...props} type="button">Send</button> },
+    ),
     useAgent: () => ({ agent: { state: {} } }),
     UseAgentUpdate: { OnStateChanged: "OnStateChanged" },
     useCopilotChatConfiguration: () => null,
@@ -21,15 +33,8 @@ vi.mock("@copilotkit/react-core/v2", () => {
 });
 
 vi.mock("./conversation-chat-view", () => ({
-  ConversationChatView: ({ inputValue, onInputChange, onSubmitMessage }: ComponentProps<typeof ConversationChatView>) => (
-    <form onSubmit={(event) => {
-      event.preventDefault();
-      onSubmitMessage?.(inputValue?.trim() ?? "");
-      onInputChange?.("");
-    }}>
-      <textarea aria-label="Message" value={inputValue} onChange={(event) => onInputChange?.(event.target.value)} />
-      <button type="submit">Send</button>
-    </form>
+  ConversationChatView: ({ input: Input, inputValue, onInputChange, onSubmitMessage }: ComponentProps<typeof ConversationChatView>) => (
+    typeof Input === "function" ? <Input value={inputValue} onChange={onInputChange} onSubmitMessage={onSubmitMessage} /> : null
   ),
 }));
 
@@ -71,7 +76,8 @@ describe("direct chat model and API key setup", () => {
     const request = mockFetch();
     const submit = vi.fn();
     render(<Composer submit={submit} />);
-    await screen.findByRole("button", { name: "Add an API key to use models" });
+    const composer = within(screen.getByRole("form", { name: "Message composer" }));
+    await composer.findByRole("button", { name: "Add an API key to use models" });
     const message = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message" });
     fireEvent.change(message, { target: { value: "  Keep this draft  " } });
     const send = screen.getByRole("button", { name: "Send" });
@@ -88,7 +94,7 @@ describe("direct chat model and API key setup", () => {
     fireEvent.change(within(dialog).getByLabelText("API key"), { target: { value: "test-byok" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Save API key" }));
 
-    const picker = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Chat model" });
+    const picker = await composer.findByRole<HTMLSelectElement>("combobox", { name: "Chat model" });
     expect(JSON.parse(picker.value)).toEqual({ id: "claude-test", provider: "anthropic" });
     expect(message.value).toBe("  Keep this draft  ");
     expect(submit).not.toHaveBeenCalled();
@@ -97,6 +103,17 @@ describe("direct chat model and API key setup", () => {
     }));
     fireEvent.click(send);
     expect(submit).toHaveBeenCalledWith("Keep this draft");
+  });
+
+  it("offers API key setup for other providers from the model picker", async () => {
+    mockFetch([{ provider: "openai", fields: ["api_key"] }]);
+    render(<Composer submit={vi.fn()} />);
+
+    const picker = await screen.findByRole("combobox", { name: "Chat model" });
+    fireEvent.change(picker, { target: { value: "add-api-key" } });
+
+    const dialog = await screen.findByRole("dialog", { name: "Add an API key" });
+    expect(within(dialog).getByRole<HTMLSelectElement>("combobox", { name: "Provider" }).value).toBe("anthropic");
   });
 
   it("selects a model with a saved key and sends directly", async () => {

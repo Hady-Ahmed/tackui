@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
-- **Added: Start a direct chat without creating an agent.** Choose a model in **New chat** or use **New chat with [agent name]** to work with a saved agent. If the model needs an API key, add it in chat and send the draft you already wrote.
+- **Added: Start a direct chat without creating an agent.** Choose a model from the composer in **New chat** or use **New chat with [agent name]** to work with a saved agent. If the model needs an API key, add it in chat and send the draft you already wrote.
 
 - **Fixed: Show when a chat tool action was denied.** The tool details show the denial in the live chat and when reopening the conversation.
 - **Added: Approval settings for builder chat.** Choose **Allow automatically** or **Ask first** for individual app actions, built-in tools, and MCP tools. Change permissions in bulk per app, toolkit, or MCP server in the builder and Mission Plan. Review pending calls in Chat.

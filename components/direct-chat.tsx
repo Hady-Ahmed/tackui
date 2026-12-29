@@ -23,6 +23,8 @@ const Setup = createContext<{
 } | null>(null);
 
 const controlClass = "rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-sm text-zinc-800 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100";
+const composerControlClass = "max-w-[min(16rem,62vw)] truncate min-h-11 rounded-lg px-2 text-xs font-medium text-zinc-700 hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-blue-600 disabled:opacity-60 sm:max-w-[min(11rem,36vw)] sm:text-sm md:min-h-9 dark:text-zinc-200 dark:hover:bg-zinc-700";
+const ADD_KEY_OPTION = "add-api-key";
 const modelValue = ({ id, provider }: Pick<Model, "id" | "provider">) => JSON.stringify({ id, provider });
 const keyProvider = (model: Model) => providerForDepKey(model.depKey);
 const modelKey = (model: Model) => fieldForDepKey(keyProvider(model), model.depKey);
@@ -110,40 +112,62 @@ export function DirectChatView(props: ComponentProps<typeof AttachmentConversati
   }
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-zinc-200 px-3 py-2 dark:border-zinc-800">
-        {!chosen && (
-          <span role={error ? "alert" : "status"} className="text-sm text-zinc-600 dark:text-zinc-300">
-            {error ? "Couldn’t load direct chat models." : catalog ? "No direct chat models are available." : "Loading models…"}
-          </span>
-        )}
-        {error && <button type="button" className={controlClass} onClick={retry}>Try again</button>}
-        {models.some(available) && (
-          <select aria-label="Chat model" className={`${controlClass} max-w-full`} value={value} disabled={props.isRunning || props.isConnecting}
-            onChange={(event) => setSelection(event.target.value)}>
-            {models.map((model) => (
-              <option key={modelValue(model)} value={modelValue(model)}>
-                {model.id} · {model.provider}{available(model) ? "" : " (API key required)"}
-              </option>
-            ))}
-          </select>
-        )}
-        {needsKey && (
-          <button type="button" className={controlClass} onClick={() => setShowKeys(true)}>
-            {models.some(available) ? "Add API key" : "Add an API key to use models"}
-          </button>
-        )}
-      </div>
-      <AttachmentConversationView {...props} allowAttachments={false} beforeSubmit={() => {
-        if (!chosen) return false;
-        if (!needsKey) return true;
-        setShowKeys(true);
-        return false;
-      }} />
-      {catalog && chosen && (showKeys || keyRequired) && (
+      <AttachmentConversationView
+        {...props}
+        allowAttachments={false}
+        composerActions={
+          !chosen ? (
+            error ? (
+              <button type="button" className={composerControlClass} onClick={retry} title="Couldn’t load direct chat models">
+                Retry models
+              </button>
+            ) : (
+              <span role="status" className={`${composerControlClass} flex items-center`}>
+                {catalog ? "No models available" : "Loading models…"}
+              </span>
+            )
+          ) : models.some(available) ? (
+            <select
+              aria-label="Chat model"
+              className={`${composerControlClass} cursor-pointer bg-transparent [field-sizing:content] dark:[color-scheme:dark]`}
+              value={value}
+              disabled={props.isRunning || props.isConnecting}
+              onClick={(event) => event.stopPropagation()}
+              onChange={(event) => {
+                if (event.target.value === ADD_KEY_OPTION) setShowKeys(true);
+                else setSelection(event.target.value);
+              }}
+            >
+              {models.map((model) => (
+                <option key={modelValue(model)} value={modelValue(model)}>
+                  {model.id} · {model.provider}{available(model) ? "" : " (API key required)"}
+                </option>
+              ))}
+              {providerOptions.length > 0 && <option value={ADD_KEY_OPTION}>Add an API key…</option>}
+            </select>
+          ) : (
+            <button
+              type="button"
+              aria-label="Add an API key to use models"
+              className={composerControlClass}
+              onClick={() => setShowKeys(true)}
+            >
+              Add API key
+            </button>
+          )
+        }
+        beforeSubmit={() => {
+          if (!chosen) return false;
+          if (!needsKey) return true;
+          setShowKeys(true);
+          return false;
+        }}
+      />
+      {catalog && chosen && providerOptions.length > 0 && (showKeys || keyRequired) && (
         <DirectChatKeyDialog
           providers={catalog.providers}
           options={providerOptions}
-          initialProvider={keyProvider(chosen)}
+          initialProvider={providerOptions.includes(keyProvider(chosen)) ? keyProvider(chosen) : providerOptions[0]}
           credentials={catalog.credentials}
           onClose={close}
           onSaved={(credential) => {
