@@ -487,11 +487,6 @@ export function ChatShell({ directChatEnabled = true }: { directChatEnabled?: bo
         onCloseMobile={() => setMobileOpen(false)}
       />
       <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        {!showMissions && currentAgent && (
-          <div className="hidden shrink-0 items-center border-b border-zinc-200 px-4 py-2 md:flex dark:border-zinc-800">
-            <span className="truncate text-sm font-medium">{currentAgent.name}</span>
-          </div>
-        )}
         {/* Mobile top bar — hamburger + active agent name. Hidden on
             desktop (md+). shrink-0 keeps it from being squeezed when the
             message area needs the remaining height. */}
