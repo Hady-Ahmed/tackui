@@ -3,6 +3,7 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { useAgent, useCopilotKit, UseAgentUpdate } from "@copilotkit/react-core/v2";
 import { DIRECT_CHAT_ID, DIRECT_CHAT_MODEL_CONTEXT } from "@/lib/agents/direct-chat";
+import type { CredentialCatalogEntry } from "@/lib/credentials/catalog";
 import { fieldForDepKey, providerForDepKey } from "@/lib/credentials/dep-keys";
 import { AttachmentConversationView } from "./attachment-conversation-view";
 import { ModalShell } from "./modal-shell";
@@ -10,7 +11,7 @@ import { useDialogFocus } from "./use-dialog-focus";
 
 type Model = { id: string; provider: string; requiresKey: boolean; depKey: string };
 type Credential = { provider: string; fields: string[] };
-type Provider = { kind: string; label: string; fields: { key: string; label: string }[] };
+type Provider = Pick<CredentialCatalogEntry, "kind" | "label" | "fields">;
 type Catalog = { models: Model[]; credentials: Credential[]; providers: Record<string, Provider> };
 const Setup = createContext<{
   catalog?: Catalog;
@@ -53,7 +54,7 @@ export function DirectChatSetup({ children, keyRequired, clearKeyError }: {
         if (controller.signal.aborted) return;
         setCatalog({
           models: modelsPayload.models.filter((model) => model.requiresKey && model.depKey
-            && providers[keyProvider(model)]?.kind === "model"),
+            && providers[keyProvider(model)]?.kind === "llm"),
           credentials: credentialsPayload.credentials,
           providers,
         });

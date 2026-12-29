@@ -38,8 +38,8 @@ const models = [
   { id: "claude-test", provider: "anthropic", requiresKey: true, depKey: "anthropic_api_key" },
 ];
 const catalog = {
-  openai: { kind: "model", label: "OpenAI", fields: [{ key: "api_key", label: "API key" }] },
-  anthropic: { kind: "model", label: "Anthropic", fields: [{ key: "api_key", label: "API key" }] },
+  openai: { kind: "llm", label: "OpenAI", fields: [{ key: "api_key", label: "API key" }] },
+  anthropic: { kind: "llm", label: "Anthropic", fields: [{ key: "api_key", label: "API key" }] },
 };
 function mockFetch(credentials: { provider: string; fields: string[] }[] = []) {
   const request = vi.fn(async (url: string, init?: RequestInit) => {
