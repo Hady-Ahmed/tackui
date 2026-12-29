@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ComponentProps } from "react";
 import { AgentSidebar } from "./agent-sidebar";
+import { DIRECT_CHAT_ID } from "@/lib/agents/direct-chat";
 import type { PublicAgent } from "@/lib/agents/agents.config";
 import type { PublicMission } from "@/lib/missions/public";
 
@@ -87,7 +88,7 @@ function sidebarProps(overrides: Partial<Parameters<typeof AgentSidebar>[0]> = {
     activeThreadId: "",
     onSelectAgent: () => {},
     onNewChat: () => {},
-    onNewChatInScope: () => {},
+    directChatEnabled: false,
     onSelectThread: () => {},
     missions: [] as PublicMission[],
     missionsEnabled: false,
@@ -194,14 +195,14 @@ describe("AgentSidebar — the conversation delete confirm (#518)", () => {
     return trigger;
   }
 
-  function renderSidebarWith(overrides: { activeThreadId?: string; onNewChatInScope?: () => void } = {}) {
+  function renderSidebarWith(overrides: { activeThreadId?: string; onNewChat?: () => void } = {}) {
     return render(
       <AgentSidebar
         {...sidebarProps({
           agents: [healthyAgent()],
           activeAgent: healthyAgent().id,
           activeThreadId: overrides.activeThreadId ?? "",
-          onNewChatInScope: overrides.onNewChatInScope ?? (() => {}),
+          onNewChat: overrides.onNewChat ?? (() => {}),
         })}
       />,
     );
@@ -214,8 +215,8 @@ describe("AgentSidebar — the conversation delete confirm (#518)", () => {
 
   it("the row's Delete opens the styled confirm naming the conversation; Cancel, Escape and the backdrop never fire the DELETE", async () => {
     const { deletes, fetchMock } = stubThreadFetch();
-    const onNewChatInScope = vi.fn();
-    renderSidebarWith({ onNewChatInScope });
+    const onNewChat = vi.fn();
+    renderSidebarWith({ onNewChat });
 
     await openDelete();
     const dialog = screen.getByRole("dialog", {
@@ -245,14 +246,14 @@ describe("AgentSidebar — the conversation delete confirm (#518)", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
 
     expect(deletes).toEqual([]);
-    expect(onNewChatInScope).not.toHaveBeenCalled();
+    expect(onNewChat).not.toHaveBeenCalled();
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("confirming deletes: the DELETE fires exactly once, the active conversation resets, the list refetches", async () => {
     const { deletes, fetchMock } = stubThreadFetch();
-    const onNewChatInScope = vi.fn();
-    renderSidebarWith({ activeThreadId: "t-1", onNewChatInScope });
+    const onNewChat = vi.fn();
+    renderSidebarWith({ activeThreadId: "t-1", onNewChat });
 
     await openDelete();
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" }));
@@ -260,7 +261,7 @@ describe("AgentSidebar — the conversation delete confirm (#518)", () => {
     expect(deletes).toHaveLength(1);
     // The deleted thread was the active one — the surface starts a new
     // chat exactly as the old confirm-gated flow did.
-    expect(onNewChatInScope).toHaveBeenCalledTimes(1);
+    expect(onNewChat).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
     // The dialog closes on any outcome.
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -407,6 +408,31 @@ describe("AgentSidebar — navigation", () => {
     vi.unstubAllGlobals();
   });
 
+  it("puts Direct chats above Agents and switches the history list with the selection", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const direct = String(input).includes(`agentId=${DIRECT_CHAT_ID}`);
+      return Response.json({ threads: [
+        { id: direct ? "direct-thread" : "agent-thread", name: direct ? "Direct history" : "Agent history" },
+      ], nextCursor: null });
+    }));
+    const agent = healthyAgent();
+    const onSelectAgent = vi.fn();
+    const props = sidebarProps({ agents: [agent], activeAgent: agent.id, directChatEnabled: true, onSelectAgent });
+    const view = render(<AgentSidebar {...props} />);
+    const directChats = screen.getByRole("button", { name: "Direct chats" });
+    const agents = screen.getByRole("region", { name: "Agents" });
+    expect(directChats.compareDocumentPosition(agents) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await screen.findByRole("button", { name: "Agent history" });
+
+    fireEvent.click(directChats);
+    expect(onSelectAgent).toHaveBeenCalledWith(DIRECT_CHAT_ID);
+    view.rerender(<AgentSidebar {...props} activeAgent={DIRECT_CHAT_ID} collapsed />);
+    const rail = within(screen.getByRole("complementary", { name: "Collapsed sidebar" }));
+    expect(rail.getByRole("button", { name: "Direct chats" }).getAttribute("aria-current")).toBe("true");
+    await screen.findByRole("button", { name: "Direct history" });
+    expect(screen.queryByRole("button", { name: "Agent history" })).toBeNull();
+  });
+
   it("shows every agent in the main list and keeps all-agent search alphabetical", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ threads: [], nextCursor: null })));
     const onSelectAgent = vi.fn();
@@ -445,6 +471,7 @@ describe("AgentSidebar — navigation", () => {
 
   it("labels agent creation, catalog browsing and knowledge bases", () => {
     render(<AgentSidebar {...sidebarProps()} />);
+    expect(screen.queryByRole("button", { name: "Direct chats" })).toBeNull();
     const agents = within(screen.getByRole("region", { name: "Agents" }));
     expect(agents.getByRole("link", { name: "Knowledge bases" }).getAttribute("href")).toBe("/knowledge");
     const add = agents.getByRole("button", { name: "Add agent" });

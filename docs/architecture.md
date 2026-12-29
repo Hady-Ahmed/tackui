@@ -444,17 +444,21 @@ Chat file attachments use the [chat attachment flow](chat-attachments.md).
 Settings and management pages share the Back to chat link. It keeps its
 accessible name when the label is visually hidden at phone widths.
 
-With AgentOS configured, **New chat** opens a direct text conversation. It
-selects an enabled model with a saved personal API key when one is available.
-The composer’s model picker sits beside Send and lets users change models
-or add a provider key. On narrow screens both controls sit below the message
-field in the same composer. Sending
-without a key opens key setup in place and preserves the message for the user
-to send after saving. A saved agent's header offers **New chat with [agent name]**
-and its welcome screen can show its catalog tagline or description.
+With AgentOS configured, **Direct chats** appears above **Agents** in the
+sidebar. Selecting it or a saved agent starts a fresh conversation and
+shows its history. **New chat** starts another conversation with the
+current selection. An agent’s welcome screen can show its catalog tagline
+or description.
 
-Deployments without AgentOS keep the agent-only chat and first-agent setup. The composer has the accessible name
-**Message** in fresh and saved conversations.
+Direct chat selects an enabled model with a saved personal API key when
+one is available. The composer’s model picker sits beside Send and lets
+users change models or add a provider key. On narrow screens both controls
+sit below the message field in the same composer. Sending without a key
+opens key setup in place and preserves the message for the user to send
+after saving.
+
+Deployments without AgentOS keep the agent-only chat and first-agent setup.
+The composer has the accessible name **Message** in fresh and saved conversations.
 
 The chat sidebar uses a thin scrollbar with a transparent track on desktop
 and in the mobile drawer. Browsers in forced-colors mode use their native

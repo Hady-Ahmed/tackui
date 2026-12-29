@@ -94,6 +94,7 @@ vi.mock("./agent-sidebar", () => ({
   AgentSidebar: (props: {
     agents: PublicAgent[];
     activeAgent: string;
+    directChatEnabled: boolean;
     editHref: (agent: PublicAgent) => string | undefined;
     missionsEnabled: boolean;
     onSelectMission: (id: string) => void;
@@ -107,6 +108,9 @@ vi.mock("./agent-sidebar", () => ({
       <span data-testid="missions-enabled">{String(props.missionsEnabled)}</span>
       <span data-testid="active-agent">{props.activeAgent}</span>
       <span data-testid="agent-order">{props.agents.map((agent) => agent.id).join(",")}</span>
+      {props.directChatEnabled && (
+        <button type="button" onClick={() => props.onSelectAgent(DIRECT_CHAT_ID)}>Direct chats</button>
+      )}
       {props.agents.map((agent) => (
         <div key={agent.id}>
           <button type="button" onClick={() => props.onSelectAgent(agent.id)}>{`Choose ${agent.name}`}</button>
@@ -376,31 +380,39 @@ describe("ChatShell — mobile viewport contract", () => {
     expect(chatProps.at(-1)?.input?.textArea).toBe(MobileAwareTextArea);
   });
 
-  it("opens fresh threads without replay and restores history only for saved conversations", async () => {
+  it("starts a fresh thread in the selected chat and only replays saved conversations", async () => {
     stubShellFetch();
     render(<ChatShell />);
     await screen.findByTestId("copilot-chat");
-    expect(chatConfigurations.at(-1)?.agentId).toBe(DIRECT_CHAT_ID);
-    fireEvent.click(await screen.findByRole("button", { name: "Choose Test Agent" }));
     const initial = chatConfigurations.at(-1);
-    expect(initial).toMatchObject({ agentId: "agent-1", hasExplicitThreadId: false });
-    fireEvent.click(screen.getAllByRole("button", { name: "New chat with Test Agent" })[0]);
+    expect(initial).toMatchObject({ agentId: DIRECT_CHAT_ID, hasExplicitThreadId: false });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Choose Test Agent" }));
     const agentChat = chatConfigurations.at(-1);
     expect(agentChat).toMatchObject({ agentId: "agent-1", hasExplicitThreadId: false });
     expect(agentChat?.threadId).not.toBe(initial?.threadId);
+
+    const selectThread = screen.getByTestId("select-thread");
+    fireEvent.click(selectThread);
+    expect(chatConfigurations.at(-1)).toMatchObject({ agentId: "agent-1", threadId: "thread-2", hasExplicitThreadId: true });
+
     const newChat = screen.getByTestId("new-chat");
     fireEvent.click(newChat);
-    const next = chatConfigurations.at(-1);
-    expect(next).toMatchObject({ agentId: DIRECT_CHAT_ID, hasExplicitThreadId: false });
-    expect(next?.threadId).not.toBe(initial?.threadId);
-    fireEvent.click(newChat);
-    expect(chatConfigurations.at(-1)?.threadId).not.toBe(next?.threadId);
-    expect(chatConfigurations.at(-1)?.hasExplicitThreadId).toBe(false);
+    expect(chatConfigurations.at(-1)).toMatchObject({ agentId: "agent-1", hasExplicitThreadId: false });
+    expect(chatConfigurations.at(-1)?.threadId).not.toBe("thread-2");
+    expect(screen.queryByRole("button", { name: "New chat with Test Agent" })).toBeNull();
 
-    fireEvent.click(screen.getByTestId("select-thread"));
-    expect(chatConfigurations.at(-1)).toMatchObject({ threadId: "thread-2", hasExplicitThreadId: true });
+    fireEvent.click(screen.getByRole("button", { name: "Direct chats" }));
+    const directChat = chatConfigurations.at(-1);
+    expect(directChat).toMatchObject({ agentId: DIRECT_CHAT_ID, hasExplicitThreadId: false });
+    expect(directChat?.threadId).not.toBe(initial?.threadId);
+    expect(localStorage.getItem("recentChatAgents:org-1")).toBe('["agent-1"]');
+
+    fireEvent.click(selectThread);
+    expect(chatConfigurations.at(-1)).toMatchObject({ agentId: DIRECT_CHAT_ID, threadId: "thread-2", hasExplicitThreadId: true });
     fireEvent.click(newChat);
-    expect(chatConfigurations.at(-1)?.hasExplicitThreadId).toBe(false);
+    expect(chatConfigurations.at(-1)).toMatchObject({ agentId: DIRECT_CHAT_ID, hasExplicitThreadId: false });
+    expect(chatConfigurations.at(-1)?.threadId).not.toBe("thread-2");
     expect(chatProps.every((props) => props.threadId === undefined)).toBe(true);
   });
 
@@ -409,6 +421,7 @@ describe("ChatShell — mobile viewport contract", () => {
     render(<ChatShell directChatEnabled={false} />);
     await screen.findByRole("heading", { name: "Chat with Test Agent" });
 
+    expect(screen.queryByRole("button", { name: "Direct chats" })).toBeNull();
     const previousThread = chatConfigurations.at(-1)?.threadId;
     fireEvent.click(screen.getByTestId("new-chat"));
     expect(chatConfigurations.at(-1)).toMatchObject({ agentId: "agent-1", hasExplicitThreadId: false });

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useId, useRef, useState, type Ref } from "react";
 import Link from "next/link";
+import { DIRECT_CHAT_ID } from "@/lib/agents/direct-chat";
 import type { PublicAgent } from "@/lib/agents/agents.config";
 import type { PublicMission } from "@/lib/missions/public";
 import type { RequiredPlan } from "@/lib/catalog/catalog.config";
@@ -90,11 +91,11 @@ interface AgentSidebarProps {
   agents: PublicAgent[];
   activeAgent: string;
   activeThreadId: string;
+  directChatEnabled: boolean;
   editHref?: (agent: PublicAgent) => string | undefined;
   onEditNavigate?: () => void;
   onSelectAgent: (id: string) => void;
   onNewChat: () => void;
-  onNewChatInScope: () => void;
   onSelectThread: (threadId: string) => void;
   missions: PublicMission[];
   missionsEnabled: boolean;
@@ -116,11 +117,11 @@ export function AgentSidebar({
   agents,
   activeAgent,
   activeThreadId,
+  directChatEnabled,
   editHref,
   onEditNavigate,
   onSelectAgent,
   onNewChat,
-  onNewChatInScope,
   onSelectThread,
   missions,
   missionsEnabled,
@@ -232,6 +233,13 @@ export function AgentSidebar({
             <PrimarySidebarAction label="New chat" onClick={newChat} />
           </div>
 
+          {directChatEnabled && (
+            <div className="shrink-0 px-2">
+              <DirectChatsButton active={activeAgent === DIRECT_CHAT_ID}
+                onClick={() => selectAgent(DIRECT_CHAT_ID)} />
+            </div>
+          )}
+
           {showAgentBrowser && (
             <nav aria-label="Agent browser" className="sidebar-scrollbar min-h-0 flex-1 overflow-y-auto px-2 pb-3">
               <section aria-label="All agents" onKeyDown={(event) => {
@@ -288,7 +296,7 @@ export function AgentSidebar({
               <ConversationList
                 key={activeAgent} agentId={activeAgent} activeThreadId={activeThreadId}
                 missionThreadIds={new Set(missions.map((mission) => mission.threadId))}
-                onSelectThread={selectThread} onNewChat={onNewChatInScope}
+                onSelectThread={selectThread} onNewChat={onNewChat}
               />
             )}
           </nav>
@@ -335,6 +343,12 @@ export function AgentSidebar({
             className="flex min-h-0 w-full flex-1 flex-col items-center"
           >
             <PrimarySidebarAction label="New chat" onClick={newChat} compact />
+            {directChatEnabled && (
+              <div className="mt-2 shrink-0">
+                <DirectChatsButton active={activeAgent === DIRECT_CHAT_ID}
+                  onClick={() => selectAgent(DIRECT_CHAT_ID)} compact />
+              </div>
+            )}
             <nav aria-label="Agents" className="sidebar-scrollbar mt-2 flex w-full flex-1 flex-col items-center gap-1 overflow-y-auto">
               <AgentTiles agents={agents} activeAgent={activeAgent} plan={plan} onSelectAgent={selectAgent} />
             </nav>
@@ -434,6 +448,25 @@ function PrimarySidebarAction({ label, onClick, compact }: { label: string; onCl
   );
 }
 
+function DirectChatsButton({ active, onClick, compact }: { active: boolean; onClick: () => void; compact?: boolean }) {
+  return (
+    <button
+      type="button" onClick={onClick} aria-label="Direct chats" aria-current={active ? "true" : undefined}
+      title={compact ? "Direct chats" : undefined}
+      className={`flex min-h-9 items-center rounded-lg text-sm font-medium transition-colors ${focusRing} ${
+        compact ? "w-9 justify-center" : "w-full gap-2 px-3 text-left max-md:min-h-11"
+      } ${
+        active
+          ? "bg-blue-50 text-blue-700 dark:bg-blue-950 dark:text-blue-300"
+          : "text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
+      }`}
+    >
+      <SidebarIcon name="chat" />
+      {!compact && "Direct chats"}
+    </button>
+  );
+}
+
 function AddAgentMenu({ compact }: { compact?: boolean }) {
   return (
     <SidebarActionMenu
@@ -463,11 +496,12 @@ function KnowledgeLink({ compact }: { compact?: boolean }) {
   );
 }
 
-function SidebarIcon({ name }: { name: "add" | "back" | "close" | "knowledge" | "search" }) {
+function SidebarIcon({ name }: { name: "add" | "back" | "chat" | "close" | "knowledge" | "search" }) {
   return (
     <svg viewBox="0 0 20 20" className="size-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       {name === "add" && <path d="M10 4v12M4 10h12" />}
       {name === "back" && <path d="m12 5-5 5 5 5" />}
+      {name === "chat" && <path d="M16.5 9.5a6.5 6.5 0 0 1-9.5 5.8L3.5 16.5l1.2-3.5A6.5 6.5 0 1 1 16.5 9.5Z" />}
       {name === "close" && <path d="m5 5 10 10M15 5 5 15" />}
       {name === "knowledge" && <><path d="M7 3.5H5a1.5 1.5 0 0 0-1.5 1.5v9A1.5 1.5 0 0 0 5 15.5h2" /><rect x="7" y="3.5" width="9.5" height="13" rx="1.5" /><path d="M10 7h3.5M10 10h3.5" /></>}
       {name === "search" && <><circle cx="8.5" cy="8.5" r="4.5" /><path d="m12 12 4 4" /></>}

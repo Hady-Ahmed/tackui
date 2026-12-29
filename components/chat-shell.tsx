@@ -326,31 +326,23 @@ export function ChatShell({ directChatEnabled = true }: { directChatEnabled?: bo
     };
   }, [loadMissions]);
 
+  const handleNewChat = useCallback(() => {
+    setActiveThread(newChatThread());
+    setSidebarTab("chat");
+    setMissionQueryParam(null);
+    setRunError(null);
+  }, []);
+
   const handleSelectAgent = useCallback((id: string) => {
     const usage = recentAgents.current;
-    if (usage) {
+    if (usage && id !== DIRECT_CHAT_ID) {
       const ids = rememberAgent(usage.workspaceId, id, usage.ids);
       recentAgents.current = { workspaceId: usage.workspaceId, ids };
       setAgents((previous) => agentsByRecentUse(previous, ids));
     }
     setActiveAgent(id);
-    setActiveThread(newChatThread());
-    setSidebarTab("chat");
-    setMissionQueryParam(null);
-    setRunError(null);
-  }, []);
-
-  const handleNewChatInScope = useCallback(() => {
-    setActiveThread(newChatThread());
-    setSidebarTab("chat");
-    setMissionQueryParam(null);
-    setRunError(null);
-  }, []);
-
-  const handleNewChat = useCallback(() => {
-    if (directChatEnabled) setActiveAgent(DIRECT_CHAT_ID);
-    handleNewChatInScope();
-  }, [directChatEnabled, handleNewChatInScope]);
+    handleNewChat();
+  }, [handleNewChat]);
 
   const handleSelectThread = useCallback((threadId: string) => {
     setActiveThread({ id: threadId, restoreHistory: true });
@@ -434,7 +426,7 @@ export function ChatShell({ directChatEnabled = true }: { directChatEnabled?: bo
       setSetupOpening(false);
     }
   }
-  const activeAgentName = currentAgent?.name ?? "Chat";
+  const activeAgentName = activeAgent === DIRECT_CHAT_ID ? "Direct chat" : currentAgent?.name ?? "Chat";
   const activeMission = missions.find(
     (mission) => mission.id === activeMissionId,
   );
@@ -468,6 +460,7 @@ export function ChatShell({ directChatEnabled = true }: { directChatEnabled?: bo
       <AgentSidebar
         agents={agents}
         activeAgent={activeAgent}
+        directChatEnabled={directChatEnabled}
         activeThreadId={activeThread.id}
         editHref={(agent) => {
           if (!canEditOwnBuilderAgent(agent, currentUserId)) return undefined;
@@ -480,7 +473,6 @@ export function ChatShell({ directChatEnabled = true }: { directChatEnabled?: bo
         }}
         onSelectAgent={handleSelectAgent}
         onNewChat={handleNewChat}
-        onNewChatInScope={handleNewChatInScope}
         onSelectThread={handleSelectThread}
         missions={missions}
         missionsEnabled={missionsEnabled}
@@ -496,9 +488,8 @@ export function ChatShell({ directChatEnabled = true }: { directChatEnabled?: bo
       />
       <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
         {!showMissions && currentAgent && (
-          <div className="hidden shrink-0 items-center justify-between gap-2 border-b border-zinc-200 px-4 py-2 md:flex dark:border-zinc-800">
+          <div className="hidden shrink-0 items-center border-b border-zinc-200 px-4 py-2 md:flex dark:border-zinc-800">
             <span className="truncate text-sm font-medium">{currentAgent.name}</span>
-            <NewAgentChatButton name={currentAgent.name} onClick={handleNewChatInScope} />
           </div>
         )}
         {/* Mobile top bar — hamburger + active agent name. Hidden on
@@ -526,9 +517,6 @@ export function ChatShell({ directChatEnabled = true }: { directChatEnabled?: bo
           <span className="truncate text-sm font-medium text-zinc-700 dark:text-zinc-200">
             {showMissions ? (activeMission?.title ?? "Missions") : activeAgentName}
           </span>
-          {!showMissions && currentAgent && (
-            <NewAgentChatButton name={currentAgent.name} onClick={handleNewChatInScope} />
-          )}
         </div>
         {!showMissions && loadError && (
           <div role="alert" className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
@@ -660,17 +648,6 @@ export function ChatShell({ directChatEnabled = true }: { directChatEnabled?: bo
         onCreated={handleMissionCreated}
       />
     </div>
-  );
-}
-
-function NewAgentChatButton({ name, onClick }: { name: string; onClick: () => void }) {
-  return (
-    <button type="button" onClick={onClick} aria-label={`New chat with ${name}`}
-      className="ml-auto shrink-0 rounded-md border border-zinc-200 px-2.5 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
-      title={`New chat with ${name}`}>
-      <span className="md:hidden">New agent chat</span>
-      <span className="hidden md:inline">New chat with {name}</span>
-    </button>
   );
 }
 
