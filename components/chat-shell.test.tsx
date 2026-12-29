@@ -441,10 +441,30 @@ describe("ChatShell — mobile viewport contract", () => {
     await saveSetupDraft(key, "author", { text: "Continue this draft", files: [] });
     window.history.replaceState(null, "", `/app?agent=direct-chat&thread=${id}`);
     stubShellFetch({ agents: [], restoredThreads: saved ? [{ id }] : [] });
-    render(<ChatShell />);
+    render(<ChatShell initialDirectThreadId={id} />);
 
+    expect(screen.queryByRole("heading", { name: "New chat" })).toBeNull();
+    expect(chatConfigurations).toHaveLength(0);
     await waitFor(() => expect(chatConfigurations.at(-1)).toMatchObject({
       agentId: DIRECT_CHAT_ID, threadId: id, hasExplicitThreadId: saved,
+    }));
+    expect(chatConfigurations.every((chat) => chat.threadId === id)).toBe(true);
+  });
+
+  it("lets the viewer retry opening their direct conversation after a transient lookup error", async () => {
+    const id = "saved-direct-thread";
+    window.history.replaceState(null, "", `/app?agent=direct-chat&thread=${id}`);
+    const request = stubShellFetch({ restoredThreads: [{ id }] });
+    request.mockResolvedValueOnce({ ok: false, status: 503, json: async () => ({}) });
+    render(<ChatShell initialDirectThreadId={id} />);
+
+    const error = await screen.findByRole("alert");
+    expect(error.textContent).toBe("Couldn’t open this conversation.");
+    expect(chatConfigurations).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(chatConfigurations.at(-1)).toMatchObject({
+      agentId: DIRECT_CHAT_ID, threadId: id, hasExplicitThreadId: true,
     }));
   });
 

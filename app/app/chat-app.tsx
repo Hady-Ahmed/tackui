@@ -6,7 +6,10 @@ import { UpgradedBanner } from "@/components/upgraded-banner";
 import { CheckoutCancelledBanner } from "@/components/checkout-cancelled-banner";
 import { approvalActivityRenderers } from "@/components/hitl/approval-card";
 
-export function ChatApp({ directChatEnabled }: { directChatEnabled: boolean }) {
+export function ChatApp({ directChatEnabled, initialDirectThreadId }: {
+  directChatEnabled: boolean;
+  initialDirectThreadId?: string;
+}) {
   return (
     <>
       {/* Viewport notices stack top-center above the composer (#480)
@@ -16,7 +19,7 @@ export function ChatApp({ directChatEnabled }: { directChatEnabled: boolean }) {
       <UpgradedBanner />
       <CheckoutCancelledBanner />
       <CopilotKitProvider runtimeUrl="/api/copilotkit" renderActivityMessages={approvalActivityRenderers}>
-        <ChatShell directChatEnabled={directChatEnabled} />
+        <ChatShell directChatEnabled={directChatEnabled} initialDirectThreadId={initialDirectThreadId} />
       </CopilotKitProvider>
     </>
   );

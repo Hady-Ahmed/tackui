@@ -8,6 +8,7 @@ import { FirstAgent } from "./first-agent";
 import { DirectChatSetup, DirectChatView } from "./direct-chat";
 import { DIRECT_CHAT_ID, DIRECT_CHAT_KEY_REQUIRED } from "@/lib/agents/direct-chat";
 import { MobileAwareTextArea } from "./mobile-aware-textarea";
+import { OpeningConversation } from "./conversation-chat-view";
 import { AttachmentConversationView } from "./attachment-conversation-view";
 import { HitlHandlers } from "./hitl/approval-card";
 import { ToolRenders } from "./tools/tool-renders";
@@ -56,6 +57,26 @@ type ChatThread = { id: string; restoreHistory: boolean };
 
 function newChatThread(): ChatThread {
   return { id: crypto.randomUUID(), restoreHistory: false };
+}
+
+async function lookupChatThread(
+  agentId: string,
+  threadId: string,
+  draftWorkspace?: string,
+  signal?: AbortSignal,
+): Promise<ChatThread | null> {
+  const lookup = new URLSearchParams({ agentId, threadId });
+  const href = `/api/threads?${lookup}`;
+  const response = signal ? await fetch(href, { signal }) : await fetch(href);
+  if (!response.ok) throw new Error("Couldn’t open conversation");
+  const data = await response.json();
+  if (Array.isArray(data?.threads) && data.threads.some((thread: { id: string }) => thread.id === threadId)) {
+    return { id: threadId, restoreHistory: true };
+  }
+  if (draftWorkspace !== undefined && hasSetupDraft(setupDraftKey(draftWorkspace, agentId, threadId))) {
+    return { id: threadId, restoreHistory: false };
+  }
+  return null;
 }
 
 /** Remove one query param without dropping the others — the agent and
@@ -108,7 +129,10 @@ function rememberAgent(workspaceId: string, id: string, recentIds: readonly stri
   return next;
 }
 
-export function ChatShell({ directChatEnabled = true }: { directChatEnabled?: boolean }) {
+export function ChatShell({ directChatEnabled = true, initialDirectThreadId }: {
+  directChatEnabled?: boolean;
+  initialDirectThreadId?: string;
+}) {
   const router = useRouter();
   const { data: session } = authClient.useSession();
   const { config } = useAuthConfig();
@@ -122,6 +146,9 @@ export function ChatShell({ directChatEnabled = true }: { directChatEnabled?: bo
   const [activeAgent, setActiveAgent] = useState(directChatEnabled ? DIRECT_CHAT_ID : "");
   const recentAgents = useRef<{ workspaceId: string; ids: string[] } | null>(null);
   const [activeThread, setActiveThread] = useState(newChatThread);
+  const [directRestore, setDirectRestore] = useState<"pending" | "error" | null>(
+    initialDirectThreadId ? "pending" : null,
+  );
   const [missions, setMissions] = useState<PublicMission[]>([]);
   const [missionsEnabled, setMissionsEnabled] = useState(false);
   const [missionsLoadError, setMissionsLoadError] = useState(false);
@@ -165,6 +192,31 @@ export function ChatShell({ directChatEnabled = true }: { directChatEnabled?: bo
     applyStoredCollapsed.current();
   }, []);
 
+  const finishDirectRestore = useCallback(() => {
+    if (!initialDirectThreadId) return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("agent") === DIRECT_CHAT_ID && params.get("thread") === initialDirectThreadId) {
+      stripQueryParam("agent");
+      stripQueryParam("thread");
+    }
+    setDirectRestore(null);
+  }, [initialDirectThreadId]);
+
+  useEffect(() => {
+    if (directRestore !== "pending" || !initialDirectThreadId) return;
+    const controller = new AbortController();
+    void lookupChatThread(DIRECT_CHAT_ID, initialDirectThreadId, "", controller.signal)
+      .then((thread) => {
+        if (controller.signal.aborted) return;
+        if (thread) setActiveThread(thread);
+        finishDirectRestore();
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setDirectRestore("error");
+      });
+    return () => controller.abort();
+  }, [directRestore, initialDirectThreadId, finishDirectRestore]);
+
   // The agent-list fetch, shared by mount, window-focus refetches, and the
   // error pane's Retry button. On failure it surfaces a retryable error
   // instead of sitting on "Loading agents..." forever.
@@ -204,28 +256,16 @@ export function ChatShell({ directChatEnabled = true }: { directChatEnabled?: bo
       const params = new URLSearchParams(window.location.search);
       const requested = params.get("agent");
       const requestedThread = params.get("thread");
-      const linked = requested && (availableIds.has(requested) ||
+      const directReturn = requested === DIRECT_CHAT_ID && requestedThread === initialDirectThreadId;
+      const linked = !directReturn && requested && (availableIds.has(requested) ||
         (directChatEnabled && requested === DIRECT_CHAT_ID)) ? requested : "";
       if (linked && requestedThread) {
-        // Verify the thread belongs to the viewer and agent before replay.
-        // The editor can also return from a fresh chat with no saved thread.
-        const lookup = new URLSearchParams({ agentId: linked, threadId: requestedThread });
-        const response = await fetch(`/api/threads?${lookup}`).catch(() => null);
-        if (response?.ok) {
-          const data = await response.json().catch(() => null);
-          if (Array.isArray(data?.threads) && data.threads.some((thread: { id: string }) => thread.id === requestedThread)) {
-            setActiveThread({ id: requestedThread, restoreHistory: true });
-          } else {
-            const draftWorkspace = linked === DIRECT_CHAT_ID ? "" : workspaceId;
-            if (draftWorkspace !== undefined && hasSetupDraft(setupDraftKey(draftWorkspace, linked, requestedThread))) {
-              // A fresh composer can return before it has saved history.
-              setActiveThread({ id: requestedThread, restoreHistory: false });
-            }
-          }
-        }
+        const draftWorkspace = linked === DIRECT_CHAT_ID ? "" : workspaceId;
+        const thread = await lookupChatThread(linked, requestedThread, draftWorkspace).catch(() => null);
+        if (thread) setActiveThread(thread);
       }
       if (linked) stripQueryParam("agent");
-      if (requestedThread) stripQueryParam("thread");
+      if (requestedThread && !directReturn) stripQueryParam("thread");
       const defaultAgent = directChatEnabled ? DIRECT_CHAT_ID : recentIds[0] ?? list[0]?.id ?? "";
       if (workspaceId && ((linked && linked !== DIRECT_CHAT_ID) || (!directChatEnabled && !recentIds.length && defaultAgent))) {
         recentIds = rememberAgent(workspaceId, linked || defaultAgent, recentIds);
@@ -240,7 +280,7 @@ export function ChatShell({ directChatEnabled = true }: { directChatEnabled?: bo
       // Network failure (offline, tab hidden mid-flight).
       setLoadError(true);
     }
-  }, [directChatEnabled, router]);
+  }, [directChatEnabled, initialDirectThreadId, router]);
 
   // Ref indirection satisfies react-hooks/set-state-in-effect (the same
   // pattern applyStoredCollapsed uses below): the effect calls through the
@@ -329,11 +369,12 @@ export function ChatShell({ directChatEnabled = true }: { directChatEnabled?: bo
   }, [loadMissions]);
 
   const handleNewChat = useCallback(() => {
+    finishDirectRestore();
     setActiveThread(newChatThread());
     setSidebarTab("chat");
     setMissionQueryParam(null);
     setRunError(null);
-  }, []);
+  }, [finishDirectRestore]);
 
   const handleSelectAgent = useCallback((id: string) => {
     const usage = recentAgents.current;
@@ -347,11 +388,12 @@ export function ChatShell({ directChatEnabled = true }: { directChatEnabled?: bo
   }, [handleNewChat]);
 
   const handleSelectThread = useCallback((threadId: string) => {
+    finishDirectRestore();
     setActiveThread({ id: threadId, restoreHistory: true });
     setSidebarTab("chat");
     setMissionQueryParam(null);
     setRunError(null);
-  }, []);
+  }, [finishDirectRestore]);
 
   const handleSelectMission = useCallback((id: string) => {
     setActiveMissionId(id);
@@ -437,6 +479,7 @@ export function ChatShell({ directChatEnabled = true }: { directChatEnabled?: bo
 
   async function workspaceSwitchHref() {
     if (showMissions || activeAgent !== DIRECT_CHAT_ID) return "/app";
+    if (directRestore && initialDirectThreadId) return chatHref(DIRECT_CHAT_ID, initialDirectThreadId);
     if (currentUserId) {
       // A saved conversation can still be reopened if this tab cannot
       // store a draft.
@@ -557,6 +600,15 @@ export function ChatShell({ directChatEnabled = true }: { directChatEnabled?: bo
               <button type="button" onClick={() => setNewMissionOpen(true)} className="mt-2 rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700">
                 New mission
               </button>
+            )}
+          </div>
+        ) : directRestore ? (
+          <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-4 text-sm text-zinc-600 dark:text-zinc-300">
+            {directRestore === "pending" ? <OpeningConversation /> : (
+              <>
+                <p role="alert">Couldn’t open this conversation.</p>
+                <button type="button" className="font-medium underline" onClick={() => setDirectRestore("pending")}>Try again</button>
+              </>
             )}
           </div>
         ) : !activeAgent ? (
