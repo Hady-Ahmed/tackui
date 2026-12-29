@@ -47,9 +47,9 @@ const catalog = {
   openai: { kind: "llm", label: "OpenAI", fields: [{ key: "api_key", label: "API key" }] },
   anthropic: { kind: "llm", label: "Anthropic", fields: [{ key: "api_key", label: "API key" }] },
 };
-function mockFetch(credentials: { provider: string; fields: string[] }[] = []) {
+function mockFetch(credentials: { provider: string; fields: string[] }[] = [], catalogModels = models) {
   const request = vi.fn(async (url: string, init?: RequestInit) => {
-    if (url === "/api/models") return Response.json({ models });
+    if (url === "/api/models") return Response.json({ models: catalogModels });
     if (init?.method === "PUT") return Response.json({ provider: "anthropic", fields: ["api_key"] });
     return Response.json({ credentials, catalog });
   });
@@ -96,8 +96,7 @@ describe("direct chat model and API key setup", () => {
     fireEvent.change(within(dialog).getByLabelText("API key"), { target: { value: "test-byok" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Save API key" }));
 
-    const picker = await composer.findByRole<HTMLSelectElement>("combobox", { name: "Chat model" });
-    expect(JSON.parse(picker.value)).toEqual({ id: "claude-test", provider: "anthropic" });
+    await composer.findByRole("button", { name: "Chat model, claude-test, Anthropic" });
     expect(message.value).toBe("  Keep this draft  ");
     expect(submit).not.toHaveBeenCalled();
     expect(request).toHaveBeenCalledWith("/api/credentials", expect.objectContaining({
@@ -123,8 +122,7 @@ describe("direct chat model and API key setup", () => {
       </ChatSetupDraftContext.Provider>,
     );
 
-    const picker = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Chat model" });
-    await waitFor(() => expect(picker.value).toBe(model));
+    await screen.findByRole("button", { name: "Chat model, claude-test, Anthropic" });
     expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message" }).value).toBe("Keep this draft");
   });
 
@@ -132,18 +130,51 @@ describe("direct chat model and API key setup", () => {
     mockFetch([{ provider: "openai", fields: ["api_key"] }]);
     render(<Composer submit={vi.fn()} />);
 
-    const picker = await screen.findByRole("combobox", { name: "Chat model" });
-    fireEvent.change(picker, { target: { value: "add-api-key" } });
+    fireEvent.click(await screen.findByRole("button", { name: "Chat model, gpt-test, OpenAI Chat" }));
+    const picker = screen.getByRole("dialog", { name: "Choose a model" });
+    fireEvent.click(within(picker).getByRole("button", { name: "Add an API key" }));
+    expect(screen.queryByRole("dialog", { name: "Choose a model" })).toBeNull();
 
     const dialog = await screen.findByRole("dialog", { name: "Add an API key" });
     expect(within(dialog).getByRole<HTMLSelectElement>("combobox", { name: "Provider" }).value).toBe("anthropic");
+  });
+
+  it("groups by credential provider, searches by name, and distinguishes models with the same id", async () => {
+    mockFetch([{ provider: "openai", fields: ["api_key"] }], [
+      ...models,
+      { ...models[0], provider: "openai-responses" },
+    ]);
+    render(<Composer submit={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Chat model, gpt-test, OpenAI Chat" }));
+
+    const picker = within(screen.getByRole("dialog", { name: "Choose a model" }));
+    const openai = within(picker.getByRole("region", { name: "OpenAI" }));
+    expect(openai.getByRole("button", { name: "gpt-test OpenAI Chat" }).getAttribute("aria-current")).toBe("true");
+    expect(openai.getByRole("button", { name: "gpt-test OpenAI Responses" })).toBeTruthy();
+    expect(within(picker.getByRole("region", { name: "Anthropic" })).getByRole("button", {
+      name: "claude-test API key required",
+    })).toBeTruthy();
+
+    const search = picker.getByRole("searchbox", { name: "Search models or providers" });
+    fireEvent.change(search, { target: { value: "nothing matches" } });
+    expect(picker.getByRole("status").textContent).toBe("No matching models.");
+    fireEvent.change(search, { target: { value: "gpt-test responses" } });
+    expect(picker.queryByRole("region", { name: "Anthropic" })).toBeNull();
+    expect(picker.queryByRole("button", { name: "gpt-test OpenAI Chat" })).toBeNull();
+    fireEvent.keyDown(search, { key: "Enter" });
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("button", { name: "Chat model, gpt-test, OpenAI Responses" })).toBeTruthy();
+    expect(addContext).toHaveBeenLastCalledWith(expect.objectContaining({
+      value: JSON.stringify({ id: "gpt-test", provider: "openai-responses" }),
+    }));
   });
 
   it("selects a model with a saved key and sends directly", async () => {
     mockFetch([{ provider: "anthropic", fields: ["api_key"] }]);
     const submit = vi.fn();
     render(<Composer submit={submit} />);
-    await screen.findByRole("combobox", { name: "Chat model" });
+    await screen.findByRole("button", { name: "Chat model, claude-test, Anthropic" });
     expect(addContext).toHaveBeenLastCalledWith({
       agentIds: ["direct-chat"],
       description: "tackui_direct_chat_model",

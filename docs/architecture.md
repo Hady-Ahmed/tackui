@@ -451,9 +451,11 @@ current selection. An agent’s welcome screen can show its catalog tagline
 or description.
 
 Direct chat selects an enabled model with a saved personal API key when
-one is available. The composer’s model picker sits beside Send and lets
-users change models or add a provider key. On narrow screens both controls
-sit below the message field in the same composer. Sending without a key
+one is available. The composer’s model picker sits beside Send. It groups
+models under provider headings and supports searching by model name or provider.
+Models that need a key are labeled in the list, and the picker can open key
+setup. On narrow screens both controls sit below the message field in the
+same composer. Sending without a key
 opens key setup in place and preserves the message for the user to send
 after saving.
 

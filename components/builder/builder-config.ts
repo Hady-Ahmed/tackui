@@ -150,11 +150,11 @@ export type BuilderUpdateWire = {
 };
 
 /** Models grouped by provider, sorted by provider then model id. */
-export function groupModelsByProvider(models: PlatformModel[]): {
+export function groupModelsByProvider<T extends Pick<PlatformModel, "provider" | "id">>(models: readonly T[]): {
   provider: string;
-  models: PlatformModel[];
+  models: T[];
 }[] {
-  const byProvider = new Map<string, PlatformModel[]>();
+  const byProvider = new Map<string, T[]>();
   for (const m of models) {
     const list = byProvider.get(m.provider) ?? [];
     list.push(m);

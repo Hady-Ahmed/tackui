@@ -5,7 +5,9 @@ import { useAgent, useCopilotKit, UseAgentUpdate } from "@copilotkit/react-core/
 import { DIRECT_CHAT_ID, DIRECT_CHAT_MODEL_CONTEXT } from "@/lib/agents/direct-chat";
 import type { CredentialCatalogEntry } from "@/lib/credentials/catalog";
 import { fieldForDepKey, providerForDepKey } from "@/lib/credentials/dep-keys";
+import { prettifyProviderLabel } from "@/lib/credentials/label";
 import { AttachmentConversationView } from "./attachment-conversation-view";
+import { DirectChatModelPicker } from "./direct-chat-model-picker";
 import { ModalShell } from "./modal-shell";
 import { useDialogFocus } from "./use-dialog-focus";
 
@@ -24,7 +26,6 @@ const Setup = createContext<{
 
 const controlClass = "rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-sm text-zinc-800 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100";
 const composerControlClass = "max-w-[min(16rem,62vw)] truncate min-h-11 rounded-lg px-2 text-xs font-medium text-zinc-700 hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-blue-600 disabled:opacity-60 sm:max-w-[min(11rem,36vw)] sm:text-sm md:min-h-9 dark:text-zinc-200 dark:hover:bg-zinc-700";
-const ADD_KEY_OPTION = "add-api-key";
 const modelValue = ({ id, provider }: Pick<Model, "id" | "provider">) => JSON.stringify({ id, provider });
 const keyProvider = (model: Model) => providerForDepKey(model.depKey);
 const modelKey = (model: Model) => fieldForDepKey(keyProvider(model), model.depKey);
@@ -86,7 +87,7 @@ export function DirectChatView(props: ComponentProps<typeof AttachmentConversati
   const { copilotkit } = useCopilotKit();
   const { agent } = useAgent({ agentId: DIRECT_CHAT_ID, updates: [UseAgentUpdate.OnStateChanged] });
   const [selection, setSelection] = useState<string>();
-  const [showKeys, setShowKeys] = useState(false);
+  const [dialog, setDialog] = useState<"models" | "keys" | null>(null);
   const models = setup?.catalog?.models ?? [];
   const available = (model: Model) => setup?.catalog?.credentials.some(({ provider, fields }) =>
     provider === keyProvider(model) && fields.includes(modelKey(model)));
@@ -107,7 +108,7 @@ export function DirectChatView(props: ComponentProps<typeof AttachmentConversati
   const providerOptions = Array.from(new Set(models.filter((model) =>
     !available(model) || (keyRequired && chosen && keyProvider(model) === keyProvider(chosen))).map(keyProvider)));
   function close() {
-    setShowKeys(false);
+    setDialog(null);
     clearKeyError();
   }
   return (
@@ -129,30 +130,26 @@ export function DirectChatView(props: ComponentProps<typeof AttachmentConversati
               </span>
             )
           ) : models.some(available) ? (
-            <select
-              aria-label="Chat model"
-              className={`${composerControlClass} cursor-pointer bg-transparent [field-sizing:content] dark:[color-scheme:dark]`}
-              value={value}
+            <button
+              type="button"
+              aria-label={`Chat model, ${chosen.id}, ${prettifyProviderLabel(chosen.provider)}`}
+              title={`${chosen.id} · ${prettifyProviderLabel(chosen.provider)}`}
+              aria-haspopup="dialog"
+              className={`${composerControlClass} flex cursor-pointer items-center gap-1.5`}
               disabled={props.isRunning || props.isConnecting}
-              onClick={(event) => event.stopPropagation()}
-              onChange={(event) => {
-                if (event.target.value === ADD_KEY_OPTION) setShowKeys(true);
-                else setSelection(event.target.value);
-              }}
+              onClick={() => setDialog("models")}
             >
-              {models.map((model) => (
-                <option key={modelValue(model)} value={modelValue(model)}>
-                  {model.id} · {model.provider}{available(model) ? "" : " (API key required)"}
-                </option>
-              ))}
-              {providerOptions.length > 0 && <option value={ADD_KEY_OPTION}>Add an API key…</option>}
-            </select>
+              <span className="truncate">{chosen.id}</span>
+              <svg aria-hidden="true" viewBox="0 0 16 16" className="size-3 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.5">
+                <path d="m4 6 4 4 4-4" />
+              </svg>
+            </button>
           ) : (
             <button
               type="button"
               aria-label="Add an API key to use models"
               className={composerControlClass}
-              onClick={() => setShowKeys(true)}
+              onClick={() => setDialog("keys")}
             >
               Add API key
             </button>
@@ -161,11 +158,27 @@ export function DirectChatView(props: ComponentProps<typeof AttachmentConversati
         beforeSubmit={() => {
           if (!chosen) return false;
           if (!needsKey) return true;
-          setShowKeys(true);
+          setDialog("keys");
           return false;
         }}
       />
-      {catalog && chosen && providerOptions.length > 0 && (showKeys || keyRequired) && (
+      {catalog && dialog === "models" && !keyRequired && (
+        <DirectChatModelPicker
+          models={models.map((model) => ({
+            id: model.id,
+            provider: keyProvider(model),
+            adapter: model.provider,
+            value: modelValue(model),
+            needsKey: !available(model),
+          }))}
+          providers={catalog.providers}
+          selected={value}
+          onClose={() => setDialog(null)}
+          onSelect={(model) => { setSelection(model); setDialog(null); }}
+          onAddKey={providerOptions.length ? () => setDialog("keys") : undefined}
+        />
+      )}
+      {catalog && chosen && providerOptions.length > 0 && (dialog === "keys" || keyRequired) && (
         <DirectChatKeyDialog
           providers={catalog.providers}
           options={providerOptions}

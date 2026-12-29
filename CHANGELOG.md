@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
-- **Added: Direct chats.** Select **Direct chats** above the agents to start a conversation with a model and see your direct chat history. **New chat** starts a fresh conversation with the current selection. If a model needs an API key, add it in the composer and send the draft you already wrote. Your direct chat history is private to your account, and an open direct chat stays open when you switch workspaces.
+- **Added: Direct chats.** Select **Direct chats** above the agents to start a conversation with a model and see your direct chat history. Search the model picker by model name or provider. **New chat** starts a fresh conversation with the current selection. If a model needs an API key, add it in the composer and send the draft you already wrote. Your direct chat history is private to your account, and an open direct chat stays open when you switch workspaces.
 
 - **Fixed: Show when a chat tool action was denied.** The tool details show the denial in the live chat and when reopening the conversation.
 - **Added: Approval settings for builder chat.** Choose **Allow automatically** or **Ask first** for individual app actions, built-in tools, and MCP tools. Change permissions in bulk per app, toolkit, or MCP server in the builder and Mission Plan. Review pending calls in Chat.
