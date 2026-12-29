@@ -47,9 +47,9 @@ const catalog = {
   openai: { kind: "llm", label: "OpenAI", fields: [{ key: "api_key", label: "API key" }] },
   anthropic: { kind: "llm", label: "Anthropic", fields: [{ key: "api_key", label: "API key" }] },
 };
-function mockFetch(credentials: { provider: string; fields: string[] }[] = [], catalogModels = models) {
+function mockFetch(credentials: { provider: string; fields: string[] }[] = [], catalogModels = models, directChatFreeAvailable = false) {
   const request = vi.fn(async (url: string, init?: RequestInit) => {
-    if (url === "/api/models") return Response.json({ models: catalogModels });
+    if (url === "/api/models") return Response.json({ models: catalogModels, directChatFreeAvailable });
     if (init?.method === "PUT") return Response.json({ provider: "anthropic", fields: ["api_key"] });
     return Response.json({ credentials, catalog });
   });
@@ -168,6 +168,43 @@ describe("direct chat model and API key setup", () => {
     expect(addContext).toHaveBeenLastCalledWith(expect.objectContaining({
       value: JSON.stringify({ id: "gpt-test", provider: "openai-responses" }),
     }));
+  });
+
+  it("defaults to free chat with no key, keeps the key action visible, and sends directly", async () => {
+    mockFetch([], models, true);
+    const submit = vi.fn();
+    render(<Composer submit={submit} />);
+    await screen.findByRole("button", { name: "Chat model, Free via OpenRouter" });
+    const message = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message" });
+    fireEvent.change(message, { target: { value: "Hello" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add API key" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Add an API key" })).getByRole("button", { name: "Cancel" }));
+    expect(message.value).toBe("Hello");
+    expect(addContext).toHaveBeenLastCalledWith(expect.objectContaining({
+      value: JSON.stringify({ id: "openrouter/free", provider: "openrouter-free" }),
+    }));
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(submit).toHaveBeenCalledWith("Hello");
+  });
+
+  it("keeps a connected model as the default and makes the free router searchable", async () => {
+    mockFetch([{ provider: "openai", fields: ["api_key"] }], models, true);
+    const submit = vi.fn();
+    render(<Composer submit={submit} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Chat model, gpt-test, OpenAI Chat" }));
+    const picker = within(screen.getByRole("dialog", { name: "Choose a model" }));
+    expect(picker.getAllByRole("region")[0].getAttribute("aria-labelledby"))
+      .toBe(picker.getByRole("heading", { name: "OpenRouter" }).id);
+    expect(picker.getByRole("button", { name: "claude-test API key required" })).toBeTruthy();
+    fireEvent.change(picker.getByRole("searchbox"), { target: { value: "openrouter free" } });
+    fireEvent.click(picker.getByRole("button", {
+      name: "Free via OpenRouter",
+      description: "OpenRouter picks a free model for each reply. Rate limits apply.",
+    }));
+    expect(screen.getByRole("button", { name: "Chat model, Free via OpenRouter" })).toBeTruthy();
+    fireEvent.change(screen.getByRole("textbox", { name: "Message" }), { target: { value: "Hello again" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(submit).toHaveBeenCalledWith("Hello again");
   });
 
   it("selects a model with a saved key and sends directly", async () => {

@@ -72,9 +72,13 @@ vi.mock("@/lib/agents/run-gate", () => ({
 }));
 
 vi.mock("@/lib/agents/direct-chat-gate", () => ({ checkDirectChatRun: vi.fn() }));
+vi.mock("@/lib/ratelimit/free-router-quota", () => ({
+  consumeFreeRouterQuota: vi.fn(),
+}));
 
 import { POST } from "./route";
 import { checkDirectChatRun } from "@/lib/agents/direct-chat-gate";
+import { consumeFreeRouterQuota } from "@/lib/ratelimit/free-router-quota";
 import { DIRECT_CHAT_ID, DIRECT_CHAT_KEY_REQUIRED } from "@/lib/agents/direct-chat";
 import { NextResponse } from "next/server";
 import { getRequestUser, getSyntheticAdmin } from "@/lib/auth/context";
@@ -134,6 +138,20 @@ describe("copilotkit route — direct chat gate wiring", () => {
     expect(checkDirectChatRun).toHaveBeenCalledWith(USER, expect.any(Request));
     expect(checkBuilderRunGate).not.toHaveBeenCalled();
     expect(acquireConcurrent).not.toHaveBeenCalled();
+    expect(runWithRunnerContext).not.toHaveBeenCalled();
+  });
+
+  it("charges the shared router quota after acquiring concurrency and releases the slot if exhausted", async () => {
+    const release = vi.fn();
+    vi.mocked(checkDirectChatRun).mockResolvedValue(resolution({ freeRouterRun: true }));
+    vi.mocked(acquireConcurrent).mockReturnValue(release);
+    vi.mocked(consumeFreeRouterQuota).mockReturnValue(NextResponse.json({}, { status: 429 }));
+
+    expect((await POST(directRun())).status).toBe(429);
+    expect(consumeFreeRouterQuota).toHaveBeenCalledWith(USER.id);
+    expect(acquireConcurrent).toHaveBeenCalledBefore(vi.mocked(consumeFreeRouterQuota));
+    expect(release).toHaveBeenCalledOnce();
+    expect(consumeBuilderRunQuota).not.toHaveBeenCalled();
     expect(runWithRunnerContext).not.toHaveBeenCalled();
   });
 

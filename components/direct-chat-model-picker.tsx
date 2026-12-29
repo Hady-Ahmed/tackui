@@ -1,6 +1,7 @@
 "use client";
 
 import { useId, useRef, useState } from "react";
+import { FREE_ROUTER_LABEL, FREE_ROUTER_NOTE } from "@/lib/agents/free-router";
 import { prettifyProviderLabel } from "@/lib/credentials/label";
 import { hasCoarsePointer } from "@/lib/ui/pointer";
 import { groupModelsByProvider } from "./builder/builder-config";
@@ -13,6 +14,7 @@ type ModelOption = {
   adapter: string;
   value: string;
   needsKey: boolean;
+  free: boolean;
 };
 
 export function DirectChatModelPicker({ models, providers, selected, onClose, onSelect, onAddKey }: {
@@ -32,18 +34,22 @@ export function DirectChatModelPicker({ models, providers, selected, onClose, on
 
   const terms = query.trim().toLowerCase().split(/\s+/);
   const groups = groupModelsByProvider(models).flatMap(({ provider, models }) => {
-    const label = providers[provider]?.label ?? prettifyProviderLabel(provider);
+    const label = provider === "openrouter" ? "OpenRouter" : providers[provider]?.label ?? prettifyProviderLabel(provider);
     const counts = new Map<string, number>();
     for (const model of models) counts.set(model.id, (counts.get(model.id) ?? 0) + 1);
     const matches = models.flatMap((model) => {
       const adapter = prettifyProviderLabel(model.adapter);
-      const text = `${model.id} ${label} ${provider} ${adapter} ${model.adapter}`.toLowerCase();
+      const name = model.free ? FREE_ROUTER_LABEL : model.id;
+      const text = `${name} ${model.id} ${label} ${provider} ${adapter} ${model.adapter}`.toLowerCase();
       return terms.every((term) => text.includes(term))
-        ? [{ ...model, variant: (counts.get(model.id) ?? 0) > 1 ? adapter : undefined }]
+        ? [{ ...model, name, variant: !model.free && (counts.get(model.id) ?? 0) > 1 ? adapter : undefined }]
         : [];
     });
-    return matches.length ? [{ provider, label, models: matches }] : [];
-  }).sort((a, b) => a.label.localeCompare(b.label));
+    if (!matches.length) return [];
+    const freeIndex = matches.findIndex((model) => model.free);
+    if (freeIndex > 0) matches.unshift(...matches.splice(freeIndex, 1));
+    return [{ provider, label, models: matches, hasFree: freeIndex >= 0 }];
+  }).sort((a, b) => Number(b.hasFree) - Number(a.hasFree) || a.label.localeCompare(b.label));
 
   return (
     <ModalShell label="Choose a model" panelRef={panel} panelClassName="w-full max-w-lg"
@@ -85,12 +91,18 @@ export function DirectChatModelPicker({ models, providers, selected, onClose, on
                     <button
                       type="button"
                       aria-current={model.value === selected ? "true" : undefined}
-                      aria-label={[model.id, model.variant, model.needsKey && "API key required"].filter(Boolean).join(" ")}
+                      aria-label={[model.name, model.variant, model.needsKey && "API key required"].filter(Boolean).join(" ")}
+                      aria-describedby={model.free ? `${id}-free-model-note` : undefined}
                       onClick={() => onSelect(model.value)}
                       className="flex min-h-11 w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-blue-600 aria-[current=true]:bg-blue-50 aria-[current=true]:text-blue-800 dark:hover:bg-zinc-800 dark:aria-[current=true]:bg-blue-950 dark:aria-[current=true]:text-blue-200"
                     >
                       <span className="min-w-0 flex-1 break-all">
-                        {model.id}
+                        {model.name}
+                        {model.free && (
+                          <span id={`${id}-free-model-note`} className="block break-normal text-xs text-zinc-600 dark:text-zinc-400">
+                            {FREE_ROUTER_NOTE}
+                          </span>
+                        )}
                         {model.variant && <span className="block text-xs text-zinc-600 dark:text-zinc-400">{model.variant}</span>}
                       </span>
                       {model.needsKey && <span className="shrink-0 text-xs text-zinc-600 dark:text-zinc-400">API key required</span>}

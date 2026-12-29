@@ -22,14 +22,90 @@ The generic mechanism (replaces one hand-written subclass per provider):
   skips it) — nothing dead is ever served.
 """
 import dataclasses
+from email.utils import parsedate_to_datetime
+import math
+import time
 from typing import Any, Dict, Optional
 
-from agno.exceptions import ModelAuthenticationError, ModelProviderError
+from agno.exceptions import AgnoError, ModelAuthenticationError, ModelProviderError
+from agno.models.openrouter.openrouter import OpenRouter
 
 from credentials import resolve_credential
 
 
 MODEL_API_KEY_REJECTED = "MODEL_API_KEY_REJECTED"
+FREE_ROUTER_PROVIDER = "openrouter-free"
+FREE_ROUTER_MODEL = "openrouter/free"
+FREE_ROUTER_BINDING = "TackUIFreeOpenRouter"
+FREE_ROUTER_DEP_KEY = "direct_chat_openrouter_api_key"
+FREE_ROUTER_LIMIT_REACHED = "FREE_ROUTER_LIMIT_REACHED"
+FREE_ROUTER_LIMIT_MESSAGE = "The free model rate limit was reached. Try again later or choose a model with your own API key."
+
+
+class FreeRouterRateLimitError(AgnoError):
+    def __init__(self):
+        super().__init__(FREE_ROUTER_LIMIT_MESSAGE, status_code=429)
+        self.type = FREE_ROUTER_LIMIT_REACHED
+
+
+class FreeOpenRouter(OpenRouter):
+    """The deployment-backed router uses a fresh client for each run."""
+
+    platform_provider_slug = FREE_ROUTER_PROVIDER
+    retry_at_ms: int | None = None
+    retry_allowed = True
+
+    def _remember_rate_limit(self, error: ModelProviderError) -> None:
+        response = getattr(error.__cause__, "response", None)
+        headers = getattr(response, "headers", {})
+        self.retry_allowed = headers.get("x-should-retry", "").lower() != "false"
+        now_ms = time.time() * 1000
+        for name in ("retry-after", "x-ratelimit-reset"):
+            header = headers.get(name)
+            if not header:
+                continue
+            try:
+                number = float(header)
+                retry_at = now_ms + number * 1000 if name == "retry-after" else number
+            except ValueError:
+                if name != "retry-after":
+                    continue
+                try:
+                    retry_at = parsedate_to_datetime(header).timestamp() * 1000
+                except (OverflowError, OSError, ValueError):
+                    continue
+            if math.isfinite(retry_at) and now_ms < retry_at <= now_ms + 7 * 86400 * 1000:
+                self.retry_at_ms = math.ceil(retry_at)
+                return
+
+    @staticmethod
+    def _is_rate_limited(error: ModelProviderError) -> bool:
+        # Agno preserves the HTTP status on failed requests. After HTTP 200,
+        # the SDK can raise an APIError with the SSE error's code instead.
+        return error.status_code == 429 or str(getattr(error.__cause__, "code", "")) == "429"
+
+    async def ainvoke(self, *args, **kwargs):
+        try:
+            return await super().ainvoke(*args, **kwargs)
+        except ModelProviderError as error:
+            if self._is_rate_limited(error):
+                self._remember_rate_limit(error)
+                raise FreeRouterRateLimitError() from None
+            raise
+
+    async def ainvoke_stream(self, *args, **kwargs):
+        try:
+            async for chunk in super().ainvoke_stream(*args, **kwargs):
+                yield chunk
+        except ModelProviderError as error:
+            if self._is_rate_limited(error):
+                self._remember_rate_limit(error)
+                raise FreeRouterRateLimitError() from None
+            raise
+
+
+def build_free_router(key: str) -> FreeOpenRouter:
+    return FreeOpenRouter(id=FREE_ROUTER_MODEL, name=FREE_ROUTER_BINDING, api_key=key, max_retries=0)
 
 
 class SavedModelApiKeyRejected(ModelAuthenticationError):

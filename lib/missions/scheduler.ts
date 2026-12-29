@@ -87,7 +87,13 @@ async function tryClaimOnce(
        FROM missions m
        WHERE m.status IN ('queued','waiting')
          AND m.takeover_requested_at IS NULL AND m.recovery_review IS NULL
-         AND m.next_wake_at <= now()
+         AND (
+           (m.next_wake_at <= now() AND (m.free_model_retry_at IS NULL OR m.free_model_retry_at <= now()))
+           OR (m.free_model_retry_at IS NOT NULL AND EXISTS (
+             SELECT 1 FROM mission_commands c
+             WHERE c.mission_id = m.id AND c.status = 'pending' AND c.type IN ('pause','stop','interrupt')
+           ))
+         )
          AND (m.lease_owner IS NULL OR m.lease_expires_at < now())
          ${triedClause}
          AND (

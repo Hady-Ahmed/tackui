@@ -50,6 +50,7 @@ export interface PublicMission {
   consecutiveFailures: number;
   stallCount: number;
   nextWakeAt: string;
+  freeModelRetryAt?: string | null;
   wakeReason: WakeReason;
   schedule?: MissionSchedule | null;
   nextCheckInAt?: string | null;
@@ -103,7 +104,9 @@ export function toPublicMission(mission: Mission): PublicMission {
     cyclesUsed: mission.cyclesUsed,
     consecutiveFailures: mission.consecutiveFailures,
     stallCount: mission.stallCount,
-    nextWakeAt: mission.nextWakeAt.toISOString(),
+    nextWakeAt: (mission.freeModelRetryAt && mission.freeModelRetryAt > mission.nextWakeAt
+      ? mission.freeModelRetryAt : mission.nextWakeAt).toISOString(),
+    freeModelRetryAt: iso(mission.freeModelRetryAt ?? null),
     wakeReason: mission.wakeReason,
     schedule: mission.schedule ?? null,
     nextCheckInAt: iso(mission.nextCheckInAt ?? null),

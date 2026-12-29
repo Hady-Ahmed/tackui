@@ -92,6 +92,7 @@ const PAUSED_REASON_LABELS: Record<PausedReason, string> = {
   failures: "Paused after repeated failures",
   stalled: "Paused — no progress",
   quota: "Paused — run quota reached",
+  free_model_limit: "Paused — free model rate limit reached",
   credential_rejected: "Paused — the model provider rejected the saved key",
   mission_config: "Paused — check the Mission setup",
   owner_unavailable: "Paused — the owner is unavailable",
@@ -144,6 +145,8 @@ export function pausedBannerText(
       return "The agent stopped making progress. Review the plan, then resume.";
     case "quota":
       return "The run quota was reached. Resume when your quota resets or your plan changes.";
+    case "free_model_limit":
+      return "The free model rate limit was reached. Resume later or change the model in Plan and resume.";
     case "credential_rejected":
       return "The model provider rejected your saved API key. Check or replace it in API keys & tokens, then resume the mission.";
     case "mission_config":
@@ -219,6 +222,7 @@ export function missionSubtitle(
       return mission.currentActivity?.trim() || "Working…";
     case "queued":
     case "waiting":
+      if (mission.freeModelRetryAt) return "Waiting for free model capacity";
       if (mission.schedule && mission.needsAttention) return "Check-in ready";
       return nextWakeLabel(mission.nextWakeAt, now);
     case "paused":
@@ -240,6 +244,7 @@ export function missionActivity(mission: PublicMission, now = Date.now()): strin
     return mission.currentActivity?.trim() || "Working…";
   }
   if (mission.status === "queued" || mission.status === "waiting") {
+    if (mission.freeModelRetryAt) return "Waiting for free model capacity";
     const wake = nextWakeLabel(mission.nextWakeAt, now);
     return wake === "Waiting for a slot" ? wake : `Waiting — ${wake.toLowerCase()}`;
   }

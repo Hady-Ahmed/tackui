@@ -1,10 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getCredentialDecrypted } from "@/lib/credentials/credential-store";
 import { fetchAgentosModels } from "./builder";
+import { _resetForTests } from "@/lib/ratelimit/store";
 import { checkDirectChatRun } from "./direct-chat-gate";
-import { DIRECT_CHAT_KEY_REQUIRED, DIRECT_CHAT_MODEL_CONTEXT } from "./direct-chat";
+import { consumeFreeRouterQuota } from "@/lib/ratelimit/free-router-quota";
+import { FREE_ROUTER_LIMIT_REACHED } from "./free-router";
+import {
+  DIRECT_CHAT_FREE_MODEL, DIRECT_CHAT_FREE_UNAVAILABLE, DIRECT_CHAT_KEY_REQUIRED, DIRECT_CHAT_MODEL_CONTEXT,
+} from "./direct-chat";
 
-vi.mock("@/lib/config/agentos", () => ({ DIRECT_CHAT_ENABLED: true }));
+const config = vi.hoisted(() => ({ key: "" }));
+vi.mock("@/lib/config/agentos", () => ({
+  DIRECT_CHAT_ENABLED: true,
+  get DIRECT_CHAT_OPENROUTER_API_KEY() { return config.key; },
+}));
 vi.mock("@/lib/credentials/credential-store", () => ({ getCredentialDecrypted: vi.fn() }));
 vi.mock("./builder", () => ({ fetchAgentosModels: vi.fn() }));
 
@@ -27,6 +36,8 @@ function requestModel(id = model.id) {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  config.key = "";
+  _resetForTests();
   vi.mocked(fetchAgentosModels).mockResolvedValue([model]);
   vi.mocked(getCredentialDecrypted).mockResolvedValue({ api_key: "saved-key" });
 });
@@ -43,6 +54,38 @@ describe("checkDirectChatRun", () => {
       { ...requestModel(), secret: false },
       { description: "openai_api_key", value: "saved-key" },
     ]);
+  });
+
+  it("uses only the deployment key for the fixed router, even for an account with a saved key", async () => {
+    config.key = "operator-key";
+    const context = { description: DIRECT_CHAT_MODEL_CONTEXT, value: JSON.stringify(DIRECT_CHAT_FREE_MODEL) };
+    const result = await checkDirectChatRun(user, runRequest([
+      context, { description: "direct_chat_openrouter_api_key", value: "browser-key" },
+    ]));
+    expect(result).toMatchObject({
+      response: null,
+      freeRouterRun: true,
+      platformKeyRun: false,
+      contextItems: [
+        { ...context, secret: false },
+        { description: "direct_chat_openrouter_api_key", value: "operator-key" },
+      ],
+    });
+    expect(fetchAgentosModels).not.toHaveBeenCalled();
+    expect(getCredentialDecrypted).not.toHaveBeenCalled();
+  });
+
+  it("rejects forged models and disables the shared router without an operator key", async () => {
+    const select = (id: string) => runRequest([{
+      description: DIRECT_CHAT_MODEL_CONTEXT, value: JSON.stringify({ ...DIRECT_CHAT_FREE_MODEL, id }),
+    }]);
+    config.key = "operator-key";
+    expect((await checkDirectChatRun(user, select("a-paid-model"))).response?.status).toBe(404);
+    config.key = "";
+    const result = await checkDirectChatRun(user, select(DIRECT_CHAT_FREE_MODEL.id));
+    expect(result.response?.status).toBe(503);
+    expect(await result.response?.json()).toMatchObject({ code: DIRECT_CHAT_FREE_UNAVAILABLE });
+    expect(result.contextItems).toEqual([]);
   });
 
   it("requires a saved key even when the request supplies credentials", async () => {
@@ -73,5 +116,16 @@ describe("checkDirectChatRun", () => {
     const result = await checkDirectChatRun(user, runRequest([requestModel()]));
     expect(result.response?.status).toBe(404);
     expect(getCredentialDecrypted).not.toHaveBeenCalled();
+  });
+});
+
+describe("consumeFreeRouterQuota", () => {
+  it("limits the same account across workspaces and leaves other accounts available", async () => {
+    for (let i = 0; i < 10; i++) expect(consumeFreeRouterQuota(user.id)).toBeNull();
+    const limited = consumeFreeRouterQuota(user.id);
+    expect(limited?.status).toBe(429);
+    expect(Number(limited?.headers.get("Retry-After"))).toBeGreaterThan(0);
+    expect(await limited?.json()).toMatchObject({ code: FREE_ROUTER_LIMIT_REACHED });
+    expect(consumeFreeRouterQuota("another-user")).toBeNull();
   });
 });

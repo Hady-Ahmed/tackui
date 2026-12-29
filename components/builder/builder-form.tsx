@@ -39,6 +39,7 @@ import { excludedOverrides, overridePermission, type ToolPermission, type ToolSe
 import { BuilderCapabilityPermissions } from "./capability-permissions";
 import { appSlugForTool } from "@/lib/integrations/composio/contract";
 import { BuilderAppsPicker } from "./apps-picker";
+import { FREE_ROUTER_LABEL, FREE_ROUTER_MODEL, FREE_ROUTER_NOTE, isFreeRouterModel } from "@/lib/agents/free-router";
 import { CREDENTIALS_PAGE_LABEL } from "@/lib/credentials/label";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
@@ -488,6 +489,7 @@ export function BuilderForm({
   const providerGroup = modelProvider
     ? groups.find((g) => g.provider === modelProvider)
     : undefined;
+  const freeRouterSelected = isFreeRouterModel(form.model);
   const staleCopy = staleModelCopy(form.model, models, modelsError);
   const modelState = modelKeyState(
     form.model
@@ -1141,7 +1143,7 @@ export function BuilderForm({
                         the LABEL is prettified — members see "Openai
                         Responses", not the internal door slug. Same
                         convention as the key badges. */}
-                    {prettySlug(g.provider)}
+                    {g.provider === FREE_ROUTER_MODEL.provider ? "OpenRouter (free)" : prettySlug(g.provider)}
                   </option>
                 ))}
               </select>
@@ -1183,7 +1185,7 @@ export function BuilderForm({
                 )}
                 {providerGroup?.models.map((m) => (
                   <option key={m.id} value={m.id}>
-                    {m.id}
+                    {isFreeRouterModel(m) ? FREE_ROUTER_LABEL : m.id}
                   </option>
                 ))}
               </select>
@@ -1198,6 +1200,12 @@ export function BuilderForm({
             </Field>
           </div>
           <div>
+            {freeRouterSelected && (
+              <p className="text-xs text-zinc-600 dark:text-zinc-400">
+                {FREE_ROUTER_NOTE}{" "}
+                <a className="underline" href="/app/credentials" target="_blank" rel="noreferrer">Add API key</a>
+              </p>
+            )}
             <ModelKeySetup
               state={modelState}
               onConnect={() => {

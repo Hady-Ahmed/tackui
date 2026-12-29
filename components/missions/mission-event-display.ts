@@ -114,6 +114,7 @@ const EVENT_LABELS: Record<string, string> = {
   cycle_failed: "Work session failed",
   cycle_timed_out: "Work session timed out",
   cycle_retry_scheduled: "Retry scheduled",
+  free_model_retry_scheduled: "Free model retry scheduled",
   blocker_opened: "Blocker opened",
   blocker_resolved: "Blocker resolved",
   approval_requested: "Approval requested",

@@ -30,6 +30,7 @@ export const PAUSED_REASONS = [
   "failures",
   "stalled",
   "quota",
+  "free_model_limit",
   "mission_config",
   "credential_rejected",
   "owner_unavailable",
@@ -212,6 +213,8 @@ export interface Mission {
   consecutiveFailures: number;
   stallCount: number;
   nextWakeAt: Date;
+  /** Earliest time a Mission can run again while using the free router. */
+  freeModelRetryAt?: Date | null;
   wakeReason: WakeReason;
   schedule?: MissionSchedule | null;
   nextCheckInAt?: Date | null;

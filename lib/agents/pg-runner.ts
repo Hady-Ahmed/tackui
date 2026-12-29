@@ -24,7 +24,8 @@ import { withKeyedLock } from "@/lib/db/keyed-lock";
 import { TEXT_LIMIT, logError } from "@/lib/log/error";
 import { getReservedDepKeys, getRunContextItems, getRunnerUser } from "@/lib/auth/request-context";
 import { AGENT_ATTACHMENT_TOO_LARGE_MESSAGE, GENERIC_RUN_FAILURE_MESSAGE, MODEL_API_KEY_REJECTED, MODEL_API_KEY_REJECTED_MESSAGE, authorActionableRunFailureMessage, isModelApiKeyRejection } from "./run-failure-copy";
-import { DIRECT_CHAT_ID } from "./direct-chat";
+import { DIRECT_CHAT_FREE_UNAVAILABLE, DIRECT_CHAT_FREE_UNAVAILABLE_MESSAGE, DIRECT_CHAT_ID } from "./direct-chat";
+import { FREE_ROUTER_DEP_KEY, FREE_ROUTER_LIMIT_MESSAGE, FREE_ROUTER_LIMIT_REACHED } from "./free-router";
 import { approvalDecisionEvents, isApprovalDecisionEvent, stripAgentApprovalEvents, withoutApprovalMessages } from "./chat-approval";
 
 type ThreadOwner = Pick<LocalThreadEndpointRecord, "agentId" | "organizationId" | "createdById">;
@@ -1220,7 +1221,9 @@ export class PostgresAgentRunner extends AgentRunner {
       // which spans this whole async chain — so the redaction never
       // depends on where a callback happens to run.
       const liveReserved = reservedDepKeysForRun();
-      const hasRunApiKey = getRunContextItems().some(({ description }) => description.endsWith("_api_key"));
+      const runContext = getRunContextItems();
+      const hasRunApiKey = runContext.some(({ description }) => description.endsWith("_api_key"));
+      const freeRouterRun = runContext.some(({ description }) => description === FREE_ROUTER_DEP_KEY);
       // OUTER safety net: everything after the lock claim runs inside this
       // try. A throw from the historic read or the pre-run parent
       // resolution previously escaped the fire-and-forget wrapper entirely
@@ -1327,12 +1330,16 @@ export class PostgresAgentRunner extends AgentRunner {
             if (processedEvent.type === EventType.RUN_ERROR) {
               const { code, message } = processedEvent as BaseEvent & { code?: string; message: string };
               const publicCode = hasRunApiKey && isModelApiKeyRejection(code) ? MODEL_API_KEY_REJECTED
-                : code === "MISSION_MODEL_UNAVAILABLE" || code === "abort" ? code : undefined;
+                : code === "MISSION_MODEL_UNAVAILABLE" || code === "abort" ||
+                  (agentId === DIRECT_CHAT_ID && code === DIRECT_CHAT_FREE_UNAVAILABLE) ||
+                  (freeRouterRun && code === FREE_ROUTER_LIMIT_REACHED) ? code : undefined;
               processedEvent = {
                 type: EventType.RUN_ERROR,
                 ...(publicCode ? { code: publicCode } : {}),
                 message: publicCode === MODEL_API_KEY_REJECTED ? MODEL_API_KEY_REJECTED_MESSAGE
                   : publicCode === "MISSION_MODEL_UNAVAILABLE" ? "The Mission model is unavailable. Choose a current model in Plan."
+                  : publicCode === FREE_ROUTER_LIMIT_REACHED ? FREE_ROUTER_LIMIT_MESSAGE
+                  : publicCode === DIRECT_CHAT_FREE_UNAVAILABLE ? DIRECT_CHAT_FREE_UNAVAILABLE_MESSAGE
                   : authorActionableRunFailureMessage(message) ?? GENERIC_RUN_FAILURE_MESSAGE,
               } as BaseEvent;
             }

@@ -1,6 +1,7 @@
 "use client";
 
 import type { MissionSetupDraft } from "./mission-setup";
+import { FREE_ROUTER_LABEL, isFreeRouterModel } from "@/lib/agents/free-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -1015,7 +1016,7 @@ export function MissionView({
                 <ChatSpinner className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
               )}
               <span className="truncate">
-                {mission.model.id}
+                {isFreeRouterModel(mission.model) ? FREE_ROUTER_LABEL : mission.model.id}
                 {!retryCycleId && (
                   <>
                     <span className="mx-1.5 text-zinc-300 dark:text-zinc-600">·</span>
@@ -1199,12 +1200,27 @@ export function MissionView({
             )}
           </div>
         )}
+        {(mission.status === "waiting" || mission.status === "queued") && mission.freeModelRetryAt && (
+          <div role="status" className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
+            The free model rate limit was reached. This Mission will retry automatically.
+            {tab !== "plan" && (
+              <button type="button" className="ml-1 font-medium underline" onClick={() => setTab("plan")}>
+                Change model in Plan
+              </button>
+            )}
+          </div>
+        )}
         {mission.status === "paused" && !mission.takeover && !mission.recoveryReview && (
           <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
             {pausedBannerText(
               mission.pausedReason,
               lifetimeBudgetExhausted,
               hasBudgetHeadroom,
+            )}
+            {mission.pausedReason === "free_model_limit" && tab !== "plan" && (
+              <button type="button" className="ml-1 font-medium underline" onClick={() => setTab("plan")}>
+                Change model in Plan
+              </button>
             )}
             {mission.pausedReason === "credential_rejected" && (
               <a className="ml-1 font-medium underline" href="/app/credentials" target="_blank" rel="noreferrer">
@@ -1913,7 +1929,9 @@ function MissionChatActivity({
               <p className="font-medium">
                 {wakeDue
                   ? "Queued — starting as soon as a worker is free"
-                  : mission.schedule && mission.nextWakeAt === mission.nextCheckInAt
+                  : mission.freeModelRetryAt
+                    ? `Free model retry ${wake}`
+                    : mission.schedule && mission.nextWakeAt === mission.nextCheckInAt
                     ? `Scheduled update ${wake}`
                     : mission.schedule && mission.nextWakeAt === mission.workWakeAt
                       ? `Agent plans to work ${wake}`

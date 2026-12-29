@@ -12,13 +12,16 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+const config = vi.hoisted(() => ({ freeKey: "" }));
 vi.mock("@/lib/config/agentos", () => ({
+  get DIRECT_CHAT_OPENROUTER_API_KEY() { return config.freeKey; },
   AGENTOS_ENABLED: true,
   AGENTOS_BASE_URL: "http://agent-os.test",
   AGENTOS_JWT_SECRET: "test-secret",
   AGENTOS_MISCONFIGURED: false,
 }));
 
+import { FREE_ROUTER_MODEL } from "./free-router";
 import {
   AgentosError,
   agentosErrorResponse,
@@ -827,5 +830,24 @@ describe("builder app selections", () => {
 
   it("rejects app selections outside the catalog", () => {
     expect(() => buildComponentConfig("agent", spec, model, [])).toThrow(BuilderValidationError);
+  });
+});
+
+describe("deployment free router catalog", () => {
+  it("adds a fixed keyless selection when the deployment configures the shared key", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ models: [] })));
+    try {
+      expect(await fetchAgentosModels()).toEqual([]);
+      config.freeKey = "deployment-key";
+      expect(await fetchAgentosModels()).toEqual([{
+        ...FREE_ROUTER_MODEL,
+        name: "TackUIFreeOpenRouter",
+        requires_key: false,
+        platform_tier: false,
+        dep_key: null,
+      }]);
+    } finally {
+      config.freeKey = "";
+    }
   });
 });

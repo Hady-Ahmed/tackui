@@ -322,7 +322,7 @@ export function createMissionWorker(
 /* ---------------------------------------------------------------------- */
 
 /** The migration the worker needs before its first claim (plan §8.1). */
-export const MISSION_SCHEMA_MIGRATION_ID = "0040";
+export const MISSION_SCHEMA_MIGRATION_ID = "0049";
 
 export interface WaitForMissionSchemaOptions {
   attempts?: number;

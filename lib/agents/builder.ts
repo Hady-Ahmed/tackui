@@ -44,7 +44,8 @@ import jwt from "jsonwebtoken";
 import { z } from "zod";
 import { isDeepStrictEqual } from "node:util";
 import { NextResponse } from "next/server";
-import { AGENTOS_BASE_URL, AGENTOS_ENABLED, AGENTOS_JWT_SECRET } from "@/lib/config/agentos";
+import { AGENTOS_BASE_URL, AGENTOS_ENABLED, AGENTOS_JWT_SECRET, DIRECT_CHAT_OPENROUTER_API_KEY } from "@/lib/config/agentos";
+import { FREE_ROUTER_MODEL } from "./free-router";
 import { providerForDepKey } from "@/lib/credentials/catalog";
 import { logError } from "@/lib/log/error";
 import { listApps } from "@/lib/integrations/composio/client";
@@ -286,7 +287,15 @@ export async function fetchAgentosModels(): Promise<AgentosModel[]> {
     "GET",
     "/platform/models",
   );
-  return body?.models ?? [];
+  const catalog = body?.models ?? [];
+  if (!DIRECT_CHAT_OPENROUTER_API_KEY) return catalog;
+  return [{
+    ...FREE_ROUTER_MODEL,
+    name: "TackUIFreeOpenRouter",
+    requires_key: false,
+    platform_tier: false,
+    dep_key: null,
+  }, ...catalog];
 }
 
 /**

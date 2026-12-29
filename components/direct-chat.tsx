@@ -2,7 +2,9 @@
 
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { useAgent, useCopilotKit, UseAgentUpdate } from "@copilotkit/react-core/v2";
-import { DIRECT_CHAT_ID, DIRECT_CHAT_MODEL_CONTEXT } from "@/lib/agents/direct-chat";
+import {
+  DIRECT_CHAT_FREE_MODEL, DIRECT_CHAT_FREE_MODEL_LABEL, DIRECT_CHAT_ID, DIRECT_CHAT_MODEL_CONTEXT,
+} from "@/lib/agents/direct-chat";
 import type { CredentialCatalogEntry } from "@/lib/credentials/catalog";
 import { fieldForDepKey, providerForDepKey } from "@/lib/credentials/dep-keys";
 import { prettifyProviderLabel } from "@/lib/credentials/label";
@@ -11,10 +13,15 @@ import { DirectChatModelPicker } from "./direct-chat-model-picker";
 import { ModalShell } from "./modal-shell";
 import { useDialogFocus } from "./use-dialog-focus";
 
-type Model = { id: string; provider: string; requiresKey: boolean; depKey: string };
+type Model = { id: string; provider: string; depKey: string };
 type Credential = { provider: string; fields: string[] };
 type Provider = Pick<CredentialCatalogEntry, "kind" | "label" | "fields">;
-type Catalog = { models: Model[]; credentials: Credential[]; providers: Record<string, Provider> };
+type Catalog = {
+  models: Model[];
+  credentials: Credential[];
+  providers: Record<string, Provider>;
+  freeAvailable: boolean;
+};
 const Setup = createContext<{
   catalog?: Catalog;
   error: boolean;
@@ -51,7 +58,10 @@ export function DirectChatSetup({ children, keyRequired, clearKeyError }: {
         if (!modelsResponse.ok || !credentialsResponse.ok) throw new Error();
         const [modelsPayload, credentialsPayload] = await Promise.all([
           modelsResponse.json(), credentialsResponse.json(),
-        ]) as [{ models: Model[] }, { credentials: Credential[]; catalog: Catalog["providers"] | null }];
+        ]) as [
+          { models: (Model & { requiresKey: boolean })[]; directChatFreeAvailable?: boolean },
+          { credentials: Credential[]; catalog: Catalog["providers"] | null },
+        ];
         if (!credentialsPayload.catalog) throw new Error();
         const providers = credentialsPayload.catalog;
         if (controller.signal.aborted) return;
@@ -60,6 +70,7 @@ export function DirectChatSetup({ children, keyRequired, clearKeyError }: {
             && providers[keyProvider(model)]?.kind === "llm"),
           credentials: credentialsPayload.credentials,
           providers,
+          freeAvailable: modelsPayload.directChatFreeAvailable === true,
         });
       } catch {
         if (!controller.signal.aborted) setError(true);
@@ -88,12 +99,14 @@ export function DirectChatView(props: ComponentProps<typeof AttachmentConversati
   const { agent } = useAgent({ agentId: DIRECT_CHAT_ID, updates: [UseAgentUpdate.OnStateChanged] });
   const [selection, setSelection] = useState<string>();
   const [dialog, setDialog] = useState<"models" | "keys" | null>(null);
-  const models = setup?.catalog?.models ?? [];
+  const personalModels = setup?.catalog?.models ?? [];
+  const models = setup?.catalog?.freeAvailable ? [DIRECT_CHAT_FREE_MODEL, ...personalModels] : personalModels;
   const available = (model: Model) => setup?.catalog?.credentials.some(({ provider, fields }) =>
     provider === keyProvider(model) && fields.includes(modelKey(model)));
+  const hasPersonalModel = personalModels.some(available);
   const restored = agent.state?.directChatModel as Pick<Model, "id" | "provider"> | undefined;
   const chosen = models.find((model) => modelValue(model) === (selection ?? (restored && modelValue(restored))))
-    ?? models.find(available) ?? models[0];
+    ?? personalModels.find(available) ?? models[0];
   const value = chosen ? modelValue(chosen) : undefined;
 
   useLayoutEffect(() => {
@@ -104,9 +117,14 @@ export function DirectChatView(props: ComponentProps<typeof AttachmentConversati
 
   if (!setup) return null;
   const { catalog, error, retry, keyRequired, clearKeyError, saved } = setup;
-  const needsKey = Boolean(chosen && !available(chosen));
-  const providerOptions = Array.from(new Set(models.filter((model) =>
-    !available(model) || (keyRequired && chosen && keyProvider(model) === keyProvider(chosen))).map(keyProvider)));
+  const chosenPersonalModel = chosen && "depKey" in chosen ? chosen : undefined;
+  const chosenProvider = chosenPersonalModel && keyProvider(chosenPersonalModel);
+  const needsKey = Boolean(chosenPersonalModel && !available(chosenPersonalModel));
+  const providerOptions = Array.from(new Set(personalModels.filter((model) =>
+    !available(model) || (keyRequired && keyProvider(model) === chosenProvider)).map(keyProvider)));
+  const chosenLabel = chosenPersonalModel
+    ? `${chosenPersonalModel.id} · ${prettifyProviderLabel(chosenPersonalModel.provider)}`
+    : DIRECT_CHAT_FREE_MODEL_LABEL;
   function close() {
     setDialog(null);
     clearKeyError();
@@ -129,21 +147,33 @@ export function DirectChatView(props: ComponentProps<typeof AttachmentConversati
                 {catalog ? "No models available" : "Loading models…"}
               </span>
             )
-          ) : models.some(available) ? (
-            <button
-              type="button"
-              aria-label={`Chat model, ${chosen.id}, ${prettifyProviderLabel(chosen.provider)}`}
-              title={`${chosen.id} · ${prettifyProviderLabel(chosen.provider)}`}
-              aria-haspopup="dialog"
-              className={`${composerControlClass} flex cursor-pointer items-center gap-1.5`}
-              disabled={props.isRunning || props.isConnecting}
-              onClick={() => setDialog("models")}
-            >
-              <span className="truncate">{chosen.id}</span>
-              <svg aria-hidden="true" viewBox="0 0 16 16" className="size-3 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.5">
-                <path d="m4 6 4 4 4-4" />
-              </svg>
-            </button>
+          ) : hasPersonalModel || catalog?.freeAvailable ? (
+            <>
+              <button
+                type="button"
+                aria-label={`Chat model, ${chosenPersonalModel
+                  ? `${chosenPersonalModel.id}, ${prettifyProviderLabel(chosenPersonalModel.provider)}`
+                  : chosenLabel}`}
+                title={chosenLabel}
+                aria-haspopup="dialog"
+                className={`${composerControlClass} flex min-w-0 cursor-pointer items-center gap-1.5`}
+                disabled={props.isRunning || props.isConnecting}
+                onClick={() => setDialog("models")}
+              >
+                <span className="truncate">
+                  {chosenPersonalModel?.id ?? DIRECT_CHAT_FREE_MODEL_LABEL}
+                </span>
+                <svg aria-hidden="true" viewBox="0 0 16 16" className="size-3 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.5">
+                  <path d="m4 6 4 4 4-4" />
+                </svg>
+              </button>
+              {!hasPersonalModel && providerOptions.length > 0 && (
+                <button type="button" className={`${composerControlClass} shrink-0 whitespace-nowrap`}
+                  onClick={() => setDialog("keys")}>
+                  Add API key
+                </button>
+              )}
+            </>
           ) : (
             <button
               type="button"
@@ -166,10 +196,11 @@ export function DirectChatView(props: ComponentProps<typeof AttachmentConversati
         <DirectChatModelPicker
           models={models.map((model) => ({
             id: model.id,
-            provider: keyProvider(model),
+            provider: "depKey" in model ? keyProvider(model) : "openrouter",
             adapter: model.provider,
             value: modelValue(model),
-            needsKey: !available(model),
+            needsKey: "depKey" in model && !available(model),
+            free: !("depKey" in model),
           }))}
           providers={catalog.providers}
           selected={value}
@@ -182,13 +213,14 @@ export function DirectChatView(props: ComponentProps<typeof AttachmentConversati
         <DirectChatKeyDialog
           providers={catalog.providers}
           options={providerOptions}
-          initialProvider={providerOptions.includes(keyProvider(chosen)) ? keyProvider(chosen) : providerOptions[0]}
+          initialProvider={chosenProvider && providerOptions.includes(chosenProvider) ? chosenProvider : providerOptions[0]}
           credentials={catalog.credentials}
           onClose={close}
           onSaved={(credential) => {
             saved(credential);
-            if (credential.provider !== keyProvider(chosen)) {
-              const model = models.find((entry) => keyProvider(entry) === credential.provider);
+            if (credential.provider !== chosenProvider) {
+              const model = personalModels.find((entry) => keyProvider(entry) === credential.provider
+                && credential.fields.includes(modelKey(entry)));
               if (model) setSelection(modelValue(model));
             }
             close();

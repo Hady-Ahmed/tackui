@@ -6,7 +6,10 @@ import { CopilotChat, CopilotChatConfigurationProvider, useCopilotKit } from "@c
 import { AgentSidebar, type SidebarTab } from "./agent-sidebar";
 import { FirstAgent } from "./first-agent";
 import { DirectChatSetup, DirectChatView } from "./direct-chat";
-import { DIRECT_CHAT_ID, DIRECT_CHAT_KEY_REQUIRED } from "@/lib/agents/direct-chat";
+import {
+  DIRECT_CHAT_FREE_UNAVAILABLE, DIRECT_CHAT_FREE_UNAVAILABLE_MESSAGE, DIRECT_CHAT_ID, DIRECT_CHAT_KEY_REQUIRED,
+} from "@/lib/agents/direct-chat";
+import { FREE_ROUTER_LIMIT_MESSAGE, FREE_ROUTER_LIMIT_REACHED } from "@/lib/agents/free-router";
 import { MobileAwareTextArea } from "./mobile-aware-textarea";
 import { OpeningConversation } from "./conversation-chat-view";
 import { AttachmentConversationView } from "./attachment-conversation-view";
@@ -774,7 +777,15 @@ function AgentChat({
           const code =
             payload && typeof payload === "object" && "code" in payload
               ? String((payload as { code: unknown }).code)
-              : (error as Error & { code?: string }).code;
+              : (error as Error & { code?: string }).code ?? ("code" in event ? event.code : undefined);
+          if (code === FREE_ROUTER_LIMIT_REACHED) {
+            onRunError(FREE_ROUTER_LIMIT_MESSAGE, code);
+            return;
+          }
+          if (agentId === DIRECT_CHAT_ID && code === DIRECT_CHAT_FREE_UNAVAILABLE) {
+            onRunError(serverMsg ?? DIRECT_CHAT_FREE_UNAVAILABLE_MESSAGE, code);
+            return;
+          }
           if (code === DIRECT_CHAT_KEY_REQUIRED) {
             onRunError("Add an API key for this model to send your message.", code);
             return;

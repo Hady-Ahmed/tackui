@@ -1372,6 +1372,35 @@ describe("MissionView — supervision tabs", () => {
     expect(timelineCalls).toBe(2);
   });
 
+  it("shows that a free model retry needs no action and offers changing models", async () => {
+    const retryAt = new Date(Date.now() + 30 * 60_000).toISOString();
+    stubMissionFetch({
+      initial: mission({
+        status: "waiting", freeModelRetryAt: retryAt, nextWakeAt: retryAt,
+        model: { provider: "openrouter-free", id: "openrouter/free" },
+      }),
+    });
+    render(<MissionView missionId="m1" onMissionChanged={() => {}} />);
+    expect(await screen.findByText(/This Mission will retry automatically/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Resume$/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Change model in Plan" }));
+    expect(await screen.findByRole("heading", { name: "Model and tools" })).toBeTruthy();
+  });
+
+  it("points a free-model pause to Plan and keeps Resume available", async () => {
+    stubMissionFetch({
+      initial: mission({
+        status: "paused", pausedReason: "free_model_limit",
+        model: { provider: "openrouter-free", id: "openrouter/free" },
+      }),
+    });
+    render(<MissionView missionId="m1" onMissionChanged={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Change model in Plan" }));
+    expect(await screen.findByRole("heading", { name: "Model and tools" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Edit setup" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Resume$/ })).toBeTruthy();
+  });
+
   it("tops up the budget through the dialog", async () => {
     const { fetchMock } = stubMissionFetch({
       initial: mission({

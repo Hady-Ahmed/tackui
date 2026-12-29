@@ -451,13 +451,17 @@ current selection. An agent’s welcome screen can show its catalog tagline
 or description.
 
 Direct chat selects an enabled model with a saved personal API key when
-one is available. The composer’s model picker sits beside Send. It groups
-models under provider headings and supports searching by model name or provider.
-Models that need a key are labeled in the list, and the picker can open key
-setup. On narrow screens both controls sit below the message field in the
-same composer. Sending without a key
-opens key setup in place and preserves the message for the user to send
-after saving.
+one is available. If the deployment offers **Free via OpenRouter**, it is
+the default for users without a usable key and stays selectable for users
+with keys. The picker explains that OpenRouter chooses a free model for each
+reply and that rate limits apply.
+
+The composer’s model picker sits beside Send. It groups models by provider,
+supports searching by model name or provider, and labels models that need an
+API key. The picker offers **Add an API key** for unconnected providers.
+When free chat is available and no personal model is ready, **Add API key**
+also appears in the composer. Sending with a model that needs a key opens
+setup in place and preserves the draft.
 
 Deployments without AgentOS keep the agent-only chat and first-agent setup.
 The composer has the accessible name **Message** in fresh and saved conversations.

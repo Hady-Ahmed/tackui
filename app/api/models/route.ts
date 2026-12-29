@@ -3,17 +3,15 @@
  *
  * Server-side proxy to the AgentOS /platform/models catalog (service
  * token — the catalog is admin-only on the AgentOS; tackui re-exposes it
- * to signed-in org members for the builder UI). Every entry carries
- * `platform_tier` (dormant — builder runs are 100% BYOK until Phase 3
- * publishing wakes the platform-key tier) and `requires_key` (false for
- * keyless providers like ollama); keyed models show the "needs your own
- * key" badge and 402 at run time when the runner hasn't connected the
- * provider key.
+ * to signed-in org members for the builder UI). TackUI also offers its
+ * fixed OpenRouter router when the deployment has a shared key.
+ * `requiresKey` tells the picker whether the runner needs their own key.
  */
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth/context";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import { fetchAgentosModels, AgentosError } from "@/lib/agents/builder";
+import { DIRECT_CHAT_ENABLED, DIRECT_CHAT_OPENROUTER_API_KEY } from "@/lib/config/agentos";
 import { logError } from "@/lib/log/error";
 
 export async function GET() {
@@ -25,14 +23,13 @@ export async function GET() {
   try {
     const models = await fetchAgentosModels();
     return NextResponse.json({
+      directChatFreeAvailable: Boolean(DIRECT_CHAT_ENABLED && DIRECT_CHAT_OPENROUTER_API_KEY),
       models: models.map((m) => ({
         provider: m.provider,
         id: m.id,
-        // platformTier is the canonical server-derived flag — dormant for
-        // builder runs (100% BYOK; wakes at Phase 3 publishing) but kept in
-        // the wire so the future needs no shape change.
+        // The plan-based platform tier remains dormant.
         platformTier: m.platform_tier,
-        // false for keyless providers (e.g. ollama) — no credential demanded.
+        // False for keyless providers and the deployment-backed free router.
         requiresKey: m.requires_key,
         // The vendor's declared dep key (null for keyless providers — both
         // openai doors share "openai_api_key") and the agno registry binding

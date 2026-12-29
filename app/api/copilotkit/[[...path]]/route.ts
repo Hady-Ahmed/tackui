@@ -3,6 +3,7 @@ import {
   createCopilotRuntimeHandler,
 } from "@copilotkit/runtime/v2";
 import { checkDirectChatRun } from "@/lib/agents/direct-chat-gate";
+import { consumeFreeRouterQuota } from "@/lib/ratelimit/free-router-quota";
 import { DIRECT_CHAT_ID } from "@/lib/agents/direct-chat";
 import { getAgents } from "@/lib/agents/registry";
 import { runner } from "@/lib/agents/runner-instance";
@@ -284,19 +285,18 @@ async function handler(request: Request): Promise<Response> {
         // acquisition and the try block would leak the slot to the
         // watchdog (a raw 500 for the user AND a stuck concurrent count).
         // So the call is wrapped here — any throw releases and rethrows.
-        let quota402: Response | null = null;
+        let quotaResponse: Response | null = null;
         try {
-          quota402 = await consumeBuilderRunQuota(
-            user,
-            builderRun.platformKeyRun,
-          );
+          quotaResponse = builderRun.freeRouterRun
+            ? consumeFreeRouterQuota(user.id)
+            : await consumeBuilderRunQuota(user, builderRun.platformKeyRun);
         } catch (err) {
           releaseConcurrent();
           throw err;
         }
-        if (quota402) {
+        if (quotaResponse) {
           releaseConcurrent();
-          return quota402;
+          return quotaResponse;
         }
       }
 
@@ -354,6 +354,10 @@ async function handler(request: Request): Promise<Response> {
           : await checkBuilderRunGate(syntheticUser, runAgentId);
         if (builderRun.response) return builderRun.response;
       }
+    }
+    if (builderRun.freeRouterRun) {
+      const quota = consumeFreeRouterQuota(syntheticUser.id);
+      if (quota) return quota;
     }
     // Same reservedDepKeys keying as the SaaS branch above: a gated
     // builder run with an empty stash still gets the exact-set strip.
