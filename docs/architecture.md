@@ -476,7 +476,8 @@ are ordered by most recent selection. Agents that haven't been selected
 follow in their original workspace order. The browser remembers the order
 for that workspace across reloads. On AgentOS deployments the Chat screen
 starts in direct chat unless an agent or mission deep link selects another
-conversation. **All agents** opens
+conversation. An agent link loads the selected workspace agent before
+opening its composer. **All agents** opens
 an alphabetical list searchable by name and description.
 **Add agent** opens links to create an agent or browse the catalog.
 **Knowledge bases** sits alongside the agents and opens the workspace's

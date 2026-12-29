@@ -574,9 +574,12 @@ describe("ChatShell — mobile viewport contract", () => {
       authMode: "none", hasJwtSecret: false, jwtSecretStatus: "none",
     }));
     stubShellFetch({ agents });
-    render(<ChatShell />);
+    render(<ChatShell initialAgentRequested />);
+    expect(screen.getByText("Loading agents…")).toBeTruthy();
+    expect(chatConfigurations).toHaveLength(0);
     await screen.findByRole("button", { name: "Choose agent-2" });
     expect(screen.getByTestId("active-agent").textContent).toBe("agent-2");
+    expect(chatConfigurations.some(({ agentId }) => agentId === DIRECT_CHAT_ID)).toBe(false);
     expect(screen.getByTestId("agent-order").textContent).toBe("agent-2,agent-1,agent-3");
     expect(localStorage.getItem("recentChatAgents:org-1")).toBe('["agent-2","agent-1"]');
   });

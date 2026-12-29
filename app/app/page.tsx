@@ -11,5 +11,7 @@ export default async function Home({ searchParams }: {
   const directThreadId = DIRECT_CHAT_ENABLED && agent === DIRECT_CHAT_ID && typeof thread === "string"
     ? thread || undefined
     : undefined;
-  return <ChatApp directChatEnabled={DIRECT_CHAT_ENABLED} initialDirectThreadId={directThreadId} />;
+  const initialAgentRequested = typeof agent === "string" && !!agent && agent !== DIRECT_CHAT_ID;
+  return <ChatApp directChatEnabled={DIRECT_CHAT_ENABLED} initialDirectThreadId={directThreadId}
+    initialAgentRequested={initialAgentRequested} />;
 }

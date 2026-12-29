@@ -132,9 +132,10 @@ function rememberAgent(workspaceId: string, id: string, recentIds: readonly stri
   return next;
 }
 
-export function ChatShell({ directChatEnabled = true, initialDirectThreadId }: {
+export function ChatShell({ directChatEnabled = true, initialDirectThreadId, initialAgentRequested = false }: {
   directChatEnabled?: boolean;
   initialDirectThreadId?: string;
+  initialAgentRequested?: boolean;
 }) {
   const router = useRouter();
   const { data: session } = authClient.useSession();
@@ -146,7 +147,8 @@ export function ChatShell({ directChatEnabled = true, initialDirectThreadId }: {
   // distinct from the empty state so a failure is retryable instead of
   // reading as "no agents configured".
   const [loadError, setLoadError] = useState(false);
-  const [activeAgent, setActiveAgent] = useState(directChatEnabled ? DIRECT_CHAT_ID : "");
+  // Resolve agent links against the workspace before mounting a composer.
+  const [activeAgent, setActiveAgent] = useState(directChatEnabled && !initialAgentRequested ? DIRECT_CHAT_ID : "");
   const recentAgents = useRef<{ workspaceId: string; ids: string[] } | null>(null);
   const [activeThread, setActiveThread] = useState(newChatThread);
   const [directRestore, setDirectRestore] = useState<"pending" | "error" | null>(

@@ -6,9 +6,10 @@ import { UpgradedBanner } from "@/components/upgraded-banner";
 import { CheckoutCancelledBanner } from "@/components/checkout-cancelled-banner";
 import { approvalActivityRenderers } from "@/components/hitl/approval-card";
 
-export function ChatApp({ directChatEnabled, initialDirectThreadId }: {
+export function ChatApp({ directChatEnabled, initialDirectThreadId, initialAgentRequested }: {
   directChatEnabled: boolean;
   initialDirectThreadId?: string;
+  initialAgentRequested: boolean;
 }) {
   return (
     <>
@@ -19,7 +20,8 @@ export function ChatApp({ directChatEnabled, initialDirectThreadId }: {
       <UpgradedBanner />
       <CheckoutCancelledBanner />
       <CopilotKitProvider runtimeUrl="/api/copilotkit" renderActivityMessages={approvalActivityRenderers}>
-        <ChatShell directChatEnabled={directChatEnabled} initialDirectThreadId={initialDirectThreadId} />
+        <ChatShell directChatEnabled={directChatEnabled} initialDirectThreadId={initialDirectThreadId}
+          initialAgentRequested={initialAgentRequested} />
       </CopilotKitProvider>
     </>
   );
