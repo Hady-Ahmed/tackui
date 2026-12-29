@@ -215,10 +215,12 @@ export function ChatShell({ directChatEnabled = true }: { directChatEnabled?: bo
           const data = await response.json().catch(() => null);
           if (Array.isArray(data?.threads) && data.threads.some((thread: { id: string }) => thread.id === requestedThread)) {
             setActiveThread({ id: requestedThread, restoreHistory: true });
-          } else if (workspaceId && hasSetupDraft(setupDraftKey(workspaceId, linked, requestedThread))) {
-            // The gate can refuse the first message before there is any
-            // history. Resume only IDs already saved by this tab's composer.
-            setActiveThread({ id: requestedThread, restoreHistory: false });
+          } else {
+            const draftWorkspace = linked === DIRECT_CHAT_ID ? "" : workspaceId;
+            if (draftWorkspace !== undefined && hasSetupDraft(setupDraftKey(draftWorkspace, linked, requestedThread))) {
+              // A fresh composer can return before it has saved history.
+              setActiveThread({ id: requestedThread, restoreHistory: false });
+            }
           }
         }
       }
@@ -408,7 +410,8 @@ export function ChatShell({ directChatEnabled = true }: { directChatEnabled?: bo
   const checkedSetup = useAgentSetup(currentAgent?.origin === "builder" && currentAgent.sourceTemplateId &&
     !currentAgent.templateRemovedAt && !currentAgent.templateUnpublished ? currentAgent.id : undefined);
   const setupItems = runError?.items.length ? runError.items : checkedSetup ?? [];
-  const draftKey = currentAgent ? setupDraftKey(currentAgent.orgId, activeAgent, activeThread.id) : "";
+  const draftWorkspace = activeAgent === DIRECT_CHAT_ID ? "" : currentAgent?.orgId;
+  const draftKey = draftWorkspace === undefined ? "" : setupDraftKey(draftWorkspace, activeAgent, activeThread.id);
   async function openSetup(action: ChatSetupAction) {
     if (!currentAgent || setupOpening) return;
     setSetupOpening(true);
@@ -431,6 +434,17 @@ export function ChatShell({ directChatEnabled = true }: { directChatEnabled?: bo
     (mission) => mission.id === activeMissionId,
   );
   const showMissions = missionsEnabled && sidebarTab === "missions";
+
+  async function workspaceSwitchHref() {
+    if (showMissions || activeAgent !== DIRECT_CHAT_ID) return "/app";
+    if (currentUserId) {
+      // A saved conversation can still be reopened if this tab cannot
+      // store a draft.
+      await saveSetupDraft(draftKey, currentUserId, getComposerDraft() ?? { text: "", files: [] })
+        .catch(() => {});
+    }
+    return chatHref(DIRECT_CHAT_ID, activeThread.id);
+  }
 
   // Banner styling + upgrade affordance, derived from the forwarded 402
   // code. Paywall 402s (quota exhausted / plan-locked) aren't errors —
@@ -461,6 +475,7 @@ export function ChatShell({ directChatEnabled = true }: { directChatEnabled?: bo
         agents={agents}
         activeAgent={activeAgent}
         directChatEnabled={directChatEnabled}
+        workspaceSwitchHref={workspaceSwitchHref}
         activeThreadId={activeThread.id}
         editHref={(agent) => {
           if (!canEditOwnBuilderAgent(agent, currentUserId)) return undefined;

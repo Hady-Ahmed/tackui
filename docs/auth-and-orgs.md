@@ -15,8 +15,9 @@ Auth is powered by [Better Auth](https://better-auth.com) with:
 - **OIDC SSO** via `genericOAuth` plugin — for self-hosters with their own IdP
   (Keycloak, Authentik, Okta, Entra, etc.)
 - **Organizations** via `organization` plugin — personal-org pattern: every
-  user gets a personal workspace on signup. Agents and threads are scoped to
-  the active org. Enables team invites + multi-workspace switching.
+  user gets a personal workspace on signup. Agents and their conversations
+  are scoped to the active org. Direct chat history belongs to its author
+  across workspaces. Organizations enable team invites and workspace switching.
 - **Admin roles** via `admin` plugin — `admin` (platform superuser) and `user`
   roles. Org-scoped roles (owner/admin/member) come from the `organization`
   plugin.
@@ -144,19 +145,14 @@ configured external provider. Register the exact
   already delete the agent row — so an org admin deleting a member's
   published agent sees the installer blast-radius disclosure before
   confirming. Publication (POST/PATCH on that route) stays author-only.
-- **Org scoping:** Agents and threads are scoped by `org_id` (NOT NULL on
-  `agents` + `thread_metadata`). `listAgents(orgId)`, `getAgent(id, orgId)`,
-  `listThreads()` (filters cache by `organizationId === orgId`) all scope by
-  the user's active org. The session's active org authorizes access only
-  while the user is still a member, for every role.
-- **Thread scoping:** Threads are scoped per user + per org. `listThreads`
-  filters by `createdById === userId && organizationId === orgId` via ALS.
-  `deleteThread`/`renameThread` check ownership (owner or org-mate). The
-  same `threadVisible` rule also guards the run and connect paths
-  (`startRun` resolves existence + ownership from Postgres; `startConnect`
-  fails closed on cache miss) — see
-  [security.md](./security.md#thread-visibility-cross-tenant-isolation)
-  for the authoritative rule. No bypass for any role.
+- **Org scoping:** `listAgents(orgId)` and `getAgent(id, orgId)` read from
+  the user's active workspace. The session's active workspace authorizes
+  access only while the user is still a member, for every role.
+- **Thread scoping:** Agent conversations are scoped to the active workspace
+  and owner. Direct chats are scoped to their exact account owner across
+  workspaces. The runner uses the stored chat type for listing, read,
+  mutation, run, and replay checks. See the
+  [thread visibility rules](./security.md#thread-visibility-cross-tenant-isolation).
 
 ## Account settings
 

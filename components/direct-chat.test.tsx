@@ -4,6 +4,7 @@ import type { CopilotChatInput } from "@copilotkit/react-core/v2";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ConversationChatView } from "./conversation-chat-view";
+import { ChatSetupDraftContext, saveSetupDraft } from "./chat-setup-draft";
 import { DirectChatSetup, DirectChatView } from "./direct-chat";
 
 const { addContext, removeContext } = vi.hoisted(() => ({
@@ -69,6 +70,7 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
+  sessionStorage.clear();
 });
 
 describe("direct chat model and API key setup", () => {
@@ -103,6 +105,27 @@ describe("direct chat model and API key setup", () => {
     }));
     fireEvent.click(send);
     expect(submit).toHaveBeenCalledWith("Keep this draft");
+  });
+
+  it("restores the unsent message and model after a workspace switch", async () => {
+    mockFetch([
+      { provider: "openai", fields: ["api_key"] },
+      { provider: "anthropic", fields: ["api_key"] },
+    ]);
+    const model = JSON.stringify({ id: "claude-test", provider: "anthropic" });
+    await saveSetupDraft("direct-switch", "owner", { text: "Keep this draft", files: [], directModel: model });
+    render(
+      <ChatSetupDraftContext.Provider value={{
+        key: "direct-switch", userId: "owner", failed: null, onSubmit: () => {},
+        registerComposer: () => () => {}, getComposerDraft: () => undefined,
+      }}>
+        <Composer submit={vi.fn()} />
+      </ChatSetupDraftContext.Provider>,
+    );
+
+    const picker = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Chat model" });
+    await waitFor(() => expect(picker.value).toBe(model));
+    expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message" }).value).toBe("Keep this draft");
   });
 
   it("offers API key setup for other providers from the model picker", async () => {

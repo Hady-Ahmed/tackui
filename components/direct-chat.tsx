@@ -115,6 +115,8 @@ export function DirectChatView(props: ComponentProps<typeof AttachmentConversati
       <AttachmentConversationView
         {...props}
         allowAttachments={false}
+        draftModel={value}
+        onRestoreDraftModel={setSelection}
         composerActions={
           !chosen ? (
             error ? (

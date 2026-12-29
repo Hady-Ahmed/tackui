@@ -92,6 +92,7 @@ interface AgentSidebarProps {
   activeAgent: string;
   activeThreadId: string;
   directChatEnabled: boolean;
+  workspaceSwitchHref?: () => Promise<string>;
   editHref?: (agent: PublicAgent) => string | undefined;
   onEditNavigate?: () => void;
   onSelectAgent: (id: string) => void;
@@ -118,6 +119,7 @@ export function AgentSidebar({
   activeAgent,
   activeThreadId,
   directChatEnabled,
+  workspaceSwitchHref,
   editHref,
   onEditNavigate,
   onSelectAgent,
@@ -215,7 +217,7 @@ export function AgentSidebar({
         </div>
 
         <div className="shrink-0 px-3 [&:has(>div)]:pb-3">
-          <OrgSwitcher billing={billing} />
+          <OrgSwitcher billing={billing} workspaceSwitchHref={workspaceSwitchHref} />
         </div>
 
         {missionsEnabled && (
@@ -332,7 +334,7 @@ export function AgentSidebar({
             <span className="block rotate-180"><SidebarIcon name="back" /></span>
           </button>
           <div className="shrink-0 [&:has(>div)]:mb-2">
-            <OrgSwitcher compact billing={billing} />
+            <OrgSwitcher compact billing={billing} workspaceSwitchHref={workspaceSwitchHref} />
           </div>
           {missionsEnabled && <SidebarTabs id={`${id}-rail`} tab={selectedTab} onChange={onTabChange} needsAttention={needsAttention} compact />}
           <div

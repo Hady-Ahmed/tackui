@@ -161,8 +161,16 @@ export function AttachmentConversationView({
   allowAttachments = true,
   beforeSubmit,
   composerActions,
+  draftModel,
+  onRestoreDraftModel,
   ...props
-}: ViewProps & { allowAttachments?: boolean; beforeSubmit?: () => boolean; composerActions?: ReactNode }) {
+}: ViewProps & {
+  allowAttachments?: boolean;
+  beforeSubmit?: () => boolean;
+  composerActions?: ReactNode;
+  draftModel?: string;
+  onRestoreDraftModel?: (model: string) => void;
+}) {
   const { copilotkit } = useCopilotKit();
   const { agentId, threadId } = useCopilotChatConfiguration() ?? {};
   const setup = useContext(ChatSetupDraftContext);
@@ -192,8 +200,8 @@ export function AttachmentConversationView({
   }), []);
 
   useLayoutEffect(() => {
-    return registerComposer?.(() => ({ text: props.inputValue ?? "", files: draft.map(({ file }) => file) }));
-  }, [registerComposer, props.inputValue, draft]);
+    return registerComposer?.(() => ({ text: props.inputValue ?? "", files: draft.map(({ file }) => file), directModel: draftModel }));
+  }, [registerComposer, props.inputValue, draft, draftModel]);
 
   useEffect(() => {
     if (!setupKey || !updateText) return;
@@ -203,12 +211,13 @@ export function AttachmentConversationView({
       const current = getComposerDraft?.();
       if (!current?.text) updateText(saved.text);
       if (saved.files.length && !current?.files.length) setDraft(previewFiles(saved.files));
+      if (saved.directModel) onRestoreDraftModel?.(saved.directModel);
       clearSetupDraft(setupKey);
     }).catch(() => {
       if (active) setError("Couldn't restore your setup draft. Reopen this conversation to try again.");
     });
     return () => { active = false; };
-  }, [setupKey, userId, updateText, previewFiles, getComposerDraft]);
+  }, [setupKey, userId, updateText, previewFiles, getComposerDraft, onRestoreDraftModel]);
 
   useEffect(() => () => submittedTextRun.current?.unsubscribe(), []);
 

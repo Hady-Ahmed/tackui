@@ -515,8 +515,11 @@ settled state.
 
 `direct-chat` is a built-in CopilotKit registry entry. The application
 does not create an agent record for it. Threads use the existing Postgres
-runner and are listed under the direct chat view. The stream records the
-model selection in conversation state so the picker can restore it with
+runner. The Direct chats view lists the signed-in account’s history across
+workspaces. Existing direct conversations use their saved account owner.
+Switching workspaces reopens an active direct conversation, including its
+draft and model selection. Leaving an agent chat opens a fresh direct chat
+in the destination. The stream records the model selection in conversation state so the picker can restore it with
 saved history. AgentOS streams a text reply from the conversation history
 without creating an AgentOS session.
 

@@ -210,6 +210,17 @@ describe("OrgSwitcher — transport failure and switching state (#603)", () => {
     expect(screen.queryByRole("button", { name: /Tack UI/ })).toBeNull();
   });
 
+  it("opens the direct conversation link after the workspace changes", async () => {
+    const destination = "/app?agent=direct-chat&thread=personal-thread";
+    const workspaceSwitchHref = vi.fn(async () => destination);
+    render(<OrgSwitcher workspaceSwitchHref={workspaceSwitchHref} />);
+    openMenu();
+    fireEvent.click(tackUiButton());
+
+    await waitFor(() => expect(assign).toHaveBeenCalledWith(new URL(destination, originalLocation.origin).href));
+    expect(setActive.mock.invocationCallOrder[0]).toBeLessThan(workspaceSwitchHref.mock.invocationCallOrder[0]);
+  });
+
   it("a second click while a switch is pending fires setActive only once", async () => {
     const pending = deferred<SwitchResponse>();
     setActive.mockImplementationOnce(() => pending.promise);

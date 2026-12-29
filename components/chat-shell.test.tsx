@@ -29,7 +29,10 @@ import type { PublicMission } from "@/lib/missions/public";
  * shrinks the viewport.
  */
 
-const { push } = vi.hoisted(() => ({ push: vi.fn() }));
+const { push, switchTargets } = vi.hoisted(() => ({
+  push: vi.fn(),
+  switchTargets: [] as Promise<string>[],
+}));
 vi.mock("next/navigation", () => {
   const router = { push };
   return { useRouter: () => router };
@@ -95,6 +98,7 @@ vi.mock("./agent-sidebar", () => ({
     agents: PublicAgent[];
     activeAgent: string;
     directChatEnabled: boolean;
+    workspaceSwitchHref: () => Promise<string>;
     editHref: (agent: PublicAgent) => string | undefined;
     missionsEnabled: boolean;
     onSelectMission: (id: string) => void;
@@ -105,6 +109,7 @@ vi.mock("./agent-sidebar", () => ({
     onTabChange: (tab: "chat" | "missions") => void;
   }) => (
     <aside>
+      <button type="button" onClick={() => switchTargets.push(props.workspaceSwitchHref())}>Switch workspace</button>
       <span data-testid="missions-enabled">{String(props.missionsEnabled)}</span>
       <span data-testid="active-agent">{props.activeAgent}</span>
       <span data-testid="agent-order">{props.agents.map((agent) => agent.id).join(",")}</span>
@@ -309,6 +314,7 @@ describe("ChatShell — mobile viewport contract", () => {
     push.mockClear();
     chatProps.length = 0;
     chatConfigurations.length = 0;
+    switchTargets.length = 0;
     window.history.replaceState(null, "", "/app");
   });
 
@@ -414,6 +420,32 @@ describe("ChatShell — mobile viewport contract", () => {
     expect(chatConfigurations.at(-1)).toMatchObject({ agentId: DIRECT_CHAT_ID, hasExplicitThreadId: false });
     expect(chatConfigurations.at(-1)?.threadId).not.toBe("thread-2");
     expect(chatProps.every((props) => props.threadId === undefined)).toBe(true);
+  });
+
+  it("carries over the selected direct chat and starts fresh when leaving an agent", async () => {
+    stubShellFetch();
+    render(<ChatShell />);
+    const agent = await screen.findByRole("button", { name: "Choose Test Agent" });
+    fireEvent.click(screen.getByTestId("select-thread"));
+    fireEvent.click(screen.getByRole("button", { name: "Switch workspace" }));
+    await expect(switchTargets.at(-1)).resolves.toBe("/app?agent=direct-chat&thread=thread-2");
+
+    fireEvent.click(agent);
+    fireEvent.click(screen.getByRole("button", { name: "Switch workspace" }));
+    await expect(switchTargets.at(-1)).resolves.toBe("/app");
+  });
+
+  it.each([true, false])("reopens a direct chat when switching into a workspace without agents (saved: %s)", async (saved) => {
+    const id = "account-thread";
+    const key = setupDraftKey("", DIRECT_CHAT_ID, id);
+    await saveSetupDraft(key, "author", { text: "Continue this draft", files: [] });
+    window.history.replaceState(null, "", `/app?agent=direct-chat&thread=${id}`);
+    stubShellFetch({ agents: [], restoredThreads: saved ? [{ id }] : [] });
+    render(<ChatShell />);
+
+    await waitFor(() => expect(chatConfigurations.at(-1)).toMatchObject({
+      agentId: DIRECT_CHAT_ID, threadId: id, hasExplicitThreadId: saved,
+    }));
   });
 
   it("keeps agent chat available when AgentOS is disabled", async () => {

@@ -24,7 +24,11 @@ import { withKeyedLock } from "@/lib/db/keyed-lock";
 import { TEXT_LIMIT, logError } from "@/lib/log/error";
 import { getReservedDepKeys, getRunContextItems, getRunnerUser } from "@/lib/auth/request-context";
 import { AGENT_ATTACHMENT_TOO_LARGE_MESSAGE, GENERIC_RUN_FAILURE_MESSAGE, MODEL_API_KEY_REJECTED, MODEL_API_KEY_REJECTED_MESSAGE, authorActionableRunFailureMessage, isModelApiKeyRejection } from "./run-failure-copy";
+import { DIRECT_CHAT_ID } from "./direct-chat";
 import { approvalDecisionEvents, isApprovalDecisionEvent, stripAgentApprovalEvents, withoutApprovalMessages } from "./chat-approval";
+
+type ThreadOwner = Pick<LocalThreadEndpointRecord, "agentId" | "organizationId" | "createdById">;
+type ThreadViewer = { id: string; orgId: string } | null;
 
 interface AgentRunRecord {
   id: number;
@@ -1109,11 +1113,11 @@ export class PostgresAgentRunner extends AgentRunner {
     // exist anywhere is creatable — its owner becomes the first runner
     // (captureThreadData records user_id/org_id on first run).
     const runnerUser = getRunnerUser();
-    if (runnerUser) {
-      const ownership = await this.getThreadOwnership(request.threadId);
-      if (ownership && !this.threadVisible(ownership, runnerUser)) {
-        throw new Error("Thread not found");
-      }
+    const agentId = request.agent.agentId ?? "default";
+    const ownership = await this.getThreadOwnership(request.threadId);
+    if ((!runnerUser && agentId === DIRECT_CHAT_ID) ||
+        (ownership && !this.threadVisible(ownership, runnerUser, agentId))) {
+      throw new Error("Thread not found");
     }
 
     // Claim the run lock ATOMICALLY: the conditional upsert only takes the
@@ -1141,12 +1145,22 @@ export class PostgresAgentRunner extends AgentRunner {
     // it (the tombstone checks below), leaving the user watching a run
     // whose history will never exist. "Thread not found" is honest in
     // both orderings: the id no longer resolves to a live thread.
-    if (await this.isThreadTombstoned(request.threadId)) {
+    try {
+      // Another request may have created the thread while this one was
+      // acquiring the lock. Check its owner and chat type before streaming.
+      const createdWhileWaiting = !ownership
+        ? await this.getThreadOwnership(request.threadId)
+        : null;
+      if (await this.isThreadTombstoned(request.threadId) ||
+          (createdWhileWaiting && !this.threadVisible(createdWhileWaiting, runnerUser, agentId))) {
+        throw new Error("Thread not found");
+      }
+    } catch (error) {
       await query(
         `DELETE FROM run_state WHERE thread_id = $1 AND current_run_id = $2`,
         [request.threadId, request.input.runId],
       );
-      throw new Error("Thread not found");
+      throw error;
     }
 
     const currentRunEvents: BaseEvent[] = [];
@@ -1185,7 +1199,7 @@ export class PostgresAgentRunner extends AgentRunner {
       provisionalThread = {
         id: request.threadId,
         name: this.deriveTitle(request.input.messages ?? []),
-        agentId: request.agent.agentId ?? "default",
+        agentId,
         organizationId: runnerUser?.orgId ?? "",
         createdById: runnerUser?.id ?? "",
         archived: false,
@@ -1493,29 +1507,19 @@ export class PostgresAgentRunner extends AgentRunner {
     request: AgentRunnerConnectRequest,
     connectionSubject: ReplaySubject<BaseEvent>,
   ): Promise<() => void> {
-    // ─── Cross-tenant read guard ─────────────────────────────────────────
-    // Same visibility rule as the sync readers (getThreadEvents et al):
-    // an authenticated caller is denied for a thread unknown to this
-    // process or foreign to their org — fail-closed on cache miss, and
-    // the denial reads identically to an unknown thread (empty replay,
-    // immediate complete; the sync contract's indistinguishable-empty
-    // pattern). Without this, knowing a thread id was enough to replay
-    // its FULL event history: every sync read path gates on
-    // threadVisible, but this async replay path didn't. The guard must
-    // run before getHistoricRuns — the PG read itself is the leak.
-    const runnerUser = getRunnerUser();
-    if (runnerUser) {
-      const cached = this.threadCache.get(request.threadId);
-      if (!cached || !this.threadVisible(cached, runnerUser)) {
-        connectionSubject.complete();
-        return () => {};
-      }
+    // Check visibility before reading any history. Trusted server calls
+    // may replay uncached workspace threads; direct chat still needs an owner.
+    const viewer = getRunnerUser();
+    const thread = this.threadCache.get(request.threadId)
+      ?? (viewer ? null : await this.getThreadOwnership(request.threadId));
+    const visible = thread
+      ? this.threadVisible(thread, viewer, request.agentId)
+      : !viewer && request.agentId !== DIRECT_CHAT_ID;
+    if (!visible) {
+      connectionSubject.complete();
+      return () => {};
     }
 
-    // ─── Smart replay: filter RUN_ERROR events before compacting ─────
-    // AG-UI's verifier locks when it sees a RUN_ERROR mid-stream, which
-    // makes failed-run threads permanently unreadable on reconnect (the
-    // bug documented in docs/architecture.md "Thread persistence").
     // Filtering RUN_ERROR out before compactEvents sidesteps the lock
     // while preserving all other event types (messages, tool calls,
     // STATE_*, REASONING_*, STEP_*).
@@ -1667,11 +1671,7 @@ export class PostgresAgentRunner extends AgentRunner {
     // knowing a foreign thread id yields a free "exists and is mid-run"
     // oracle (the sync readers deny unknown/foreign threads with an
     // indistinguishable empty/false response — this path must match).
-    const user = getRunnerUser();
-    if (user) {
-      const cached = this.threadCache.get(request.threadId);
-      if (!cached || !this.threadVisible(cached, user)) return false;
-    }
+    if (!this.canReadThread(request.threadId)) return false;
     const runState = await this.getRunState(request.threadId);
     return runState.isRunning;
   }
@@ -1684,11 +1684,7 @@ export class PostgresAgentRunner extends AgentRunner {
     // run (trace interference / DoS). Fail closed — deny when the thread
     // is unknown to this process or foreign; the caller learns nothing
     // either way (false reads identically for "not running").
-    const user = getRunnerUser();
-    if (user) {
-      const cached = this.threadCache.get(request.threadId);
-      if (!cached || !this.threadVisible(cached, user)) return false;
-    }
+    if (!this.canReadThread(request.threadId)) return false;
 
     const runState = await this.getRunState(request.threadId);
     if (!runState.isRunning) return false;
@@ -1732,80 +1728,43 @@ export class PostgresAgentRunner extends AgentRunner {
 
   // ─── Thread visibility ────────────────────────────────────────────────
   //
-  // The single rule every thread path applies (list, messages, events,
-  // state, stop, delete, rename, and — via getThreadOwnership / the
-  // cache — the async run and connect paths): the thread must belong to
-  // the caller's org AND be owned by them — or carry no recorded owner
-  // (legacy rows written when the runner ALS was absent are org-shared,
-  // matching the deleteThread org-mate semantics). Solo mode (no runner
-  // user) sees everything: one tenant, one operator.
-  //
-  // Without this, a signed-in member of any org could read another
-  // tenant's conversation messages/events/state — or kill another
-  // tenant's in-flight run — by knowing a thread id (leaked via logs,
-  // Sentry breadcrumbs, screenshots). The runtime's thread endpoints
-  // dispatch on threadId alone; the runner is where identity is available
-  // (getRunnerUser), so the runner is where the check lives.
-  //
-  // A thread that is not in THIS process's cache is denied for
-  // authenticated callers — fail-closed, same tradeoff deleteThread
-  // documented (the caches are the source of truth for what this process
-  // can serve; multi-instance SaaS needs the Redis migration).
-  private threadVisible(
-    t: Pick<LocalThreadEndpointRecord, "organizationId" | "createdById">,
-    user: { id: string; orgId: string } | null,
-  ): boolean {
+  // Direct chat belongs to its account owner. For workspace threads,
+  // retain the exact workspace boundary and the legacy ownerless behavior.
+  // Runs and replay also enforce the stored distinction between these two
+  // chat types, independent of which endpoint the caller addressed.
+  private threadVisible(thread: ThreadOwner, user: ThreadViewer, agentId?: string): boolean {
+    const direct = thread.agentId === DIRECT_CHAT_ID;
+    if (agentId !== undefined && direct !== (agentId === DIRECT_CHAT_ID)) return false;
+    if (direct) return !!user?.id && thread.createdById === user.id;
     if (!user) return true;
-    if (t.organizationId !== user.orgId) return false;
-    return t.createdById === user.id || t.createdById === "";
+    return thread.organizationId === user.orgId && (thread.createdById === user.id || thread.createdById === "");
   }
 
-  // ─── LocalThreadEndpointRunner: 5 SYNC methods ────────────────────────
-  //
-  // These methods are called WITHOUT await by CopilotKit's runtime (see
-  // node_modules/@copilotkit/runtime/.../handlers/intelligence/threads.mjs).
-  // They MUST return synchronously. They read from the in-memory caches
-  // populated by the async helpers below + captureThreadData + startConnect.
+  private canReadThread(threadId: string): boolean {
+    const user = getRunnerUser();
+    const thread = this.threadCache.get(threadId);
+    return thread ? this.threadVisible(thread, user) : !user;
+  }
+
+  // ─── LocalThreadEndpointRunner sync methods ──────────────────────────
 
   listThreads(): LocalThreadEndpointRecord[] {
     const user = getRunnerUser();
-    const all = Array.from(this.threadCache.values());
-    if (!user) return all;
-    // Filter at read time — the cache contains threads across orgs. The
-    // org match is EXACT: the old `organizationId === ""` tolerance made
-    // metadata rows with no recorded org visible to every org. Platform
-    // admins do NOT bypass this filter — they see only their own threads
-    // in their active org, same as everyone else.
-    return all.filter((t) => this.threadVisible(t, user));
+    return Array.from(this.threadCache.values()).filter((thread) => this.threadVisible(thread, user));
   }
 
   getThreadMessages(threadId: string): Message[] {
-    const user = getRunnerUser();
-    if (!user) return this.messageCache.get(threadId) ?? [];
-    const cached = this.threadCache.get(threadId);
-    // Cache-miss or foreign thread → indistinguishable empty response
-    // (the sync contract can't return errors; empty is what an unknown
-    // threadId already returned, so nothing new leaks).
-    if (!cached || !this.threadVisible(cached, user)) return [];
+    if (!this.canReadThread(threadId)) return [];
     return this.messageCache.get(threadId) ?? [];
   }
 
   getThreadEvents(threadId: string): BaseEvent[] {
-    const user = getRunnerUser();
-    if (!user) return this.eventsCache.get(threadId) ?? [];
-    const cached = this.threadCache.get(threadId);
-    if (!cached || !this.threadVisible(cached, user)) return [];
+    if (!this.canReadThread(threadId)) return [];
     return this.eventsCache.get(threadId) ?? [];
   }
 
   getThreadState(threadId: string): Record<string, unknown> | null {
-    const user = getRunnerUser();
-    if (user) {
-      const cached = this.threadCache.get(threadId);
-      // Same visibility rule as the other sync readers — the state
-      // snapshot is agent state, which can carry org-sensitive shapes.
-      if (!cached || !this.threadVisible(cached, user)) return null;
-    }
+    if (!this.canReadThread(threadId)) return null;
     const events = this.eventsCache.get(threadId) ?? [];
     for (let i = events.length - 1; i >= 0; i--) {
       const event = events[i];
@@ -1947,27 +1906,18 @@ export class PostgresAgentRunner extends AgentRunner {
 
   // ─── Thread mutations (used by /api/threads/[id] route) ───────────────
 
+  private async canMutateThread(threadId: string, userId?: string, orgId?: string): Promise<boolean> {
+    const current = getRunnerUser();
+    const uid = userId ?? current?.id;
+    const cached = this.threadCache.get(threadId);
+    if (uid) return !!cached && this.threadVisible(cached, { id: uid, orgId: orgId ?? current?.orgId ?? "" });
+
+    const thread = cached ?? await this.getThreadOwnership(threadId);
+    return !thread || this.threadVisible(thread, null);
+  }
+
   async deleteThread(threadId: string, userId?: string, orgId?: string): Promise<boolean> {
-    const uid = userId ?? getRunnerUser()?.id;
-    const oid = orgId ?? getRunnerUser()?.orgId;
-    if (uid) {
-      // Ownership check reads from cache (sync) — the cache is the
-      // source of truth for what this process can see. If a thread
-      // exists in PG but not in this process's cache (e.g. created on
-      // another instance), the ownership check fails. For single-instance
-      // OSS deploys, this is fine. For multi-instance SaaS, see the
-      // class doc on the future Redis migration.
-      //
-      // The org match is EXACT (threadVisible): the old three-way deny
-      // condition let a metadata row with empty org_id AND empty owner
-      // be deleted by ANY user of ANY org — the empty tolerance must not
-      // widen the org boundary, only the owner half. Platform admins do
-      // NOT bypass this check — they can only delete their own threads,
-      // same as everyone else. Admin powers are limited to agent/user
-      // management, not thread management.
-      const cached = this.threadCache.get(threadId);
-      if (!cached || !this.threadVisible(cached, { id: uid, orgId: oid ?? "" })) return false;
-    }
+    if (!await this.canMutateThread(threadId, userId, orgId)) return false;
 
     let deleted = false;
     await withTransaction(async (client) => {
@@ -2055,14 +2005,7 @@ export class PostgresAgentRunner extends AgentRunner {
     userId?: string,
     orgId?: string,
   ): Promise<boolean> {
-    const uid = userId ?? getRunnerUser()?.id;
-    const oid = orgId ?? getRunnerUser()?.orgId;
-    if (uid) {
-      // Same exact-org visibility rule as deleteThread (the empty-org
-      // tolerance must not widen the org boundary).
-      const cached = this.threadCache.get(threadId);
-      if (!cached || !this.threadVisible(cached, { id: uid, orgId: oid ?? "" })) return false;
-    }
+    if (!await this.canMutateThread(threadId, userId, orgId)) return false;
 
     const result = await query(
       `UPDATE thread_metadata SET title = $1, updated_at = now() WHERE thread_id = $2`,
@@ -2395,17 +2338,14 @@ export class PostgresAgentRunner extends AgentRunner {
    * consulted here: it's per-process and empty right after boot, so a
    * cache-missed EXISTING thread must still resolve its real owner.
    */
-  private async getThreadOwnership(
-    threadId: string,
-  ): Promise<
-    Pick<LocalThreadEndpointRecord, "organizationId" | "createdById"> | null
-  > {
-    const meta = await query<{ user_id: string | null; org_id: string | null }>(
-      `SELECT user_id, org_id FROM thread_metadata WHERE thread_id = $1`,
+  private async getThreadOwnership(threadId: string): Promise<ThreadOwner | null> {
+    const meta = await query<{ agent_id: string | null; user_id: string | null; org_id: string | null }>(
+      `SELECT agent_id, user_id, org_id FROM thread_metadata WHERE thread_id = $1`,
       [threadId],
     );
     if (meta.rows[0]) {
       return {
+        agentId: meta.rows[0].agent_id ?? "default",
         organizationId: meta.rows[0].org_id ?? "",
         createdById: meta.rows[0].user_id ?? "",
       };
@@ -2415,7 +2355,7 @@ export class PostgresAgentRunner extends AgentRunner {
       [threadId],
     );
     if (runs.rows[0]?.has_runs) {
-      return { organizationId: "", createdById: "" };
+      return { agentId: "default", organizationId: "", createdById: "" };
     }
     return null;
   }
@@ -2448,8 +2388,8 @@ export class PostgresAgentRunner extends AgentRunner {
       );
     }
 
-    const existing = await query<{ title: string | null; user_id: string | null }>(
-      `SELECT title, user_id FROM thread_metadata WHERE thread_id = $1`,
+    const existing = await query<{ title: string | null; user_id: string | null; org_id: string | null }>(
+      `SELECT title, user_id, org_id FROM thread_metadata WHERE thread_id = $1`,
       [request.threadId],
     );
 
@@ -2476,7 +2416,7 @@ export class PostgresAgentRunner extends AgentRunner {
       id: request.threadId,
       name: title,
       agentId,
-      organizationId: orgId ?? "",
+      organizationId: existing.rows[0]?.org_id ?? orgId ?? "",
       createdById: effectiveUserId ?? "",
       archived: false,
       createdAt: prev?.createdAt ?? nowIso,
