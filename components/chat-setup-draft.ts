@@ -2,7 +2,7 @@
 
 import { createContext } from "react";
 
-export type ChatSetupDraft = { text: string; files: File[] };
+export type ChatSetupDraft = { text: string; files: File[]; directModel?: string };
 export const ChatSetupDraftContext = createContext<{
   key: string;
   userId: string | null;
@@ -13,7 +13,7 @@ export const ChatSetupDraftContext = createContext<{
 } | null>(null);
 
 const DRAFT_LIFETIME = 24 * 60 * 60_000;
-type StoredText = { userId: string | null; text: string; fileKey?: string; expires: number };
+type StoredText = { userId: string | null; text: string; fileKey?: string; expires: number; directModel?: string };
 type StoredFiles = { files: File[]; expires: number };
 
 export function setupDraftKey(orgId: string, agentId: string, threadId: string): string {
@@ -68,7 +68,7 @@ export async function saveSetupDraft(key: string, userId: string | null, draft: 
   const expires = Date.now() + DRAFT_LIFETIME;
   const fileKey = draft.files.length ? crypto.randomUUID() : undefined;
   if (fileKey) await withFiles((store) => store.put({ files: draft.files, expires }, fileKey));
-  sessionStorage.setItem(key, JSON.stringify({ userId, text: draft.text, fileKey, expires }));
+  sessionStorage.setItem(key, JSON.stringify({ userId, text: draft.text, fileKey, expires, directModel: draft.directModel }));
   const oldFileKey = previous?.fileKey;
   if (oldFileKey) void withFiles((store) => store.delete(oldFileKey)).catch(() => {});
 }
@@ -78,7 +78,11 @@ export async function loadSetupDraft(key: string, userId: string | null): Promis
   if (!draft || draft.userId !== userId) return null;
   const fileKey = draft.fileKey;
   const stored = fileKey && await withFiles<StoredFiles | undefined>((store) => store.get(fileKey));
-  return { text: draft.text, files: stored ? stored.files : [] };
+  return {
+    text: draft.text,
+    files: stored ? stored.files : [],
+    ...(typeof draft.directModel === "string" && { directModel: draft.directModel }),
+  };
 }
 
 export function clearSetupDraft(key: string): void {

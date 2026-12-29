@@ -139,6 +139,29 @@ body {
   }
 }
 
+/* Keep the full text field above the model and send controls on narrow screens. */
+@media (max-width: 639px) {
+  [data-composer-actions] [data-testid="copilot-chat-input"][data-layout="expanded"] {
+    > [data-layout="expanded"] {
+      grid-template-rows: auto auto;
+      row-gap: 0;
+
+      > div:nth-child(2) {
+        grid-column: 1 / -1;
+      }
+
+      > div:nth-child(3) {
+        grid-column: 1 / -1;
+        grid-row: 2;
+      }
+    }
+
+    textarea {
+      padding-inline-start: 0.5rem;
+    }
+  }
+}
+
 /* Markdown tables in chat messages (Streamdown inside CopilotKit).
 
    Streamdown 1.6.x stamps the inner <table> with its wrapper's

@@ -3,6 +3,7 @@
 import { BulkToolPermissionSelect } from "@/components/tool-permission-select";
 import { ToolActionPermission } from "@/components/tool-action-permission";
 import { excludedOverrides, overridePermission, selectionPermission, TOOL_PERMISSION_LABELS as OPTIONS } from "@/lib/tools/permissions";
+import { FREE_ROUTER_LABEL, FREE_ROUTER_NOTE, isFreeRouterModel } from "@/lib/agents/free-router";
 import { CREDENTIALS_PAGE_LABEL } from "@/lib/credentials/label";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
@@ -373,6 +374,8 @@ export function MissionSetupFields({
   const modelValue = value.model ? JSON.stringify([value.model.provider, value.model.id]) : "";
   const model = models.data?.models.find((option) => option.provider === value.model?.provider && option.id === value.model.id);
   const modelKey = model && credentialData ? modelKeyState(model, credentials) : null;
+  const freeRouterSelected = isFreeRouterModel(value.model);
+  const freeRouter = models.data?.models.find(isFreeRouterModel);
   const picked = new Map(value.tools.map((tool) => [missionToolKey(tool), tool]));
   const toolkitGroups = searchToolkitGroups(catalog.data?.tools ?? [], query).map((group) => ({
     ...group,
@@ -410,8 +413,9 @@ export function MissionSetupFields({
             onChange({ ...value, model: selected ? { provider: selected.provider, id: selected.id } : null });
           }}>
           <option value="">Choose a model</option>
-          {value.model && !model && <option value={modelValue}>{value.model.id}</option>}
-          {groupModelsByProvider(models.data?.models ?? []).map((group) => (
+          {freeRouter && <option value={JSON.stringify([freeRouter.provider, freeRouter.id])}>{FREE_ROUTER_LABEL}</option>}
+          {value.model && !model && <option value={modelValue}>{freeRouterSelected ? FREE_ROUTER_LABEL : value.model.id}</option>}
+          {groupModelsByProvider(models.data?.models.filter((option) => !isFreeRouterModel(option)) ?? []).map((group) => (
             <optgroup key={group.provider} label={group.provider}>
               {group.models.map((item) => {
                 const key = JSON.stringify([item.provider, item.id]);
@@ -428,7 +432,14 @@ export function MissionSetupFields({
             <a className="underline" href="/app/credentials" target="_blank" rel="noreferrer">Open {CREDENTIALS_PAGE_LABEL}</a>
           </p>
         )}
-        <p className="text-xs text-zinc-500 dark:text-zinc-400">Your model provider bills usage through your configured account.</p>
+        {freeRouterSelected ? (
+          <p className="text-xs text-zinc-600 dark:text-zinc-400">
+            {FREE_ROUTER_NOTE} Scheduled runs retry automatically when free capacity returns.{" "}
+            <a className="underline" href="/app/credentials" target="_blank" rel="noreferrer">Add API key</a>
+          </p>
+        ) : (
+          <p className="text-xs text-zinc-500 dark:text-zinc-400">Your model provider bills usage through your configured account.</p>
+        )}
       </div>
 
       {children}
@@ -519,7 +530,7 @@ export function MissionSetupSummary({ mission }: { mission: {
 } }) {
   return (
     <div className="space-y-2 text-sm">
-      <p>{mission.model.provider} / {mission.model.id}</p>
+      <p>{isFreeRouterModel(mission.model) ? FREE_ROUTER_LABEL : `${mission.model.provider} / ${mission.model.id}`}</p>
       {mission.tools.length ? (
         <ul className="space-y-1">
           {mission.tools.map((tool) => (

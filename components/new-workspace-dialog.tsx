@@ -38,15 +38,20 @@ import { useDialogFocus } from "@/components/use-dialog-focus";
 export function NewWorkspaceDialog({
   open,
   onClose,
+  workspaceSwitchHref,
 }: {
   open: boolean;
   onClose: () => void;
+  workspaceSwitchHref?: () => Promise<string>;
 }) {
   if (!open) return null;
-  return <NewWorkspaceDialogBody onClose={onClose} />;
+  return <NewWorkspaceDialogBody onClose={onClose} workspaceSwitchHref={workspaceSwitchHref} />;
 }
 
-function NewWorkspaceDialogBody({ onClose }: { onClose: () => void }) {
+function NewWorkspaceDialogBody({ onClose, workspaceSwitchHref }: {
+  onClose: () => void;
+  workspaceSwitchHref?: () => Promise<string>;
+}) {
   const TRANSPORT_ERROR = "Couldn't reach the server — please try again.";
   const [name, setName] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -109,6 +114,8 @@ function NewWorkspaceDialogBody({ onClose }: { onClose: () => void }) {
     // the close and the hard navigate. The new workspace is still there
     // on the next load (#578).
     if (!mounted.current) return;
+    const destination = await workspaceSwitchHref?.() ?? "/app";
+    if (!mounted.current) return;
     setName("");
     onClose();
     // Hard navigate so the new active org takes effect across the app. The
@@ -117,7 +124,7 @@ function NewWorkspaceDialogBody({ onClose }: { onClose: () => void }) {
     // use-orgs module cache (loaded once per page load). The
     // `new URL(..., origin)` form stays non-static so the
     // relative-destination lint rule does not flag it.
-    window.location.assign(new URL("/app", window.location.origin).href);
+    window.location.assign(new URL(destination, window.location.origin).href);
   }
 
   return (

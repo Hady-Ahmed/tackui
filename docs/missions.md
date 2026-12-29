@@ -113,7 +113,7 @@ full table lives in `lib/missions/state-machine.ts`; every status transition
 carries its expected current status, so a transition that lost a race returns
 "no row" rather than corrupting state.
 
-## Schema (migrations 0022, 0023, 0025, 0027–0037, 0039–0040, 0046)
+## Schema (migrations 0022, 0023, 0025, 0027–0037, 0039–0040, 0046, 0048–0049)
 
 - **`missions`** — goal, success criteria, constraints, model, explicitly
   selected tools with per-function permissions, early-alert opt-in,
@@ -811,7 +811,7 @@ carries it out.
   validates the worker's own environment: `DATABASE_URL`, a ≥32-byte
   `MISSION_CALLBACK_SECRET`, an absolute http(s)
   `MISSION_CALLBACK_BASE_URL`, and `DB_ENCRYPTION_KEY` whenever auth is
-  enabled. It waits (bounded, 60 × 2 s) for migration `0040` to appear and
+  enabled. It waits (bounded, 60 × 2 s) for migration `0049` to appear and
   never runs migrations itself — the app applies them at boot. A missing
   migration fails with an operator-facing message instead of a crash loop.
 - **Loop.** Up to `MISSION_WORKER_CONCURRENCY` cycles run at once. The
@@ -967,6 +967,22 @@ call, so a transient send failure is not retried (a later transition with a
 new key will send again).
 
 ## Failure recovery
+
+A Mission can use **Free via OpenRouter** when the app and worker have the
+deployment key. Choosing it in setup needs no personal model API key.
+OpenRouter selects a free model on each request. Tool credentials still
+apply.
+
+When a free limit is reached, the Mission waits until the quota reset or the
+retry time OpenRouter sends. If OpenRouter sends no time, the worker checks
+again in 15 minutes. Retry times respect quiet hours and the minimum wake
+interval. A rate-limited attempt without a report or external actions
+preserves the cycle budget. If an external tool was attempted, the Mission
+still needs a recovery review before it can continue.
+
+The Mission status shows the automatic retry and offers **Change model in
+Plan**. Changing the model clears the free-router wait. Editing a schedule
+or sending a steering message keeps the wait in effect for the same model.
 
 If the selected model becomes unavailable, the Mission pauses. Choose an
 available model in Plan and resume.

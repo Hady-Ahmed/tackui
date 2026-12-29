@@ -37,6 +37,7 @@ prompt.
 import asyncio
 import contextlib
 import copy
+import json
 import os
 import uuid
 from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
@@ -51,11 +52,16 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy.exc import OperationalError
 
-from models import MODEL_API_KEY_REJECTED, SavedModelApiKeyRejected
+from models import (
+    FREE_ROUTER_BINDING, FREE_ROUTER_DEP_KEY, FREE_ROUTER_LIMIT_MESSAGE, FREE_ROUTER_LIMIT_REACHED,
+    FREE_ROUTER_MODEL, FREE_ROUTER_PROVIDER, MODEL_API_KEY_REJECTED, FreeOpenRouter, FreeRouterRateLimitError,
+    SavedModelApiKeyRejected, build_free_router,
+)
 from telemetry import capture_failure, mute_run_logs, restore_run_logs
 
 from agno.agent import Agent
 from agno.knowledge.knowledge import Knowledge
+from agno.models.message import Message
 from agno.os.interfaces.agui.input import (
     extract_context,
     extract_media,
@@ -420,6 +426,24 @@ def _refuse_unresolved_model_binding(agent: Agent, agent_os: AgentOS) -> None:
     )
 
 
+def _rehydrate_run_agent(config, agent_os, deps):
+    model_ref = config.get("model")
+    if (isinstance(model_ref, dict) and model_ref.get("id") == FREE_ROUTER_MODEL
+            and model_ref.get("name") == FREE_ROUTER_BINDING):
+        key = (deps or {}).get(FREE_ROUTER_DEP_KEY)
+        if not isinstance(key, str) or not key.strip():
+            raise ModelBindingError("Free via OpenRouter is unavailable. Choose another model.")
+        # Use the fixed router, endpoint and options. Stored config can
+        # reference the binding but cannot set request parameters on it.
+        agent = Agent.from_dict({k: v for k, v in config.items() if k != "model"},
+                                registry=agent_os.registry, strict=False)
+        agent.model = build_free_router(key.strip())
+        return agent
+    agent = Agent.from_dict(config, registry=agent_os.registry, strict=False)
+    _refuse_unresolved_model_binding(agent, agent_os)
+    return agent
+
+
 def build_agent_for_run(
     agent_os: AgentOS,
     agent_id: str,
@@ -465,8 +489,7 @@ def build_agent_for_run(
     # even when the tool planning is skipped (no catalog state), and the
     # attach decision depends only on the config + this run's deps.
     config, knowledge = plan_per_run_knowledge(config, agent_os, agent_id, deps, db_url)
-    agent = Agent.from_dict(config, registry=agent_os.registry, strict=False)
-    _refuse_unresolved_model_binding(agent, agent_os)
+    agent = _rehydrate_run_agent(config, agent_os, deps)
     if agent.db is None:
         agent.db = db
     if knowledge is not None:
@@ -502,10 +525,9 @@ def build_mission_for_run(agent_os, mission_id, catalog, deps, component, select
         ],
     }
     config, fresh_fns = plan_per_run_tools(config, catalog.fn_index, deps, require_run_credentials=True)
-    agent = Agent.from_dict(config, registry=agent_os.registry, strict=False)
+    agent = _rehydrate_run_agent(config, agent_os, deps)
     if agent.model is None:
         raise ModelBindingError("Missing Mission model binding.")
-    _refuse_unresolved_model_binding(agent, agent_os)
     model_key = getattr(agent.model, "credential_dep_key", None)
     if model_key and (not isinstance(deps.get(model_key), str) or not deps[model_key].strip()):
         raise ModelBindingError("Missing Mission model credential.")
@@ -532,6 +554,8 @@ def _sanitize_wire_event(event: Any, provider_slug: Optional[str] = None) -> Any
     code = getattr(event, "code", None)
     if code == MODEL_API_KEY_REJECTED:
         return _wire_run_failure(code)
+    if code == FREE_ROUTER_LIMIT_REACHED and provider_slug == FREE_ROUTER_PROVIDER:
+        return RunErrorEvent(type=EventType.RUN_ERROR, code=code, message=FREE_ROUTER_LIMIT_MESSAGE)
     if code not in {
         "run_cancelled_error", "context_window_exceeded_error", "model_rate_limit_error",
         "input_check_error", "output_check_error",
@@ -661,6 +685,7 @@ async def _stream_component_run(
     recovery: Optional[RecoveryGuard] = None,
     chat_tool_names: Optional[dict[str, str]] = None,
     app_approval_name: Optional[str] = None,
+    direct_history: Optional[List[Message]] = None,
 ) -> AsyncIterator:
     """The stock AG-UI ``run_entity`` flow, with two deliberate changes:
 
@@ -671,16 +696,27 @@ async def _stream_component_run(
     model = getattr(agent, "model", None)
     provider_slug = getattr(type(model), "platform_provider_slug", None)
 
+    def free_router_retry_event() -> CustomEvent | None:
+        if mission_tool_names is None or not isinstance(model, FreeOpenRouter):
+            return None
+        return CustomEvent(name="mission.free_router_rate_limit", value={
+            "retryAt": model.retry_at_ms, "retryAllowed": model.retry_allowed,
+        })
+
     try:
         messages = run_input.messages or []
 
         # 1. Extract inputs from the AG-UI message history
-        user_input = extract_user_input(messages)
-        images, audio, videos, files = extract_media(messages)
-        tool_messages = extract_tool_messages(messages)
+        if direct_history is None:
+            user_input = extract_user_input(messages)
+            images, audio, videos, files = extract_media(messages)
+            tool_messages = extract_tool_messages(messages)
+        else:
+            user_input = direct_history
+            images = audio = videos = files = tool_messages = None
 
         # 2. Frontend tool definitions -> Agno Functions
-        client_tools = None if mission_tool_names is not None else [
+        client_tools = None if mission_tool_names is not None or direct_history is not None else [
             tool for tool in (parse_client_tools(run_input.tools) or [])
             if not tool.name.startswith(CHAT_ASK_PREFIX)
         ] or None
@@ -785,13 +821,17 @@ async def _stream_component_run(
                 if mission_tool_names is not None:
                     # Only runtime-generated events carry policy decisions.
                     if isinstance(event, CustomEvent) and event.name in (
-                        "mission.approval_required", "mission.tools_unavailable",
+                        "mission.approval_required", "mission.tools_unavailable", "mission.free_router_rate_limit",
                     ):
                         continue
                     if event.type == EventType.RUN_FINISHED and confirmation_calls:
                         yield CustomEvent(name="mission.approval_required", value={"calls": confirmation_calls})
                 if event.type == EventType.RUN_FINISHED and chat_interrupts:
                     event.outcome = RunFinishedInterruptOutcome(type="interrupt", interrupts=chat_interrupts)
+                if isinstance(event, RunErrorEvent) and event.code == FREE_ROUTER_LIMIT_REACHED:
+                    retry = free_router_retry_event()
+                    if retry is not None:
+                        yield retry
                 yield _sanitize_wire_event(event, provider_slug)
         finally:
             # Cancellation hygiene: when the client disconnects, GeneratorExit
@@ -813,6 +853,11 @@ async def _stream_component_run(
 
     except SavedModelApiKeyRejected:
         yield _wire_run_failure(MODEL_API_KEY_REJECTED)
+    except FreeRouterRateLimitError:
+        retry = free_router_retry_event()
+        if retry is not None:
+            yield retry
+        yield RunErrorEvent(type=EventType.RUN_ERROR, code=FREE_ROUTER_LIMIT_REACHED, message=FREE_ROUTER_LIMIT_MESSAGE)
     except ChatApprovalError as error:
         yield RunErrorEvent(type=EventType.RUN_ERROR, code="APPROVAL_UNAVAILABLE", message=str(error))
     except Exception as error:
@@ -863,6 +908,109 @@ class CancellableStreamingResponse(StreamingResponse):
             await super().__call__(scope, receive, send)
         finally:
             await self.body_iterator.aclose()
+
+
+DIRECT_CHAT_MODEL_CONTEXT = "tackui_direct_chat_model"
+DIRECT_CHAT_FREE_UNAVAILABLE = "DIRECT_CHAT_FREE_UNAVAILABLE"
+DIRECT_CHAT_FREE_ERROR = "Free chat is temporarily unavailable. Try again later or use a model with your own API key."
+
+
+def attach_direct_chat_route(app: FastAPI, agent_os: AgentOS) -> None:
+    encoder = EventEncoder()
+
+    def run_error(code: str, message: str) -> StreamingResponse:
+        event = RunErrorEvent(type=EventType.RUN_ERROR, code=code, message=message)
+        return StreamingResponse(iter([encoder.encode(event)]), media_type="text/event-stream")
+
+    @app.post("/direct-chat", name="run_direct_chat")
+    async def run_direct_chat(request: Request, run_input: RunAgentInput):
+        claims = getattr(request.state, "claims", None)
+        scopes = claims.get("scopes") if isinstance(claims, dict) else None
+        if not isinstance(scopes, list) or "app:direct-chat" not in scopes:
+            raise HTTPException(status_code=403, detail="Not authorized to run direct chat")
+        user_id = claims.get("sub")
+        if not isinstance(user_id, str) or not user_id:
+            raise HTTPException(status_code=403, detail="Not authorized to run direct chat")
+
+        context = {item.description: item.value for item in (run_input.context or [])}
+        try:
+            selection = json.loads(context.get(DIRECT_CHAT_MODEL_CONTEXT, "null"))
+            provider, model_id = selection["provider"], selection["id"]
+            if not isinstance(provider, str) or not isinstance(model_id, str):
+                raise TypeError
+        except (KeyError, TypeError, ValueError):
+            return run_error("DIRECT_CHAT_MODEL_UNAVAILABLE", "Choose a model to continue.")
+
+        catalog: CatalogState = request.app.state.catalog
+
+        def resolve_model():
+            catalog.ensure_current(agent_os)
+            entry = catalog.model_index.get((provider, model_id))
+            if entry is None:
+                return None, None
+            definition, _, name = entry
+            if not definition.has_api_key_field or not definition.dep_key:
+                return None, None
+            model = agent_os.registry.get_model(model_id, name=name)
+            if getattr(type(model), "platform_provider_slug", None) != provider:
+                return None, None
+            return model, definition.dep_key
+
+        free = provider == FREE_ROUTER_PROVIDER
+        if free:
+            if model_id != FREE_ROUTER_MODEL:
+                return run_error("DIRECT_CHAT_MODEL_UNAVAILABLE", "That model is unavailable. Choose another model.")
+            dep_key = FREE_ROUTER_DEP_KEY
+            key = context.get(dep_key, "").strip()
+            if not key:
+                return run_error(DIRECT_CHAT_FREE_UNAVAILABLE, DIRECT_CHAT_FREE_ERROR)
+            # Use a fresh client with the deployment key and OpenRouter's free router.
+            # Catalog settings cannot change this endpoint or add paid fallback models.
+            model = build_free_router(key)
+        else:
+            model, dep_key = await anyio.to_thread.run_sync(resolve_model)
+            if model is None:
+                return run_error("DIRECT_CHAT_MODEL_UNAVAILABLE", "That model is unavailable. Choose another model.")
+            key = context.get(dep_key)
+            if not key or not key.strip():
+                return run_error("DIRECT_CHAT_KEY_REQUIRED", "Add an API key for this model to send your message.")
+
+        history = []
+        for message in run_input.messages:
+            if message.role not in ("user", "assistant"):
+                continue
+            content = message.content
+            if isinstance(content, list):
+                content = "\n".join(part.text for part in content if part.type == "text")
+            if isinstance(content, str) and content.strip():
+                history.append(Message(role=message.role, content=content))
+        if not history or history[-1].role != "user":
+            return run_error("DIRECT_CHAT_MESSAGE_REQUIRED", "Enter a message to continue.")
+
+        # TackUI owns history and thread access. The AgentOS invocation has
+        # no session store, tools or client-supplied instructions.
+        agent = Agent(model=model)
+        run_input.state = {"directChatModel": {"provider": provider, "id": model_id}}
+        deps = {dep_key: key}
+
+        async def events():
+            token = set_run_credentials(deps)
+            log_token = mute_run_logs()
+            stream = _stream_component_run(agent, run_input, user_id, deps, direct_history=history)
+            try:
+                async for event in stream:
+                    if free and isinstance(event, RunErrorEvent) and event.code not in ("abort", FREE_ROUTER_LIMIT_REACHED):
+                        event = RunErrorEvent(
+                            type=EventType.RUN_ERROR, code=DIRECT_CHAT_FREE_UNAVAILABLE, message=DIRECT_CHAT_FREE_ERROR,
+                        )
+                    yield encoder.encode(event)
+            finally:
+                with anyio.CancelScope(shield=True):
+                    await _aclose_quietly(stream)
+                restore_run_logs(log_token)
+                reset_run_credentials(token)
+
+        return CancellableStreamingResponse(events(), media_type="text/event-stream")
 
 
 def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:

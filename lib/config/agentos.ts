@@ -46,6 +46,9 @@ export const AGENTOS_JWT_SECRET = process.env.AGENTOS_JWT_SECRET ?? "";
 export const AGENTOS_MISCONFIGURED =
   !!process.env.AGENTOS_BASE_URL && !AGENTOS_JWT_SECRET;
 
+export const DIRECT_CHAT_ENABLED = AGENTOS_ENABLED && !AGENTOS_MISCONFIGURED;
+export const DIRECT_CHAT_OPENROUTER_API_KEY = process.env.DIRECT_CHAT_OPENROUTER_API_KEY?.trim() ?? "";
+
 /**
  * The AG-UI endpoint for a builder agent given its AgentOS-side
  * component id: `{AGENTOS_BASE_URL}/agui/{remoteAgentId}`. Only call

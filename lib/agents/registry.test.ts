@@ -78,6 +78,7 @@ vi.hoisted(() => {
   process.env.AGENTOS_JWT_SECRET = "test-agentos-secret";
 });
 
+import { DIRECT_CHAT_ID, DIRECT_CHAT_MODEL_CONTEXT } from "./direct-chat";
 import { getAgents, getAgentsForUser } from "./registry";
 import { AGENT_CREDENTIAL_UNDECRYPTABLE_MESSAGE } from "./run-failure-copy";
 import { listAgents } from "./agent-store";
@@ -152,7 +153,7 @@ describe("getAgents", () => {
       aguiEntry({ id: "a2" }),
     ]);
     const map = await getAgents(new Request("http://localhost"));
-    expect(Object.keys(map).sort()).toEqual(["a1", "a2"]);
+    expect(Object.keys(map).sort()).toEqual(["a1", "a2", DIRECT_CHAT_ID]);
   });
 
   it("lists an agent whose endpoint fails the SSRF guard (enforcement is at fetch time, not listing)", async () => {
@@ -167,7 +168,7 @@ describe("getAgents", () => {
     );
     vi.mocked(listAgents).mockResolvedValue([aguiEntry({ id: "dead-dns" })]);
     const map = await getAgents(new Request("http://localhost"));
-    expect(Object.keys(map)).toEqual(["dead-dns"]);
+    expect(Object.keys(map)).toEqual(["dead-dns", DIRECT_CHAT_ID]);
   });
 
   describe("run fetch policy (SSRF guard defends tenant-supplied URLs only)", () => {
@@ -281,16 +282,27 @@ describe("getAgents", () => {
     });
   });
 
-  it("returns an EMPTY registry when the org has zero agents (a fresh workspace is not an error)", async () => {
-    // Issue #74: an empty workspace is a normal state. The registry must
-    // resolve to {} — which the CopilotKit runtime serves as a 200 /info
-    // with zero agents — rather than throw (a throw here surfaces as a
-    // 500 + console error on every page load of a fresh org). Genuinely
-    // broken conditions (unauthenticated) still throw; the test below
-    // pins that.
+  it("registers direct chat for an empty workspace and sends only server-resolved dependencies", async () => {
     vi.mocked(listAgents).mockResolvedValue([]);
     const map = await getAgents(new Request("http://localhost"));
-    expect(map).toEqual({});
+    expect(Object.keys(map)).toEqual([DIRECT_CHAT_ID]);
+    const agent = map[DIRECT_CHAT_ID] as unknown as { url: string; headers: Record<string, string> };
+    expect(agent.url).toBe("http://localhost:7778/direct-chat");
+    expect(jwt.verify(agent.headers.Authorization.slice(7), "test-agentos-secret")).toMatchObject({
+      sub: testUser.id,
+      scopes: ["app:direct-chat"],
+    });
+    const context = [
+      { description: DIRECT_CHAT_MODEL_CONTEXT, value: "selected" },
+      { description: "openai_api_key", value: "saved-key" },
+    ];
+    getRunContextItems.mockReturnValue(context);
+    expect(runMiddleware(injectedMiddleware(agent), {
+      context: [{ description: "openai_api_key", value: "supplied-key" }],
+      state: { arbitrary: true },
+      tools: [{ name: "client-tool" }],
+      forwardedProps: { user_id: "other-user" },
+    })).toEqual({ context, state: {}, tools: [], forwardedProps: {} });
   });
 
   it("throws 'not authenticated' when getRequestUser returns null", async () => {

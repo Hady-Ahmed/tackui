@@ -382,10 +382,8 @@ and the credentials catalog (`lib/credentials/catalog.ts`) derives the
 provider's saved-field list from them.
 
 `platformFallback` (the AgentOS deployment carries an env key for the
-tool) is still in the wire but **dormant**: builder runs are 100% BYOK
-until Phase 3 publishing, so the run gate ignores it and a missing
-runner key is a 402 regardless. The snapshot keeps storing what the
-catalog said so the future needs no shape change.
+tool) remains dormant. A missing tool credential returns a 402 and the
+snapshot retains the catalog flag.
 
 Tackui never re-derives any of this — the snapshot stores what the
 catalog said at create/update time, and the run gate reads only the
@@ -1089,13 +1087,12 @@ runs before `acquireConcurrent`).
   are always blockers — there is no platform fallback for connector
   credentials in any mode.
 
-**TIER DORMANCY (wakes at Phase 3 publishing):** builder runs are 100%
-BYOK. `requirements.model.platformTier` and tool `platformFallback`
-stay in the snapshot but are **ignored** here — the platform env key
-serves nothing today, so a tiered model without a runner key is a
-blocker exactly like any other. The resolution's `platformKeyRun` flag
-stays wired but is `const false`, so the quota phase below never fires
-until publishing wakes it.
+Builder models and tools use the runner's own credentials by default.
+The optional **Free via OpenRouter** model supplies the deployment's
+OpenRouter key for its fixed binding. Tool, app, connector, and knowledge
+credentials follow their usual requirements. The catalog's
+`requirements.model.platformTier` and tool `platformFallback` flags remain
+dormant. Free router runs use their own quota, independent of plan tiers.
 
 Requirement 402s apply in **both** SaaS and self-host modes. Only the
 platform-key quota (phase 3) is SaaS-only.
@@ -1124,11 +1121,10 @@ The AgentOS enforces the same boundary from its side: the dispatcher only
 attaches wire `mcp_connectors` whose **ids** the component's stored config
 declares, so the namespace stays closed even if a tackui bug reopens it.
 
-**Keys are the runner's own — never the platform's.** A runner key is
-delivered as a context item; platform env keys are NEVER injected as
-context items. (Before the tier dormancy, platform fallbacks served
-keyless runners; today the gate 402s instead — see phase 1.)
-Dependencies resolve in both modes so BYOK delivery works everywhere.
+Runner keys are delivered as context items in both SaaS and self-host modes.
+For **Free via OpenRouter**, TackUI injects one deployment key with its own
+reserved dependency name. AgentOS accepts that key only for the fixed
+free-router binding.
 
 ### 3. Quota phase — consume the platform-key quota (DORMANT)
 
@@ -1142,10 +1138,8 @@ releases the freshly-acquired slot before returning. On self-host the
 quota check short-circuits entirely (the operator pays the platform key
 bill themselves; the self-host sentinel is `null` anyway).
 
-**The phase is dormant until Phase 3 publishing**: builder runs are
-100% BYOK, `platformKeyRun` is always `false`, and `consumeBuilderRunQuota`
-is a no-op for BYOK runs — so today this never fires. The wiring stays
-so publishing wakes it with a one-line change.
+The tier phase remains dormant. `platformKeyRun` is always `false`;
+`consumeBuilderRunQuota` is a no-op for BYOK and free router runs.
 
 The split exists because the two phases have different cost models: a
 requirement 402 must be free (nothing consumed, nothing held), but the
@@ -1206,6 +1200,25 @@ After a Mission is deleted, the worker's service token can call
 `DELETE /platform/missions/:missionId/sessions/:threadId`. AgentOS verifies
 the session's execution agent ID before deleting the session and its runs.
 A missing session is a successful no-op, so the worker can safely retry.
+
+### Direct chat and the free router
+
+Direct chat uses the same enabled AgentOS models and credential contracts as
+the builder. Selecting a catalog model resolves to the runner's saved
+provider key, including adapters that share one vendor API key. The dispatcher
+runs text conversations without agent components, tools, Apps or knowledge.
+
+To offer **Free via OpenRouter** in Direct chats and Builder, set
+`DIRECT_CHAT_OPENROUTER_API_KEY` on the TackUI server and restart it. Set
+the same key on the Mission worker to run Missions using it. In Builder and
+Missions it is a selectable model. Each picker explains that OpenRouter
+chooses a free model for each reply and that rate limits apply.
+
+The saved model contains the router's identity, never the key. TackUI sends
+the deployment key through the authenticated run context. AgentOS uses the
+fixed `openrouter/free` route without paid model fallbacks. TackUI allows
+10 free runs per account per 24-hour window in each app or worker process.
+OpenRouter also enforces a shared account rate limit on upstream model calls.
 
 ## Platform-key quota — `lib/ratelimit/platform-quota.ts`
 
@@ -2103,12 +2116,8 @@ half shipped in #235; the builder UI's Knowledge section and the run-gate
 
 - **The platform-key free tier** — dormant: the tier flags,
   `platformFallback`, and the daily platform-key quota machinery all
-  stay wired (snapshot fields, quota route wiring, plan limits) but
-  builder runs are 100% BYOK today; the run gate ignores the tier
-  fields and the quota phase never fires. (Publishing itself SHIPPED
-  in #416 — see "Publishing to the catalog" — with builder listings
-  staying free/ungated in v1: BYOK means no platform cost, so the
-  dormant tier stays dormant.)
+  stay wired (snapshot fields, quota route wiring, plan limits).
+  **Free via OpenRouter** has its own deployment setting and run quota.
 - **Knowledge — the knowledge phase is complete** — the service's
   management routes shipped (#233), the dispatcher's run-time attach
   shipped (#234), the tackui server half shipped (#235): the knowledge

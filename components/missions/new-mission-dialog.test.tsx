@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { PublicMission } from "@/lib/missions/public";
 import { NewMissionDialog } from "./new-mission-dialog";
+import { FREE_ROUTER_MODEL } from "@/lib/agents/free-router";
 
 function mission(overrides: Partial<PublicMission> = {}): PublicMission {
   return {
@@ -47,9 +48,9 @@ function jsonResponse(body: unknown, status = 200) {
 
 const model = { provider: "openai", id: "gpt-4o", platformTier: false, requiresKey: false, depKey: null };
 
-function stubFetch(submit = vi.fn()) {
+function stubFetch(submit = vi.fn(), models = [model]) {
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
-    if (url === "/api/models") return jsonResponse({ models: [model] });
+    if (url === "/api/models") return jsonResponse({ models });
     if (url === "/api/tools") return jsonResponse({ tools: [] });
     if (url === "/api/credentials") return jsonResponse({ credentials: [], catalog: {} });
     if (url === "/api/missions/connectors") return jsonResponse({ connectors: [] });
@@ -254,4 +255,15 @@ it("previews a weekly schedule and optionally defers the immediate kickoff", asy
     startOnSchedule: true,
     ownerAlerts: true,
   });
+});
+
+it("requires an explicit free model choice and discloses scheduled pauses", async () => {
+  stubFetch(vi.fn(), [model, { ...model, ...FREE_ROUTER_MODEL }]);
+  renderDialog();
+  await screen.findByRole("option", { name: "Free via OpenRouter" });
+  const picker = screen.getByLabelText<HTMLSelectElement>("Model");
+  expect(picker.value).toBe("");
+  fireEvent.change(picker, { target: { value: JSON.stringify([FREE_ROUTER_MODEL.provider, FREE_ROUTER_MODEL.id]) } });
+  expect(screen.getByText(/Scheduled runs retry automatically when free capacity returns/)).toBeTruthy();
+  expect(screen.getByRole("link", { name: "Add API key" }).getAttribute("href")).toBe("/app/credentials");
 });

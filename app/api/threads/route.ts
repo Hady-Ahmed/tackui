@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { DIRECT_CHAT_ID } from "@/lib/agents/direct-chat";
 import { runner } from "@/lib/agents/runner-instance";
 import { getCurrentUser } from "@/lib/auth/context";
 import { runWithUser } from "@/lib/auth/request-context";
@@ -35,12 +36,21 @@ export async function GET(request: Request) {
     const { rows } = await query<{ id: string; name: string | null }>(
       `SELECT thread_id AS id, title AS name
        FROM thread_metadata
-       WHERE thread_id = $1 AND agent_id = $2 AND org_id = $3
-         AND (user_id = $4 OR user_id IS NULL OR user_id = '')
+       WHERE thread_id = $1 AND agent_id = $2
+         AND (($2 = $5 AND user_id = $4)
+           OR ($2 <> $5 AND org_id = $3 AND (user_id = $4 OR user_id IS NULL OR user_id = '')))
          AND EXISTS (SELECT 1 FROM agent_runs WHERE thread_id = $1)
          AND NOT EXISTS (SELECT 1 FROM missions WHERE thread_id = $1)`,
-      [threadId, agentId, user.orgId, user.id],
+      [threadId, agentId, user.orgId, user.id, DIRECT_CHAT_ID],
     );
+    if (rows.length === 0 && agentId === DIRECT_CHAT_ID) {
+      // A first reply that is still streaming may only be in the runner's
+      // cache. The owner can reconnect while the run is being persisted.
+      const live = runWithUser(user, () => runner.listThreads()).find(
+        (thread) => thread.id === threadId && thread.agentId === DIRECT_CHAT_ID && !thread.archived,
+      );
+      if (live) rows.push({ id: live.id, name: live.name });
+    }
     return Response.json({ threads: rows, nextCursor: null });
   }
   let boundary: z.infer<typeof cursorSchema> | undefined;

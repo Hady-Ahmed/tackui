@@ -22,6 +22,12 @@ vi.mock("@/lib/agents/builder", async (importOriginal) => {
   };
 });
 
+const directChatConfig = vi.hoisted(() => ({ openRouterKey: "" }));
+vi.mock("@/lib/config/agentos", () => ({
+  DIRECT_CHAT_ENABLED: true,
+  get DIRECT_CHAT_OPENROUTER_API_KEY() { return directChatConfig.openRouterKey; },
+}));
+
 import { GET } from "./route";
 import { AgentosError } from "@/lib/agents/builder";
 
@@ -31,6 +37,7 @@ function memberUser() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  directChatConfig.openRouterKey = "";
   mockGetCurrentUser.mockImplementation(async () => memberUser());
 });
 
@@ -54,6 +61,13 @@ describe("GET /api/models", () => {
       { provider: "openai", id: "gpt-4o-mini", platformTier: true, requiresKey: true },
       { provider: "ollama", id: "llama3", platformTier: false, requiresKey: false },
     ]);
+  });
+
+  it("reports free chat availability without adding a builder model or returning its credential", async () => {
+    mockFetchAgentosModels.mockResolvedValue([]);
+    expect(await (await GET()).json()).toEqual({ models: [], directChatFreeAvailable: false });
+    directChatConfig.openRouterKey = "operator-key";
+    expect(await (await GET()).json()).toEqual({ models: [], directChatFreeAvailable: true });
   });
 
   it("passes dep_key/name through for platforms that declare them (door support)", async () => {

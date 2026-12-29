@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextResponse } from "next/server";
 import { GET } from "./route";
+import { DIRECT_CHAT_ID } from "@/lib/agents/direct-chat";
 import { PostgresAgentRunner } from "@/lib/agents/pg-runner";
 import { runner } from "@/lib/agents/runner-instance";
 import { getCurrentUser } from "@/lib/auth/context";
@@ -97,6 +98,32 @@ describe("GET /api/threads", () => {
         threads: [],
         nextCursor: null,
       });
+    }
+  });
+
+  it("lists and opens only the caller's direct conversations across workspaces", async () => {
+    const stamp = "2026-10-01T00:00:00.000Z";
+    await insertThread("direct-here", stamp, { agentId: DIRECT_CHAT_ID });
+    await insertThread("direct-away", stamp, { agentId: DIRECT_CHAT_ID, orgId: "o2" });
+    await insertThread("foreign-account", stamp, { agentId: DIRECT_CHAT_ID, userId: "u2" });
+    await insertThread("ownerless", stamp, { agentId: DIRECT_CHAT_ID, userId: "" });
+    await insertThread("agent-here", stamp);
+    useRealRunner();
+
+    const direct = { agentId: DIRECT_CHAT_ID };
+    expect(await (await GET(request(direct))).json()).toEqual({
+      threads: [
+        { id: "direct-here", name: "Title direct-here" },
+        { id: "direct-away", name: "Title direct-away" },
+      ],
+      nextCursor: null,
+    });
+    expect(await (await GET(request({ ...direct, threadId: "direct-away" }))).json()).toEqual({
+      threads: [{ id: "direct-away", name: "Title direct-away" }],
+      nextCursor: null,
+    });
+    for (const threadId of ["foreign-account", "ownerless", "agent-here"]) {
+      expect(await (await GET(request({ ...direct, threadId }))).json()).toEqual({ threads: [], nextCursor: null });
     }
   });
 

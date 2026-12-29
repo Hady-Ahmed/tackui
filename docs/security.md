@@ -231,6 +231,16 @@ concurrent slot is acquired):
   the cap never burns a daily platform-key run; a run failing
   mid-flight still counts).
 
+### Direct chat
+
+The CopilotKit route checks the selected model against the live catalog and
+requires a decrypted key scoped to the signed-in user before acquiring a
+concurrent run slot. The virtual registry entry replaces client context
+with the validated selection and server-resolved credential. AgentOS
+requires an `app:direct-chat` token, rechecks the model and requires a
+personal key before invoking it. Direct chat uses the standard AG-UI
+runner's thread ownership, run limits and credential redaction.
+
 ## SSRF guard scope on builder routes
 
 The SSRF guard **intentionally does NOT apply** to the builder routes
@@ -713,7 +723,13 @@ async run paths enforce it too:
   complete) and fires BEFORE the history fetch, so a foreign thread's
   events are never even read into this process's caches.
 
-The rule itself:
+Direct chats use the exact account owner from the stored thread metadata.
+The owner can list, replay, continue, rename, or delete them from any
+workspace. An ownerless direct conversation is inaccessible. The runner
+checks the stored chat type before running or replaying so switching
+between direct chat and an agent cannot change a thread’s access rules.
+
+Agent and Mission conversations use workspace scoping.
 
 - **Exact org match** — the thread's `organizationId` must equal the
   caller's. The old `organizationId === ""` tolerance made metadata rows
@@ -723,8 +739,8 @@ The rule itself:
   row carries no recorded owner (legacy rows written when the runner ALS
   was absent are org-shared, the org-mate semantics deleteThread already
   had). Empty tolerance never widens the org boundary, only the owner half.
-- **Solo mode** (no runner user — `AUTH_DISABLED=true`) sees everything:
-  one tenant, one operator.
+- **Solo mode** uses the synthetic account for direct chats. The server’s
+  unscoped workspace-thread access remains for internal operations.
 - **Cache-miss is denied** for authenticated callers (fail-closed): the
   in-memory caches are the source of truth for what this process can serve;
   multi-instance SaaS needs the Redis migration the class doc describes.

@@ -26,7 +26,11 @@ function workspacePlan(org: OrgMembership): string | null {
 }
 
 /** Keep the active workspace and its Members link visible, even with one workspace. */
-export function OrgSwitcher({ compact = false, billing = null }: { compact?: boolean; billing?: BillingState | null }) {
+export function OrgSwitcher({ compact = false, billing = null, workspaceSwitchHref }: {
+  compact?: boolean;
+  billing?: BillingState | null;
+  workspaceSwitchHref?: () => Promise<string>;
+}) {
   const TRANSPORT_ERROR = "Couldn't reach the server — please try again.";
   const { orgs, activeOrgId, canCreateOrg } = useOrgs();
   const { config } = useAuthConfig();
@@ -127,31 +131,23 @@ export function OrgSwitcher({ compact = false, billing = null }: { compact?: boo
     }
     setAction("switch");
     setError(null);
-    let result: Awaited<ReturnType<typeof authClient.organization.setActive>>;
     try {
-      result = await authClient.organization.setActive({
-        organizationId: orgId,
-      });
+      const result = await authClient.organization.setActive({ organizationId: orgId });
+      if (result.error) {
+        setError(result.error.message ?? "Failed to switch workspace");
+        return;
+      }
+      const destination = await workspaceSwitchHref?.() ?? "/app";
+      setOpen(false);
+      // Reload workspace-bound data and reconnect any direct chat through
+      // its normal history link.
+      router.refresh();
+      window.location.assign(new URL(destination, window.location.origin).href);
     } catch {
-      // Keep the menu open: its inline error is the only surface the user
-      // can see, and a closed menu would make the failure a silent no-op.
       setError(TRANSPORT_ERROR);
-      return;
     } finally {
       setAction(null);
     }
-    if (result.error) {
-      setError(result.error.message ?? "Failed to switch workspace");
-      return;
-    }
-    setOpen(false);
-    // The refresh is kept in case the navigation below is ever blocked; the
-    // full reload is what resets client state the refresh cannot — the
-    // CopilotKit provider's thread/agent selection and the use-orgs module
-    // cache (loaded once per page load). The `new URL(..., origin)` form
-    // stays non-static so the relative-destination lint rule does not flag it.
-    router.refresh();
-    window.location.assign(new URL("/app", window.location.origin).href);
   }
 
   function openDialog(kind: "new" | "upgrade") {
@@ -298,7 +294,7 @@ export function OrgSwitcher({ compact = false, billing = null }: { compact?: boo
       )}
       {dialog && createPortal(
         dialog === "new"
-          ? <NewWorkspaceDialog open onClose={() => setDialog(null)} />
+          ? <NewWorkspaceDialog open onClose={() => setDialog(null)} workspaceSwitchHref={workspaceSwitchHref} />
           : <UpgradeDialog open onClose={() => setDialog(null)} />,
         document.body,
       )}

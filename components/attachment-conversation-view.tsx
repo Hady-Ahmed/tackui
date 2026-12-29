@@ -5,7 +5,7 @@ import {
 } from "@copilotkit/react-core/v2";
 import type { InputContent } from "@ag-ui/core";
 import {
-  createContext, forwardRef, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentProps,
+  createContext, forwardRef, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode,
 } from "react";
 import { attachmentPart } from "@/lib/attachments/parts";
 import {
@@ -20,6 +20,8 @@ import { ChatSetupDraftContext, clearSetupDraft, loadSetupDraft } from "./chat-s
 type DraftFile = { id: string; file: File; url: string };
 type ViewProps = ComponentProps<typeof CopilotChat.View>;
 type ComposerControls = {
+  actions?: ReactNode;
+  allowAttachments: boolean;
   draft: DraftFile[];
   sending: boolean;
   progress: boolean;
@@ -50,7 +52,9 @@ function FilePickerButton({ disabled, onAddFile }: ComponentProps<typeof Copilot
 
 function AttachmentSendButton(props: ComponentProps<typeof CopilotChatInput.SendButton>) {
   const submit = useContext(Submit);
-  return <CopilotChatInput.SendButton {...props} {...(submit ? { disabled: false, onClick: submit } : {})} />;
+  const actions = useContext(Controls)?.actions;
+  const sendButton = <CopilotChatInput.SendButton {...props} {...(submit ? { disabled: false, onClick: submit } : {})} />;
+  return actions ? <div className="flex items-center gap-1">{actions}{sendButton}</div> : sendButton;
 }
 
 const AttachmentTextArea = forwardRef<HTMLTextAreaElement, ComponentProps<typeof MobileAwareTextArea>>(
@@ -75,6 +79,10 @@ const AttachmentTextArea = forwardRef<HTMLTextAreaElement, ComponentProps<typeof
     );
   },
 );
+
+function EmptyAttachmentButton() {
+  return null;
+}
 
 function AttachmentComposer(props: ComponentProps<typeof CopilotChatInput>) {
   const controls = useContext(Controls);
@@ -138,17 +146,31 @@ function AttachmentComposer(props: ComponentProps<typeof CopilotChatInput>) {
       )}
       <CopilotChatInput
         {...props}
+        data-composer-actions={controls?.actions ? "" : undefined}
         onAddFile={controls?.sending ? undefined : props.onAddFile}
         onSubmitMessage={controls?.sending ? undefined : props.onSubmitMessage}
         textArea={AttachmentTextArea}
-        addMenuButton={FilePickerButton}
+        addMenuButton={controls?.allowAttachments === false ? EmptyAttachmentButton : FilePickerButton}
         sendButton={AttachmentSendButton}
       />
     </Submit.Provider>
   );
 }
 
-export function AttachmentConversationView(props: ViewProps) {
+export function AttachmentConversationView({
+  allowAttachments = true,
+  beforeSubmit,
+  composerActions,
+  draftModel,
+  onRestoreDraftModel,
+  ...props
+}: ViewProps & {
+  allowAttachments?: boolean;
+  beforeSubmit?: () => boolean;
+  composerActions?: ReactNode;
+  draftModel?: string;
+  onRestoreDraftModel?: (model: string) => void;
+}) {
   const { copilotkit } = useCopilotKit();
   const { agentId, threadId } = useCopilotChatConfiguration() ?? {};
   const setup = useContext(ChatSetupDraftContext);
@@ -178,8 +200,8 @@ export function AttachmentConversationView(props: ViewProps) {
   }), []);
 
   useLayoutEffect(() => {
-    return registerComposer?.(() => ({ text: props.inputValue ?? "", files: draft.map(({ file }) => file) }));
-  }, [registerComposer, props.inputValue, draft]);
+    return registerComposer?.(() => ({ text: props.inputValue ?? "", files: draft.map(({ file }) => file), directModel: draftModel }));
+  }, [registerComposer, props.inputValue, draft, draftModel]);
 
   useEffect(() => {
     if (!setupKey || !updateText) return;
@@ -189,12 +211,13 @@ export function AttachmentConversationView(props: ViewProps) {
       const current = getComposerDraft?.();
       if (!current?.text) updateText(saved.text);
       if (saved.files.length && !current?.files.length) setDraft(previewFiles(saved.files));
+      if (saved.directModel) onRestoreDraftModel?.(saved.directModel);
       clearSetupDraft(setupKey);
     }).catch(() => {
       if (active) setError("Couldn't restore your setup draft. Reopen this conversation to try again.");
     });
     return () => { active = false; };
-  }, [setupKey, userId, updateText, previewFiles, getComposerDraft]);
+  }, [setupKey, userId, updateText, previewFiles, getComposerDraft, onRestoreDraftModel]);
 
   useEffect(() => () => submittedTextRun.current?.unsubscribe(), []);
 
@@ -216,14 +239,14 @@ export function AttachmentConversationView(props: ViewProps) {
   }, [failed, agentId, threadId, copilotkit, props.inputValue, updateText]);
 
   useEffect(() => {
-    if (!agentId) return;
+    if (!agentId || !allowAttachments) return;
     const controller = new AbortController();
     fetch(`${ATTACHMENT_PATH.slice(0, -1)}?agentId=${encodeURIComponent(agentId)}`, { signal: controller.signal })
       .then((response) => response.ok ? response.json() : undefined)
       .then((policy) => { if (!controller.signal.aborted) setPolicy(policy); })
       .catch(() => {});
     return () => controller.abort();
-  }, [agentId]);
+  }, [agentId, allowAttachments]);
 
   useEffect(() => {
     const allocatedUrls = urls.current;
@@ -256,6 +279,12 @@ export function AttachmentConversationView(props: ViewProps) {
   }
 
   async function send(value: string) {
+    if (beforeSubmit && !beforeSubmit()) {
+      // CopilotKit clears the controlled input after calling onSubmitMessage.
+      const text = props.inputValue ?? value;
+      queueMicrotask(() => updateText?.(text));
+      return;
+    }
     if (!draft.length) {
       if (!props.onSubmitMessage) return;
       setup?.onSubmit();
@@ -359,7 +388,10 @@ export function AttachmentConversationView(props: ViewProps) {
         add(Array.from(event.currentTarget.files ?? []));
         event.currentTarget.value = "";
       }} />
-      <Controls.Provider value={{ draft, sending, progress, error, cancel: () => transfer.current?.abort(), remove, submit: send }}>
+      <Controls.Provider value={{
+        actions: composerActions, allowAttachments, draft, sending, progress, error,
+        cancel: () => transfer.current?.abort(), remove, submit: send,
+      }}>
         <ConversationChatView
           {...props}
           input={AttachmentComposer}

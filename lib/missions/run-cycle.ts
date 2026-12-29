@@ -37,6 +37,8 @@ import type {
 import {
   consumeBuilderRunQuota,
 } from "@/lib/agents/run-gate";
+import { FREE_ROUTER_LIMIT_MESSAGE, FREE_ROUTER_LIMIT_REACHED, isFreeRouterModel } from "@/lib/agents/free-router";
+import { takeFreeRouterRun } from "@/lib/ratelimit/free-router-quota";
 import {
   MISSION_MODEL_API_KEY_REJECTED_MESSAGE,
   isModelApiKeyRejection,
@@ -335,6 +337,8 @@ interface AttemptResult {
   stopReason: AttemptStopReason | null;
   runError: string | null;
   pauseForRunError: "mission_config" | "credential_rejected" | null;
+  freeRouterLimited: boolean;
+  freeRouterRetry: { retryAt: number | null; retryAllowed: boolean } | null;
   approvalPause: ApprovalPause | null;
   pauseRequested: boolean;
   stopCommands: MissionCommand[];
@@ -514,6 +518,8 @@ function runAttempt(params: AttemptParams): Promise<AttemptResult> {
     stopReason: null,
     runError: null,
     pauseForRunError: null,
+    freeRouterLimited: false,
+    freeRouterRetry: null,
     approvalPause: null,
     pauseRequested: false,
     stopCommands: [],
@@ -641,9 +647,13 @@ function runAttempt(params: AttemptParams): Promise<AttemptResult> {
         }
         case EventType.RUN_ERROR: {
           const { code } = event as { code?: unknown };
+          result.freeRouterLimited = code === FREE_ROUTER_LIMIT_REACHED && isFreeRouterModel(params.mission.model);
+          const freeRouterNeedsChange = result.freeRouterLimited && result.freeRouterRetry?.retryAllowed === false;
           result.pauseForRunError = isModelApiKeyRejection(code) ? "credential_rejected"
-            : code === "MISSION_MODEL_UNAVAILABLE" ? "mission_config" : null;
+            : code === "MISSION_MODEL_UNAVAILABLE" || freeRouterNeedsChange ? "mission_config" : null;
           result.runError = result.pauseForRunError === "credential_rejected" ? MISSION_MODEL_API_KEY_REJECTED_MESSAGE
+            : freeRouterNeedsChange ? "The free model can’t accept this request. Choose a different model in Plan."
+            : result.freeRouterLimited ? FREE_ROUTER_LIMIT_MESSAGE
             : result.pauseForRunError === "mission_config" ? "The Mission model is unavailable. Choose a current model in Plan."
             : "The agent didn't complete this cycle.";
           params.journal.push("run_error", { message: result.runError });
@@ -658,6 +668,12 @@ function runAttempt(params: AttemptParams): Promise<AttemptResult> {
           if (name === "mission.tools_unavailable") {
             const inventory = unavailableToolsSchema.safeParse(value);
             if (inventory.success) params.journal.push("tools_unavailable", { tools: inventory.data });
+          }
+          if (name === "mission.free_router_rate_limit" && isFreeRouterModel(params.mission.model)
+              && value && typeof value === "object" && "retryAllowed" in value && typeof value.retryAllowed === "boolean") {
+            const retryAt = "retryAt" in value && typeof value.retryAt === "number" && Number.isSafeInteger(value.retryAt)
+              ? value.retryAt : null;
+            result.freeRouterRetry = { retryAt, retryAllowed: value.retryAllowed };
           }
           if (name === "mission.approval_required") {
             // A malformed custom event must not erase a valid earlier one.
@@ -790,6 +806,8 @@ function pauseActivity(reason: PausedReason): string {
       return "Paused: the cycle budget is exhausted";
     case "quota":
       return "Paused: the platform-key daily quota is exhausted";
+    case "free_model_limit":
+      return "Paused: the free model rate limit was reached";
     case "credential_rejected":
       return "Paused: the model provider rejected the saved API key";
     case "mission_config":
@@ -814,6 +832,8 @@ function pauseEmailReason(reason: PausedReason): string | null {
       return "the cycle budget is exhausted";
     case "quota":
       return "the platform-key daily quota is exhausted";
+    case "free_model_limit":
+      return "the free model rate limit was reached";
     case "credential_rejected":
       return "the model provider rejected the saved API key";
     case "mission_config":
@@ -1127,13 +1147,51 @@ function retryWake(mission: Mission, failures: number, now: Date) {
   }).at;
 }
 
+const FREE_MODEL_RETRY_DELAY_MS = 15 * 60_000;
+const MAX_FREE_MODEL_RETRY_HINT_MS = 7 * 24 * 60 * 60_000;
+const FREE_MODEL_WAIT_ACTIVITY = "Waiting for the free model to become available";
+
+function freeModelRetryWake(mission: Mission, now: Date, resetAt: number | null) {
+  const current = now.getTime();
+  const deadline = resetAt !== null && resetAt >= current && resetAt <= current + MAX_FREE_MODEL_RETRY_HINT_MS
+    ? Math.max(resetAt, current + 1000)
+    : current + FREE_MODEL_RETRY_DELAY_MS;
+  return computeWake({
+    now,
+    wakeAt: new Date(deadline),
+    lastCycleStart: mission.lastCycleStart,
+    minWakeMinutes: mission.minWakeMinutes,
+    quietHours: mission.quietHours,
+  }).at;
+}
+
+async function waitForFreeModel(mission: Mission, retryAt: Date, workerId: string): Promise<RunMissionResult> {
+  const updated = await transitionMission({
+    id: mission.id,
+    expected: "running",
+    to: "waiting",
+    leaseOwner: workerId,
+    patch: { freeModelRetryAt: retryAt, currentActivity: FREE_MODEL_WAIT_ACTIVITY },
+    events: [{ type: "free_model_retry_scheduled", payload: { retryAt: retryAt.toISOString() } }],
+  });
+  return {
+    missionId: mission.id,
+    cycleId: null,
+    outcome: updated?.status === "waiting" ? "waiting" : updated ? "paused" : "lease_lost",
+  };
+}
+
 async function recordCycleFailure(
   mission: Mission,
   cycle: MissionCycle,
   error: string,
   redactValues: readonly string[],
   workerId: string,
-  options: { timedOut?: boolean; pauseForRunError?: AttemptResult["pauseForRunError"] } = {},
+  options: {
+    timedOut?: boolean;
+    pauseForRunError?: AttemptResult["pauseForRunError"];
+    freeModelRetryAt?: Date;
+  } = {},
 ): Promise<RunMissionResult> {
   const safeError = scrubText(error, redactValues, 1000);
   const settled = await withTransaction(async (client) => {
@@ -1141,18 +1199,23 @@ async function recordCycleFailure(
     if (current?.leaseOwner !== workerId) return null;
     const stored = await getMissionCycle(cycle.id, client);
     if (stored?.status !== "running") return null;
-    const failures = current.consecutiveFailures + (options.pauseForRunError ? 0 : 1);
-    const review = reviewAfterFailure(cycle.id, stored.recoveryTools ?? [], options.pauseForRunError ? 0 : failures);
+    const freeRetryAt = options.freeModelRetryAt;
+    const blockedByModel = options.pauseForRunError || freeRetryAt;
+    const failures = current.consecutiveFailures + (blockedByModel ? 0 : 1);
+    const review = reviewAfterFailure(cycle.id, stored.recoveryTools ?? [], blockedByModel ? 0 : failures);
     const pauseReason = review ? "failures" : options.pauseForRunError ?? null;
+    const retryFreeModel = pauseReason ? undefined : freeRetryAt;
     const updated = await transitionMissionTx(client, {
       id: mission.id,
       expected: "running",
-      to: pauseReason ? "paused" : "queued",
+      to: pauseReason ? "paused" : retryFreeModel ? "waiting" : "queued",
       leaseOwner: workerId,
       patch: {
         consecutiveFailures: failures,
         lastActivityAt: new Date(),
-        ...(pauseReason ? { pausedReason: pauseReason, currentActivity: pauseActivity(pauseReason), recoveryReview: review, needsAttention: true } : {
+        ...(freeRetryAt && { freeModelRetryAt: freeRetryAt }),
+        ...(pauseReason ? { pausedReason: pauseReason, currentActivity: pauseActivity(pauseReason), recoveryReview: review, needsAttention: true }
+          : retryFreeModel ? { currentActivity: FREE_MODEL_WAIT_ACTIVITY, needsAttention: false } : {
           wakeReason: "wake" as const,
           nextWakeAt: retryWake(current, failures, new Date()),
           currentActivity: "Queued after a failed cycle",
@@ -1163,7 +1226,10 @@ async function recordCycleFailure(
       events: [{
         cycleId: cycle.id, type: options.timedOut ? "cycle_timed_out" : "cycle_failed",
         payload: { cycleId: cycle.id, error: safeError, failures, paused: !!pauseReason },
-      }],
+      }, ...(retryFreeModel ? [{
+        cycleId: cycle.id, type: "free_model_retry_scheduled",
+        payload: { retryAt: retryFreeModel.toISOString() },
+      }] : [])],
     });
     if (!updated) return null;
     await finishMissionCycle(cycle.id, options.timedOut ? "timed_out" : "failed", {
@@ -1171,6 +1237,11 @@ async function recordCycleFailure(
       uncertain: (stored.recoveryTools?.length ?? 0) > 0,
     }, client);
     if (review) await discardMissionCycleReport(cycle.id, client);
+    if (retryFreeModel && !stored.report && !stored.resumedFrom) {
+      // A throttled attempt without a report or an external action should
+      // not exhaust the Mission's budget while it waits for free capacity.
+      await client.query("UPDATE missions SET cycles_used = cycles_used - 1 WHERE id = $1 AND cycles_used > 0", [mission.id]);
+    }
     await redeliverCycleMessagesTx(client, cycle.id);
     return updated;
   });
@@ -1184,7 +1255,7 @@ async function recordCycleFailure(
   return {
     missionId: mission.id,
     cycleId: cycle.id,
-    outcome: settled ? settled.status === "paused" ? "paused" : "failed" : "lease_lost",
+    outcome: settled?.status === "waiting" ? "waiting" : settled?.status === "paused" ? "paused" : settled ? "failed" : "lease_lost",
   };
 }
 
@@ -2025,20 +2096,36 @@ async function runMissionInner(
     };
   }
 
-  if (resolution.platformKeyRun) {
-    const quota = await consumeQuota(owner.user, resolution.platformKeyRun);
-    if (quota) {
-      const paused = await pauseRunningMission(mission, "quota", {
-        workerId: options.workerId,
-        cycleId: resumeCycle?.id ?? null,
-        detail: "The platform-key daily quota is exhausted.",
-      });
-      return {
-        missionId: mission.id,
-        cycleId: null,
-        outcome: paused ? "paused" : "lease_lost",
-      };
+  if (resolution.freeRouterRun) {
+    const checkedAt = now();
+    // A claim to process a queued control command can arrive before the
+    // rate-limit deadline. Recheck the deadline before spending quota.
+    if (mission.freeModelRetryAt) {
+      const deadline = computeWake({
+        now: checkedAt,
+        wakeAt: mission.freeModelRetryAt > checkedAt ? mission.freeModelRetryAt : checkedAt,
+        minWakeMinutes: mission.minWakeMinutes,
+        lastCycleStart: mission.lastCycleStart,
+        quietHours: mission.quietHours,
+      }).at;
+      if (deadline > checkedAt) return waitForFreeModel(mission, deadline, options.workerId);
     }
+    const quota = takeFreeRouterRun(owner.user.id);
+    if (!quota.allowed) {
+      return waitForFreeModel(mission, freeModelRetryWake(mission, checkedAt, quota.resetAt), options.workerId);
+    }
+  }
+  if (resolution.platformKeyRun && await consumeQuota(owner.user, resolution.platformKeyRun)) {
+    const paused = await pauseRunningMission(mission, "quota", {
+      workerId: options.workerId,
+      cycleId: resumeCycle?.id ?? null,
+      detail: "The platform-key daily quota is exhausted.",
+    });
+    return {
+      missionId: mission.id,
+      cycleId: null,
+      outcome: paused ? "paused" : "lease_lost",
+    };
   }
 
   const secretValues = resolution.contextItems
@@ -2445,7 +2532,12 @@ async function runMissionInner(
         attempt.runError,
         secretValues,
         options.workerId,
-        { pauseForRunError: attempt.pauseForRunError },
+        {
+          pauseForRunError: attempt.pauseForRunError,
+          ...(attempt.freeRouterLimited && !attempt.pauseForRunError && {
+            freeModelRetryAt: freeModelRetryWake(cycleMission, now(), attempt.freeRouterRetry?.retryAt ?? null),
+          }),
+        },
       );
     }
 
@@ -2560,7 +2652,12 @@ async function runMissionInner(
           retry.runError,
           secretValues,
           options.workerId,
-          { pauseForRunError: retry.pauseForRunError },
+          {
+            pauseForRunError: retry.pauseForRunError,
+            ...(retry.freeRouterLimited && !retry.pauseForRunError && {
+              freeModelRetryAt: freeModelRetryWake(cycleMission, now(), retry.freeRouterRetry?.retryAt ?? null),
+            }),
+          },
         );
       }
       approvalPause = retry.approvalPause;

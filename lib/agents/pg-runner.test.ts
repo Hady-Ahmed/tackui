@@ -21,6 +21,7 @@ import { useRealPostgres } from "@/lib/db/test-postgres";
 import { TEXT_LIMIT } from "@/lib/log/error";
 import { createMission } from "@/lib/missions/store";
 import { attachmentPart } from "@/lib/attachments/parts";
+import { DIRECT_CHAT_ID } from "./direct-chat";
 import { CHAT_APPROVAL_ACTIVITY } from "./chat-approval";
 import {
   AGENT_ATTACHMENT_TOO_LARGE_MESSAGE,
@@ -420,6 +421,30 @@ describe("PostgresAgentRunner — thread reads + stop (cross-tenant IDOR guards)
     expect(carol.messages).toEqual([]);
     expect(carol.events).toEqual([]);
     expect(carol.state).toBeNull();
+  });
+
+  it("allows direct chat reads and mutations only for its owner across workspaces", async () => {
+    const ownerAway = { ...user1, orgId: user3.orgId };
+    await seedThread(runner, "personal", DIRECT_CHAT_ID, "Private chat", user1.id);
+    caches(runner).messageCache.set("personal", [{ id: "m1", role: "user", content: "hello" }]);
+    caches(runner).eventsCache.set("personal", [
+      { type: EventType.STATE_SNAPSHOT, snapshot: { model: "selected" } } as BaseEvent,
+    ]);
+
+    expect(runWithUser(ownerAway, () => runner.getThreadMessages("personal"))).toHaveLength(1);
+    expect(runWithUser(ownerAway, () => runner.getThreadState("personal"))).toEqual({ model: "selected" });
+    expect(runWithUser(ownerAway, () => runner.isThreadAccessible("personal"))).toBe(true);
+    expect(await runner.renameThread("personal", "Updated", ownerAway.id, ownerAway.orgId)).toBe(true);
+
+    for (const viewer of [user2, user3, { ...user2, role: "admin" }]) {
+      expect(runWithUser(viewer, () => runner.getThreadMessages("personal"))).toEqual([]);
+      expect(runWithUser(viewer, () => runner.getThreadEvents("personal"))).toEqual([]);
+      expect(runWithUser(viewer, () => runner.isThreadAccessible("personal"))).toBe(false);
+      expect(await runner.renameThread("personal", "Hidden", viewer.id, viewer.orgId)).toBe(false);
+      expect(await runner.deleteThread("personal", viewer.id, viewer.orgId)).toBe(false);
+    }
+    expect(await runner.deleteThread("personal")).toBe(false);
+    expect(await runner.deleteThread("personal", ownerAway.id, ownerAway.orgId)).toBe(true);
   });
 
   it("serves the owner their own thread", async () => {
@@ -2377,9 +2402,9 @@ describe("PostgresAgentRunner — stop during a thread's FIRST in-flight run", (
 
 // An agent that emits RUN_STARTED then RUN_FINISHED and returns — the
 // run completes on its own, exercising the full startRun pipeline.
-function finishingAgent(threadId: string, runId: string) {
+function finishingAgent(threadId: string, runId: string, agentId = "agent-a") {
   const agent = {
-    agentId: "agent-a",
+    agentId,
     agentName: "A",
     abortRun: vi.fn(),
     runAgent: async (
@@ -2415,6 +2440,7 @@ function runAs(
   user: RequestUser,
   threadId: string,
   runId: string,
+  agentId?: string,
 ) {
   return new Promise<{
     events: BaseEvent[];
@@ -2426,7 +2452,7 @@ function runAs(
     runWithUser(user, () =>
       runner.run({
         threadId,
-        agent: finishingAgent(threadId, runId),
+        agent: finishingAgent(threadId, runId, agentId),
         input: runInput(threadId, runId),
       }),
     ).subscribe({
@@ -2524,6 +2550,55 @@ describe("PostgresAgentRunner — run/connect cross-tenant guards", () => {
     );
     expect(meta.rows[0]?.user_id).toBe("user-1");
     expect(meta.rows[0]?.org_id).toBe("org-1");
+  });
+
+  it("runs direct chat from another workspace for its owner and keeps chat types bound", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const ownerAway = { ...user1, orgId: user3.orgId };
+    await seedThread(runner, "direct-thread", DIRECT_CHAT_ID, "Direct chat", user1.id);
+    await seedThread(runner, "agent-thread", "agent-a", "Agent chat", user1.id);
+
+    expect((await runAs(runner, ownerAway, "direct-thread", "direct-own", DIRECT_CHAT_ID)).completed).toBe(true);
+    expect((await query(
+      `SELECT agent_id, org_id FROM thread_metadata WHERE thread_id = $1`, ["direct-thread"],
+    )).rows).toEqual([{ agent_id: DIRECT_CHAT_ID, org_id: user1.orgId }]);
+
+    const cases = [
+      { user: user2, thread: "direct-thread", agent: DIRECT_CHAT_ID },
+      { user: ownerAway, thread: "direct-thread", agent: "agent-a" },
+      { user: user1, thread: "agent-thread", agent: DIRECT_CHAT_ID },
+      { user: ownerAway, thread: "agent-thread", agent: "agent-a" },
+    ];
+    for (const [index, { user, thread, agent }] of cases.entries()) {
+      const result = await runAs(runner, user, thread, `denied-${index}`, agent);
+      expect(result.error).toMatchObject({ message: "Thread not found" });
+    }
+  });
+
+  it("reconnects direct history across workspaces for its owner only", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const ownerAway = { ...user1, orgId: user3.orgId };
+    await seedThread(runner, "direct-replay", DIRECT_CHAT_ID, "Direct chat", user1.id);
+    await query(`UPDATE agent_runs SET events = $1::jsonb WHERE thread_id = 'direct-replay'`, [
+      JSON.stringify([{ type: EventType.STATE_SNAPSHOT, snapshot: { model: "selected" } }]),
+    ]);
+
+    async function replay(user: RequestUser, agentId: string) {
+      const events: BaseEvent[] = [];
+      await new Promise<void>((resolve, reject) => {
+        runWithUser(user, () => runner.connect({ threadId: "direct-replay", agentId })).subscribe({
+          next: (event) => events.push(event),
+          error: reject,
+          complete: resolve,
+        });
+      });
+      return events;
+    }
+    expect(await replay(user2, DIRECT_CHAT_ID)).toEqual([]);
+    expect(await replay(ownerAway, "agent-a")).toEqual([]);
+    expect(await replay(ownerAway, DIRECT_CHAT_ID)).toContainEqual({
+      type: EventType.STATE_SNAPSHOT, snapshot: { model: "selected" },
+    });
   });
 
   it("connect() replays NOTHING for a foreign thread (and leaves the events cache untouched)", async (ctx) => {

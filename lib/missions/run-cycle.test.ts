@@ -9,6 +9,9 @@
  * read path honest (the callback is the only report writer).
  */
 import { randomUUID } from "node:crypto";
+import { FREE_ROUTER_LIMIT_REACHED, FREE_ROUTER_MODEL } from "@/lib/agents/free-router";
+import { consumeFreeRouterQuota } from "@/lib/ratelimit/free-router-quota";
+import { _resetForTests } from "@/lib/ratelimit/store";
 import { NextResponse } from "next/server";
 import { ReplaySubject } from "rxjs";
 import type {
@@ -46,7 +49,7 @@ import {
 const notifyMissionTransition = vi.hoisted(() => vi.fn());
 vi.mock("./notifications", () => ({ notifyMissionTransition }));
 import { claimDueMission, recoverExpiredLeases } from "./scheduler";
-import { handBackMission, reviewMissionFailure, takeOverMission } from "./actions";
+import { handBackMission, reviewMissionFailure, steerMission, takeOverMission } from "./actions";
 import { recordMissionToolAttempt } from "./recovery";
 import {
   addMissionMessage,
@@ -67,6 +70,7 @@ import {
   resumeMissionCycleForApproval,
   setCycleReportIfAbsent,
   transitionMission,
+  updateMissionSettings,
   topUpMissionBudget,
   type CreateMissionInput,
 } from "./store";
@@ -118,6 +122,7 @@ afterAll(() => {
 beforeEach(async () => {
   if (!pgStarted) return;
   notifyMissionTransition.mockClear();
+  _resetForTests();
   await runMigrations();
   await query("DELETE FROM missions");
   await query("DELETE FROM thread_metadata");
@@ -1949,6 +1954,127 @@ describe("runMission — gates and revalidation", () => {
     expect(result.outcome).toBe("paused");
     expect((await getMission(created.id))?.pausedReason).toBe("quota");
     expect(await getLatestMissionCycle(created.id)).toBeNull();
+  });
+
+  it("waits for the local free quota reset without spending a cycle, then runs automatically", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission, claimed } = await seed({ model: FREE_ROUTER_MODEL });
+    const started = Date.now();
+    for (let i = 0; i < 10; i++) expect(consumeFreeRouterQuota(SYNTHETIC_ID)).toBeNull();
+    const runner = fakeRunner([]);
+    const gate = async () => ({ ...emptyBuilderRunResolution(), component: {}, freeRouterRun: true });
+    const result = await runMission(claimed!, options(), deps(runner, { checkGate: gate }));
+
+    expect(result.outcome).toBe("waiting");
+    expect(runner.calls).toHaveLength(0);
+    const waiting = await getMission(mission.id);
+    expect(waiting).toMatchObject({
+      status: "waiting", pausedReason: null, cyclesUsed: 0, needsAttention: false,
+    });
+    expect(waiting!.freeModelRetryAt!.getTime()).toBeGreaterThanOrEqual(started + 24 * 60 * 60_000);
+    expect(waiting!.freeModelRetryAt!.getTime()).toBeLessThan(started + 24 * 60 * 60_000 + 2000);
+    expect(await getLatestMissionCycle(mission.id)).toBeNull();
+    expect(await claimDueMission({ workerId: WORKER, leaseTtlMs: 120_000, maxConcurrentPerUser: 3 })).toBeNull();
+
+    await query("UPDATE missions SET free_model_retry_at = now() WHERE id = $1", [mission.id]);
+    _resetForTests();
+    const due = await reclaim(mission.id);
+    const successful = fakeRunner([async ({ emit, finish }) => {
+      await storeReport(mission.id, {
+        status: "done", summary: "Completed after the free limit reset.", result: "Done.",
+      });
+      emit(event(EventType.RUN_FINISHED));
+      finish();
+    }]);
+    const retried = await runMission(due, options(), deps(successful, { checkGate: gate }));
+    expect(retried.outcome).toBe("completed");
+    expect(await getMission(mission.id)).toMatchObject({ freeModelRetryAt: null, cyclesUsed: 1 });
+  });
+
+  it("honors a late pause command without waiting for the free reset", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission, claimed } = await seed({ model: FREE_ROUTER_MODEL });
+    for (let i = 0; i < 10; i++) consumeFreeRouterQuota(SYNTHETIC_ID);
+    const runner = fakeRunner([]);
+    const checkGate = async () => ({ ...emptyBuilderRunResolution(), component: {}, freeRouterRun: true });
+    await runMission(claimed!, options(), deps(runner, { checkGate }));
+    const retryAt = (await getMission(mission.id))?.freeModelRetryAt;
+    await enqueueMissionCommand(mission.id, "pause", {});
+    const control = await reclaim(mission.id);
+    const paused = await runMission(control, options(), deps(runner, { checkGate }));
+    expect(paused.outcome).toBe("paused");
+    expect(await getMission(mission.id)).toMatchObject({ pausedReason: "user", freeModelRetryAt: retryAt });
+    expect(runner.calls).toHaveLength(0);
+  });
+
+  it("keeps the retry deadline for a steering message and schedule edit, then clears it on model change", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission, claimed } = await seed({
+      model: FREE_ROUTER_MODEL, schedule: { frequency: "daily", time: "09:00", tz: "UTC" },
+    });
+    for (let i = 0; i < 10; i++) consumeFreeRouterQuota(SYNTHETIC_ID);
+    await runMission(claimed!, options(), deps(fakeRunner([]), {
+      checkGate: async () => ({ ...emptyBuilderRunResolution(), component: {}, freeRouterRun: true }),
+    }));
+    const waiting = await getMission(mission.id);
+    expect(waiting!.nextCheckInAt).toEqual(mission.nextCheckInAt);
+    const rescheduled = await updateMissionSettings(mission.id, {
+      schedule: { frequency: "daily", time: "10:00", tz: "UTC" },
+    });
+    expect(rescheduled?.freeModelRetryAt).toEqual(waiting?.freeModelRetryAt);
+    await steerMission({ userId: mission.userId, orgId: mission.orgId }, mission.id, { message: "Remember this when you resume." });
+    expect(await claimDueMission({ workerId: WORKER, leaseTtlMs: 120_000, maxConcurrentPerUser: 3 })).toBeNull();
+    expect((await getMission(mission.id))?.freeModelRetryAt).toEqual(waiting?.freeModelRetryAt);
+    const updated = await updateMissionSettings(mission.id, { model: { id: "gpt-4o", provider: "openai" } });
+    expect(updated?.freeModelRetryAt).toBeNull();
+    expect((await reclaim(mission.id)).model).toEqual({ id: "gpt-4o", provider: "openai" });
+  });
+
+  it("uses OpenRouter's retry time without spending a cycle or escalating when no tools ran", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission, claimed } = await seed({ model: FREE_ROUTER_MODEL });
+    const retryAt = Date.now() + 60 * 60_000;
+    const runner = fakeRunner([({ emit, finish }) => {
+      emit(event(EventType.CUSTOM, {
+        name: "mission.free_router_rate_limit", value: { retryAt, retryAllowed: true },
+      }));
+      emit(event(EventType.RUN_ERROR, { code: FREE_ROUTER_LIMIT_REACHED, message: "private upstream detail" }));
+      finish();
+    }]);
+    const result = await runMission(claimed!, options(), deps(runner, {
+      checkGate: async () => ({ ...emptyBuilderRunResolution(), component: {}, freeRouterRun: true }),
+    }));
+
+    expect(result.outcome).toBe("waiting");
+    expect(await getMission(mission.id)).toMatchObject({
+      status: "waiting", pausedReason: null, consecutiveFailures: 0, needsAttention: false,
+      freeModelRetryAt: new Date(retryAt), cyclesUsed: 0,
+    });
+    expect(await getLatestMissionCycle(mission.id)).toMatchObject({
+      status: "failed", error: expect.stringContaining("free model rate limit"),
+    });
+    expect(notifyMissionTransition).not.toHaveBeenCalled();
+  });
+
+  it("requires recovery review after a rate limit if an external action was attempted", async (ctx) => {
+    ctx.skip(!pgStarted, "Real Postgres (Docker) unavailable");
+    const { mission, claimed } = await seed({ model: FREE_ROUTER_MODEL });
+    const runner = fakeRunner([async ({ emit, finish }) => {
+      const token = getRunContextItems().find(({ description }) => description === "mission_callback_token")!;
+      expect(await recordMissionToolAttempt(verifyMissionCallbackToken(token.value), "create_draft_listing")).toBe(200);
+      emit(event(EventType.RUN_ERROR, { code: FREE_ROUTER_LIMIT_REACHED }));
+      finish();
+    }]);
+    const result = await runMission(claimed!, options(), deps(runner, {
+      checkGate: async () => ({ ...emptyBuilderRunResolution(), component: {}, freeRouterRun: true }),
+    }));
+
+    expect(result.outcome).toBe("paused");
+    expect(await getMission(mission.id)).toMatchObject({
+      status: "paused", pausedReason: "failures", cyclesUsed: 1,
+      recoveryReview: { reason: "tool_effects", tools: ["create_draft_listing"] },
+    });
+    expect(await claimDueMission({ workerId: WORKER, leaseTtlMs: 120_000, maxConcurrentPerUser: 3 })).toBeNull();
   });
 
   it("pauses budget without creating a cycle when the cap is reached", async (ctx) => {

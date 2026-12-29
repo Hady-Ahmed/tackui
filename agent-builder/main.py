@@ -45,7 +45,7 @@ from admin_api import attach_admin_routes
 from agents_shared.auth import ADMIN_SCOPE, USER_SCOPE, build_scope_mappings
 from catalog import CatalogDB
 from catalog_state import CatalogState, platform_models_payload, platform_tools_payload
-from dispatcher import attach_stored_agent_routes
+from dispatcher import attach_direct_chat_route, attach_stored_agent_routes
 from discovery import discover
 from knowledge_api import attach_knowledge_routes
 
@@ -64,7 +64,11 @@ def platform_scope_mappings() -> Dict[str, List[str]]:
         # The dispatcher serves every stored component under /agui/{agent_id}.
         # Pattern overrides are inserted before the ``POST /*`` admin
         # catch-all (first pattern match wins in Agno's scope lookup).
-        pattern_overrides={"POST /agui/*": [USER_SCOPE], "POST /mission-runs/*": ["app:mission"]},
+        pattern_overrides={
+            "POST /agui/*": [USER_SCOPE],
+            "POST /mission-runs/*": ["app:mission"],
+            "POST /direct-chat": ["app:direct-chat"],
+        },
     )
     return mappings
 
@@ -184,6 +188,7 @@ def build_app(db_url: Optional[str] = None) -> FastAPI:
     )
 
     attach_stored_agent_routes(base_app, agent_os)
+    attach_direct_chat_route(base_app, agent_os)
     attach_platform_routes(base_app)
     attach_admin_routes(base_app)
     attach_knowledge_routes(base_app)

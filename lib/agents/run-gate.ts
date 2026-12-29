@@ -21,17 +21,16 @@
  *    concurrent slot is acquired (a 429 at the cap must not burn a daily
  *    platform-key run). When the run is platform-key, count it against
  *    the plan's `platformDailyQuota` (lib/ratelimit, 24h sliding window).
- *    BYOK runs are exempt. DORMANT until Phase 3 publishing: builder runs
- *    are 100% BYOK today, so `platformKeyRun` is always false and this
- *    phase never fires — the wiring stays so publishing wakes it with a
- *    one-line change. SaaS-only: self-host never consumes quota — the
- *    operator pays the platform key bill themselves.
+ *    This plan-based quota is dormant. The free router has its own quota
+ *    on both SaaS and self-host deployments.
  *
  * Non-builder agents (manual/template rows) return the empty resolution —
  * catalog agents have their own gates (checkCatalogRunGates).
  */
 
 import { NextResponse } from "next/server";
+import { DIRECT_CHAT_OPENROUTER_API_KEY } from "@/lib/config/agentos";
+import { FREE_ROUTER_DEP_KEY, isFreeRouterModel } from "./free-router";
 import { getCredentialSecrets } from "@/lib/credentials/credential-store";
 import {
   fieldForDepKey,
@@ -112,6 +111,8 @@ export interface BuilderRunResolution {
   /** true when the run will use the platform key and its daily quota
       must be consumed AFTER the concurrent slot is acquired. */
   platformKeyRun: boolean;
+  /** Uses the shared OpenRouter key for the fixed free router. */
+  freeRouterRun?: boolean;
   /** Every dep key the gate owns — the model key, every credential-
       contract field, mcp_connectors, the knowledge embedder's key. The
       registry middleware strips any client-sent context item matching
@@ -209,15 +210,11 @@ export async function resolveBuilderRequirements(
     blockerMessages.push(blocker.message);
     blockers.push(blocker);
   };
-  // TIER DORMANCY (wakes at Phase 3 publishing): builder runs are 100% BYOK
-  // — the platform env key serves nothing today, so `platformKeyRun` is
-  // never true (const — not a forgotten write; the mechanism is dormant).
-  // `requirements.model.platformTier` and tool `platformFallback` stay in
-  // the snapshot (and keep flowing through the builder/catalog for the
-  // future), but the gate IGNORES both.
+  // Catalog model and tool tier flags remain dormant. The free router
+  // has a separate credential and quota.
   const platformKeyRun = false;
 
-  // --- Model: the runner's own key. The dep key is DECLARED, not guessed ---
+  // Model credentials use the catalog's declared dependency key.
   // The requirements snapshot carries the platform's declared dep_key
   // (written at build time from the live catalog) — critical for door
   // slugs: openai-responses shares openai_api_key with the chat door, and
@@ -226,7 +223,8 @@ export async function resolveBuilderRequirements(
   // key), not the door slug. A keyed model whose snapshot lacks a dep key
   // is a stale snapshot (the schema rejects it at read time) — fail
   // closed with a re-save instruction; never guess a dep key.
-  const modelKeyName = requirements.model.depKey;
+  const freeRouterRun = isFreeRouterModel(requirements.model);
+  const modelKeyName = freeRouterRun ? FREE_ROUTER_DEP_KEY : requirements.model.depKey;
   const modelKey =
     modelKeyName ? runnerFields[providerForDepKey(modelKeyName)]?.api_key : undefined;
   // The exact dep-key set this gate owns. Derived from what the gate
@@ -239,7 +237,17 @@ export async function resolveBuilderRequirements(
     "mcp_connectors",
     ...(modelKeyName ? [modelKeyName] : []),
   ]);
-  if (requirements.model.requiresKey === false) {
+  if (freeRouterRun) {
+    if (DIRECT_CHAT_OPENROUTER_API_KEY) {
+      contextItems.push({ description: FREE_ROUTER_DEP_KEY, value: DIRECT_CHAT_OPENROUTER_API_KEY });
+    } else {
+      addBlocker({
+        kind: "config",
+        code: "FREE_ROUTER_UNAVAILABLE",
+        message: "Free via OpenRouter is unavailable on this deployment. Choose another model.",
+      });
+    }
+  } else if (requirements.model.requiresKey === false) {
     // Keyless provider (e.g. ollama) — no credential demanded, and the
     // provider is excluded from the credentials catalog, so demanding a
     // key would be a requirement the runner can never satisfy. Nothing
@@ -562,6 +570,7 @@ export async function resolveBuilderRequirements(
     response: null,
     contextItems: dedupedContextItems,
     platformKeyRun,
+    ...(freeRouterRun && { freeRouterRun }),
     reservedDepKeys: [...reservedDepKeys],
     blockers: [],
   };

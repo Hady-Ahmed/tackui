@@ -152,6 +152,7 @@ export interface MissionRow {
   consecutive_failures: number;
   stall_count: number;
   next_wake_at: Date | string;
+  free_model_retry_at: Date | string | null;
   wake_reason: string;
   schedule: unknown;
   next_check_in_at: Date | string | null;
@@ -316,6 +317,7 @@ export function rowToMission(row: MissionRow): Mission {
     consecutiveFailures: Number(row.consecutive_failures),
     stallCount: Number(row.stall_count),
     nextWakeAt: asDate(row.next_wake_at),
+    freeModelRetryAt: row.free_model_retry_at ? asDate(row.free_model_retry_at) : null,
     wakeReason: wakeReasonSchema.parse(row.wake_reason),
     schedule,
     nextCheckInAt: asNullableDate(row.next_check_in_at) ??
@@ -435,7 +437,7 @@ const MISSION_COLUMNS = `
   id, org_id, user_id, user_name, user_email, user_role, model, tools, owner_alerts, thread_id,
   title, goal, success_criteria, constraints, status, paused_reason,
   max_cycles, cycles_used, consecutive_failures, stall_count,
-  next_wake_at, wake_reason, schedule, next_check_in_at, work_wake_at, last_check_in_at,
+  next_wake_at, free_model_retry_at, wake_reason, schedule, next_check_in_at, work_wake_at, last_check_in_at,
   quiet_hours, min_wake_minutes,
   cycle_timeout_minutes, email_notifications, needs_attention, has_unread_alert,
   takeover_requested_at, takeover_activity, recovery_review,
@@ -704,6 +706,7 @@ export async function withUserMissionLock<T>(
 export interface MissionTransitionPatch {
   pausedReason?: PausedReason | null;
   nextWakeAt?: Date;
+  freeModelRetryAt?: Date | null;
   nextCheckInAt?: Date | null;
   workWakeAt?: Date | null;
   lastCheckInAt?: Date | null;
@@ -864,6 +867,12 @@ export async function transitionMissionTx(
     // query. Entering queued always means "due now" unless told otherwise.
     setClauses.push(`next_wake_at = $${param++}`);
     values.push(new Date());
+  }
+  if (["completed", "failed", "cancelled"].includes(input.to)) {
+    setClauses.push("free_model_retry_at = NULL");
+  } else if (patch.freeModelRetryAt !== undefined) {
+    setClauses.push(`free_model_retry_at = $${param++}`);
+    values.push(patch.freeModelRetryAt);
   }
   if (patch.nextCheckInAt !== undefined) {
     setClauses.push(`next_check_in_at = $${param++}`);
@@ -1154,6 +1163,9 @@ export async function updateMissionSettings(
       if (patch.model !== undefined) {
         setClauses.push(`model = $${param++}::jsonb`);
         values.push(JSON.stringify(missionModelSchema.parse(patch.model)));
+        if (mission.freeModelRetryAt && (patch.model.provider !== mission.model.provider || patch.model.id !== mission.model.id)) {
+          setClauses.push("free_model_retry_at = NULL");
+        }
       }
       if (patch.tools !== undefined) {
         setClauses.push(`tools = $${param++}::jsonb`);
@@ -1479,6 +1491,7 @@ export async function createMissionCycle(
          status = 'running',
          cycles_used = cycles_used + 1,
          last_cycle_start = now(),
+         free_model_retry_at = NULL,
          wake_reason = 'wake',
          current_activity = $2,
          current_activity_at = now(),
@@ -1806,6 +1819,7 @@ export async function resumeMissionCycleForApproval(
          status = 'running',
          cycles_used = cycles_used + 1,
          last_cycle_start = now(),
+         free_model_retry_at = NULL,
          wake_reason = 'wake',
          current_activity = $2,
          current_activity_at = now(),

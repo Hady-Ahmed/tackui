@@ -11,6 +11,7 @@ import {
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { BuilderForm } from "./builder-form";
+import { FREE_ROUTER_MODEL, FREE_ROUTER_NOTE } from "@/lib/agents/free-router";
 import type {
   BuilderToolOption,
   CredentialCatalog,
@@ -156,6 +157,16 @@ describe("BuilderForm — the key-aware defaulting effect (component wiring)", (
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+  });
+
+  it("offers the deployment free model and keeps key setup accessible", () => {
+    render(<BuilderForm {...builderProps({
+      models: [...MODELS, { ...FREE_ROUTER_MODEL, requiresKey: false, platformTier: false, depKey: null }],
+    })} />);
+    fireEvent.change(providerSelect(), { target: { value: FREE_ROUTER_MODEL.provider } });
+    expect(modelSelect().value).toBe(FREE_ROUTER_MODEL.id);
+    expect(screen.getByText(FREE_ROUTER_NOTE)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Add API key" }).getAttribute("href")).toBe("/app/credentials");
   });
 
   it("no keys connected → the default never applies, the select keeps its placeholder", () => {

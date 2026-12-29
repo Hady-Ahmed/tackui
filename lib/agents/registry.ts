@@ -9,8 +9,10 @@ import type { AgentEntry } from "./agents.config";
 import { listAgents, resolveAgentSecret } from "./agent-store";
 import { AGENTOS_USER_SCOPE } from "./builder";
 import {
+  AGENTOS_BASE_URL,
   AGENTOS_ENABLED,
   AGENTOS_JWT_SECRET,
+  DIRECT_CHAT_ENABLED,
   builderEndpoint,
 } from "@/lib/config/agentos";
 import { getTemplatesByIds } from "@/lib/catalog/template-store";
@@ -18,6 +20,7 @@ import { getRequestUser } from "@/lib/auth/context";
 import type { RequestUser } from "@/lib/auth/request-context";
 import { getRunContextItems, getReservedDepKeys } from "@/lib/auth/request-context";
 import { fetchGuardedRedirects, UnsafeUrlError } from "@/lib/net/safe-fetch";
+import { DIRECT_CHAT_ID } from "./direct-chat";
 import { logError } from "@/lib/log/error";
 import {
   AGENT_CREDENTIAL_UNDECRYPTABLE_MESSAGE,
@@ -57,18 +60,34 @@ const RESERVED_DEP_KEY =
  * runtime's `agents` factory, so this resolver feeds BOTH the `/info`
  * listing and every run/connect/stop dispatch.
  *
- * Contract: an empty workspace is a NORMAL state — the empty registry is
- * returned, not thrown. The runtime serves `/info` 200 with zero agents
- * (the client's "No agents yet" empty state) and fails any run/stop/
- * connect against an unknown agent id with its own 404 ("Agent not
- * found"), so no caller needs the throw to stay safe. Genuinely broken
- * conditions still throw: no authenticated user means no org to scope
- * the registry by.
+ * An empty workspace still has direct chat when AgentOS is configured.
+ * Unknown agent IDs are handled by the runtime. An unauthenticated
+ * caller has no workspace to scope the registry to.
  */
 export async function getAgents(request?: Request): Promise<AgentsMap> {
   const user = await getRequestUser(request ?? new Request("http://localhost"));
   if (!user) throw new Error("No agents available — not authenticated.");
-  return getAgentsForUser(user);
+  const map = await getAgentsForUser(user);
+  if (DIRECT_CHAT_ENABLED) {
+    const token = jwt.sign(
+      { sub: user.id, scopes: ["app:direct-chat"] },
+      AGENTOS_JWT_SECRET,
+      { algorithm: "HS256", expiresIn: "5m" },
+    );
+    const agent = new HttpAgent({
+      url: `${AGENTOS_BASE_URL}/direct-chat`,
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    agent.use((input, next) => next.run({
+      ...input,
+      context: getRunContextItems().map(({ description, value }) => ({ description, value })),
+      tools: [],
+      state: {},
+      forwardedProps: {},
+    }));
+    map[DIRECT_CHAT_ID] = agent;
+  }
+  return map;
 }
 
 /**

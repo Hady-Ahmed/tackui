@@ -96,7 +96,7 @@ function ReasoningDetails({ isOpen, children }: ComponentProps<typeof CopilotCha
   return <div hidden={!isOpen}>{children}</div>;
 }
 
-function OpeningConversation() {
+export function OpeningConversation() {
   const [visible, setVisible] = useState(false);
 
   useEffect(() => {

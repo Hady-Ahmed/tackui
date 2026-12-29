@@ -1,23 +1,17 @@
-"use client";
+import { DIRECT_CHAT_ID } from "@/lib/agents/direct-chat";
+import { DIRECT_CHAT_ENABLED } from "@/lib/config/agentos";
+import { ChatApp } from "./chat-app";
 
-import { CopilotKitProvider } from "@copilotkit/react-core/v2";
-import { ChatShell } from "@/components/chat-shell";
-import { UpgradedBanner } from "@/components/upgraded-banner";
-import { CheckoutCancelledBanner } from "@/components/checkout-cancelled-banner";
-import { approvalActivityRenderers } from "@/components/hitl/approval-card";
+export const dynamic = "force-dynamic";
 
-export default function Home() {
-  return (
-    <>
-      {/* Viewport notices stack top-center above the composer (#480)
-          through the shared NoticeSlot host (#512); each renders null
-          without its checkout-return param — ?upgraded= (success,
-          #482) and ?upgrade_cancelled= (cancel, #519). */}
-      <UpgradedBanner />
-      <CheckoutCancelledBanner />
-      <CopilotKitProvider runtimeUrl="/api/copilotkit" renderActivityMessages={approvalActivityRenderers}>
-        <ChatShell />
-      </CopilotKitProvider>
-    </>
-  );
+export default async function Home({ searchParams }: {
+  searchParams: Promise<{ agent?: string | string[]; thread?: string | string[] }>;
+}) {
+  const { agent, thread } = await searchParams;
+  const directThreadId = DIRECT_CHAT_ENABLED && agent === DIRECT_CHAT_ID && typeof thread === "string"
+    ? thread || undefined
+    : undefined;
+  const initialAgentRequested = typeof agent === "string" && !!agent && agent !== DIRECT_CHAT_ID;
+  return <ChatApp directChatEnabled={DIRECT_CHAT_ENABLED} initialDirectThreadId={directThreadId}
+    initialAgentRequested={initialAgentRequested} />;
 }

@@ -1,5 +1,13 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from "vitest";
 
+import { FREE_ROUTER_DEP_KEY, FREE_ROUTER_MODEL } from "./free-router";
+
+const deployment = vi.hoisted(() => ({ freeKey: "" }));
+vi.mock("@/lib/config/agentos", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/config/agentos")>(),
+  get DIRECT_CHAT_OPENROUTER_API_KEY() { return deployment.freeKey; },
+}));
+
 // Mock the stores the run gate reads so the gate logic is tested in
 // isolation (the stores have their own suites).
 const mockGetAgent = vi.fn();
@@ -113,6 +121,7 @@ async function loadSaaSGate() {
 
 describe("lib/agents/run-gate", () => {
   beforeEach(() => {
+    deployment.freeKey = "";
     mockGetAgent.mockReset();
     mockGetCredentialSecrets.mockReset();
     mockGetConnectorsByIds.mockReset();
@@ -145,6 +154,34 @@ describe("lib/agents/run-gate", () => {
   afterEach(() => {
     delete process.env.SAAS_MODE;
     vi.resetModules();
+  });
+
+  it("uses only the deployment key for builder and mission requirements with the exact free-router binding", async () => {
+    const user = { id: "user-1", orgId: "org-1", role: "user", name: "Runner", email: null };
+    const { resolveBuilderRequirements } = await loadGate();
+    const requirements = {
+      ...miniRequirements,
+      model: { ...FREE_ROUTER_MODEL, platformTier: false, requiresKey: false, depKey: null, name: "TackUIFreeOpenRouter" },
+    };
+    mockGetCredentialSecrets.mockResolvedValue({ openrouter: { api_key: "personal-key" } });
+    const disabled = await resolveBuilderRequirements(user, requirements);
+    expect(disabled.blockers).toMatchObject([{ kind: "config", code: "FREE_ROUTER_UNAVAILABLE" }]);
+    expect(disabled.contextItems).toEqual([]);
+
+    deployment.freeKey = "deployment-key";
+    const result = await resolveBuilderRequirements(user, requirements);
+    expect(result).toMatchObject({
+      blockers: [], freeRouterRun: true, platformKeyRun: false,
+      contextItems: [{ description: FREE_ROUTER_DEP_KEY, value: "deployment-key" }],
+    });
+    expect(result.reservedDepKeys).toContain(FREE_ROUTER_DEP_KEY);
+
+    const regular = await resolveBuilderRequirements(user, {
+      ...requirements,
+      model: { ...requirements.model, provider: "openrouter", requiresKey: true, depKey: "openrouter_api_key" },
+    });
+    expect(regular.freeRouterRun).toBeUndefined();
+    expect(regular.contextItems).toEqual([{ description: "openrouter_api_key", value: "personal-key" }]);
   });
 
   it("uses the curated runtime ID directly and only injects the runner’s own token", async () => {
