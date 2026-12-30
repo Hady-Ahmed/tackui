@@ -35,7 +35,7 @@ Workspace members can read the guide. Keep connection credentials out of it. Sel
 
 Ask an attached agent “Show me a table and a bar chart.” If the agent has several possible datasets, name the relation and measures you want. Ask for a line chart to show a trend. The chart and its table appear together in the conversation. Categories follow the query's row order, and missing values leave gaps in a series.
 
-Hover over the plot to see row values. Drag across the plot to select a range of rows and zoom into it. Once zoomed in, drag to pan. Choose **Select zoom range** in the toolbar to highlight a smaller range, or use the scroll wheel, pinch gesture, or **Zoom in** and **Zoom out** controls. **Reset view** fits all returned rows. With the plot focused, use the arrow keys to pan. Select a series in the legend to show or hide it.
+Hover over the plot to see row values. Drag a box over the plot to zoom into the selected rows and Y-axis values. A horizontal or vertical drag zooms that axis only. Once zoomed in, drag or use the arrow keys on the focused plot to pan. Choose **Select zoom range** in the toolbar to draw another box. The scroll wheel, pinch gesture, and **Zoom in** and **Zoom out** controls zoom both axes. **Reset view** restores the full plot. Select a series in the legend to show or hide it while keeping the current view.
 
 **Download PNG** saves the current view and visible series. **Download CSV** exports every returned row and column in query order, including rows outside the current view and columns for hidden series. The table indicates when the database result was truncated. Text that spreadsheets could interpret as a formula is exported as literal text.
 

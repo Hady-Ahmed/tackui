@@ -118,10 +118,10 @@ describe("ToolRenders", () => {
     const pan = screen.getByRole("button", { name: "Pan" });
     expect(range.getAttribute("aria-pressed")).toBe("true");
     expect(pan.hasAttribute("disabled")).toBe(true);
-    const drag = (from: number, to: number) => {
-      fireEvent.pointerDown(plot, { button: 0, pointerId: 1, clientX: from, clientY: 100 });
-      fireEvent.pointerMove(plot, { pointerId: 1, clientX: to, clientY: 100 });
-      fireEvent.pointerUp(plot, { pointerId: 1, clientX: to, clientY: 100 });
+    const drag = (from: number, to: number, startY = 100, endY = startY) => {
+      fireEvent.pointerDown(plot, { button: 0, pointerId: 1, clientX: from, clientY: startY });
+      fireEvent.pointerMove(plot, { pointerId: 1, clientX: to, clientY: endY });
+      fireEvent.pointerUp(plot, { pointerId: 1, clientX: to, clientY: endY });
     };
     drag(160, 260);
     expect(screen.getByRole("status").textContent).toContain("Rows 4–6 of 12");
@@ -132,6 +132,22 @@ describe("ToolRenders", () => {
     drag(260, 160);
     expect(screen.getByRole("status").textContent).toContain("Row 6 of 12");
     expect(pan.getAttribute("aria-pressed")).toBe("true");
+
+    const reset = screen.getByRole("button", { name: "Reset view" });
+    fireEvent.click(reset);
+    drag(260, 160, 163, 65);
+    const status = screen.getByRole("status");
+    expect(status.textContent).toContain("Rows 4–6 of 12 · Y-axis");
+    const zoomed = status.textContent;
+    fireEvent.keyDown(plot, { key: "ArrowUp" });
+    expect(status.textContent).toContain("Rows 4–6 of 12 · Y-axis");
+    expect(status.textContent).not.toBe(zoomed);
+    fireEvent.click(reset);
+    drag(160, 160, 65, 163);
+    expect(status.textContent).toContain("Rows 1–12 of 12 · Y-axis");
+    expect(pan.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(reset);
+    expect(status.textContent).toBe("Rows 1–12 of 12");
     expect(screen.getAllByRole("row")).toHaveLength(13);
   });
 

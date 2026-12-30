@@ -24,11 +24,39 @@ export function chartPlot(width: number) {
 
 const compactNumber = new Intl.NumberFormat(undefined, { notation: "compact", maximumSignificantDigits: 3 });
 
-function tickText(value: number) {
-  const magnitude = Math.abs(value);
-  return magnitude > 1e12 || (magnitude > 0 && magnitude < 0.001)
-    ? value.toExponential(1)
-    : compactNumber.format(value);
+export function chartValueScale(kind: QueryChartSpec["kind"], series: ChartSeries[], view: ChartView["values"]) {
+  const values = series.flatMap((item) => item.values.filter((value) => value !== null));
+  const magnitude = Math.max(0, ...values.map(Math.abs)) || 1;
+  const scaled = values.map((value) => value / magnitude);
+  let low = Math.min(...scaled);
+  let high = Math.max(...scaled);
+  if (kind === "bar" || low === high) {
+    low = Math.min(low, 0);
+    high = Math.max(high, 0);
+  }
+  if (low === high) high = 1;
+  const fullSpan = high - low;
+  const top = high - fullSpan * view.start;
+  const span = fullSpan * view.span;
+  const at = (fraction: number) => Math.max(low, Math.min(high, top - fraction * span)) * magnitude;
+  const endMagnitude = Math.max(Math.abs(at(0)), Math.abs(at(1)));
+  const step = span / 4 * magnitude;
+  const digits = step > 0 && endMagnitude > 0
+    ? Math.max(3, Math.min(17, Math.ceil(Math.log10(endMagnitude) - Math.log10(step)) + 1))
+    : 3;
+  const formatter = digits <= 3 ? compactNumber : new Intl.NumberFormat(undefined, {
+    notation: "compact", maximumSignificantDigits: digits,
+  });
+  return {
+    at,
+    fraction: (value: number) => (top - value / magnitude) / span,
+    format: (value: number) => {
+      const absolute = Math.abs(value);
+      return absolute > 1e12 || (absolute > 0 && absolute < 0.001)
+        ? value.toExponential(digits - 1)
+        : formatter.format(value);
+    },
+  };
 }
 
 function fitLabel(context: CanvasRenderingContext2D, value: string, maxWidth: number) {
@@ -39,7 +67,7 @@ function fitLabel(context: CanvasRenderingContext2D, value: string, maxWidth: nu
 }
 
 export function paintQueryChart(context: CanvasRenderingContext2D, {
-  width, theme, kind, categoryLabel, categories, series, visibility, view,
+  width, theme, kind, categoryLabel, categories, series, visibility, view, valueScale,
 }: {
   width: number;
   theme: Theme;
@@ -49,33 +77,23 @@ export function paintQueryChart(context: CanvasRenderingContext2D, {
   series: ChartSeries[];
   visibility: boolean[];
   view: ChartView;
+  valueScale: ReturnType<typeof chartValueScale>;
 }) {
   const colors = chartColors(theme);
   const plot = chartPlot(width);
   const plotHeight = plot.bottom - plot.top;
   const active = series.flatMap((item, index) => visibility[index] ? [{ item, color: colors.series[index] }] : []);
-  const values = active.flatMap(({ item }) => item.values.filter((value) => value !== null));
-  const magnitude = Math.max(...values.map(Math.abs)) || 1;
-  const scaled = values.map((value) => value / magnitude);
-  let low = Math.min(...scaled);
-  let high = Math.max(...scaled);
-  if (kind === "bar" || low === high) {
-    low = Math.min(low, 0);
-    high = Math.max(high, 0);
-  }
-  if (low === high) high = 1;
-
-  const y = (value: number) => plot.bottom - (value / magnitude - low) / (high - low) * plotHeight;
-  const slotWidth = plot.width / view.count;
-  const x = (row: number) => plot.left + (row + 0.5 - view.start) * slotWidth;
+  const y = (value: number) => plot.top + valueScale.fraction(value) * plotHeight;
+  const slotWidth = plot.width / view.rows.span;
+  const x = (row: number) => plot.left + (row + 0.5 - view.rows.start) * slotWidth;
 
   context.fillStyle = colors.paper;
   context.fillRect(0, 0, width, chartHeight);
   context.font = "12px system-ui, sans-serif";
   context.textBaseline = "middle";
-  const { first, last } = viewRows(view, categories.length);
+  const { first, last } = viewRows(view.rows, categories.length);
 
-  if (!values.length) {
+  if (!active.length) {
     context.fillStyle = colors.ink;
     context.textAlign = "center";
     context.fillText("Select a series to show it here.", width / 2, chartHeight / 2);
@@ -88,17 +106,17 @@ export function paintQueryChart(context: CanvasRenderingContext2D, {
   context.textAlign = "right";
   for (let step = 0; step <= 4; step += 1) {
     const position = plot.top + step / 4 * plotHeight;
-    const value = (high - step / 4 * (high - low)) * magnitude;
+    const value = valueScale.at(step / 4);
     context.beginPath();
     context.moveTo(plot.left, position);
     context.lineTo(plot.left + plot.width, position);
     context.stroke();
-    context.fillText(tickText(value), plot.left - 8, position);
+    context.fillText(valueScale.format(value), plot.left - 8, position, plot.left - 12);
   }
 
   context.save();
   context.beginPath();
-  context.rect(plot.left, plot.top - 4, plot.width, plotHeight + 8);
+  context.rect(plot.left, plot.top, plot.width, plotHeight);
   context.clip();
   for (const [index, { item, color }] of active.entries()) {
     context.fillStyle = color;

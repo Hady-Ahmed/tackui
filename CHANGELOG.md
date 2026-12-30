@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
-- **Added: Interactive bar and line charts for data-source agents.** Ask for a chart in Chat, drag to zoom into a range, pan or toggle series, and download the current view as PNG or the returned table as CSV.
+- **Added: Interactive bar and line charts for data-source agents.** Ask for a chart in Chat, draw a box to zoom on both axes, pan or toggle series, and download the current view as PNG or the returned table as CSV.
 - **Fixed: Restore keyboard focus when closing a data-source guide.** Focus returns to the guide action on the source row after saving, clearing, or canceling.
 - **Fixed: Connect PostgreSQL data sources with trusted TLS certificates.** AgentOS passes the CA bundle explicitly to the PostgreSQL driver.
 - **Added: Connect workspace databases to builder agents.** Test a database connection, attach it under **Data sources**, and ask questions about the data the connection can read.
