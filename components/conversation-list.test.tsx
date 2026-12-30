@@ -41,8 +41,9 @@ describe("ConversationList", () => {
     await screen.findByText("Conversation 25");
     expect(screen.getAllByRole("listitem")).toHaveLength(25);
     fireEvent.click(screen.getByRole("button", { name: "Load older conversations" }));
-    const appended = await screen.findByRole("button", { name: "Conversation 26" });
-    expect(document.activeElement).toBe(appended);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Conversation 26" }));
+    });
     expect(screen.getAllByRole("listitem")).toHaveLength(26);
     expect(screen.queryByRole("button", { name: "Load older conversations" })).toBeNull();
     expect(calls).toEqual(["?agentId=writer&limit=25", "?agentId=writer&limit=25&cursor=next"]);
