@@ -21,8 +21,9 @@ it("previews the saved fields without attaching a source or showing a preview fo
     ],
   })));
   const onChange = vi.fn();
-  render(<DataSourcesPicker selected={[]} onChange={onChange} canManage={false} />);
-  const picker = screen.getByText("Data sources").closest("details")!;
+  const { rerender } = render(<DataSourcesPicker selected={[]} onChange={onChange} canManage={false} />);
+  const count = screen.getByText("0 selected");
+  const picker = count.closest("details")!;
   picker.open = true;
   fireEvent(picker, new Event("toggle"));
 
@@ -40,4 +41,6 @@ it("previews the saved fields without attaching a source or showing a preview fo
   expect(onChange).not.toHaveBeenCalled();
   fireEvent.click(checkbox);
   expect(onChange).toHaveBeenCalledWith(["reporting"]);
+  rerender(<DataSourcesPicker selected={["reporting"]} onChange={onChange} canManage={false} />);
+  expect(count.textContent).toBe("1 selected");
 });

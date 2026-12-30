@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { fetchDataSources, type DataSourcesResponse } from "@/components/data-sources-page";
 import { DATA_SOURCE_ENGINES, DATA_SOURCE_GUIDE_FIELDS, DATA_SOURCE_MAX, dataSourceGuideFields } from "@/lib/data-sources/contract";
+import { BuilderDisclosure } from "./builder-disclosure";
 
 export function DataSourcesPicker({ selected, onChange, canManage }: {
   selected: string[];
@@ -30,14 +31,8 @@ export function DataSourcesPicker({ selected, onChange, canManage }: {
   }, [opened, load]);
 
   return (
-    <details onToggle={(event) => {
-      if (event.target === event.currentTarget) setOpened(event.currentTarget.open);
-    }} className="rounded-lg border border-zinc-200 dark:border-zinc-800">
-      <summary className="cursor-pointer rounded-lg px-3 py-3 text-sm font-semibold text-zinc-900 focus-visible:outline-2 focus-visible:outline-blue-500 dark:text-zinc-100">
-        Data sources
-        {selected.length > 0 && <span className="ml-2 font-normal text-zinc-600 dark:text-zinc-400">{selected.length} selected</span>}
-      </summary>
-      <div className="space-y-3 border-t border-zinc-200 px-3 py-3 text-sm dark:border-zinc-800">
+    <BuilderDisclosure title="Data sources" selected={selected.length} onOpenChange={setOpened}>
+      <div className="space-y-3 text-sm">
         <p className="text-zinc-600 dark:text-zinc-400">Choose the databases this agent can read. Anyone who runs the agent uses the saved connection’s permissions.</p>
         {data?.sources.some((source) => source.guide) && <p className="text-zinc-600 dark:text-zinc-400">Agents receive the guide for each attached source automatically.</p>}
         {!data && !error && <p role="status" className="text-zinc-600 dark:text-zinc-400">Loading data sources…</p>}
@@ -82,6 +77,6 @@ export function DataSourcesPicker({ selected, onChange, canManage }: {
           {canManage && <button type="button" className="font-medium text-zinc-600 hover:underline dark:text-zinc-400" onClick={() => void load()}>Refresh list</button>}
         </div>
       </div>
-    </details>
+    </BuilderDisclosure>
   );
 }
