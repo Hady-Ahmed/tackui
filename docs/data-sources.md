@@ -31,6 +31,14 @@ After saving a connection, select **Add guide** beside the source. Fill in any s
 
 Workspace members can read the guide. Keep connection credentials out of it. Select **Edit guide** to update it even when the database is offline. Clear all three fields and save to remove it. Agent authors can open **Preview guide** beside a source in the builder before attaching it. Each chat run receives the latest saved guide for every attached source before the model chooses a tool. Editing a guide takes effect on the next run without resaving the agent.
 
+## Chart results in Chat
+
+Ask an attached agent “Show me a table and a bar chart.” If the agent has several possible datasets, name the relation and measures you want. Ask for a line chart to show a trend. The chart and its table appear together in the conversation. Categories follow the query's row order, and missing values leave gaps in a series.
+
+Hover over the plot to see row values. Scroll or pinch to zoom horizontally, then drag to pan. The **Zoom in**, **Zoom out**, and **Reset view** buttons also work with the keyboard. With the plot focused, use the arrow keys to pan. Select a series in the legend to show or hide it.
+
+**Download PNG** saves the current view and visible series. **Download CSV** exports every returned row and column in query order, including rows outside the current view and columns for hidden series. The table indicates when the database result was truncated. Text that spreadsheets could interpret as a formula is exported as literal text.
+
 ## Runtime and storage
 
 - The `data_sources` store is scoped to `org_id`. Credentials use the application's encryption-at-rest mechanism and are write-only in the API. Members receive source names, engine labels, and any guides. Management responses also contain connection settings.
@@ -38,6 +46,7 @@ Workspace members can read the guide. Keep connection credentials out of it. Sel
 - The run gate resolves current workspace credentials and signs a short-lived grant for the authenticated runner and AgentOS component. The registry strips browser-supplied grants. The AgentOS data-source endpoint verifies the grant before attaching tools, and the reserved grant is excluded from AG-UI output and history. If TackUI and AgentOS deploy separately, deploy the AgentOS endpoint before enabling workspace setup.
 - Guide text travels in an optional claim keyed by attached source IDs. AgentOS builds model context from that text and the source names and IDs. Database grants continue to govern access. Older AgentOS versions that support data sources ignore the optional guide claim until upgraded.
 - AgentOS exposes `list_data_relations`, `describe_data_relation`, and `query_data_source`. It compiles structured filters, joins, aggregates, and sorting into parameterized reads through SQLAlchemy. Reads have connection and query timeouts and enforce row and result-size bounds. Results say when they were truncated.
+- `query_data_source` accepts an optional bar or line specification with a title and select-list indices. AgentOS resolves the indices against that read's columns, checks the category and numeric series against the returned rows, and sends the validated column references beside those rows in one tool result. If the result cannot be charted, Chat keeps the table and explains why. Successful charts render from the same payload on live runs and history replay.
 - In hosted deployments, PostgreSQL, MySQL, and SQL Server must resolve to public addresses and present a trusted TLS certificate. TackUI validates the submitted endpoint, and AgentOS resolves and pins the address at the database socket. Snowflake derives its endpoint from the account identifier. On self-hosted deployments, set `ALLOW_PRIVATE_ENDPOINTS=true` on both services to intentionally permit private sources. Use a trusted certificate where possible. The toggle in the form applies to self-host deployments with that opt-in.
 - PostgreSQL connections verify the server certificate and hostname using a CA bundle. Set `SSL_CERT_FILE` on AgentOS to a trusted PEM bundle when the database uses a private certificate authority.
 

@@ -514,6 +514,8 @@ controls to show the full section or collapse it again. **Copy result** uses
 the original payload. Memoization keeps result parsing out of disclosure and
 copy interactions. Pure helpers live in `lib/tools/format.ts`.
 
+Chart-bearing `query_data_source` results render inline as standalone cards. The renderer validates the chart and its column references against the tool result before drawing. The same payload supplies the table and CSV, including after history replay. See [Chart results in Chat](data-sources.md#chart-results-in-chat).
+
 CopilotKit renders AG-UI reasoning messages separately from tool calls.
 When the agent supplies reasoning text, the violet **Reasoning** control
 expands it. Live reasoning shows **Thinking…**. History replay uses the

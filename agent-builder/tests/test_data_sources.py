@@ -17,7 +17,7 @@ from snowflake.sqlalchemy.snowdialect import SnowflakeDialect
 
 from data_sources import connections, toolkit
 from data_sources.connections import AttachedSource, DataSourceEndpointError
-from data_sources.toolkit import DataSourcesToolkit, QueryError, QuerySpec, Relation
+from data_sources.toolkit import ChartSpec, DataSourcesToolkit, QueryError, QuerySpec, Relation
 from models import platform_model_class
 from platform_test_helpers import TEST_JWT_SECRET, admin_headers, agui_body, component_payload, user_headers
 
@@ -257,6 +257,66 @@ async def test_query_result_can_be_sent_back_to_the_model(monkeypatch):
                       select=[{"column": {"column": "well_id"}}])
     message = Message(role="tool", content=await tools.query_data_source(source.id, query))
     assert json.loads(message.get_content_string()) == result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["bar", "line"])
+async def test_query_chart_references_the_returned_columns_and_rows(monkeypatch, kind):
+    source = make_source()
+    tools = DataSourcesToolkit([source])
+    result = {
+        "source": source.name,
+        "columns": ["c0_well", "c1_sum_oil", "c2_sum_gas"],
+        "rows": [
+            {"c0_well": "A", "c1_sum_oil": "220.25", "c2_sum_gas": 15},
+            {"c0_well": "B", "c1_sum_oil": "170.75", "c2_sum_gas": None},
+        ],
+        "truncated": True,
+    }
+    read = AsyncMock(return_value=result.copy())
+    monkeypatch.setattr(tools, "_use", read)
+    query = QuerySpec(table=Relation(schema_name="reporting", name="production"), select=[
+        {"column": {"column": "well"}},
+        {"column": {"column": "oil"}, "aggregate": "sum"},
+        {"column": {"column": "gas"}, "aggregate": "sum"},
+    ])
+    chart = ChartSpec(kind=kind, title="Production by well", x_index=0, series_indices=[1, 2])
+    response = json.loads(await tools.query_data_source(source.id, query, chart))
+    assert response.pop("chart") == {
+        "kind": kind, "title": chart.title, "x": "c0_well", "series": ["c1_sum_oil", "c2_sum_gas"],
+    }
+    assert response == result
+    read.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("rows", "indices", "error"), [
+    ([], [1], "no rows"),
+    ([{"x": "A", "y": 4}], [0], "distinct"),
+    ([{"x": "A", "y": 4}], [2], "distinct"),
+    ([{"x": None, "y": 4}], [1], "category"),
+    ([{"x": "A", "y": None}], [1], "numeric"),
+    ([{"x": "A", "y": True}], [1], "numeric"),
+    ([{"x": "A", "y": "1e309"}], [1], "numeric"),
+])
+async def test_unsuitable_chart_preserves_the_table(monkeypatch, rows, indices, error):
+    source = make_source()
+    tools = DataSourcesToolkit([source])
+    result = {"source": source.name, "columns": ["x", "y"], "rows": rows, "truncated": False}
+    monkeypatch.setattr(tools, "_use", AsyncMock(return_value=result.copy()))
+    query = QuerySpec(table=Relation(schema_name="reporting", name="production"), select=[
+        {"column": {"column": "x"}}, {"column": {"column": "y"}},
+    ])
+    chart = ChartSpec(kind="bar", title="Production", x_index=0, series_indices=indices)
+    response = json.loads(await tools.query_data_source(source.id, query, chart))
+    assert error in response.pop("chart_error")
+    assert response == result
+
+
+def test_query_values_preserve_large_database_integers_for_display_and_export():
+    assert toolkit.json_query_value([9007199254740993, {"total": -9007199254740993}, float("inf"), 12]) == [
+        "9007199254740993", {"total": "-9007199254740993"}, "inf", 12,
+    ]
 
 
 @pytest.mark.asyncio

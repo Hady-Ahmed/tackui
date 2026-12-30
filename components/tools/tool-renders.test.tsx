@@ -12,11 +12,11 @@ const { registerTool } = vi.hoisted(() => ({
 
 vi.mock("@copilotkit/react-core/v2", () => ({ useRenderTool: registerTool }));
 
-function renderResult(result: unknown) {
+function renderResult(result: unknown, name = "search_issue_tracker") {
   render(<ToolRenders agentId="agent-1" />);
-  const [{ render: renderTool }] = registerTool.mock.calls[0];
+  const [{ render: renderTool }] = registerTool.mock.calls[name === "query_data_source" ? 1 : 0];
   render(renderTool({
-    name: "search_issue_tracker", status: "complete", parameters: { milestone: "Spring release" },
+    name, status: "complete", parameters: { milestone: "Spring release" },
     result: JSON.stringify(result),
   }));
 }
@@ -71,5 +71,49 @@ describe("ToolRenders", () => {
     fireEvent.click(disclosure);
     expect(screen.getByRole("button", { name: "Show full result" }).getAttribute("aria-expanded")).toBe("false");
     expect(result?.classList.contains("overflow-clip")).toBe(true);
+  });
+
+  it("shows the query chart and its table inline and keeps the table stable when chart controls change", () => {
+    renderResult({
+      source: "Reporting",
+      columns: ["c0_well", "c1_oil", "c2_gas"],
+      rows: [
+        { c0_well: "Well 1", c1_oil: "10.25", c2_gas: 50 },
+        { c0_well: "Well 2", c1_oil: "20.50", c2_gas: null },
+        { c0_well: "Well 3", c1_oil: "10.50", c2_gas: 28 },
+        { c0_well: "Well 4", c1_oil: "12.50", c2_gas: 29 },
+      ],
+      truncated: true,
+      chart: { kind: "line", title: "Production by well", x: "c0_well", series: ["c1_oil", "c2_gas"] },
+    }, "query_data_source");
+
+    expect(screen.getByRole("figure", { name: "Production by well" })).toBeTruthy();
+    expect(screen.getByRole("img", { name: "Line chart" })).toBeTruthy();
+    expect(screen.getByText(/Result truncated/)).toBeTruthy();
+    expect(screen.getByRole("cell", { name: "20.50" })).toBeTruthy();
+    expect(screen.getByRole("cell", { name: "NULL" })).toBeTruthy();
+    const gas = screen.getByRole("button", { name: "gas" });
+    fireEvent.click(gas);
+    expect(gas.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+    expect(screen.getByRole("button", { name: "Reset view" }).hasAttribute("disabled")).toBe(false);
+    expect(screen.getAllByRole("row")).toHaveLength(5);
+    fireEvent.click(screen.getByRole("button", { name: "Reset view" }));
+    expect(screen.getByRole("status").textContent).toContain("Rows 1–4 of 4");
+  });
+
+  it("keeps the downloadable table when the backend reports an unsuitable chart", () => {
+    renderResult({
+      source: "Reporting",
+      columns: ["c0_well"],
+      rows: [{ c0_well: "Well 1" }],
+      truncated: false,
+      chart_error: "Choose distinct chart columns from the query's select list.",
+    }, "query_data_source");
+
+    expect(screen.queryByRole("img")).toBeNull();
+    expect(screen.getByText(/Choose distinct chart columns/)).toBeTruthy();
+    expect(screen.getByRole("table")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Download CSV" })).toBeTruthy();
   });
 });
