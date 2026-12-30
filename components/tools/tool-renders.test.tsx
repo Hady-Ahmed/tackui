@@ -7,14 +7,15 @@ import { ToolRenders } from "./tool-renders";
 type ToolOutput = { name: string; status: string; parameters: unknown; result: string };
 
 const { registerTool } = vi.hoisted(() => ({
-  registerTool: vi.fn<(config: { render: (props: ToolOutput) => ReactElement }) => void>(),
+  registerTool: vi.fn<(config: { name: string; render: (props: ToolOutput) => ReactElement }) => void>(),
 }));
 
 vi.mock("@copilotkit/react-core/v2", () => ({ useRenderTool: registerTool }));
 
 function renderResult(result: unknown, name = "search_issue_tracker") {
   render(<ToolRenders agentId="agent-1" />);
-  const [{ render: renderTool }] = registerTool.mock.calls[name === "query_data_source" ? 1 : 0];
+  const { render: renderTool } = registerTool.mock.calls.find(([config]) => config.name === name)?.[0]
+    ?? registerTool.mock.calls[0][0];
   render(renderTool({
     name, status: "complete", parameters: { milestone: "Spring release" },
     result: JSON.stringify(result),

@@ -45,6 +45,7 @@ from admin_api import attach_admin_routes
 from agents_shared.auth import ADMIN_SCOPE, USER_SCOPE, build_scope_mappings
 from catalog import CatalogDB
 from data_sources.connections import Source
+from data_sources.results import DataSourceResults, attach_data_source_result_routes
 from data_sources.toolkit import test_data_source
 from catalog_state import CatalogState, platform_models_payload, platform_tools_payload
 from dispatcher import attach_direct_chat_route, attach_stored_agent_routes
@@ -182,7 +183,9 @@ def build_app(db_url: Optional[str] = None) -> FastAPI:
     # (#157). The public factory's defaults (pool_pre_ping=True,
     # pool_recycle=3600) are the contract — pinned by
     # tests/test_agno_engine_pool.py.
-    db = PostgresDb(id="platform-os-db", db_engine=create_postgres_engine(db_url))
+    engine = create_postgres_engine(db_url)
+    db = PostgresDb(id="platform-os-db", db_engine=engine)
+    data_source_results = DataSourceResults(engine)
 
     agent_os = AgentOS(
         id="platform-os",
@@ -196,6 +199,7 @@ def build_app(db_url: Optional[str] = None) -> FastAPI:
     attach_stored_agent_routes(base_app, agent_os)
     attach_direct_chat_route(base_app, agent_os)
     attach_platform_routes(base_app)
+    attach_data_source_result_routes(base_app, data_source_results)
     attach_admin_routes(base_app)
     attach_knowledge_routes(base_app)
 
@@ -220,6 +224,7 @@ def build_app(db_url: Optional[str] = None) -> FastAPI:
     app.state.agent_os = agent_os
     app.state.catalog = catalog
     app.state.db_url = db_url
+    app.state.data_source_results = data_source_results
     return app
 
 

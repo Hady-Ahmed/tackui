@@ -175,7 +175,7 @@ describe("lib/agents/run-gate", () => {
     const token = run.contextItems.find((item) => item.description === DATA_SOURCE_DEP)?.value ?? "";
     const claims = jwt.verify(token, deployment.secret, { audience: "tackui-data-sources", subject: user.id });
     expect(claims).toMatchObject({
-      agent_id: "remote-1", sources: [{ id: "source-1", name: "Reporting", secret: "database-key" }],
+      agent_id: "remote-1", org_id: user.orgId, sources: [{ id: "source-1", name: "Reporting", secret: "database-key" }],
     });
     expect(claims).not.toHaveProperty("guides");
 

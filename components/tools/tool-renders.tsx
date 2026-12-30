@@ -14,8 +14,9 @@ import {
   prettyJson,
   toKeyValueRows,
 } from "@/lib/tools/format";
-import { DATA_QUERY_TOOL, parseChartResult } from "@/lib/tools/query-result";
+import { DATA_QUERY_TOOL, parseChartResult, SAVED_QUERY_TOOL, savedResultReference } from "@/lib/tools/query-result";
 import { QueryChartResult } from "./query-chart-result";
+import { SavedQueryResult } from "./saved-query-result";
 
 interface ToolRendersProps {
   agentId: string;
@@ -40,6 +41,22 @@ export function ToolRenders({ agentId }: ToolRendersProps) {
           />
         );
       },
+    },
+    [agentId],
+  );
+  useRenderTool(
+    {
+      name: SAVED_QUERY_TOOL,
+      parameters: dataQueryParameters,
+      group: false,
+      render: ({ name, status, parameters, result }) => (
+        <SavedDataQueryToolResult
+          name={name}
+          running={status === "inProgress" || status === "executing"}
+          parameters={parameters}
+          rawResult={status === "complete" ? result : undefined}
+        />
+      ),
     },
     [agentId],
   );
@@ -111,6 +128,11 @@ function DataQueryToolResult(props: Parameters<typeof ToolCallRow>[0]) {
   const { rawResult } = props;
   const result = useMemo(() => parseChartResult(tryParse(rawResult)), [rawResult]);
   return result ? <QueryChartResult key={rawResult} result={result} /> : <ToolCallRow {...props} />;
+}
+
+function SavedDataQueryToolResult(props: Parameters<typeof ToolCallRow>[0]) {
+  const result = useMemo(() => savedResultReference.safeParse(tryParse(props.rawResult)), [props.rawResult]);
+  return result.success ? <SavedQueryResult key={result.data.result_id} result={result.data} /> : <ToolCallRow {...props} />;
 }
 
 function isErrorResult(

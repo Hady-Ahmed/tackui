@@ -3,6 +3,7 @@ import math
 import os
 import re
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Literal
@@ -16,6 +17,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.sql import quoted_name
 
 from data_sources.connections import AttachedSource, DataSourceEndpointError, Source, create_source_engine
+from data_sources.results import MAX_SAVED_BYTES, MAX_SAVED_ROWS, DataSourceResults, ResultScope
 
 DATA_SOURCE_DEP = "data_source_grant"
 MAX_TABLES = 80
@@ -75,6 +77,10 @@ class QuerySpec(QueryPart):
     filters: list[Filter] = Field(default_factory=list, max_length=20)
     order_by: list[Order] = Field(default_factory=list, max_length=5)
     limit: int = Field(default=25, ge=1, le=MAX_ROWS)
+
+
+class SavedQuerySpec(QuerySpec):
+    limit: int = Field(ge=MAX_ROWS + 1, le=MAX_SAVED_ROWS)
 
 
 ChartIndex = Annotated[int, Field(strict=True, ge=0, le=19)]
@@ -309,19 +315,25 @@ def build_read_query(connection: Connection, request: QuerySpec):
     return statement.limit(request.limit + 1)
 
 
-def run_read_query(connection: Connection, request: QuerySpec):
-    result = connection.execute(build_read_query(connection, request))
+def run_read_query(connection: Connection, request: QuerySpec, max_bytes: int = MAX_RESULT_BYTES):
+    statement = build_read_query(connection, request)
+    if request.limit > MAX_ROWS and connection.dialect.supports_server_side_cursors:
+        statement = statement.execution_options(stream_results=True, max_row_buffer=16)
     rows = []
     size = 0
     truncated = False
-    for row in result.mappings():
-        encoded = json.dumps(json_query_value(dict(row)), default=str)
-        size += len(encoded.encode("utf-8"))
-        if len(rows) == request.limit or size > MAX_RESULT_BYTES:
-            truncated = True
-            break
-        rows.append(json.loads(encoded))
-    return {"columns": list(result.keys()), "rows": rows, "truncated": truncated}
+    with connection.execute(statement) as result:
+        for row in result.mappings():
+            if len(rows) == request.limit:
+                truncated = True
+                break
+            encoded = json.dumps(json_query_value(dict(row)), default=str)
+            size += len(encoded.encode("utf-8"))
+            if size > max_bytes:
+                truncated = True
+                break
+            rows.append(json.loads(encoded))
+        return {"columns": list(result.keys()), "rows": rows, "truncated": truncated}
 
 
 def test_data_source(source: Source):
@@ -354,6 +366,7 @@ class SourceGrant(BaseModel):
 
     sources: list[AttachedSource] = Field(min_length=1, max_length=5)
     guides: dict[str, SourceGuide] = Field(default_factory=dict, max_length=5)
+    org_id: str | None = Field(default=None, min_length=1, max_length=200)
 
 
 def verify_grant(token: str, agent_id: str, user_id: str, secret: str) -> SourceGrant:
@@ -369,11 +382,49 @@ def verify_grant(token: str, agent_id: str, user_id: str, secret: str) -> Source
         raise QueryError("Data source access could not be verified.") from None
 
 
+def add_chart(result: dict, chart: ChartSpec | None):
+    if chart is not None and "error" not in result:
+        try:
+            result["chart"] = chart_columns(chart, result["columns"], result["rows"])
+        except QueryError as error:
+            result["chart_error"] = str(error)
+
+
+def suggested_saved_chart(title: str, columns: list[str], rows: list[dict]) -> ChartSpec | None:
+    numeric = []
+    categories = []
+    for index, column_name in enumerate(columns):
+        values = [row[column_name] for row in rows if row[column_name] is not None]
+        if not values:
+            continue
+        if all(is_chart_number(value) for value in values):
+            numeric.append(index)
+        if len(values) == len(rows) and all(isinstance(value, (str, int, float, bool)) for value in values):
+            categories.append(index)
+    # Prefer a category or date. If every column is numeric, retain select-list order for the two axes.
+    categories.sort(key=lambda index: index in numeric)
+    for category in categories:
+        measure = next((index for index in numeric if index != category), None)
+        if measure is not None:
+            return ChartSpec(kind="bar", title=title, x_index=category, series_indices=[measure])
+    return None
+
+
+@dataclass(frozen=True)
+class SavedResultRun:
+    store: DataSourceResults
+    scope: ResultScope
+    run_id: str
+
+
 class DataSourcesToolkit:
-    def __init__(self, sources: list[AttachedSource], guides: dict[str, SourceGuide] | None = None):
+    def __init__(self, sources: list[AttachedSource], guides: dict[str, SourceGuide] | None = None,
+                 saved_run: SavedResultRun | None = None):
         self.sources = {source.id: source for source in sources}
         self.guides = guides or {}
         self.limiter = anyio.CapacityLimiter(2)
+        self.saved_run = saved_run
+        self.saved_result_attempted = False
 
     def guide_context(self) -> str:
         """Build model-facing reference text from the verified attachments only."""
@@ -433,27 +484,76 @@ class DataSourcesToolkit:
     async def query_data_source(self, source_id: str, query: QuerySpec, chart: ChartSpec | None = None) -> str:
         """Read data using a structured query. The base table index is 0, joins are numbered in order starting at 1.
         Sort by zero-based select index. Include filters and use aggregates for totals; result rows may be truncated.
+        This tool returns up to 100 rows. If the user explicitly requests 101 to 500 rows and
+        save_data_source_result is available, use that tool for a single paged result.
         For chart requests, pass chart with kind (bar or line), a title, x_index for the category or date,
         and series_indices for the numeric measures. Use zero-based select indices and sort in display order.
         One query with chart displays its table and chart together in chat. Summarize the results without
         recreating the table or chart. If chart_error is returned, explain it or retry with suitable columns.
         Report the source, relevant filters and units when known, and never assume missing rows are zero."""
         result = await self._use(source_id, lambda connection: run_read_query(connection, query))
-        if chart is not None and "error" not in result:
-            try:
-                result["chart"] = chart_columns(chart, result["columns"], result["rows"])
-            except QueryError as error:
-                result["chart_error"] = str(error)
+        add_chart(result, chart)
         return json.dumps(result)
+
+    async def save_data_source_result(self, source_id: str, query: SavedQuerySpec, chart: ChartSpec | None = None) -> str:
+        """Save one query result when the user asks for 101 to 500 rows, with a paged table and CSV in chat.
+        Set query.limit to the requested row count. Use the structured select, filters and order_by
+        just as in query_data_source. Pass chart with kind (bar or line), title, x_index and
+        series_indices for the chart the user wants. Otherwise a chart is added when the columns support one.
+        The tool returns a row count and a result reference.
+        Tell the user if the result was truncated. The UI displays the rows, chart and CSV."""
+        run = self.saved_run
+        source = self.sources.get(source_id)
+        if run is None or source is None:
+            return json.dumps({"error": "Choose an attached data source in this chat."})
+        if self.saved_result_attempted:
+            return json.dumps({"error": "Only one larger result can be created per reply. Send a new message to try again."})
+        self.saved_result_attempted = True
+
+        def save():
+            result_id = run.store.reserve(run.scope, run.run_id)
+            if result_id is None:
+                raise QueryError("Larger query results are temporarily limited. Use a smaller query or try again later.")
+            saved = False
+            try:
+                with source_connection(source) as connection:
+                    result = run_read_query(connection, query, MAX_SAVED_BYTES)
+                chart_spec = chart or suggested_saved_chart(source.name, result["columns"], result["rows"])
+                add_chart(result, chart_spec)
+                if not chart_spec:
+                    result["chart_error"] = "Select a category and a numeric measure to chart these rows."
+                rows = result.pop("rows")
+                metadata = {"source": source.name, "row_count": len(rows), **result}
+                saved = run.store.save(result_id, metadata, rows)
+                if not saved:
+                    raise QueryError("The result took too long to save. Try a smaller query.")
+                return {**metadata, "result_id": str(result_id), "thread_id": run.scope.thread_id}
+            finally:
+                if not saved:
+                    run.store.release(result_id)
+
+        try:
+            return json.dumps(await anyio.to_thread.run_sync(save, limiter=self.limiter))
+        except QueryError as error:
+            return json.dumps({"error": str(error)})
+        except Exception:
+            return json.dumps({"error": "The larger result could not be saved. Check the source or try a narrower query."})
 
     def functions(self) -> list[Function]:
         discover = Function.from_callable(self.list_data_relations)
         discover.description = f"{discover.description}\nAttached sources: " + ", ".join(
             f"{source.name} ({source.id})" for source in self.sources.values()
         )
-        return [discover, Function.from_callable(self.describe_data_relation), Function.from_callable(self.query_data_source)]
+        functions = [discover, Function.from_callable(self.describe_data_relation), Function.from_callable(self.query_data_source)]
+        if self.saved_run:
+            functions.append(Function.from_callable(self.save_data_source_result))
+        return functions
 
 
-def toolkit_for_run(token: str, agent_id: str, user_id: str) -> DataSourcesToolkit:
+def toolkit_for_run(token: str, agent_id: str, user_id: str, store: DataSourceResults,
+                    thread_id: str, run_id: str) -> DataSourcesToolkit:
     grant = verify_grant(token, agent_id, user_id, os.getenv("JWT_SECRET", ""))
-    return DataSourcesToolkit(grant.sources, grant.guides)
+    saved_run = None
+    if grant.org_id and 0 < len(thread_id) <= 200 and 0 < len(run_id) <= 200:
+        saved_run = SavedResultRun(store, ResultScope(org_id=grant.org_id, user_id=user_id, thread_id=thread_id), run_id)
+    return DataSourcesToolkit(grant.sources, grant.guides, saved_run)

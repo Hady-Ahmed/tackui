@@ -1,0 +1,95 @@
+from concurrent.futures import ThreadPoolExecutor
+
+from sqlalchemy import text
+
+from data_sources.results import ResultScope
+from data_sources.toolkit import suggested_saved_chart
+from platform_test_helpers import admin_headers, user_headers
+
+
+def scope(user="runner", workspace="work", thread="chat"):
+    return ResultScope(org_id=workspace, user_id=user, thread_id=thread)
+
+def test_saved_result_suggests_a_chart_when_the_request_only_asks_for_rows():
+    chart = suggested_saved_chart("Reporting", ["oil", "well", "note"], [
+        {"oil": "10.25", "well": "A", "note": "First"},
+        {"oil": None, "well": "B", "note": "Second"},
+    ])
+    assert chart.model_dump() == {"kind": "bar", "title": "Reporting", "x_index": 1, "series_indices": [0]}
+    assert suggested_saved_chart("Reporting", ["well"], [{"well": "A"}]) is None
+
+
+def test_result_pages_chart_and_export_share_the_saved_rows(app, client):
+    store = app.state.data_source_results
+    actor = scope()
+    result_id = store.reserve(actor, "run")
+    chart = {"kind": "bar", "title": "Production", "x": "well", "series": ["oil", "gas"]}
+    rows = [{"well": f"Well {i:03}", "oil": i, "gas": i * 2, "note": "production"} for i in range(1, 501)]
+    assert store.save(result_id, {
+        "source": "Reporting", "row_count": len(rows), "chart": chart,
+        "columns": ["well", "oil", "gas", "note"], "truncated": False,
+    }, rows)
+    url = f"/platform/data-source-results/{result_id}"
+
+    first = client.post(url, headers=admin_headers(), json={**actor.model_dump(), "include_chart": True})
+    assert first.status_code == 200, first.text
+    assert first.json()["rows"] == rows[:50]
+    assert first.json()["chart_rows"] == [
+        {key: row[key] for key in ("well", "oil", "gas")} for row in rows
+    ]
+    last = client.post(url, headers=admin_headers(), json={**actor.model_dump(), "page": 10})
+    assert last.json()["rows"] == rows[-50:]
+    assert "chart_rows" not in last.json()
+    exported = client.post(url, headers=admin_headers(), json={**actor.model_dump(), "export": True})
+    assert exported.json()["rows"] == rows
+
+    for other in [scope(user="someone-else"), scope(workspace="other"), scope(thread="other-chat")]:
+        assert client.post(url, headers=admin_headers(), json=other.model_dump()).status_code == 404
+    assert client.post(url, headers=user_headers("runner"), json=actor.model_dump()).status_code in (401, 403)
+    assert client.post(url, headers=admin_headers(), json={**actor.model_dump(), "page": 11}).status_code == 422
+
+    with store.engine.begin() as connection:
+        connection.execute(text("UPDATE data_source_result SET expires_at = now() WHERE id = :id"), {"id": result_id})
+    assert client.post(url, headers=admin_headers(), json=actor.model_dump()).status_code == 404
+    assert store.reserve(actor, "second-run")
+    with store.engine.connect() as connection:
+        assert connection.execute(text("SELECT count(*) FROM data_source_result_row")).scalar_one() == 0
+
+
+def test_simultaneous_requests_share_the_user_slot_and_failed_reads_count_toward_rate(app):
+    store = app.state.data_source_results
+    actor = scope()
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        reservations = list(pool.map(lambda index: store.reserve(actor, f"concurrent-{index}"), range(5)))
+    running = [reservation for reservation in reservations if reservation]
+    assert len(running) == 1
+    assert store.reserve(scope(workspace="other"), "while-running") is None
+
+    store.release(running[0])
+    for index in range(2):
+        reservation = store.reserve(actor, f"sequential-{index}")
+        assert reservation
+        store.release(reservation)
+    assert store.reserve(scope(workspace="other"), "rate-limit") is None
+    assert store.reserve(scope(user="another-user"), "allowed")
+
+
+def test_workspace_and_global_concurrency_caps(app):
+    store = app.state.data_source_results
+    workspace = [store.reserve(scope(user=f"runner-{index}"), "run") for index in range(3)]
+    assert all(workspace)
+    assert store.reserve(scope(user="fourth"), "run") is None
+    for index in range(5):
+        assert store.reserve(scope(user=f"extra-{index}", workspace=f"workspace-{index}"), "run")
+    assert store.reserve(scope(user="ninth", workspace="empty"), "run") is None
+    store.release(workspace[0])
+    assert store.reserve(scope(user="ninth", workspace="empty"), "run")
+
+
+def test_global_throughput_cap_counts_completed_attempts(app):
+    store = app.state.data_source_results
+    for index in range(60):
+        result = store.reserve(scope(user=f"runner-{index}", workspace=f"workspace-{index}"), "run")
+        assert result
+        store.release(result)
+    assert store.reserve(scope(user="runner-after-cap", workspace="new"), "run") is None

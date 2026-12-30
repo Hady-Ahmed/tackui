@@ -1,6 +1,10 @@
 import { z } from "zod";
 
 export const DATA_QUERY_TOOL = "query_data_source";
+export const SAVED_QUERY_TOOL = "save_data_source_result";
+export const SAVED_QUERY_PAGE_SIZE = 50;
+const MAX_SAVED_ROWS = 500;
+const queryRow = z.record(z.string(), z.json());
 
 const chartSpec = z.object({
   kind: z.enum(["bar", "line"]),
@@ -12,10 +16,28 @@ const chartSpec = z.object({
 const queryResult = z.object({
   source: z.string(),
   columns: z.array(z.string()).min(1).max(20),
-  rows: z.array(z.record(z.string(), z.json())).max(100),
+  rows: z.array(queryRow).max(100),
   truncated: z.boolean(),
   chart: chartSpec.optional(),
   chart_error: z.string().optional(),
+});
+
+const savedResultMetadata = queryResult.omit({ rows: true }).extend({
+  row_count: z.number().int().min(0).max(MAX_SAVED_ROWS),
+});
+
+export const savedResultReference = savedResultMetadata.extend({
+  result_id: z.uuid(),
+  thread_id: z.string().min(1).max(200),
+});
+
+export const savedResultPage = savedResultMetadata.extend({
+  rows: z.array(queryRow).max(SAVED_QUERY_PAGE_SIZE),
+  chart_rows: z.array(queryRow).max(MAX_SAVED_ROWS).optional(),
+});
+
+export const savedResultExport = savedResultMetadata.extend({
+  rows: z.array(queryRow).max(MAX_SAVED_ROWS),
 });
 
 export type QueryResult = z.infer<typeof queryResult>;
@@ -71,7 +93,7 @@ function csvCell(value: Cell): string {
   return /[",\r\n]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text;
 }
 
-export function queryResultCsv({ columns, rows }: QueryResult): string {
+export function queryResultCsv({ columns, rows }: Pick<QueryResult, "columns" | "rows">): string {
   const records = [columns, ...rows.map((row) => columns.map((column) => row[column]))];
   return records.map((record) => record.map(csvCell).join(",")).join("\r\n") + "\r\n";
 }

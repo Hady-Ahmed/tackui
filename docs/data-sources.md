@@ -39,6 +39,12 @@ Hover over the plot to see row values. Drag a box over the plot to zoom into the
 
 **Download PNG** saves the current view and visible series. **Download CSV** exports every returned row and column in query order, including rows outside the current view and columns for hidden series. The table indicates when the database result was truncated. Text that spreadsheets could interpret as a formula is exported as literal text.
 
+### Request a larger result
+
+Ask “Show me 500 rows in one table and a bar chart, and let me download the CSV.” For explicit requests for 101–500 rows, the agent can save one query result. The table shows 50 rows per page, the chart uses all the selected series values, and **Download CSV** includes all the saved rows. A request that only gives a row count gets a bar chart when the result contains a suitable category and measure. Paging and downloading use the saved result, so changes to the source database during the conversation do not change what the export contains. The result stays available in that conversation for 24 hours.
+
+Quick queries still default to 25 rows and are capped at 100 rows or 40,000 serialized row bytes. Larger results are capped at 500 rows and 256,000 serialized row bytes. The card reports truncation if the query matches more rows than the requested count or the byte budget allows.
+
 ## Runtime and storage
 
 - The `data_sources` store is scoped to `org_id`. Credentials use the application's encryption-at-rest mechanism and are write-only in the API. Members receive source names, engine labels, and any guides. Management responses also contain connection settings.
@@ -47,6 +53,8 @@ Hover over the plot to see row values. Drag a box over the plot to zoom into the
 - Guide text travels in an optional claim keyed by attached source IDs. AgentOS builds model context from that text and the source names and IDs. Database grants continue to govern access. Older AgentOS versions that support data sources ignore the optional guide claim until upgraded.
 - AgentOS exposes `list_data_relations`, `describe_data_relation`, and `query_data_source`. It compiles structured filters, joins, aggregates, and sorting into parameterized reads through SQLAlchemy. Reads have connection and query timeouts and enforce row and result-size bounds. Results say when they were truncated.
 - `query_data_source` accepts an optional bar or line specification with a title and select-list indices. AgentOS resolves the indices against that read's columns, checks the category and numeric series against the returned rows, and sends the validated column references beside those rows in one tool result. If the result cannot be charted, Chat keeps the table and explains why. Successful charts render from the same payload on live runs and history replay.
+- `save_data_source_result` stores rows once in AgentOS Postgres and returns a reference and chart metadata through AG-UI. The model and chat history receive the reference. The browser fetches a page only when its card is near the viewport and requests the chart columns with the first page. Snapshot reads are bound to the original user, workspace, and conversation. New snapshot reservations prune expired rows.
+- AgentOS admits larger queries before opening a source connection. The shared database enforces one larger result attempt per run and per-minute caps of three per user, 15 per workspace, and 60 globally. At most one per user, three per workspace, and eight globally may be in flight. Retained results are capped at 30 per user, 200 per workspace, and 2,000 globally. Database connection and query timeouts still apply.
 - In hosted deployments, PostgreSQL, MySQL, and SQL Server must resolve to public addresses and present a trusted TLS certificate. TackUI validates the submitted endpoint, and AgentOS resolves and pins the address at the database socket. Snowflake derives its endpoint from the account identifier. On self-hosted deployments, set `ALLOW_PRIVATE_ENDPOINTS=true` on both services to intentionally permit private sources. Use a trusted certificate where possible. The toggle in the form applies to self-host deployments with that opt-in.
 - PostgreSQL connections verify the server certificate and hostname using a CA bundle. Set `SSL_CERT_FILE` on AgentOS to a trusted PEM bundle when the database uses a private certificate authority.
 
@@ -56,6 +64,10 @@ Hover over the plot to see row values. Drag a box over the plot to zoom into the
 - `POST /api/data-sources` and `POST /api/data-sources/test` validate and test a draft for a workspace admin. Only the create route saves it.
 - `PATCH /api/data-sources/[id]` and `DELETE /api/data-sources/[id]` update or remove a workspace connection for an admin.
 - `PATCH /api/data-sources/[id]/guide` replaces or clears a source guide for an admin without probing the connection.
+- `GET /api/data-sources/results/[id]` reads an authorized saved result page or downloads its CSV. Page and export requests have separate per-user rate limits.
+- `POST /platform/data-source-results/[id]` is the AgentOS service-only saved-result read endpoint.
 - `POST /platform/data-sources/test` is the AgentOS service-only probe. The same connection adapter is used for the probe and chat tools.
 
 For each engine, check a real connection with a read-only login that has one readable table, one readable view, and one withheld relation. Verify discovery, describe, a grouped query, and removal or credential rotation. Use a reporting copy or synthetic data for this check.
+
+For the larger-result flow, use a source with at least 500 synthetic rows and ask for 500 rows, a table, a bar chart, and a CSV. Verify that one card shows ten pages, the chart covers all rows, and the CSV includes every saved row in order. Reopen the conversation and verify that paging works without querying the source again.

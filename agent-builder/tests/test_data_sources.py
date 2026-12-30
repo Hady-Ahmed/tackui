@@ -17,7 +17,8 @@ from snowflake.sqlalchemy.snowdialect import SnowflakeDialect
 
 from data_sources import connections, toolkit
 from data_sources.connections import AttachedSource, DataSourceEndpointError
-from data_sources.toolkit import ChartSpec, DataSourcesToolkit, QueryError, QuerySpec, Relation
+from data_sources.results import ResultScope
+from data_sources.toolkit import ChartSpec, DataSourcesToolkit, QueryError, QuerySpec, Relation, SavedQuerySpec, SavedResultRun
 from models import platform_model_class
 from platform_test_helpers import TEST_JWT_SECRET, admin_headers, agui_body, component_payload, user_headers
 
@@ -245,6 +246,27 @@ def test_hard_output_limit_marks_truncation(monkeypatch):
 async def test_tool_cannot_use_a_source_outside_its_grant():
     result = await DataSourcesToolkit([make_source()]).list_data_relations(str(uuid4()))
     assert json.loads(result) == {"error": "Choose an attached data source."}
+
+
+@pytest.mark.asyncio
+async def test_saved_result_checks_limits_before_connecting_and_allows_one_attempt_per_run(monkeypatch):
+    source = make_source()
+    store = Mock()
+    store.reserve.return_value = None
+    connect = Mock()
+    monkeypatch.setattr(toolkit, "source_connection", connect)
+    run = SavedResultRun(store, ResultScope(org_id="workspace", user_id="runner", thread_id="thread"), "run")
+    tools = DataSourcesToolkit([source], saved_run=run)
+    query = SavedQuerySpec(
+        table=Relation(schema_name="reporting", name="production"),
+        select=[{"column": {"column": "well_id"}}], limit=500,
+    )
+    assert "attached data source" in json.loads(await tools.save_data_source_result(str(uuid4()), query))["error"]
+    store.reserve.assert_not_called()
+    assert "temporarily limited" in json.loads(await tools.save_data_source_result(source.id, query))["error"]
+    assert "one larger result" in json.loads(await tools.save_data_source_result(source.id, query))["error"]
+    store.reserve.assert_called_once_with(run.scope, run.run_id)
+    connect.assert_not_called()
 
 
 @pytest.mark.asyncio
