@@ -39,6 +39,7 @@ Workspace members can read the guide. Keep connection credentials out of it. Sel
 - Guide text travels in an optional claim keyed by attached source IDs. AgentOS builds model context from that text and the source names and IDs. Database grants continue to govern access. Older AgentOS versions that support data sources ignore the optional guide claim until upgraded.
 - AgentOS exposes `list_data_relations`, `describe_data_relation`, and `query_data_source`. It compiles structured filters, joins, aggregates, and sorting into parameterized reads through SQLAlchemy. Reads have connection and query timeouts and enforce row and result-size bounds. Results say when they were truncated.
 - In hosted deployments, PostgreSQL, MySQL, and SQL Server must resolve to public addresses and present a trusted TLS certificate. TackUI validates the submitted endpoint, and AgentOS resolves and pins the address at the database socket. Snowflake derives its endpoint from the account identifier. On self-hosted deployments, set `ALLOW_PRIVATE_ENDPOINTS=true` on both services to intentionally permit private sources. Use a trusted certificate where possible. The toggle in the form applies to self-host deployments with that opt-in.
+- PostgreSQL connections verify the server certificate and hostname using a CA bundle. Set `SSL_CERT_FILE` on AgentOS to a trusted PEM bundle when the database uses a private certificate authority.
 
 ## Routes and verification
 

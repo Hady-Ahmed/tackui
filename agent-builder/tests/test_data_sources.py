@@ -1,7 +1,7 @@
 import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import jwt
@@ -133,6 +133,44 @@ def test_hosted_network_policy_refuses_private_dns_and_tls_override(monkeypatch)
         connections.resolve_address(settings)
     with pytest.raises(DataSourceEndpointError, match="TLS is required"):
         connections.resolve_address(make_source(tls=False).settings)
+
+
+@pytest.mark.parametrize("bundle_source", ["configured", "directory", "python", "system", "certifi"])
+def test_postgres_passes_a_trusted_bundle_with_hostname_verification(monkeypatch, tmp_path, bundle_source):
+    """Select the trust store while retaining the requested hostname and pinned IP."""
+    configured_bundle = str(tmp_path / "operator.pem")
+    python_bundle = str(tmp_path / "python.pem")
+    system_bundle = tmp_path / "system.pem"
+    bundled_certs = str(tmp_path / "certifi.pem")
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+    monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+    if bundle_source == "configured":
+        monkeypatch.setenv("SSL_CERT_FILE", configured_bundle)
+    if bundle_source == "directory":
+        monkeypatch.setenv("SSL_CERT_DIR", str(tmp_path))
+    if bundle_source != "certifi":
+        system_bundle.touch()
+    monkeypatch.setattr(connections, "SYSTEM_CA_BUNDLE", system_bundle)
+    monkeypatch.setattr(connections.ssl, "get_default_verify_paths", lambda: SimpleNamespace(
+        cafile=python_bundle if bundle_source in {"configured", "python"} else None,
+    ))
+    monkeypatch.setattr(connections.certifi, "where", lambda: bundled_certs)
+    monkeypatch.setattr(connections, "resolve_address", lambda _settings: "8.8.8.8")
+    create = Mock()
+    monkeypatch.setattr(connections, "create_engine", create)
+    source = make_source()
+
+    connections.create_source_engine(source)
+
+    expected_bundle = {
+        "configured": configured_bundle, "directory": "system", "python": python_bundle,
+        "system": str(system_bundle), "certifi": bundled_certs,
+    }[bundle_source]
+    connect_args = create.call_args.kwargs["connect_args"]
+    assert connect_args["sslrootcert"] == expected_bundle
+    assert connect_args["sslmode"] == "verify-full"
+    assert connect_args["host"] == "db.example.com"
+    assert connect_args["hostaddr"] == "8.8.8.8"
 
 
 @pytest.mark.parametrize("dialect, limiting_sql", [
