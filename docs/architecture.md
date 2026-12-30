@@ -456,9 +456,10 @@ the default for users without a usable key and stays selectable for users
 with keys. The picker explains that OpenRouter chooses a free model for each
 reply and that rate limits apply.
 
-The composer’s model picker sits beside Send. It groups models by provider,
-supports searching by model name or provider, and labels models that need an
-API key. The picker offers **Add an API key** for unconnected providers.
+The composer’s model picker sits beside Send. It groups models by provider
+and keeps the current provider heading visible as you scroll its models. It
+supports searching by model name or provider, labels models that need an API
+key, and offers **Add an API key** for unconnected providers.
 When free chat is available and no personal model is ready, **Add API key**
 also appears in the composer. Sending with a model that needs a key opens
 setup in place and preserves the draft.
