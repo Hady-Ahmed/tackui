@@ -79,10 +79,11 @@ export function DirectChatModelPicker({ models, providers, selected, onClose, on
           }}
           className="min-h-11 w-full shrink-0 rounded-lg border border-zinc-300 bg-transparent px-3 text-sm focus-visible:outline-2 focus-visible:outline-blue-600 dark:border-zinc-700"
         />
-        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-1">
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-1 pb-1 scroll-pt-10">
           {groups.map((group) => (
             <section key={group.provider} aria-labelledby={`${id}-${group.provider}`}>
-              <h3 id={`${id}-${group.provider}`} className="px-2 pb-1 text-xs font-semibold text-zinc-600 dark:text-zinc-400">
+              <h3 id={`${id}-${group.provider}`}
+                className="sticky top-0 z-10 mb-1 rounded-md border-b border-zinc-200 bg-zinc-100 px-2 py-1.5 text-sm font-semibold text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100">
                 {group.label}
               </h3>
               <ul>

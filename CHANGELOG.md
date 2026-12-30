@@ -4,6 +4,7 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: Make provider headings easier to spot in the Direct chat model picker.** The current provider stays visible while you scroll its models.
 - **Added: Free via OpenRouter in Agent Builder and Missions.** Choose it without a personal model API key. Missions retry automatically after the free limit resets, with a link to model setup so you can switch sooner.
 - **Added: Free via OpenRouter for Direct chats.** When enabled by the deployment, users can send a message before adding an API key. The free option is also in the model picker for users with their own keys.
 - **Added: Direct chats.** Select **Direct chats** above the agents to start a conversation with a model and see your direct chat history. Search the model picker by model name or provider. **New chat** starts a fresh conversation with the current selection. If a model needs an API key, add it in the composer and send the draft you already wrote. Your direct chat history is private to your account, and an open direct chat stays open when you switch workspaces.
