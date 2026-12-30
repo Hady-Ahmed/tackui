@@ -146,7 +146,7 @@ export async function register() {
   // at boot where the operator is looking, not at first-run failure.
   logAgentosWarnings();
 
-  // Encrypt-at-rest backfill: re-encrypt agent JWT secrets stored in
+  // Encrypt-at-rest backfill: re-encrypt agent and data source secrets stored in
   // plaintext before DB_ENCRYPTION_KEY was configured. Idempotent —
   // rows already carrying the `enc:v1:` prefix are filtered out. When
   // no key is configured, warn loudly (secrets stay plaintext) instead
@@ -177,7 +177,7 @@ export async function register() {
     );
     if (backfillResult && backfillResult.encrypted > 0) {
       console.log(
-        `[encrypt] encrypted ${backfillResult.encrypted} agent JWT secret(s) at rest (previously plaintext)`,
+        `[encrypt] encrypted ${backfillResult.encrypted} stored secret(s) at rest (previously plaintext)`,
       );
     }
   }

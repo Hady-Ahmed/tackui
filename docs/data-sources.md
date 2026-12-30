@@ -1,0 +1,39 @@
+# Data sources
+
+Data sources are saved workspace database connections that builder agents can read in Chat. Workspace owners and admins manage connections. An agent author chooses which sources the agent uses. Workspace members who run that agent query under the database identity saved on each attached source.
+
+## Connect a database
+
+1. Open **Data sources** from the workspace menu or the **Data sources** section of the agent builder.
+2. Select **Add data source** and enter a name that helps agent authors recognize the data.
+3. Choose an engine and enter the connection settings. Ask the database owner for a dedicated read-only identity with access to the data the whole workspace may use.
+4. Select **Test connection** to check access from AgentOS. The result shows a sample of discovered objects when available. When the login connects and finds no readable objects, Data sources shows a grants warning after saving.
+5. Select **Save data source**, open the agent builder, and select the source under **Data sources**. Save the agent. Up to five sources can be attached.
+
+| Engine | Connection settings |
+| --- | --- |
+| PostgreSQL | Host, port, database, username, and password. Tables, views, and materialized views are discovered using the login's effective grants. |
+| MySQL | Host, port, database, username, and password. Discovery is scoped to the chosen database. |
+| SQL Server | Host, port, database, SQL login, and password. Use a direct TCP endpoint. Routing endpoints that ask the driver to reconnect to a different destination are refused. |
+| Snowflake | Organization-account identifier, database, warehouse, service username, unencrypted private key in PEM format, and optionally a role. Configure the matching public key on the Snowflake user before connecting. |
+
+Permissions on tables, views, columns, and materialized views are configured on the database. For example, grant a reporting account read access to the relevant production views. The same access applies to each workspace member who uses the source through the agent. Query results can appear in agent responses, tool details, and saved conversation history.
+
+**Edit** a source to retest settings or rotate its credential. A blank credential preserves the saved value when the settings are unchanged. Saving rechecks the connection. Removing a source invalidates future runs for agents still attached to it. An author can detach it in the builder and save the agent. Catalog publication keeps workspace connections private to the original agent.
+
+## Runtime and storage
+
+- The `data_sources` store is scoped to `org_id`. Credentials use the application's encryption-at-rest mechanism and are write-only in the API. Members receive source names and engine labels. Management responses also contain connection settings.
+- Builder-agent rows hold source IDs in `agents.data_source_ids`. Create and update validate them against the active workspace. Catalog recipes and AgentOS component definitions carry no source connection details.
+- The run gate resolves current workspace credentials and signs a short-lived grant for the authenticated runner and AgentOS component. The registry strips browser-supplied grants. The AgentOS data-source endpoint verifies the grant before attaching tools, and the reserved grant is excluded from AG-UI output and history. If TackUI and AgentOS deploy separately, deploy the AgentOS endpoint before enabling workspace setup.
+- AgentOS exposes `list_data_relations`, `describe_data_relation`, and `query_data_source`. It compiles structured filters, joins, aggregates, and sorting into parameterized reads through SQLAlchemy. Reads have connection and query timeouts and enforce row and result-size bounds. Results say when they were truncated.
+- In hosted deployments, PostgreSQL, MySQL, and SQL Server must resolve to public addresses and present a trusted TLS certificate. TackUI validates the submitted endpoint, and AgentOS resolves and pins the address at the database socket. Snowflake derives its endpoint from the account identifier. On self-hosted deployments, set `ALLOW_PRIVATE_ENDPOINTS=true` on both services to intentionally permit private sources. Use a trusted certificate where possible. The toggle in the form applies to self-host deployments with that opt-in.
+
+## Routes and verification
+
+- `GET /api/data-sources` lists workspace connections.
+- `POST /api/data-sources` and `POST /api/data-sources/test` validate and test a draft for a workspace admin. Only the create route saves it.
+- `PATCH /api/data-sources/[id]` and `DELETE /api/data-sources/[id]` update or remove a workspace connection for an admin.
+- `POST /platform/data-sources/test` is the AgentOS service-only probe. The same connection adapter is used for the probe and chat tools.
+
+For each engine, check a real connection with a read-only login that has one readable table, one readable view, and one withheld relation. Verify discovery, describe, a grouped query, and removal or credential rotation. Use a reporting copy or synthetic data for this check.

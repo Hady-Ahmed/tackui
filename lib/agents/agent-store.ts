@@ -13,6 +13,7 @@ import type {
 } from "./agents.config";
 import { AGENT_ORIGINS } from "./agents.config";
 import { logError, logWarn } from "@/lib/log/error";
+import { dataSourceIdsSchema } from "@/lib/data-sources/contract";
 import { mcpServerContractSchema } from "@/lib/connectors/mcp-contract";
 
 const agentAuthModeSchema = z.enum(["none", "jwt"]);
@@ -144,6 +145,7 @@ const builderFieldShapes = {
   origin: agentOriginSchema.optional(),
   authorUserId: z.string().min(1).optional(),
   remoteAgentId: z.string().min(1).optional(),
+  dataSourceIds: dataSourceIdsSchema.optional(),
   // Nullish (not just optional): the compensating revert in the builder
   // PATCH route must be able to CLEAR a snapshot it added on a row that
   // had none — null is only ever sent by that internal revert, never by
@@ -210,6 +212,7 @@ interface AgentRow {
   origin: string | null;
   author_user_id: string | null;
   remote_agent_id: string | null;
+  data_source_ids: string[];
   requirements: unknown;
   updated_at: Date | string | null;
 }
@@ -236,7 +239,7 @@ const AGENT_SELECT_COLUMNS =
   `id, name, description, endpoint, org_id, auth_mode, jwt_secret, jwt_scopes,
    source_template_id, knowledge_locked, installed_template_updated_at, component_version,
    installed_source_version, template_deleted_at,
-   origin, author_user_id, remote_agent_id, requirements, updated_at` as const;
+   origin, author_user_id, remote_agent_id, requirements, data_source_ids, updated_at` as const;
 
 function rowToEntry(row: AgentRow): AgentEntry {
   // Presence-only mapping: the raw stored value is carried as-is and
@@ -304,6 +307,7 @@ function rowToEntry(row: AgentRow): AgentEntry {
     origin: ((row.origin ?? "manual") as AgentOrigin),
     ...(row.author_user_id ? { authorUserId: row.author_user_id } : {}),
     ...(row.remote_agent_id ? { remoteAgentId: row.remote_agent_id } : {}),
+    ...(row.data_source_ids?.length ? { dataSourceIds: row.data_source_ids } : {}),
     ...(
       requirements ? { requirements } : {}
     ),
@@ -434,6 +438,7 @@ export function toPublicAgent(entry: AgentEntry): PublicAgent {
     ...(entry.authorUserId !== undefined
       ? { authorUserId: entry.authorUserId }
       : {}),
+    ...(entry.dataSourceIds?.length ? { dataSourceIds: entry.dataSourceIds } : {}),
     ...(entry.requirements !== undefined
       ? { requirements: entry.requirements }
       : {}),
@@ -535,8 +540,8 @@ export async function createAgent(
   // DB_ENCRYPTION_KEY is unset — see lib/crypto/encrypt.ts).
   const jwtSecretForDb = input.jwtSecret ? encryptSecret(input.jwtSecret) : null;
   const result = await query<AgentRow>(
-    `INSERT INTO agents (id, name, description, endpoint, org_id, auth_mode, jwt_secret, jwt_scopes, origin, author_user_id, remote_agent_id, requirements)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+    `INSERT INTO agents (id, name, description, endpoint, org_id, auth_mode, jwt_secret, jwt_scopes, origin, author_user_id, remote_agent_id, requirements, data_source_ids)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
      RETURNING ${AGENT_SELECT_COLUMNS}`,
     [
       id,
@@ -551,6 +556,7 @@ export async function createAgent(
       input.authorUserId ?? null,
       input.remoteAgentId ?? null,
       input.requirements ? JSON.stringify(input.requirements) : null,
+      input.dataSourceIds ?? [],
     ],
   );
   return rowToEntry(result.rows[0]);
@@ -598,6 +604,7 @@ export async function updateAgent(
       origin: existing.origin,
       authorUserId: existing.authorUserId,
       remoteAgentId: existing.remoteAgentId,
+      dataSourceIds: existing.dataSourceIds,
       requirements: existing.requirements,
       ...patch,
     };
@@ -619,8 +626,8 @@ export async function updateAgent(
          SET name = $1, description = $2, endpoint = $3,
              auth_mode = $4, jwt_secret = $5, jwt_scopes = $6,
              origin = $7, author_user_id = $8, remote_agent_id = $9, requirements = $10,
-             updated_at = now()
-         WHERE id = $11
+             data_source_ids = $11, updated_at = now()
+         WHERE id = $12
          RETURNING ${AGENT_SELECT_COLUMNS}`,
         [
           parsed.name,
@@ -633,6 +640,7 @@ export async function updateAgent(
           parsed.authorUserId ?? null,
           parsed.remoteAgentId ?? null,
           parsed.requirements ? JSON.stringify(parsed.requirements) : null,
+          parsed.dataSourceIds ?? [],
           id,
         ],
       );
@@ -643,8 +651,8 @@ export async function updateAgent(
        SET name = $1, description = $2, endpoint = $3,
            auth_mode = $4, jwt_secret = $5, jwt_scopes = $6,
            origin = $7, author_user_id = $8, remote_agent_id = $9, requirements = $10,
-           updated_at = now()
-       WHERE id = $11 AND org_id = $12
+           data_source_ids = $11, updated_at = now()
+       WHERE id = $12 AND org_id = $13
        RETURNING ${AGENT_SELECT_COLUMNS}`,
       [
         parsed.name,
@@ -657,6 +665,7 @@ export async function updateAgent(
         parsed.authorUserId ?? null,
         parsed.remoteAgentId ?? null,
         parsed.requirements ? JSON.stringify(parsed.requirements) : null,
+        parsed.dataSourceIds ?? [],
         id,
         orgId,
       ],

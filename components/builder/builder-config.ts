@@ -95,6 +95,7 @@ export interface BuilderFormState {
   model: { provider: string; id: string } | null;
   tools: string[];
   connectors: string[];
+  dataSourceIds?: string[];
   approvals?: BuilderApprovals;
 }
 
@@ -129,6 +130,7 @@ export interface BuilderCreateWire {
   model: { provider: string; id: string };
   tools: { name: string }[];
   connectors: string[];
+  dataSourceIds?: string[];
   approvals?: BuilderApprovals;
 }
 
@@ -146,6 +148,7 @@ export type BuilderUpdateWire = {
   model?: { provider: string; id: string };
   tools?: { name: string }[];
   connectors?: string[];
+  dataSourceIds?: string[];
   approvals?: BuilderApprovals;
 };
 
@@ -548,6 +551,7 @@ export function buildCreatePayload(form: BuilderFormState): BuilderCreateWire {
     model: form.model ?? { provider: "", id: "" },
     tools: form.tools.map((name) => ({ name })),
     connectors: form.connectors,
+    ...(form.dataSourceIds?.length ? { dataSourceIds: form.dataSourceIds } : {}),
     ...(hasBuilderPolicy(form.approvals) ? { approvals: form.approvals } : {}),
   };
 }
@@ -603,6 +607,9 @@ export function buildUpdatePayload(
     [...form.connectors].sort().join(",") !== [...original.connectors].sort().join(",")
   )
     patch.connectors = form.connectors;
+  if ([...(form.dataSourceIds ?? [])].sort().join(",") !== [...(original.dataSourceIds ?? [])].sort().join(",")) {
+    patch.dataSourceIds = form.dataSourceIds ?? [];
+  }
   const approvals = form.approvals ?? { tools: [], connectors: [] };
   if (canonicalApprovalPolicy(approvals) !== canonicalApprovalPolicy(original.approvals)) {
     patch.approvals = approvals;

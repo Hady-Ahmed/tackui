@@ -1,0 +1,361 @@
+import json
+import os
+from contextlib import contextmanager
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Literal
+
+import anyio
+import jwt
+from agno.tools.function import Function
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import Date, DateTime, Numeric, String, and_, column, func, inspect, literal, select, table, text
+from sqlalchemy.engine import Connection
+from sqlalchemy.sql import quoted_name
+
+from data_sources.connections import AttachedSource, DataSourceEndpointError, Source, create_source_engine
+
+DATA_SOURCE_DEP = "data_source_grant"
+MAX_TABLES = 80
+MAX_ROWS = 100
+MAX_RESULT_BYTES = 40_000
+
+
+class QueryError(ValueError):
+    pass
+
+
+class QueryPart(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Relation(QueryPart):
+    schema_name: str = Field(min_length=1, max_length=255)
+    name: str = Field(min_length=1, max_length=255)
+
+
+class ColumnRef(QueryPart):
+    column: str = Field(min_length=1, max_length=255)
+    table_index: int = Field(default=0, ge=0, le=3)
+
+
+class Projection(QueryPart):
+    column: ColumnRef | None = None
+    aggregate: Literal["count", "sum", "avg", "min", "max"] | None = None
+
+
+class Join(QueryPart):
+    table: Relation
+    left: ColumnRef
+    right_column: str = Field(min_length=1, max_length=255)
+    kind: Literal["inner", "left"] = "inner"
+
+
+Value = str | int | float | bool | None
+
+
+class Filter(QueryPart):
+    column: ColumnRef
+    operator: Literal["eq", "ne", "lt", "lte", "gt", "gte", "in", "contains", "is_null", "is_not_null"]
+    value: Value | list[Value] = None
+
+
+class Order(QueryPart):
+    select_index: int = Field(ge=0, le=19)
+    descending: bool = False
+
+
+class QuerySpec(QueryPart):
+    table: Relation
+    select: list[Projection] = Field(min_length=1, max_length=20)
+    joins: list[Join] = Field(default_factory=list, max_length=3)
+    filters: list[Filter] = Field(default_factory=list, max_length=20)
+    order_by: list[Order] = Field(default_factory=list, max_length=5)
+    limit: int = Field(default=25, ge=1, le=MAX_ROWS)
+
+
+@contextmanager
+def source_connection(source: Source):
+    engine = create_source_engine(source)
+    try:
+        with engine.connect() as connection:
+            if connection.dialect.name == "mysql":
+                connection.exec_driver_sql("START TRANSACTION READ ONLY")
+            yield connection
+    finally:
+        engine.dispose()
+
+
+def list_relations(connection: Connection, search: str = "", schema_name: str | None = None):
+    if connection.dialect.name == "postgresql":
+        rows = connection.execute(text("""
+            SELECT n.nspname AS schema_name, c.relname AS name,
+                   CASE c.relkind WHEN 'm' THEN 'materialized view' WHEN 'v' THEN 'view' ELSE 'table' END AS kind
+            FROM pg_catalog.pg_class c
+            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+            WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f')
+              AND n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
+              AND (CAST(:schema_name AS text) IS NULL OR n.nspname = :schema_name)
+              AND (strpos(lower(n.nspname || '.' || c.relname), lower(:search)) > 0 OR :search = '')
+              AND pg_catalog.has_schema_privilege(n.oid, 'USAGE')
+              AND pg_catalog.has_any_column_privilege(c.oid, 'SELECT')
+            ORDER BY n.nspname, c.relname LIMIT :maximum
+        """), {"schema_name": schema_name, "search": search, "maximum": MAX_TABLES + 1})
+        return [dict(row) for row in rows.mappings()]
+    return inspect_relations(connection, search, schema_name)
+
+
+def inspect_relations(connection: Connection, search: str, schema_name: str | None):
+    objects = table(
+        "tables", column("table_schema"), column("table_name"), column("table_type"),
+        schema="information_schema",
+    )
+    if connection.dialect.name == "snowflake":
+        # Snowflake stores unquoted INFORMATION_SCHEMA identifiers uppercase.
+        objects = table(
+            "TABLES", column("TABLE_SCHEMA"), column("TABLE_NAME"), column("TABLE_TYPE"),
+            schema="INFORMATION_SCHEMA",
+        )
+    schema, name, kind = list(objects.c)
+    statement = (select(schema.label("schema_name"), name.label("name"), kind.label("kind"))
+                 .where(func.lower(schema).not_in(["information_schema", "sys", "mysql", "performance_schema"]))
+                 .where(kind.in_(["BASE TABLE", "VIEW", "MATERIALIZED VIEW", "EXTERNAL TABLE"]))
+                 .order_by(schema, name)
+                 .limit(MAX_TABLES + 1))
+    if connection.dialect.name == "mysql":
+        statement = statement.where(schema == connection.engine.url.database)
+    if schema_name:
+        statement = statement.where(schema == schema_name)
+    if search:
+        statement = statement.where(func.lower(schema + literal(".") + name).contains(search.lower(), autoescape=True))
+    return [dict(row) for row in connection.execute(statement).mappings()]
+
+
+def relation_columns(connection: Connection, relation: Relation):
+    if connection.dialect.name == "postgresql":
+        names = set(connection.execute(text("""
+            SELECT a.attname
+            FROM pg_catalog.pg_attribute a
+            JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = :schema AND c.relname = :name
+              AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+              AND n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
+              AND a.attnum > 0 AND NOT a.attisdropped
+              AND pg_catalog.has_schema_privilege(n.oid, 'USAGE')
+              AND pg_catalog.has_column_privilege(c.oid, a.attname, 'SELECT')
+        """), {"schema": relation.schema_name, "name": relation.name}).scalars())
+        if not names:
+            raise QueryError("That relation is unavailable through this connection.")
+        columns = inspect(connection).get_columns(relation.name, schema=relation.schema_name)
+        return [item for item in columns if item["name"] in names]
+
+    relations = list_relations(connection, f"{relation.schema_name}.{relation.name}", relation.schema_name)
+    if not any(row["name"] == relation.name for row in relations):
+        raise QueryError("That relation is unavailable through this connection.")
+    # Reflection can require extra metadata grants (for example SHOW VIEW
+    # on MySQL). Read the catalog that is visible to the connection instead.
+    rows = connection.execute(text("""
+        SELECT COLUMN_NAME, DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS
+        WHERE TABLE_SCHEMA = :schema AND TABLE_NAME = :name
+        ORDER BY ORDINAL_POSITION
+    """), {"schema": relation.schema_name, "name": relation.name})
+    return [{"name": name, "type": _catalog_type(data_type), "data_type": data_type} for name, data_type in rows]
+
+
+def _catalog_type(data_type: str):
+    data_type = data_type.lower()
+    if data_type == "date":
+        return Date()
+    if data_type.startswith(("datetime", "timestamp")):
+        return DateTime()
+    if data_type in {"decimal", "numeric", "number"}:
+        return Numeric()
+    # Unknown types stay untyped for bound values. The engine still reads
+    # the column in its native type, including in aggregates.
+    return String() if data_type in {"text", "varchar", "nvarchar", "char", "string"} else None
+
+
+def _filter_value(term, value):
+    if isinstance(value, str):
+        if len(value) > 2_000:
+            raise QueryError("A filter value is too long.")
+        try:
+            python_type = term.type.python_type
+            if python_type in (date, datetime):
+                return python_type.fromisoformat(value)
+            if python_type is Decimal:
+                return Decimal(value)
+        except NotImplementedError:
+            pass
+        except (ValueError, ArithmeticError):
+            raise QueryError("A filter value does not match the column type.") from None
+    return value
+
+
+def _condition(term, item: Filter):
+    if item.operator in ("is_null", "is_not_null"):
+        return term.is_(None) if item.operator == "is_null" else term.is_not(None)
+    if item.operator == "contains" and isinstance(item.value, str) and len(item.value) <= 2_000:
+        return term.contains(item.value, autoescape=True)
+    if item.operator == "in" and isinstance(item.value, list) and 0 < len(item.value) <= 50:
+        return term.in_([_filter_value(term, value) for value in item.value])
+    comparisons = {
+        "eq": term.__eq__, "ne": term.__ne__, "lt": term.__lt__,
+        "lte": term.__le__, "gt": term.__gt__, "gte": term.__ge__,
+    }
+    if item.operator not in comparisons or isinstance(item.value, list):
+        raise QueryError("Use a value that matches the selected filter operator.")
+    if item.value is None and item.operator not in ("eq", "ne"):
+        raise QueryError("Choose a non-null value for this comparison.")
+    return comparisons[item.operator](_filter_value(term, item.value))
+
+
+def build_read_query(connection: Connection, request: QuerySpec):
+    relations = [request.table, *(join.table for join in request.joins)]
+    tables = [
+        table(
+            quoted_name(relation.name, True),
+            *(column(quoted_name(item["name"], True), item["type"]) for item in relation_columns(connection, relation)),
+            schema=quoted_name(relation.schema_name, True),
+        ).alias(f"source_{index}")
+        for index, relation in enumerate(relations)
+    ]
+
+    def resolve(ref: ColumnRef, before: int = len(tables)):
+        if ref.table_index >= before or ref.column not in tables[ref.table_index].c:
+            raise QueryError("A column is unavailable. Describe the relation to see its columns.")
+        return tables[ref.table_index].c[ref.column]
+
+    from_clause = tables[0]
+    for index, join in enumerate(request.joins, start=1):
+        right = resolve(ColumnRef(column=join.right_column, table_index=index))
+        from_clause = from_clause.join(tables[index], resolve(join.left, before=index) == right, isouter=join.kind == "left")
+
+    expressions = []
+    group_by = []
+    for index, projection in enumerate(request.select):
+        term = resolve(projection.column) if projection.column else None
+        if projection.aggregate:
+            if term is None and projection.aggregate != "count":
+                raise QueryError("Select a column for this aggregate.")
+            expression = getattr(func, projection.aggregate)(term) if term is not None else func.count()
+            label = f"{projection.aggregate}_{term.name}" if term is not None else "count"
+        elif term is not None:
+            expression = term
+            group_by.append(term)
+            label = str(term.name)
+        else:
+            raise QueryError("Select a column or count rows.")
+        # Prefixes keep duplicate names from joins distinct in every dialect.
+        expressions.append(expression.label(f"c{index}_{label[:48]}"))
+
+    statement = select(*expressions).select_from(from_clause)
+    if request.filters:
+        statement = statement.where(and_(*(_condition(resolve(item.column), item) for item in request.filters)))
+    if group_by and any(item.aggregate for item in request.select):
+        statement = statement.group_by(*group_by)
+    for item in request.order_by:
+        if item.select_index >= len(expressions):
+            raise QueryError("Sort by a column in the select list.")
+        term = expressions[item.select_index]
+        statement = statement.order_by(term.desc() if item.descending else term.asc())
+    return statement.limit(request.limit + 1)
+
+
+def run_read_query(connection: Connection, request: QuerySpec):
+    result = connection.execute(build_read_query(connection, request))
+    rows = []
+    size = 0
+    truncated = False
+    for row in result.mappings():
+        encoded = json.dumps(dict(row), default=str)
+        size += len(encoded.encode("utf-8"))
+        if len(rows) == request.limit or size > MAX_RESULT_BYTES:
+            truncated = True
+            break
+        rows.append(json.loads(encoded))
+    return {"columns": list(result.keys()), "rows": rows, "truncated": truncated}
+
+
+def test_data_source(source: Source):
+    try:
+        with source_connection(source) as connection:
+            connection.execute(select(1)).scalar_one()
+            objects = [f"{row['schema_name']}.{row['name']}" for row in list_relations(connection)[:5]]
+            return {"connected": True, "objects": objects}
+    except DataSourceEndpointError:
+        return {"connected": False, "reason": "endpoint"}
+    except ImportError:
+        return {"connected": False, "reason": "driver"}
+    except Exception:
+        # Some drivers raise authentication/transport exceptions outside
+        # DBAPI's hierarchy. Never return or log the driver error or DSN.
+        return {"connected": False, "reason": "connection"}
+
+
+def verify_grant(token: str, agent_id: str, user_id: str, secret: str) -> list[AttachedSource]:
+    if not secret or not user_id:
+        raise QueryError("Data source access could not be verified.")
+    try:
+        payload = jwt.decode(token, secret, algorithms=["HS256"], audience="tackui-data-sources",
+                             subject=user_id, options={"require": ["exp", "aud", "sub"]})
+        sources = payload.get("sources")
+        if payload.get("agent_id") != agent_id or not isinstance(sources, list) or not 1 <= len(sources) <= 5:
+            raise ValueError
+        return [AttachedSource.model_validate(source) for source in sources]
+    except (jwt.InvalidTokenError, ValueError):
+        raise QueryError("Data source access could not be verified.") from None
+
+
+class DataSourcesToolkit:
+    def __init__(self, sources: list[AttachedSource]):
+        self.sources = {source.id: source for source in sources}
+        self.limiter = anyio.CapacityLimiter(2)
+
+    async def _use(self, source_id, operation):
+        source = self.sources.get(source_id)
+        if source is None:
+            return {"error": "Choose an attached data source."}
+
+        def execute():
+            with source_connection(source) as connection:
+                return operation(connection)
+
+        try:
+            return {"source": source.name, **await anyio.to_thread.run_sync(execute, limiter=self.limiter)}
+        except QueryError as error:
+            return {"error": str(error)}
+        except Exception:
+            return {"error": "The database could not complete this read. Check the source or try a narrower query."}
+
+    async def list_data_relations(self, source_id: str, search: str = "", schema_name: str | None = None) -> str:
+        """Find readable tables and views in an attached source. Search by object or schema name."""
+        def discover(connection):
+            rows = list_relations(connection, search[:255], schema_name)
+            return {"relations": rows[:MAX_TABLES], "truncated": len(rows) > MAX_TABLES}
+        return json.dumps(await self._use(source_id, discover))
+
+    async def describe_data_relation(self, source_id: str, relation: Relation) -> str:
+        """Describe columns before building a query. Use exactly the schema and relation from discovery."""
+        def describe(connection):
+            columns = relation_columns(connection, relation)
+            return {"columns": [{"name": item["name"], "type": item.get("data_type") or str(item["type"])} for item in columns]}
+        return json.dumps(await self._use(source_id, describe))
+
+    async def query_data_source(self, source_id: str, query: QuerySpec) -> str:
+        """Read data using a structured query. The base table index is 0, joins are numbered in order starting at 1.
+        Sort by zero-based select index. Include filters and use aggregates for totals; result rows may be truncated.
+        Report the source, relevant filters and units when known, and never assume missing rows are zero."""
+        return json.dumps(await self._use(source_id, lambda connection: run_read_query(connection, query)))
+
+    def functions(self) -> list[Function]:
+        discover = Function.from_callable(self.list_data_relations)
+        discover.description = f"{discover.description}\nAttached sources: " + ", ".join(
+            f"{source.name} ({source.id})" for source in self.sources.values()
+        )
+        return [discover, Function.from_callable(self.describe_data_relation), Function.from_callable(self.query_data_source)]
+
+
+def toolkit_for_run(token: str, agent_id: str, user_id: str) -> DataSourcesToolkit:
+    return DataSourcesToolkit(verify_grant(token, agent_id, user_id, os.getenv("JWT_SECRET", "")))

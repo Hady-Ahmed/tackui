@@ -2,7 +2,7 @@ import { chatHref } from "./agent-navigation";
 import { prettifyProviderLabel } from "@/lib/credentials/label";
 
 export type ChatSetupAction = {
-  page: "/app/credentials" | "/app/connections" | "/app/mcp-servers" | "/app/apps";
+  page: "/app/credentials" | "/app/connections" | "/app/mcp-servers" | "/app/apps" | "/app/data-sources";
   provider: string;
   label: string;
 };
@@ -14,6 +14,9 @@ export interface AgentSetupItem {
 }
 
 function actionFor(blocker: Record<string, unknown>): ChatSetupAction | undefined {
+  if (blocker.code === "DATA_SOURCE_UNAVAILABLE") {
+    return { page: "/app/data-sources", provider: "data-sources", label: "Open data sources" };
+  }
   if (blocker.resolution === "add_connector") {
     return { page: "/app/mcp-servers", provider: "mcp", label: "Set up MCP servers" };
   }
@@ -52,7 +55,7 @@ export function chatSetupActions(payload: unknown): ChatSetupAction[] {
 export function chatSetupHref(action: Pick<ChatSetupAction, "page" | "provider">, returnTo: string): string {
   const params = new URLSearchParams({ return_to: returnTo });
   if (action.page === "/app/apps") params.set("app", action.provider);
-  if (action.page === "/app/mcp-servers" || action.page === "/app/apps") return `${action.page}?${params}`;
+  if (action.page === "/app/mcp-servers" || action.page === "/app/apps" || action.page === "/app/data-sources") return `${action.page}?${params}`;
   const fragment = action.page === "/app/credentials" ? "key" : "connection";
   return `${action.page}?${params}#${fragment}-${action.provider}`;
 }
