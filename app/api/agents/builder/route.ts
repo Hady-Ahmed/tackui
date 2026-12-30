@@ -1,3 +1,4 @@
+import { findMissingDataSources } from "@/lib/data-sources/store";
 import { appSlugForTool } from "@/lib/integrations/composio/contract";
 /**
  * Builder create route — POST /api/agents/builder.
@@ -141,6 +142,10 @@ async function createBuilderAgent(
     connectorIds = referencedConnectors.map((row) => row.id);
   }
 
+  if (spec.dataSourceIds?.length && (await findMissingDataSources(user.orgId, spec.dataSourceIds)).length) {
+    return NextResponse.json({ error: "A selected data source is unavailable in this workspace." }, { status: 400 });
+  }
+
   const remoteAgentId = generateAgentId();
   // Tool names are validated against the platform tools catalog here —
   // a stale/typo'd name is client input, so a 400 (not a 500).
@@ -202,6 +207,7 @@ async function createBuilderAgent(
         authorUserId: user.id,
         remoteAgentId,
         requirements,
+        ...(spec.dataSourceIds?.length ? { dataSourceIds: spec.dataSourceIds } : {}),
       },
       user.orgId,
     );

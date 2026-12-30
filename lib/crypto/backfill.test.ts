@@ -26,6 +26,7 @@ afterAll(() => {
 beforeEach(async () => {
   await runMigrations();
   await query(`DELETE FROM agents`);
+  await query(`DELETE FROM data_sources`);
 });
 
 describe("backfillEncryptedSecrets", () => {
@@ -48,6 +49,15 @@ describe("backfillEncryptedSecrets", () => {
 
     // Second run: nothing left to do
     expect(await backfillEncryptedSecrets()).toEqual({ encrypted: 0, skipped: 0 });
+  });
+
+  it("encrypts a plaintext data source credential on boot", async () => {
+    await query(`INSERT INTO data_sources (id, org_id, name, settings, secret) VALUES ($1, $2, $3, $4, $5)`,
+      ["legacy-source", "backfill-org", "Reporting", "{}", LEGACY_SECRET]);
+    expect(await backfillEncryptedSecrets()).toEqual({ encrypted: 1, skipped: 0 });
+    const [row] = (await query<{ secret: string }>(`SELECT secret FROM data_sources WHERE id = $1`, ["legacy-source"])).rows;
+    expect(isEncrypted(row.secret)).toBe(true);
+    expect(decryptSecret(row.secret)).toBe(LEGACY_SECRET);
   });
 
   it("leaves already-encrypted rows untouched", async () => {

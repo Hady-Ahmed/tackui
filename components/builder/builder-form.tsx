@@ -38,6 +38,7 @@
 import { excludedOverrides, overridePermission, type ToolPermission, type ToolSelectionPermission } from "@/lib/tools/permissions";
 import { BuilderCapabilityPermissions } from "./capability-permissions";
 import { appSlugForTool } from "@/lib/integrations/composio/contract";
+import { DataSourcesPicker } from "./data-sources-picker";
 import { BuilderAppsPicker } from "./apps-picker";
 import { FREE_ROUTER_LABEL, FREE_ROUTER_MODEL, FREE_ROUTER_NOTE, isFreeRouterModel } from "@/lib/agents/free-router";
 import { CREDENTIALS_PAGE_LABEL } from "@/lib/credentials/label";
@@ -300,6 +301,7 @@ export function BuilderForm({
         // carries {id, name} pairs.
         connectors: req?.connectors.map((c) => c.name) ?? [],
         approvals: builderFormApprovals(req),
+        dataSourceIds: a?.dataSourceIds,
       });
     } catch {
       // Without this, edit mode strands on "Loading…" forever.
@@ -561,6 +563,7 @@ export function BuilderForm({
         // names so the edit diff compares like with like.
         connectors: agent.requirements.connectors.map((c) => c.name),
         approvals: builderFormApprovals(agent.requirements),
+        dataSourceIds: agent.dataSourceIds,
       }
     : null;
 
@@ -1348,6 +1351,9 @@ export function BuilderForm({
             </p>
           )}
         </BuilderDisclosure>
+
+        <DataSourcesPicker selected={form.dataSourceIds ?? []} canManage={Boolean(canManage)}
+          onChange={(ids) => updateForm({ dataSourceIds: ids })} />
 
         <BuilderDisclosure
           title="MCP servers"

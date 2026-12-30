@@ -44,6 +44,8 @@ from agno.os.middleware.jwt import AuthMiddleware
 from admin_api import attach_admin_routes
 from agents_shared.auth import ADMIN_SCOPE, USER_SCOPE, build_scope_mappings
 from catalog import CatalogDB
+from data_sources.connections import Source
+from data_sources.toolkit import test_data_source
 from catalog_state import CatalogState, platform_models_payload, platform_tools_payload
 from dispatcher import attach_direct_chat_route, attach_stored_agent_routes
 from discovery import discover
@@ -98,6 +100,10 @@ def attach_platform_routes(app: FastAPI) -> None:
         ):
             db.delete_session(session_id, user_id=session["user_id"])
         return {"ok": True}
+
+    @app.post("/platform/data-sources/test", name="platform_test_data_source")
+    def probe_data_source(source: Source):
+        return test_data_source(source)
 
     @app.get("/platform/models", name="platform_model_catalog")
     def get_platform_models(request: Request):

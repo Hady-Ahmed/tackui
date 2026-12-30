@@ -11,6 +11,8 @@ before SDK transport.
 
 App action requests go only to Composio’s fixed HTTPS API. A signed run supplies the builder runner's or Mission owner's identity, the saved configuration limits the selected apps, and TackUI resolves each personal account from verified ownership. AgentOS filters Mission discovery results and rechecks the saved action permission and pinned version before dispatch. See [Apps](apps.md#run-boundary).
 
+Workspace data sources use write-only credentials and a short-lived grant tied to the runner and AgentOS component. Tenant-supplied database hosts are checked at setup and again at the AgentOS socket. The shared query toolkit compiles bounded reads and relies on the database login's grants for data visibility. See [Data sources](data-sources.md#runtime-and-storage).
+
 ## SSRF guard
 
 `lib/net/safe-fetch.ts` — `assertSafeUrl()` blocks endpoints that resolve to

@@ -300,6 +300,7 @@ full how-it-works detail this file deliberately omits:
 - **`docs/architecture.md`** — request flow, runtime, conversation history
   contract, thread runner + cache bridge, Streamdown rendering, Sentry,
   extension points
+- **`docs/data-sources.md`** — workspace database setup, attached source IDs, credential delivery, and bounded reads
 - **`docs/chat-attachments.md`** — composer upload flow, file limits, private
   storage, agent delivery, and attachment cleanup
 - **`docs/agent-registry.md`** — agent CRUD + REST API, smoke tests, test connection,

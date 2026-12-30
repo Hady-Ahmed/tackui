@@ -44,6 +44,8 @@ from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
 import anyio
 
+from data_sources.toolkit import DATA_SOURCE_DEP, QueryError, toolkit_for_run
+
 from ag_ui.core import (
     CustomEvent, EventType, RunAgentInput, RunErrorEvent, RunFinishedInterruptOutcome, RunStartedEvent, StateSnapshotEvent,
 )
@@ -1023,6 +1025,7 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
     encoder = EventEncoder()
 
     @app.post("/mission-runs/{agent_id}", name="run_mission")
+    @app.post("/agui/{agent_id}/with-data-sources", name="run_stored_component_with_data_sources")
     @app.post("/agui/{agent_id}/with-approvals", name="run_stored_component_with_approvals")
     @app.post("/agui/{agent_id}", name="run_stored_component")
     async def run_stored_component(request: Request, agent_id: str, run_input: RunAgentInput):
@@ -1071,6 +1074,22 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
         # front: keyed-toolkit construction reads them directly, and the
         # streaming generator installs the same dict for the run's duration.
         deps = extract_context(run_input.context)
+        source_grant = (deps or {}).pop(DATA_SOURCE_DEP, None)
+        if run_input.context:
+            run_input.context = [item for item in run_input.context if item.description.casefold() != DATA_SOURCE_DEP]
+        data_source_functions = []
+        if request.scope["route"].name == "run_stored_component_with_data_sources":
+            try:
+                if not source_grant or claimed_agent_id != agent_id:
+                    raise QueryError("Data source access changed. Try again.")
+                data_source_functions = toolkit_for_run(source_grant, agent_id, claims.get("sub")).functions()
+            except QueryError as error:
+                return StreamingResponse(
+                    iter([encoder.encode(RunErrorEvent(
+                        type=EventType.RUN_ERROR, code="DATA_SOURCES_UNAVAILABLE", message=str(error),
+                    ))]),
+                    media_type="text/event-stream",
+                )
 
         mission_fns = []
         mission_context = {}
@@ -1156,6 +1175,7 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
         if agent_and_config is None:
             raise HTTPException(status_code=404, detail="Agent not found")
         agent, stored_config, fresh_fns = agent_and_config
+        fresh_fns += data_source_functions
         chat_session = None
         chat_approvals = ChatToolApprovals()
         if not is_mission:

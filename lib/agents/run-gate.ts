@@ -28,6 +28,10 @@
  * catalog agents have their own gates (checkCatalogRunGates).
  */
 
+import jwt from "jsonwebtoken";
+import { DATA_SOURCE_DEP } from "@/lib/data-sources/contract";
+import { loadDataSource } from "@/lib/data-sources/store";
+import { AGENTOS_JWT_SECRET } from "@/lib/config/agentos";
 import { NextResponse } from "next/server";
 import { DIRECT_CHAT_OPENROUTER_API_KEY } from "@/lib/config/agentos";
 import { FREE_ROUTER_DEP_KEY, isFreeRouterModel } from "./free-router";
@@ -187,7 +191,7 @@ export async function checkBuilderRunGate(
       blockers: staleBlockers,
     };
   }
-  return resolveBuilderRequirements(user, agent.requirements, Boolean(agent.sourceTemplateId), checkOnly);
+  return resolveBuilderRequirements(user, agent.requirements, Boolean(agent.sourceTemplateId), checkOnly, agent);
 }
 
 export async function resolveBuilderRequirements(
@@ -195,6 +199,7 @@ export async function resolveBuilderRequirements(
   requirements: AgentRequirements,
   installedFromCatalog = false,
   checkOnly = false,
+  agent?: Pick<AgentEntry, "dataSourceIds" | "remoteAgentId">,
 ): Promise<BuilderRunResolution> {
 
   // The runner's saved credentials: provider → named field map (migration
@@ -525,6 +530,28 @@ export async function resolveBuilderRequirements(
   }
   if (Object.keys(mcpPayload).length) {
     contextItems.push({ description: "mcp_connectors", value: JSON.stringify(mcpPayload) });
+  }
+
+  if (agent?.dataSourceIds?.length) {
+    reservedDepKeys.add(DATA_SOURCE_DEP);
+    try {
+      const sources = await Promise.all(agent.dataSourceIds.map((id) => loadDataSource(user.orgId, id)));
+      if (!sources.every((source) => source !== null) || !AGENTOS_JWT_SECRET || !agent.remoteAgentId) {
+        throw new Error("Data source unavailable.");
+      }
+      if (!checkOnly) {
+        const grant = jwt.sign({ agent_id: agent.remoteAgentId, sources: sources.map(({ id, name, settings, secret }) => ({ id, name, settings, secret })) }, AGENTOS_JWT_SECRET, {
+          algorithm: "HS256", audience: "tackui-data-sources", subject: user.id, expiresIn: "2m",
+        });
+        contextItems.push({ description: DATA_SOURCE_DEP, value: grant });
+      }
+    } catch {
+      addBlocker({
+        kind: "config",
+        code: "DATA_SOURCE_UNAVAILABLE",
+        message: "An attached data source is unavailable. Open the agent builder to replace or remove it, or ask a workspace admin to reconnect it.",
+      });
+    }
   }
 
   // Aggregated 402 — every resolvable blocker in one response. This phase

@@ -1354,6 +1354,10 @@ carries that state), so the permanent-looking copy never contradicts it.
 
 The builder’s **Apps** section selects Composio apps for a chat agent. Connected apps appear first, and search includes apps the author has yet to connect. **Selected only** shows the apps included in the agent. The stored component carries app slugs and labels. The requirements snapshot carries the same selection, including when a recipe is copied into the catalog. Chat blocks before the run when the runner needs to connect one of those apps. When the model first looks up an action, AgentOS opens a Composio Session scoped to the selected apps and the runner's verified connections. It closes the Session after the run. [Apps setup and run boundary](apps.md).
 
+## Data sources
+
+Workspace admins connect databases from **Data sources**. The builder's **Data sources** picker attaches a saved connection to an agent by ID. The run gate verifies the attachment in the current workspace, and AgentOS adds the shared database discovery and read tools for that run. See [Data sources](data-sources.md).
+
 ## MCP servers — `lib/connectors/connector-store.ts`
 
 The org-level MCP server registry ("connect an MCP server"). Admins

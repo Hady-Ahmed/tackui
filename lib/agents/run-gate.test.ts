@@ -1,16 +1,21 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from "vitest";
 
+import jwt from "jsonwebtoken";
+import { DATA_SOURCE_DEP } from "@/lib/data-sources/contract";
 import { FREE_ROUTER_DEP_KEY, FREE_ROUTER_MODEL } from "./free-router";
 
-const deployment = vi.hoisted(() => ({ freeKey: "" }));
+const deployment = vi.hoisted(() => ({ freeKey: "", secret: "synthetic-test-agentos-secret" }));
 vi.mock("@/lib/config/agentos", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/config/agentos")>(),
+  get AGENTOS_JWT_SECRET() { return deployment.secret; },
   get DIRECT_CHAT_OPENROUTER_API_KEY() { return deployment.freeKey; },
 }));
 
 // Mock the stores the run gate reads so the gate logic is tested in
 // isolation (the stores have their own suites).
 const mockGetAgent = vi.fn();
+const mockLoadSource = vi.fn();
+vi.mock("@/lib/data-sources/store", () => ({ loadDataSource: (...args: unknown[]) => mockLoadSource(...args) }));
 vi.mock("@/lib/agents/agent-store", () => ({
   getAgent: (...a: unknown[]) => mockGetAgent(...a),
 }));
@@ -123,6 +128,7 @@ describe("lib/agents/run-gate", () => {
   beforeEach(() => {
     deployment.freeKey = "";
     mockGetAgent.mockReset();
+    mockLoadSource.mockReset();
     mockGetCredentialSecrets.mockReset();
     mockGetConnectorsByIds.mockReset();
     mockListApproved.mockReset().mockResolvedValue([]);
@@ -154,6 +160,30 @@ describe("lib/agents/run-gate", () => {
   afterEach(() => {
     delete process.env.SAAS_MODE;
     vi.resetModules();
+  });
+
+  it("delivers a per-agent data source grant only for the active workspace", async () => {
+    const { checkBuilderRunGate } = await loadGate();
+    const user = { id: "user-1", orgId: "org-1", role: "user", name: "Runner", email: null };
+    mockGetAgent.mockResolvedValue({ ...builderAgent(miniRequirements), dataSourceIds: ["source-1"] });
+    mockGetCredentialSecrets.mockResolvedValue({ openai: { api_key: "model-key" } });
+    mockLoadSource.mockResolvedValue({ id: "source-1", name: "Reporting", settings: {}, secret: "database-key", revision: 1 });
+    const run = await checkBuilderRunGate(user, "agent-1");
+    expect(mockLoadSource).toHaveBeenCalledWith("org-1", "source-1");
+    expect(run.response).toBeNull();
+    expect(run.reservedDepKeys).toContain(DATA_SOURCE_DEP);
+    const token = run.contextItems.find((item) => item.description === DATA_SOURCE_DEP)?.value ?? "";
+    expect(jwt.verify(token, deployment.secret, { audience: "tackui-data-sources", subject: user.id })).toMatchObject({
+      agent_id: "remote-1", sources: [{ id: "source-1", name: "Reporting", secret: "database-key" }],
+    });
+
+    const check = await checkBuilderRunGate(user, "agent-1", true);
+    expect(check.contextItems.some((item) => item.description === DATA_SOURCE_DEP)).toBe(false);
+    mockLoadSource.mockResolvedValue(null);
+    const refused = await checkBuilderRunGate(user, "agent-1");
+    expect(refused.response?.status).toBe(402);
+    expect(refused.blockers).toMatchObject([{ code: "DATA_SOURCE_UNAVAILABLE" }]);
+    expect(refused.contextItems).toEqual([]);
   });
 
   it("uses only the deployment key for builder and mission requirements with the exact free-router binding", async () => {
@@ -813,6 +843,7 @@ describe("lib/agents/run-gate — contract present despite null requiresKey", ()
   // the gate must demand its deps (fail closed) rather than skip the tool.
   beforeEach(() => {
     mockGetAgent.mockReset();
+    mockLoadSource.mockReset();
     mockGetCredentialSecrets.mockReset();
     mockGetConnectorsByIds.mockReset();
     mockResolveConnectionDeps.mockReset();
@@ -903,6 +934,7 @@ describe("lib/agents/run-gate — knowledge", () => {
   // runner's own key; the run is not a platform-key run).
   beforeEach(() => {
     mockGetAgent.mockReset();
+    mockLoadSource.mockReset();
     mockGetCredentialSecrets.mockReset();
     mockGetConnectorsByIds.mockReset();
     mockResolveConnectionDeps.mockReset();
@@ -1104,6 +1136,7 @@ describe("lib/agents/run-gate — structured blockers", () => {
   // code and the human `error` string stay unchanged.
   beforeEach(() => {
     mockGetAgent.mockReset();
+    mockLoadSource.mockReset();
     mockGetCredentialSecrets.mockReset();
     mockGetConnectorsByIds.mockReset();
     mockResolveConnectionDeps.mockReset();
@@ -1514,6 +1547,7 @@ describe("lib/agents/run-gate — structural context-item dedupe", () => {
   // structural: NO two delivered items ever share a description.
   beforeEach(() => {
     mockGetAgent.mockReset();
+    mockLoadSource.mockReset();
     mockGetCredentialSecrets.mockReset();
     mockGetConnectorsByIds.mockReset();
     mockResolveConnectionDeps.mockReset();

@@ -293,6 +293,7 @@ export function AgentSidebar({
                 </button>
               )}
               <KnowledgeLink />
+              <DataSourcesLink />
             </section>
             {activeAgent && (
               <ConversationList
@@ -364,6 +365,7 @@ export function AgentSidebar({
             )}
             <AddAgentMenu compact />
             <KnowledgeLink compact />
+            <DataSourcesLink compact />
           </div>
           {missionsEnabled && (
             <div
@@ -498,13 +500,24 @@ function KnowledgeLink({ compact }: { compact?: boolean }) {
   );
 }
 
-function SidebarIcon({ name }: { name: "add" | "back" | "chat" | "close" | "knowledge" | "search" }) {
+function DataSourcesLink({ compact }: { compact?: boolean }) {
+  return (
+    <Link href="/app/data-sources" aria-label="Data sources" title={compact ? "Data sources" : undefined}
+      className={`flex min-h-9 items-center gap-2 px-2.5 text-sm font-medium max-md:min-h-11 ${sidebarButton}`}>
+      <SidebarIcon name="database" />
+      {!compact && "Data sources"}
+    </Link>
+  );
+}
+
+function SidebarIcon({ name }: { name: "add" | "back" | "chat" | "close" | "database" | "knowledge" | "search" }) {
   return (
     <svg viewBox="0 0 20 20" className="size-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       {name === "add" && <path d="M10 4v12M4 10h12" />}
       {name === "back" && <path d="m12 5-5 5 5 5" />}
       {name === "chat" && <path d="M16.5 9.5a6.5 6.5 0 0 1-9.5 5.8L3.5 16.5l1.2-3.5A6.5 6.5 0 1 1 16.5 9.5Z" />}
       {name === "close" && <path d="m5 5 10 10M15 5 5 15" />}
+      {name === "database" && <><ellipse cx="10" cy="4.5" rx="5.75" ry="2.5" /><path d="M4.25 4.5v11c0 1.4 2.57 2.5 5.75 2.5s5.75-1.1 5.75-2.5v-11m-11.5 5.5c0 1.4 2.57 2.5 5.75 2.5s5.75-1.1 5.75-2.5" /></>}
       {name === "knowledge" && <><path d="M7 3.5H5a1.5 1.5 0 0 0-1.5 1.5v9A1.5 1.5 0 0 0 5 15.5h2" /><rect x="7" y="3.5" width="9.5" height="13" rx="1.5" /><path d="M10 7h3.5M10 10h3.5" /></>}
       {name === "search" && <><circle cx="8.5" cy="8.5" r="4.5" /><path d="m12 12 4 4" /></>}
     </svg>

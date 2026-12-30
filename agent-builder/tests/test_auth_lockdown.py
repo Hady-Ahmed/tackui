@@ -27,6 +27,7 @@ PLATFORM_ADMIN_REQUESTS = [
     ("DELETE", "/platform/connectors/{connector_id}", None),
     ("GET", "/platform/models", None),
     ("GET", "/platform/tools", None),
+    ("POST", "/platform/data-sources/test", {}),
     ("DELETE", "/platform/missions/{mission_id}/sessions/{thread_id}", None),
     # Knowledge (#233) — admin/service-token scope only (tackui proxies).
     ("GET", "/platform/knowledge/config", None),
@@ -89,6 +90,7 @@ def test_user_token_cannot_touch_crud_or_admin_routes(client):
     assert client.get("/components", headers=h).status_code == 403
     assert client.get("/sessions", headers=h).status_code == 403
     assert client.get("/platform/catalog/models/openai-chat/lookup", headers=h).status_code == 403
+    assert client.post("/platform/data-sources/test", headers=h, json={}).status_code == 403
 
 
 def test_user_token_reaches_the_dispatcher(client):

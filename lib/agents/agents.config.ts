@@ -295,6 +295,7 @@ export interface AgentEntry {
    * AgentOS's address is platform config).
    */
   remoteAgentId?: string;
+  dataSourceIds?: string[];
   /**
    * Runner-requirements snapshot for builder agents (powers the pre-run
    * gate). Undefined for non-builder agents.
@@ -368,6 +369,7 @@ export interface AgentEntry {
  * stripped — the curator's backend URLs never leave the server.
  */
 export interface PublicAgent {
+  dataSourceIds?: string[];
   id: string;
   name: string;
   description: string;

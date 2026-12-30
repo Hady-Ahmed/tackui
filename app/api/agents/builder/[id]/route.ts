@@ -1,4 +1,5 @@
 import { builderApprovalsSchema } from "@/lib/tools/permissions";
+import { findMissingDataSources } from "@/lib/data-sources/store";
 import { appSlugForTool } from "@/lib/integrations/composio/contract";
 /**
  * Builder agent update/delete route — PATCH + DELETE /api/agents/builder/[id].
@@ -140,6 +141,9 @@ async function saveBuilderAgent(
   target?: BuilderKnowledgeTarget,
 ) {
   const { id, orgId } = existing;
+  if (patch.dataSourceIds?.length && (await findMissingDataSources(orgId, patch.dataSourceIds)).length) {
+    return NextResponse.json({ error: "A selected data source is unavailable in this workspace." }, { status: 400 });
+  }
   // Guard source for both AgentOS writes — one GET before any writes.
   // SAFE to reuse one version across both writes: agno's component meta
   // PATCH (name/description) does NOT bump the version — only config
@@ -420,6 +424,7 @@ async function saveBuilderAgent(
         name: nextLocal.name,
         description: nextLocal.description,
         ...(nextRequirements ? { requirements: nextRequirements } : {}),
+        ...(patch.dataSourceIds !== undefined ? { dataSourceIds: patch.dataSourceIds } : {}),
       },
       orgId,
     );
@@ -535,6 +540,7 @@ async function saveBuilderAgent(
       }
       revert.requirements = rederived ?? existing.requirements ?? null;
     }
+    if (patch.dataSourceIds !== undefined) revert.dataSourceIds = existing.dataSourceIds ?? [];
     if (Object.keys(revert).length > 0) {
       await updateAgent(id, revert, orgId).catch((revertErr) => {
         logError("[builder] compensating local revert failed", revertErr, {

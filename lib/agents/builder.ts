@@ -48,6 +48,7 @@ import { AGENTOS_BASE_URL, AGENTOS_ENABLED, AGENTOS_JWT_SECRET, DIRECT_CHAT_OPEN
 import { FREE_ROUTER_MODEL } from "./free-router";
 import { providerForDepKey } from "@/lib/credentials/catalog";
 import { logError } from "@/lib/log/error";
+import { dataSourceIdsSchema } from "@/lib/data-sources/contract";
 import { listApps } from "@/lib/integrations/composio/client";
 import { appSlugForTool, appToolName, isAppSlug } from "@/lib/integrations/composio/contract";
 import type { AgentRequirements } from "./agents.config";
@@ -639,6 +640,7 @@ export const builderCreateBodySchema = z.object({
   // the update schema below must keep them plain-optional.
   tools: builderCreateFields.tools.default([]),
   connectors: builderCreateFields.connectors.default([]),
+  dataSourceIds: dataSourceIdsSchema.optional(),
   knowledgeBaseId: z.string().min(1).max(200).optional(),
 });
 export type BuilderCreateInput = z.infer<typeof builderCreateBodySchema>;
@@ -662,6 +664,7 @@ export const builderUpdateBodySchema = z
     tools: builderCreateFields.tools.optional(),
     approvals: builderCreateFields.approvals,
     connectors: builderCreateFields.connectors.optional(),
+    dataSourceIds: dataSourceIdsSchema.optional(),
     knowledgeBase: z.object({
       id: z.string().min(1).max(200).nullable(),
       expectedId: z.string().min(1).max(200).nullable(),

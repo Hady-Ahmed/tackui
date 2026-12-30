@@ -52,7 +52,7 @@ export type AgentsMap = Record<string, AbstractAgent>;
  * key lookup don't guarantee casing either way.
  */
 const RESERVED_DEP_KEY =
-  /^(mcp_connectors|composio_accounts|mission_context|mission_callback_token|[a-z0-9_-]+_api_key)$/i;
+  /^(mcp_connectors|composio_accounts|data_source_grant|mission_context|mission_callback_token|[a-z0-9_-]+_api_key)$/i;
 
 /**
  * Resolve the calling user's org into the runtime's agent registry
@@ -166,7 +166,9 @@ export async function getAgentsForUser(
       map[entry.id] = createAgent(
         {
           ...resolved,
-          endpoint: approvalPolicy ? `${endpoint}/with-approvals` : endpoint,
+          endpoint: resolved.dataSourceIds?.length
+            ? `${endpoint}/with-data-sources`
+            : approvalPolicy ? `${endpoint}/with-approvals` : endpoint,
           authMode: "jwt",
           jwtSecret: AGENTOS_JWT_SECRET,
           jwtScopes: [AGENTOS_USER_SCOPE],
