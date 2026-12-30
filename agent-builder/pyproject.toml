@@ -60,6 +60,7 @@ dependencies = [
     # (agno rewrites postgresql:// to the sqlalchemy postgresql+psycopg
     # dialect, which is psycopg3 — no psycopg2 anywhere).
     "psycopg[binary,pool]==3.3.8",
+    "certifi==2026.10.23",
     # agno's PostgresDb can resolve the plain postgresql:// URL to the
     # legacy psycopg2 dialect on some paths (the catalog uses psycopg3).
     # In the old monorepo this arrived transitively via the sibling

@@ -1,8 +1,10 @@
 import os
 import socket
 import ssl
+from pathlib import Path
 from typing import Annotated, Literal
 
+import certifi
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints
 from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine, URL
@@ -12,6 +14,7 @@ from connector_network import _is_public
 
 CONNECT_TIMEOUT = 4
 QUERY_TIMEOUT = 6
+SYSTEM_CA_BUNDLE = Path("/etc/ssl/certs/ca-certificates.crt")
 
 Name = Annotated[str, StringConstraints(min_length=1, max_length=255, pattern=r"^[^\x00-\x1f\x7f]+$")]
 
@@ -65,6 +68,19 @@ def resolve_address(settings: NetworkSettings) -> str:
     return ips[0]
 
 
+def _postgres_ca_bundle() -> str:
+    """Resolve a PEM bundle without relying on bundled libpq's CA search path."""
+    if os.getenv("SSL_CERT_DIR"):
+        # Explicit directories require libpq's system mode, which also honors SSL_CERT_FILE.
+        return "system"
+    bundle = os.getenv("SSL_CERT_FILE") or ssl.get_default_verify_paths().cafile
+    if bundle:
+        return bundle
+    if SYSTEM_CA_BUNDLE.is_file():
+        return str(SYSTEM_CA_BUNDLE)
+    return certifi.where()
+
+
 def postgres_engine(settings: NetworkSettings, password: str) -> Engine:
     address = resolve_address(settings)
     return create_engine(
@@ -78,7 +94,7 @@ def postgres_engine(settings: NetworkSettings, password: str) -> Engine:
             "password": password,
             "connect_timeout": CONNECT_TIMEOUT,
             "sslmode": "verify-full" if settings.tls else "disable",
-            **({"sslrootcert": "system"} if settings.tls else {}),
+            **({"sslrootcert": _postgres_ca_bundle()} if settings.tls else {}),
             "options": f"-c default_transaction_read_only=on -c statement_timeout={QUERY_TIMEOUT * 1000}",
         },
         poolclass=NullPool,
