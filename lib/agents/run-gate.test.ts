@@ -173,9 +173,11 @@ describe("lib/agents/run-gate", () => {
     expect(run.response).toBeNull();
     expect(run.reservedDepKeys).toContain(DATA_SOURCE_DEP);
     const token = run.contextItems.find((item) => item.description === DATA_SOURCE_DEP)?.value ?? "";
-    expect(jwt.verify(token, deployment.secret, { audience: "tackui-data-sources", subject: user.id })).toMatchObject({
+    const claims = jwt.verify(token, deployment.secret, { audience: "tackui-data-sources", subject: user.id });
+    expect(claims).toMatchObject({
       agent_id: "remote-1", sources: [{ id: "source-1", name: "Reporting", secret: "database-key" }],
     });
+    expect(claims).not.toHaveProperty("guides");
 
     const check = await checkBuilderRunGate(user, "agent-1", true);
     expect(check.contextItems.some((item) => item.description === DATA_SOURCE_DEP)).toBe(false);
@@ -184,6 +186,28 @@ describe("lib/agents/run-gate", () => {
     expect(refused.response?.status).toBe(402);
     expect(refused.blockers).toMatchObject([{ code: "DATA_SOURCE_UNAVAILABLE" }]);
     expect(refused.contextItems).toEqual([]);
+  });
+
+  it("resolves only the attached sources and delivers their latest guides on each run", async () => {
+    const { checkBuilderRunGate } = await loadGate();
+    const user = { id: "user-1", orgId: "org-1", role: "user", name: "Runner", email: null };
+    mockGetAgent.mockResolvedValue({ ...builderAgent(miniRequirements), dataSourceIds: ["source-1", "source-2"] });
+    mockGetCredentialSecrets.mockResolvedValue({ openai: { api_key: "model-key" } });
+    const base = { name: "Reporting", settings: {}, secret: "database-key", revision: 1 };
+    const guide = { whenToUse: "Daily volumes", importantTables: "reporting.daily_production", definitionsAndCaveats: "Gas is in Mcf." };
+    mockLoadSource.mockImplementation(async (_orgId: string, id: string) => ({
+      ...base, id, guide: id === "source-2" ? null : guide,
+    }));
+    async function claimsForRun() {
+      const run = await checkBuilderRunGate(user, "agent-1");
+      return jwt.verify(run.contextItems.find((item) => item.description === DATA_SOURCE_DEP)?.value ?? "", deployment.secret);
+    }
+    expect(await claimsForRun()).toMatchObject({ guides: { "source-1": guide } });
+    expect(mockLoadSource.mock.calls).toEqual([["org-1", "source-1"], ["org-1", "source-2"]]);
+    guide.definitionsAndCaveats = "Validated through yesterday.";
+    expect(await claimsForRun()).toMatchObject({ guides: { "source-1": guide } });
+    mockGetAgent.mockResolvedValue({ ...builderAgent(miniRequirements), dataSourceIds: ["source-2"] });
+    expect(await claimsForRun()).not.toHaveProperty("guides");
   });
 
   it("uses only the deployment key for builder and mission requirements with the exact free-router binding", async () => {

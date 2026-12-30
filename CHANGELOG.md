@@ -5,6 +5,7 @@ All notable changes to this project will be documented in this file. The format 
 ## [Unreleased]
 
 - **Added: Connect workspace databases to builder agents.** Test a database connection, attach it under **Data sources**, and ask questions about the data the connection can read.
+- **Added: Optional data source guides.** Document when to use a source, important tables and views, and definitions and caveats. Preview guides in the agent builder. Attached agents receive the latest guide at the start of each run.
 
 - **Changed: Make provider headings easier to spot in the Direct chat model picker.** The current provider stays visible while you scroll its models.
 - **Added: Free via OpenRouter in Agent Builder and Missions.** Choose it without a personal model API key. Missions retry automatically after the free limit resets, with a link to model setup so you can switch sooner.

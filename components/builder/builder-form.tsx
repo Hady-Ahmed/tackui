@@ -40,6 +40,7 @@ import { BuilderCapabilityPermissions } from "./capability-permissions";
 import { appSlugForTool } from "@/lib/integrations/composio/contract";
 import { DataSourcesPicker } from "./data-sources-picker";
 import { BuilderAppsPicker } from "./apps-picker";
+import { BuilderDisclosure } from "./builder-disclosure";
 import { FREE_ROUTER_LABEL, FREE_ROUTER_MODEL, FREE_ROUTER_NOTE, isFreeRouterModel } from "@/lib/agents/free-router";
 import { CREDENTIALS_PAGE_LABEL } from "@/lib/credentials/label";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
@@ -1945,33 +1946,6 @@ function useKnowledgeDocumentSummary(kbId: string | null) {
     error: result?.id === kbId ? result?.error ?? null : null,
     retry: () => setAttempt((previous) => previous + 1),
   };
-}
-
-function BuilderDisclosure({ title, selected, error, unavailable, children }: {
-  title: string;
-  selected: number;
-  error?: string;
-  unavailable?: boolean;
-  children: ReactNode;
-}) {
-  return (
-    <details open={error ? true : undefined} className="group rounded-lg border border-zinc-200 dark:border-zinc-800">
-      <summary className="flex cursor-pointer list-none items-center gap-2 rounded-lg px-3 py-2.5 text-sm text-zinc-800 hover:bg-zinc-50 dark:text-zinc-200 dark:hover:bg-zinc-900 [&::-webkit-details-marker]:hidden">
-        <span className="font-medium">{title}</span>
-        <span className="ml-auto text-xs text-zinc-600 dark:text-zinc-400">
-          {unavailable ? "Unavailable" : `${selected} selected`}
-        </span>
-        <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" className="size-4 group-open:rotate-180">
-          <path d="m4 6 4 4 4-4" />
-        </svg>
-      </summary>
-      <fieldset className="min-w-0 space-y-2 px-3 pb-3 pt-1">
-        <legend className="sr-only">{title}</legend>
-        {error && <p className="text-xs text-red-700 dark:text-red-400">{error}</p>}
-        {children}
-      </fieldset>
-    </details>
-  );
 }
 
 function Field({ label, hint, required, error, children }: {

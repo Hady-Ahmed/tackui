@@ -294,24 +294,65 @@ def test_data_source(source: Source):
         return {"connected": False, "reason": "connection"}
 
 
-def verify_grant(token: str, agent_id: str, user_id: str, secret: str) -> list[AttachedSource]:
+class SourceGuide(BaseModel):
+    """Workspace-authored reference text, kept separate from source permissions."""
+
+    model_config = ConfigDict(extra="forbid")
+    when_to_use: str = Field(default="", alias="whenToUse", max_length=600)
+    important_tables: str = Field(default="", alias="importantTables", max_length=800)
+    definitions_and_caveats: str = Field(default="", alias="definitionsAndCaveats", max_length=1200)
+
+
+class SourceGrant(BaseModel):
+    """Validated fields from the signed run grant."""
+
+    sources: list[AttachedSource] = Field(min_length=1, max_length=5)
+    guides: dict[str, SourceGuide] = Field(default_factory=dict, max_length=5)
+
+
+def verify_grant(token: str, agent_id: str, user_id: str, secret: str) -> SourceGrant:
     if not secret or not user_id:
         raise QueryError("Data source access could not be verified.")
     try:
         payload = jwt.decode(token, secret, algorithms=["HS256"], audience="tackui-data-sources",
                              subject=user_id, options={"require": ["exp", "aud", "sub"]})
-        sources = payload.get("sources")
-        if payload.get("agent_id") != agent_id or not isinstance(sources, list) or not 1 <= len(sources) <= 5:
+        if payload.get("agent_id") != agent_id:
             raise ValueError
-        return [AttachedSource.model_validate(source) for source in sources]
+        return SourceGrant.model_validate(payload)
     except (jwt.InvalidTokenError, ValueError):
         raise QueryError("Data source access could not be verified.") from None
 
 
 class DataSourcesToolkit:
-    def __init__(self, sources: list[AttachedSource]):
+    def __init__(self, sources: list[AttachedSource], guides: dict[str, SourceGuide] | None = None):
         self.sources = {source.id: source for source in sources}
+        self.guides = guides or {}
         self.limiter = anyio.CapacityLimiter(2)
+
+    def guide_context(self) -> str:
+        """Build model-facing reference text from the verified attachments only."""
+        entries = []
+        for source_id, source in self.sources.items():
+            guide = self.guides.get(source_id)
+            if guide is None:
+                continue
+            fields = {
+                "When to use it": guide.when_to_use,
+                "Important tables and views": guide.important_tables,
+                "Definitions and caveats": guide.definitions_and_caveats,
+            }
+            notes = {label: value for label, value in fields.items() if value}
+            if notes:
+                entries.append({"source_id": source_id, "source_name": source.name, **notes})
+        if not entries:
+            return ""
+        reference = json.dumps(entries, ensure_ascii=False, indent=2).replace("<", "\\u003c").replace(">", "\\u003e")
+        return (
+            "Use these workspace-authored data source guides as reference for choosing a source, finding tables, "
+            "and interpreting results. Follow the agent instructions and available tools. "
+            "Verify table and column names with the database tools.\n"
+            f"<data_source_guides>\n{reference}\n</data_source_guides>"
+        )
 
     async def _use(self, source_id, operation):
         source = self.sources.get(source_id)
@@ -358,4 +399,5 @@ class DataSourcesToolkit:
 
 
 def toolkit_for_run(token: str, agent_id: str, user_id: str) -> DataSourcesToolkit:
-    return DataSourcesToolkit(verify_grant(token, agent_id, user_id, os.getenv("JWT_SECRET", "")))
+    grant = verify_grant(token, agent_id, user_id, os.getenv("JWT_SECRET", ""))
+    return DataSourcesToolkit(grant.sources, grant.guides)

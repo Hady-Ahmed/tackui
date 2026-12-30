@@ -4,7 +4,7 @@ import { AgentosError } from "@/lib/agents/builder";
 import { canManageAgents, getCurrentUser } from "@/lib/auth/context";
 import { UnsafeUrlError } from "@/lib/net/safe-fetch";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
-import type { DataSourceInput, DataSourceSummary } from "./contract";
+import type { DataSourceGuide, DataSourceInput, DataSourceSummary } from "./contract";
 import { probeDataSource, validateDataSourceEndpoint } from "./service";
 import { getDataSource, loadDataSource } from "./store";
 
@@ -12,11 +12,12 @@ export function sourceError(error: string, status: number) {
   return NextResponse.json({ error }, { status });
 }
 
-export function summarizeSource(source: Pick<DataSourceInput, "name" | "settings"> & { id: string }, showSettings: boolean): DataSourceSummary {
+export function summarizeSource(source: Pick<DataSourceInput, "name" | "settings"> & { id: string; guide: DataSourceGuide | null }, showSettings: boolean): DataSourceSummary {
   return {
     id: source.id,
     name: source.name,
     engine: source.settings.engine,
+    ...(source.guide ? { guide: source.guide } : {}),
     ...(showSettings ? { settings: source.settings } : {}),
   };
 }

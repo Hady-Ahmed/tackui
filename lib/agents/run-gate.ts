@@ -540,7 +540,12 @@ export async function resolveBuilderRequirements(
         throw new Error("Data source unavailable.");
       }
       if (!checkOnly) {
-        const grant = jwt.sign({ agent_id: agent.remoteAgentId, sources: sources.map(({ id, name, settings, secret }) => ({ id, name, settings, secret })) }, AGENTOS_JWT_SECRET, {
+        const guides = Object.fromEntries(sources.flatMap(({ id, guide }) => guide ? [[id, guide]] : []));
+        const grant = jwt.sign({
+          agent_id: agent.remoteAgentId,
+          sources: sources.map(({ id, name, settings, secret }) => ({ id, name, settings, secret })),
+          ...(Object.keys(guides).length ? { guides } : {}),
+        }, AGENTOS_JWT_SECRET, {
           algorithm: "HS256", audience: "tackui-data-sources", subject: user.id, expiresIn: "2m",
         });
         contextItems.push({ description: DATA_SOURCE_DEP, value: grant });

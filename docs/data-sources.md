@@ -21,11 +21,22 @@ Permissions on tables, views, columns, and materialized views are configured on 
 
 **Edit** a source to retest settings or rotate its credential. A blank credential preserves the saved value when the settings are unchanged. Saving rechecks the connection. Removing a source invalidates future runs for agents still attached to it. An author can detach it in the builder and save the agent. Catalog publication keeps workspace connections private to the original agent.
 
+## Add a source guide
+
+After saving a connection, select **Add guide** beside the source. Fill in any sections that help agents choose, query, or interpret its data.
+
+- **When to use it** describes the questions the source can answer, such as daily production totals by well or field.
+- **Important tables and views** lists the main objects by their schema-qualified names. Include the grain or join keys where they matter.
+- **Definitions and caveats** records units, business definitions, refresh timing, and gaps. For example, today's volumes may be provisional and gas volumes may be reported in Mcf.
+
+Workspace members can read the guide. Keep connection credentials out of it. Select **Edit guide** to update it even when the database is offline. Clear all three fields and save to remove it. Agent authors can open **Preview guide** beside a source in the builder before attaching it. Each chat run receives the latest saved guide for every attached source before the model chooses a tool. Editing a guide takes effect on the next run without resaving the agent.
+
 ## Runtime and storage
 
-- The `data_sources` store is scoped to `org_id`. Credentials use the application's encryption-at-rest mechanism and are write-only in the API. Members receive source names and engine labels. Management responses also contain connection settings.
+- The `data_sources` store is scoped to `org_id`. Credentials use the application's encryption-at-rest mechanism and are write-only in the API. Members receive source names, engine labels, and any guides. Management responses also contain connection settings.
 - Builder-agent rows hold source IDs in `agents.data_source_ids`. Create and update validate them against the active workspace. Catalog recipes and AgentOS component definitions carry no source connection details.
 - The run gate resolves current workspace credentials and signs a short-lived grant for the authenticated runner and AgentOS component. The registry strips browser-supplied grants. The AgentOS data-source endpoint verifies the grant before attaching tools, and the reserved grant is excluded from AG-UI output and history. If TackUI and AgentOS deploy separately, deploy the AgentOS endpoint before enabling workspace setup.
+- Guide text travels in an optional claim keyed by attached source IDs. AgentOS builds model context from that text and the source names and IDs. Database grants continue to govern access. Older AgentOS versions that support data sources ignore the optional guide claim until upgraded.
 - AgentOS exposes `list_data_relations`, `describe_data_relation`, and `query_data_source`. It compiles structured filters, joins, aggregates, and sorting into parameterized reads through SQLAlchemy. Reads have connection and query timeouts and enforce row and result-size bounds. Results say when they were truncated.
 - In hosted deployments, PostgreSQL, MySQL, and SQL Server must resolve to public addresses and present a trusted TLS certificate. TackUI validates the submitted endpoint, and AgentOS resolves and pins the address at the database socket. Snowflake derives its endpoint from the account identifier. On self-hosted deployments, set `ALLOW_PRIVATE_ENDPOINTS=true` on both services to intentionally permit private sources. Use a trusted certificate where possible. The toggle in the form applies to self-host deployments with that opt-in.
 
@@ -34,6 +45,7 @@ Permissions on tables, views, columns, and materialized views are configured on 
 - `GET /api/data-sources` lists workspace connections.
 - `POST /api/data-sources` and `POST /api/data-sources/test` validate and test a draft for a workspace admin. Only the create route saves it.
 - `PATCH /api/data-sources/[id]` and `DELETE /api/data-sources/[id]` update or remove a workspace connection for an admin.
+- `PATCH /api/data-sources/[id]/guide` replaces or clears a source guide for an admin without probing the connection.
 - `POST /platform/data-sources/test` is the AgentOS service-only probe. The same connection adapter is used for the probe and chat tools.
 
 For each engine, check a real connection with a read-only login that has one readable table, one readable view, and one withheld relation. Verify discovery, describe, a grouped query, and removal or credential rotation. Use a reporting copy or synthetic data for this check.

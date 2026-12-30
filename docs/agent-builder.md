@@ -1356,7 +1356,7 @@ The builder’s **Apps** section selects Composio apps for a chat agent. Connect
 
 ## Data sources
 
-Workspace admins connect databases from **Data sources**. The builder's **Data sources** picker attaches a saved connection to an agent by ID. The run gate verifies the attachment in the current workspace, and AgentOS adds the shared database discovery and read tools for that run. See [Data sources](data-sources.md).
+Workspace admins connect databases from **Data sources** and can write optional guides for them. The builder's **Data sources** picker can preview a guide and attaches a saved connection to an agent by ID. The run gate verifies the attachment in the current workspace. AgentOS adds the shared database discovery and read tools and gives the model any saved source guides as reference before its first tool call. See [Data sources](data-sources.md).
 
 ## MCP servers — `lib/connectors/connector-store.ts`
 
