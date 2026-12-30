@@ -102,6 +102,39 @@ describe("ToolRenders", () => {
     expect(screen.getByRole("status").textContent).toContain("Rows 1–4 of 4");
   });
 
+  it("zooms to a dragged range, switches to panning, and can select another range", () => {
+    renderResult({
+      source: "Reporting",
+      columns: ["c0_well", "c1_oil"],
+      rows: Array.from({ length: 12 }, (_, row) => ({ c0_well: `Well ${row + 1}`, c1_oil: row * 2 })),
+      truncated: false,
+      chart: { kind: "bar", title: "Production by well", x: "c0_well", series: ["c1_oil"] },
+    }, "query_data_source");
+
+    const plot = screen.getByRole("img", { name: "Bar chart" });
+    vi.spyOn(plot, "getBoundingClientRect").mockReturnValue(DOMRect.fromRect({ width: 474, height: 260 }));
+    Object.defineProperty(plot, "setPointerCapture", { value: vi.fn() });
+    const range = screen.getByRole("button", { name: "Select zoom range" });
+    const pan = screen.getByRole("button", { name: "Pan" });
+    expect(range.getAttribute("aria-pressed")).toBe("true");
+    expect(pan.hasAttribute("disabled")).toBe(true);
+    const drag = (from: number, to: number) => {
+      fireEvent.pointerDown(plot, { button: 0, pointerId: 1, clientX: from, clientY: 100 });
+      fireEvent.pointerMove(plot, { pointerId: 1, clientX: to, clientY: 100 });
+      fireEvent.pointerUp(plot, { pointerId: 1, clientX: to, clientY: 100 });
+    };
+    drag(160, 260);
+    expect(screen.getByRole("status").textContent).toContain("Rows 4–6 of 12");
+    expect(pan.getAttribute("aria-pressed")).toBe("true");
+    drag(360, 160);
+    expect(screen.getByRole("status").textContent).toContain("Rows 5–8 of 12");
+    fireEvent.click(range);
+    drag(260, 160);
+    expect(screen.getByRole("status").textContent).toContain("Row 6 of 12");
+    expect(pan.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getAllByRole("row")).toHaveLength(13);
+  });
+
   it("keeps the downloadable table when the backend reports an unsuitable chart", () => {
     renderResult({
       source: "Reporting",

@@ -2,13 +2,39 @@
 
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { useTheme } from "@/lib/theme";
-import { moveChartView, viewRows, type ChartView } from "@/lib/tools/chart-view";
+import { moveChartView, selectChartRange, viewRows, type ChartView } from "@/lib/tools/chart-view";
 import { chartNumber, queryCellText, type QueryChartSpec, type QueryResult } from "@/lib/tools/query-result";
 import { chartColors, chartExportCanvas, chartHeight, chartPlot, paintQueryChart } from "./query-chart-canvas";
 
 type Point = { x: number; y: number };
+type Selection = { start: number; end: number };
 
 export const chartButton = "inline-flex min-h-9 items-center rounded-md border border-zinc-300 px-2.5 py-1 text-xs font-medium text-zinc-800 enabled:cursor-pointer enabled:hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-100 dark:enabled:hover:bg-zinc-800";
+
+const controlIcons = {
+  zoomIn: "M11 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0Zm-1 3 4 4M5.5 8h3M7 6.5v3",
+  zoomOut: "M11 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0Zm-1 3 4 4M5.5 8h3",
+  reset: "M2.5 7A5.5 5.5 0 1 1 4 12m-1.5-8.5V7H6",
+  select: "M2 5V2h3m6 0h3v3m0 6v3h-3m-6 0H2v-3m3-3h6M8 5v6",
+  pan: "M8 2v12M2 8h12M6 4l2-2 2 2M6 12l2 2 2-2M4 6 2 8l2 2m8-4 2 2-2 2",
+};
+
+function ChartControl({ icon, label, disabled, pressed, onClick }: {
+  icon: keyof typeof controlIcons;
+  label: string;
+  disabled: boolean;
+  pressed?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button type="button" aria-label={label} title={label} aria-pressed={pressed} disabled={disabled} onClick={onClick}
+      className="grid size-9 place-items-center rounded-md text-zinc-700 enabled:cursor-pointer enabled:hover:bg-zinc-100 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-600 disabled:opacity-40 aria-pressed:bg-blue-100 aria-pressed:text-blue-800 dark:text-zinc-200 dark:enabled:hover:bg-zinc-800 dark:focus-visible:outline-blue-400 dark:aria-pressed:bg-blue-950 dark:aria-pressed:text-blue-300">
+      <svg aria-hidden="true" viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+        <path d={controlIcons[icon]} />
+      </svg>
+    </button>
+  );
+}
 
 export function downloadQueryFile(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
@@ -29,8 +55,11 @@ export function QueryChart({ chart, rows, labels }: {
   const helpId = useId();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const pointers = useRef(new Map<number, Point>());
+  const selectionStart = useRef<{ id: number; fraction: number } | null>(null);
   const [width, setWidth] = useState(0);
   const [view, setView] = useState<ChartView>({ start: 0, count: rows.length });
+  const [selectMode, setSelectMode] = useState(false);
+  const [selection, setSelection] = useState<Selection>();
   const [visible, setVisible] = useState(() => chart.series.map(() => true));
   const [hover, setHover] = useState<{ point: Point; row: number }>();
   const [exportFailed, setExportFailed] = useState(false);
@@ -43,6 +72,9 @@ export function QueryChart({ chart, rows, labels }: {
   const categories = useMemo(() => rows.map((row) => queryCellText(row[chart.x])), [chart.x, rows]);
   const { first, last } = viewRows(view, total);
   const canPan = view.count < total;
+  const canZoomIn = view.count > 1;
+  const selecting = canZoomIn && (!canPan || selectMode);
+  const plot = chartPlot(width);
 
   useLayoutEffect(() => {
     const canvas = canvasRef.current;
@@ -71,10 +103,12 @@ export function QueryChart({ chart, rows, labels }: {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const onWheel = (event: WheelEvent) => {
+      if (pointers.current.size || event.deltaY === 0 || (event.deltaY < 0 ? !canZoomIn : !canPan)) return;
       const bounds = canvas.getBoundingClientRect();
       const plot = chartPlot(bounds.width);
       const anchor = (event.clientX - bounds.left - plot.left) / plot.width;
-      if (anchor < 0 || anchor > 1 || event.deltaY === 0) return;
+      const y = event.clientY - bounds.top;
+      if (anchor < 0 || anchor > 1 || y < plot.top || y > plot.bottom) return;
       event.preventDefault();
       const units = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1;
       const exponent = Math.max(-1, Math.min(1, event.deltaY * units * 0.004));
@@ -83,35 +117,79 @@ export function QueryChart({ chart, rows, labels }: {
     };
     canvas.addEventListener("wheel", onWheel, { passive: false });
     return () => canvas.removeEventListener("wheel", onWheel);
-  }, [total]);
+  }, [total, canPan, canZoomIn]);
 
-  function pointInCanvas(event: ReactPointerEvent<HTMLCanvasElement>): Point {
+  function pointerPosition(event: ReactPointerEvent<HTMLCanvasElement>) {
     const bounds = event.currentTarget.getBoundingClientRect();
-    return { x: event.clientX - bounds.left, y: event.clientY - bounds.top };
+    const plot = chartPlot(bounds.width);
+    const point = { x: event.clientX - bounds.left, y: event.clientY - bounds.top };
+    const fraction = (x: number) => (x - plot.left) / plot.width;
+    const anchor = fraction(point.x);
+    return { point, plot, fraction, anchor, inside: anchor >= 0 && anchor < 1 && point.y >= plot.top && point.y <= plot.bottom };
+  }
+
+  function startPointer(event: ReactPointerEvent<HTMLCanvasElement>) {
+    if (total < 2 || event.button !== 0 || pointers.current.size >= 2) return;
+    const { point, anchor, inside } = pointerPosition(event);
+    if (!inside) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    if (pointers.current.size) {
+      selectionStart.current = null;
+      setSelection(undefined);
+    } else if (selecting) {
+      selectionStart.current = { id: event.pointerId, fraction: anchor };
+    }
+    pointers.current.set(event.pointerId, point);
+    setHover(undefined);
   }
 
   function movePointer(event: ReactPointerEvent<HTMLCanvasElement>) {
-    const point = pointInCanvas(event);
-    const plot = chartPlot(event.currentTarget.getBoundingClientRect().width);
-    const fraction = (x: number) => (x - plot.left) / plot.width;
+    const { point, fraction, anchor, inside } = pointerPosition(event);
     const previous = pointers.current.get(event.pointerId);
     if (previous) {
+      pointers.current.set(event.pointerId, point);
+      if (selectionStart.current?.id === event.pointerId) {
+        setSelection({ start: selectionStart.current.fraction, end: Math.max(0, Math.min(1, anchor)) });
+        return;
+      }
       const other = Array.from(pointers.current.entries()).find(([id]) => id !== event.pointerId)?.[1];
       const oldDistance = other ? Math.hypot(previous.x - other.x, previous.y - other.y) : 1;
       const newDistance = other ? Math.hypot(point.x - other.x, point.y - other.y) : 1;
       const from = fraction(other ? (previous.x + other.x) / 2 : previous.x);
       const to = fraction(other ? (point.x + other.x) / 2 : point.x);
       const scale = Math.max(1, oldDistance) / Math.max(1, newDistance);
-      pointers.current.set(event.pointerId, point);
       setView((current) => moveChartView(current, total, scale, from, to));
       return;
     }
-    const relative = fraction(point.x);
-    if (relative < 0 || relative >= 1 || point.y < plot.top || point.y > plot.bottom || !visible.some(Boolean)) {
+    if (pointers.current.size || !inside || !visible.some(Boolean)) {
       setHover(undefined);
       return;
     }
-    setHover({ point, row: Math.min(total - 1, Math.floor(view.start + relative * view.count)) });
+    setHover({ point, row: Math.min(total - 1, Math.floor(view.start + anchor * view.count)) });
+  }
+
+  function clearPointer(id: number) {
+    pointers.current.delete(id);
+    if (selectionStart.current?.id !== id) return;
+    selectionStart.current = null;
+    setSelection(undefined);
+  }
+
+  function finishPointer(event: ReactPointerEvent<HTMLCanvasElement>) {
+    const start = selectionStart.current;
+    if (start?.id === event.pointerId) {
+      const { anchor, plot } = pointerPosition(event);
+      if (Math.abs(anchor - start.fraction) * plot.width >= 8) {
+        setView((current) => selectChartRange(current, total, start.fraction, anchor));
+        setSelectMode(false);
+      }
+    }
+    clearPointer(event.pointerId);
+  }
+
+  function changeDragMode(select: boolean) {
+    setSelectMode(select && canPan);
+    setHover(undefined);
   }
 
   function zoom(scale: number) {
@@ -121,6 +199,7 @@ export function QueryChart({ chart, rows, labels }: {
 
   function reset() {
     setView({ start: 0, count: total });
+    setSelectMode(false);
     setHover(undefined);
   }
 
@@ -147,24 +226,35 @@ export function QueryChart({ chart, rows, labels }: {
         <button type="button" className={chartButton} onClick={exportPng} disabled={!width}>Download PNG</button>
       </div>
       {exportFailed && <p role="alert" className="mt-1 text-xs text-red-700 dark:text-red-300">Could not download the chart image. Try again.</p>}
-      <div className="relative mt-3 overflow-hidden rounded-md border border-zinc-200 dark:border-zinc-800">
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+        <div className="flex items-center gap-1">
+          <div role="group" aria-label="Chart zoom controls" className="flex items-center">
+            <ChartControl icon="zoomIn" label="Zoom in" disabled={!canZoomIn} onClick={() => zoom(0.7)} />
+            <ChartControl icon="zoomOut" label="Zoom out" disabled={!canPan} onClick={() => zoom(1 / 0.7)} />
+            <ChartControl icon="reset" label="Reset view" disabled={!canPan} onClick={reset} />
+          </div>
+          <div role="group" aria-label="Chart drag mode" className="flex items-center border-s border-zinc-200 ps-1 dark:border-zinc-700">
+            <ChartControl icon="select" label="Select zoom range" disabled={!canZoomIn} pressed={selecting} onClick={() => changeDragMode(true)} />
+            <ChartControl icon="pan" label="Pan" disabled={!canPan} pressed={canPan && !selecting} onClick={() => changeDragMode(false)} />
+          </div>
+        </div>
+        <output aria-live="polite" className="text-xs text-zinc-500 dark:text-zinc-400">
+          {first === last ? `Row ${first + 1}` : `Rows ${first + 1}–${last + 1}`} of {total}
+        </output>
+      </div>
+      <div className="relative mt-2 overflow-hidden rounded-md border border-zinc-200 dark:border-zinc-800">
         <canvas
           ref={canvasRef}
           role="img"
           aria-label={chart.kind === "bar" ? "Bar chart" : "Line chart"}
-          aria-describedby={helpId}
+          aria-describedby={total > 1 ? helpId : undefined}
           tabIndex={0}
-          className={`block h-[260px] w-full touch-none focus-visible:outline-2 focus-visible:-outline-offset-2 ${canPan ? "cursor-grab active:cursor-grabbing" : "cursor-crosshair"}`}
-          onPointerDown={(event) => {
-            if (event.button !== 0 || pointers.current.size >= 2) return;
-            event.currentTarget.setPointerCapture(event.pointerId);
-            pointers.current.set(event.pointerId, pointInCanvas(event));
-            setHover(undefined);
-          }}
+          className={`block h-[260px] w-full touch-pan-y focus-visible:outline-2 focus-visible:-outline-offset-2 ${selecting ? "cursor-crosshair" : canPan ? "cursor-grab active:cursor-grabbing" : ""}`}
+          onPointerDown={startPointer}
           onPointerMove={movePointer}
-          onPointerUp={(event) => pointers.current.delete(event.pointerId)}
-          onPointerCancel={(event) => pointers.current.delete(event.pointerId)}
-          onLostPointerCapture={(event) => pointers.current.delete(event.pointerId)}
+          onPointerUp={finishPointer}
+          onPointerCancel={(event) => clearPointer(event.pointerId)}
+          onLostPointerCapture={(event) => clearPointer(event.pointerId)}
           onPointerLeave={() => setHover(undefined)}
           onKeyDown={(event) => {
             switch (event.key) {
@@ -189,9 +279,28 @@ export function QueryChart({ chart, rows, labels }: {
                 event.preventDefault();
                 reset();
                 break;
+              case "Escape": {
+                const start = selectionStart.current;
+                if (start) {
+                  clearPointer(start.id);
+                  event.currentTarget.releasePointerCapture(start.id);
+                }
+                changeDragMode(false);
+                break;
+              }
             }
           }}
         />
+        {selection && (
+          <div aria-hidden="true" className="pointer-events-none absolute border-x border-blue-500 bg-blue-500/20 dark:border-blue-400 dark:bg-blue-400/25"
+            style={{
+              left: plot.left + Math.min(selection.start, selection.end) * plot.width,
+              top: plot.top,
+              width: Math.abs(selection.end - selection.start) * plot.width,
+              height: plot.bottom - plot.top,
+            }}
+          />
+        )}
         {hover && (
           <div
             role="tooltip"
@@ -224,17 +333,11 @@ export function QueryChart({ chart, rows, labels }: {
           </button>
         ))}
       </div>
-      <div className="mt-2 flex flex-wrap items-center gap-1.5">
-        <button type="button" className={chartButton} disabled={view.count <= 1} onClick={() => zoom(0.7)}>Zoom in</button>
-        <button type="button" className={chartButton} disabled={!canPan} onClick={() => zoom(1 / 0.7)}>Zoom out</button>
-        <button type="button" className={chartButton} disabled={!canPan} onClick={reset}>Reset view</button>
-        <output aria-live="polite" className="ml-auto text-xs text-zinc-500 dark:text-zinc-400">
-          Rows {first + 1}–{last + 1} of {total}
-        </output>
-      </div>
-      <p id={helpId} className="mt-2 text-xs text-zinc-500 dark:text-zinc-400">
-        Scroll or pinch to zoom. Drag or use arrow keys to pan.
-      </p>
+      {total > 1 && (
+        <p id={helpId} className="mt-2 text-xs text-zinc-500 dark:text-zinc-400">
+          {selecting ? "Drag across the plot to zoom into a range." : "Drag or use arrow keys to pan."} Scroll or pinch to zoom.
+        </p>
+      )}
     </figure>
   );
 }

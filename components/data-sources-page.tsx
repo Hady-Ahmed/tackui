@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import Link from "next/link";
 import { BackToChat } from "@/components/back-to-chat";
 import { ConfirmDialog } from "@/components/confirm-dialog";
@@ -301,9 +301,10 @@ export function DataSourcesPage({ openCreate = false, returnTo }: { openCreate?:
     if (editor && data?.canManage) editorTarget.current?.scrollIntoView?.({ block: "nearest" });
   }, [editor, data?.canManage]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (editor || !restoreFocus.current) return;
-    const target = returnFocus.current ?? addButton.current;
+    const trigger = returnFocus.current;
+    const target = trigger?.isConnected && !trigger.disabled ? trigger : addButton.current;
     target?.focus();
     returnFocus.current = null;
     restoreFocus.current = false;

@@ -29,13 +29,13 @@ After saving a connection, select **Add guide** beside the source. Fill in any s
 - **Important tables and views** lists the main objects by their schema-qualified names. Include the grain or join keys where they matter.
 - **Definitions and caveats** records units, business definitions, refresh timing, and gaps. For example, today's volumes may be provisional and gas volumes may be reported in Mcf.
 
-Workspace members can read the guide. Keep connection credentials out of it. Select **Edit guide** to update it even when the database is offline. Clear all three fields and save to remove it. Agent authors can open **Preview guide** beside a source in the builder before attaching it. Each chat run receives the latest saved guide for every attached source before the model chooses a tool. Editing a guide takes effect on the next run without resaving the agent.
+Workspace members can read the guide. Keep connection credentials out of it. Select **Edit guide** to update it even when the database is offline. Clear all three fields and save to remove it. Closing the guide editor returns keyboard focus to **Add guide** or **Edit guide** on that source. Agent authors can open **Preview guide** beside a source in the builder before attaching it. Each chat run receives the latest saved guide for every attached source before the model chooses a tool. Editing a guide takes effect on the next run without resaving the agent.
 
 ## Chart results in Chat
 
 Ask an attached agent “Show me a table and a bar chart.” If the agent has several possible datasets, name the relation and measures you want. Ask for a line chart to show a trend. The chart and its table appear together in the conversation. Categories follow the query's row order, and missing values leave gaps in a series.
 
-Hover over the plot to see row values. Scroll or pinch to zoom horizontally, then drag to pan. The **Zoom in**, **Zoom out**, and **Reset view** buttons also work with the keyboard. With the plot focused, use the arrow keys to pan. Select a series in the legend to show or hide it.
+Hover over the plot to see row values. Drag across the plot to select a range of rows and zoom into it. Once zoomed in, drag to pan. Choose **Select zoom range** in the toolbar to highlight a smaller range, or use the scroll wheel, pinch gesture, or **Zoom in** and **Zoom out** controls. **Reset view** fits all returned rows. With the plot focused, use the arrow keys to pan. Select a series in the legend to show or hide it.
 
 **Download PNG** saves the current view and visible series. **Download CSV** exports every returned row and column in query order, including rows outside the current view and columns for hidden series. The table indicates when the database result was truncated. Text that spreadsheets could interpret as a formula is exported as literal text.
 

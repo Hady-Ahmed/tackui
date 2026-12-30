@@ -87,11 +87,15 @@ describe("workspace data source setup", () => {
     const edit = screen.getByRole("button", { name: "Edit guide for Production reporting" });
     expect(document.activeElement).toBe(edit);
     fireEvent.click(edit);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(document.activeElement).toBe(edit);
+    fireEvent.click(edit);
     const savedField = screen.getByRole("textbox", { name: "When to use it" });
     expect(savedField).toHaveProperty("value", "Daily well volumes");
     fireEvent.change(savedField, { target: { value: "" } });
     fireEvent.click(screen.getByRole("button", { name: "Save guide" }));
-    expect(await screen.findByRole("button", { name: "Add guide for Production reporting" })).toBeTruthy();
+    expect(await screen.findByRole("status")).toHaveProperty("textContent", "Guide cleared for Production reporting.");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Add guide for Production reporting" }));
     expect(fetcher).toHaveBeenCalledTimes(3);
   });
 });
