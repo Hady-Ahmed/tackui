@@ -6,7 +6,8 @@ import { BackToChat } from "@/components/back-to-chat";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { extractErrorMessage } from "@/components/builder/builder-config";
 import {
-  DATA_SOURCE_ENGINES, testDataSourceSchema, type DataSourceEngine, type DataSourceSettings, type DataSourceSummary,
+  DATA_SOURCE_ENGINES, DATA_SOURCE_GUIDE_FIELDS, dataSourceGuideFields, dataSourceGuideSchema,
+  testDataSourceSchema, type DataSourceEngine, type DataSourceSettings, type DataSourceSummary,
 } from "@/lib/data-sources/contract";
 
 export interface DataSourcesResponse {
@@ -199,17 +200,88 @@ function SourceEditor({ source, allowPrivate, onSaved, onCancel }: {
   );
 }
 
+const guideExamples = {
+  whenToUse: "Use for daily oil and gas volumes by well or field.",
+  importantTables: "reporting.daily_production — one row per well per day. Join reporting.wells on well_id for field names.",
+  definitionsAndCaveats: "Oil is in barrels. Gas is in Mcf. The current day is incomplete until the next morning.",
+};
+
+function SourceGuideEditor({ source, onSaved, onCancel }: {
+  source: DataSourceSummary;
+  onSaved: (source: DataSourceSummary) => void;
+  onCancel: () => void;
+}) {
+  const [guide, setGuide] = useState(source.guide ?? dataSourceGuideSchema.parse({}));
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const firstField = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => firstField.current?.focus(), []);
+
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    if (saving) return;
+    setError(null);
+    const parsed = dataSourceGuideSchema.safeParse(guide);
+    if (!parsed.success) {
+      setError("Check the guide text and field lengths, then try again.");
+      return;
+    }
+    setSaving(true);
+    try {
+      const response = await fetch(`/api/data-sources/${source.id}/guide`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(parsed.data),
+      });
+      const result = await response.json().catch(() => null);
+      if (response.ok) onSaved(result);
+      else setError(extractErrorMessage(result, "Couldn’t save the source guide. Try again."));
+    } catch {
+      setError("Couldn’t reach TackUI. Check your connection and try again.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <section aria-labelledby="guide-editor" className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-900 sm:p-6">
+      <h2 id="guide-editor" className="break-words text-lg font-semibold">Source guide for {source.name}</h2>
+      <p className={`mt-1 max-w-xl ${muted}`}>Agents receive this guide whenever they run with this source attached. Workspace members can view it. Keep credentials out of the guide.</p>
+      <form onSubmit={save} className="mt-5 space-y-4">
+        <fieldset disabled={saving} className="grid gap-4">
+          {dataSourceGuideFields.map((field) => (
+            <Field key={field} label={DATA_SOURCE_GUIDE_FIELDS[field].label}>
+              <textarea className={`${input} resize-y font-normal placeholder:text-zinc-500 dark:placeholder:text-zinc-400`}
+                ref={field === "whenToUse" ? firstField : undefined}
+                rows={field === "whenToUse" ? 3 : 4} maxLength={DATA_SOURCE_GUIDE_FIELDS[field].maxLength} placeholder={guideExamples[field]}
+                value={guide[field]} onChange={(event) => setGuide({ ...guide, [field]: event.target.value })} />
+            </Field>
+          ))}
+        </fieldset>
+        <p className={muted}>{source.guide ? "Leave any section blank. To remove the guide, clear all three sections and save." : "Fill in any sections that would help an agent use this source."}</p>
+        {error && <p role="alert" className={errorStyle}>{error}</p>}
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="submit" disabled={saving} className={primary}>{saving ? "Saving…" : "Save guide"}</button>
+          <button type="button" onClick={onCancel} disabled={saving} className={secondary}>Cancel</button>
+        </div>
+      </form>
+    </section>
+  );
+}
+
+type Editor = { kind: "connection"; source?: DataSourceSummary } | { kind: "guide"; source: DataSourceSummary };
+
 export function DataSourcesPage({ openCreate = false, returnTo }: { openCreate?: boolean; returnTo?: string }) {
   const [data, setData] = useState<DataSourcesResponse | null>(null);
-  const [editor, setEditor] = useState<DataSourceSummary | "new" | null>(openCreate ? "new" : null);
+  const [editor, setEditor] = useState<Editor | null>(openCreate ? { kind: "connection" } : null);
   const [remove, setRemove] = useState<DataSourceSummary | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ message: string; warning?: boolean } | null>(null);
   const editorTarget = useRef<HTMLDivElement>(null);
   const addButton = useRef<HTMLButtonElement>(null);
-  const editButtons = useRef(new Map<string, HTMLButtonElement>());
-  const returnFocus = useRef<string | null>(null);
+  const returnFocus = useRef<HTMLButtonElement | null>(null);
+  const restoreFocus = useRef(openCreate);
 
   const refresh = useCallback((signal?: AbortSignal) => fetchDataSources(signal)
     .then((next) => {
@@ -230,14 +302,23 @@ export function DataSourcesPage({ openCreate = false, returnTo }: { openCreate?:
   }, [editor, data?.canManage]);
 
   useEffect(() => {
-    if (editor || !returnFocus.current) return;
-    const target = editButtons.current.get(returnFocus.current) ?? addButton.current;
+    if (editor || !restoreFocus.current) return;
+    const target = returnFocus.current ?? addButton.current;
     target?.focus();
     returnFocus.current = null;
+    restoreFocus.current = false;
   }, [editor]);
 
-  function closeEditor() {
-    returnFocus.current = editor === "new" ? "new" : editor?.id ?? null;
+  function openEditor(next: Editor, trigger: HTMLButtonElement | null) {
+    returnFocus.current = trigger;
+    restoreFocus.current = true;
+    setNotice(null);
+    setEditor(next);
+  }
+
+  function saveSource(source: DataSourceSummary, nextNotice: NonNullable<typeof notice>) {
+    setData((previous) => previous && { ...previous, sources: [...previous.sources.filter((row) => row.id !== source.id), source].sort((a, b) => a.name.localeCompare(b.name)) });
+    setNotice(nextNotice);
     setEditor(null);
   }
 
@@ -268,7 +349,7 @@ export function DataSourcesPage({ openCreate = false, returnTo }: { openCreate?:
             <h1 className="text-2xl font-semibold tracking-tight">Data sources</h1>
             <p className={`mt-2 max-w-lg ${muted}`}>Connect workspace databases so agents can answer questions using the data those connections can read.</p>
           </div>
-          {data?.canManage && !editor && <button ref={addButton} type="button" className={primary} onClick={() => { setNotice(null); setEditor("new"); }}>Add data source</button>}
+          {data?.canManage && !editor && <button ref={addButton} type="button" className={primary} onClick={() => openEditor({ kind: "connection" }, null)}>Add data source</button>}
         </header>
         {error && <div role="alert" className={errorStyle}>{error} <button type="button" className="ml-1 font-semibold underline" onClick={() => void refresh()}>Refresh</button></div>}
         {notice && <p role="status" className={notice.warning
@@ -287,9 +368,11 @@ export function DataSourcesPage({ openCreate = false, returnTo }: { openCreate?:
                       <p className={muted}>{DATA_SOURCE_ENGINES[source.engine].label}</p>
                     </div>
                     {data.canManage && (
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button type="button" aria-label={`${source.guide ? "Edit" : "Add"} guide for ${source.name}`} className={secondary} disabled={editor !== null}
+                          onClick={(event) => openEditor({ kind: "guide", source }, event.currentTarget)}>{source.guide ? "Edit guide" : "Add guide"}</button>
                         <button type="button" aria-label={`Edit ${source.name}`} className={secondary} disabled={editor !== null}
-                          ref={(button) => { if (button) editButtons.current.set(source.id, button); else editButtons.current.delete(source.id); }} onClick={() => { setNotice(null); setEditor(source); }}>Edit</button>
+                          onClick={(event) => openEditor({ kind: "connection", source }, event.currentTarget)}>Edit</button>
                         <button type="button" aria-label={`Remove ${source.name}`} disabled={editor !== null} className="rounded-lg px-3 py-2.5 text-sm text-red-700 hover:bg-red-50 disabled:opacity-50 dark:text-red-300 dark:hover:bg-red-950/50" onClick={() => setRemove(source)}>Remove</button>
                       </div>
                     )}
@@ -308,14 +391,16 @@ export function DataSourcesPage({ openCreate = false, returnTo }: { openCreate?:
         )}
         {editor && data?.canManage && (
           <div ref={editorTarget}>
-            <SourceEditor key={editor === "new" ? "new" : editor.id} source={editor === "new" ? undefined : editor}
-              allowPrivate={data.allowPrivate} onCancel={closeEditor} onSaved={({ hasReadableObjects, ...source }) => {
-                setData((previous) => previous && { ...previous, sources: [...previous.sources.filter((row) => row.id !== source.id), source].sort((a, b) => a.name.localeCompare(b.name)) });
-                setNotice(hasReadableObjects
-                  ? { message: `${source.name} is ready to attach in the agent builder.` }
-                  : { message: `${source.name} was saved. Ask the database owner to check the login’s grants before attaching it.`, warning: true });
-                closeEditor();
+            {editor.kind === "guide" ? (
+              <SourceGuideEditor source={editor.source} onCancel={() => setEditor(null)} onSaved={(source) => {
+                saveSource(source, { message: source.guide ? `Guide saved for ${source.name}.` : `Guide cleared for ${source.name}.` });
               }} />
+            ) : (
+              <SourceEditor source={editor.source} allowPrivate={data.allowPrivate} onCancel={() => setEditor(null)}
+                onSaved={({ hasReadableObjects, ...source }) => saveSource(source, hasReadableObjects
+                  ? { message: `${source.name} is ready to attach in the agent builder.` }
+                  : { message: `${source.name} was saved. Ask the database owner to check the login’s grants before attaching it.`, warning: true })} />
+            )}
           </div>
         )}
         {remove && (

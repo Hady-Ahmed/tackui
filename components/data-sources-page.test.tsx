@@ -60,7 +60,38 @@ describe("workspace data source setup", () => {
     })));
     render(<DataSourcesPage openCreate />);
     expect(await screen.findByText("Company warehouse")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /edit company warehouse|add data source/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /edit company warehouse|add data source|add guide/i })).toBeNull();
     expect(screen.getByText(/ask a workspace admin/i)).toBeTruthy();
+  });
+
+  it("lets an admin add, edit, and clear a guide without opening the connection form", async () => {
+    const source = { id: "reporting", name: "Production reporting", engine: "postgres" };
+    const fetcher = vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+      if (init?.method === "PATCH") {
+        expect(url).toBe("/api/data-sources/reporting/guide");
+        const guide = JSON.parse(String(init.body));
+        expect(guide).toEqual({ whenToUse: guide.whenToUse, importantTables: "", definitionsAndCaveats: "" });
+        return Response.json(guide.whenToUse ? { ...source, guide } : source);
+      }
+      return Response.json({ sources: [source], canManage: true, allowPrivate: false });
+    });
+    vi.stubGlobal("fetch", fetcher);
+    render(<DataSourcesPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Add guide for Production reporting" }));
+    const field = screen.getByRole("textbox", { name: "When to use it" });
+    expect(document.activeElement).toBe(field);
+    expect(screen.queryByLabelText(/password/i)).toBeNull();
+    fireEvent.change(field, { target: { value: "  Daily well volumes  " } });
+    fireEvent.click(screen.getByRole("button", { name: "Save guide" }));
+    expect(await screen.findByRole("status")).toHaveProperty("textContent", "Guide saved for Production reporting.");
+    const edit = screen.getByRole("button", { name: "Edit guide for Production reporting" });
+    expect(document.activeElement).toBe(edit);
+    fireEvent.click(edit);
+    const savedField = screen.getByRole("textbox", { name: "When to use it" });
+    expect(savedField).toHaveProperty("value", "Daily well volumes");
+    fireEvent.change(savedField, { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save guide" }));
+    expect(await screen.findByRole("button", { name: "Add guide for Production reporting" })).toBeTruthy();
+    expect(fetcher).toHaveBeenCalledTimes(3);
   });
 });

@@ -1077,12 +1077,12 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
         source_grant = (deps or {}).pop(DATA_SOURCE_DEP, None)
         if run_input.context:
             run_input.context = [item for item in run_input.context if item.description.casefold() != DATA_SOURCE_DEP]
-        data_source_functions = []
+        data_source_toolkit = None
         if request.scope["route"].name == "run_stored_component_with_data_sources":
             try:
                 if not source_grant or claimed_agent_id != agent_id:
                     raise QueryError("Data source access changed. Try again.")
-                data_source_functions = toolkit_for_run(source_grant, agent_id, claims.get("sub")).functions()
+                data_source_toolkit = toolkit_for_run(source_grant, agent_id, claims.get("sub"))
             except QueryError as error:
                 return StreamingResponse(
                     iter([encoder.encode(RunErrorEvent(
@@ -1175,7 +1175,11 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
         if agent_and_config is None:
             raise HTTPException(status_code=404, detail="Agent not found")
         agent, stored_config, fresh_fns = agent_and_config
-        fresh_fns += data_source_functions
+        if data_source_toolkit is not None:
+            fresh_fns += data_source_toolkit.functions()
+            guide_context = data_source_toolkit.guide_context()
+            if guide_context:
+                agent.additional_context = "\n\n".join(filter(None, (agent.additional_context, guide_context)))
         chat_session = None
         chat_approvals = ChatToolApprovals()
         if not is_mission:

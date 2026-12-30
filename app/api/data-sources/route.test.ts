@@ -4,6 +4,7 @@ import { query } from "@/lib/db/pg";
 import { deleteDataSource, listDataSources, loadDataSource } from "@/lib/data-sources/store";
 import { GET, POST } from "./route";
 import { DELETE, PATCH } from "./[id]/route";
+import { PATCH as PATCH_GUIDE } from "./[id]/guide/route";
 import { POST as TEST } from "./test/route";
 
 const mocks = vi.hoisted(() => ({
@@ -105,5 +106,48 @@ describe("data sources API", () => {
     mocks.currentUser.mockResolvedValue(null);
     expect((await GET()).status).toBe(401);
     expect((await POST(request("POST", source))).status).toBe(401);
+  });
+});
+
+describe("data source guides API", () => {
+  it("saves a guide independently of the connection, shares it with workspace members, and clears blank guides", async () => {
+    const { id } = await (await POST(request("POST", source))).json();
+    mocks.probe.mockClear().mockResolvedValue({ connected: false, reason: "connection" });
+    const guide = { whenToUse: "Daily well volumes", importantTables: "reporting.daily_production", definitionsAndCaveats: "Gas is in Mcf.\nToday is provisional." };
+    const saved = await PATCH_GUIDE(request("PATCH", { ...guide, whenToUse: `  ${guide.whenToUse}  ` }), context(id));
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toEqual({ id, name: source.name, engine: "postgres", settings: source.settings, guide });
+    expect(mocks.probe).not.toHaveBeenCalled();
+    expect(await loadDataSource(owner.orgId, id)).toMatchObject({ guide, secret: source.secret, settings: source.settings });
+
+    mocks.canManage.mockResolvedValue(false);
+    expect((await (await GET()).json()).sources).toEqual([{ id, name: source.name, engine: "postgres", guide }]);
+    mocks.canManage.mockResolvedValue(true);
+    mocks.probe.mockResolvedValue({ connected: true, objects: [] });
+    const renamed = await PATCH(request("PATCH", { name: "New reporting name", settings: source.settings }), context(id));
+    expect(await renamed.json()).toMatchObject({ guide });
+
+    const cleared = await PATCH_GUIDE(request("PATCH", { whenToUse: " \n " }), context(id));
+    expect(cleared.status).toBe(200);
+    expect(await cleared.json()).not.toHaveProperty("guide");
+    expect(await loadDataSource(owner.orgId, id)).toMatchObject({ guide: null });
+  });
+
+  it("rejects invalid text and writes outside the workspace admin boundary", async () => {
+    const { id } = await (await POST(request("POST", source))).json();
+    const guide = { whenToUse: "Daily well volumes" };
+    expect((await PATCH_GUIDE(request("PATCH", { whenToUse: "x".repeat(601) }), context(id))).status).toBe(400);
+    expect((await PATCH_GUIDE(request("PATCH", { importantTables: "reporting\0daily" }), context(id))).status).toBe(400);
+    expect((await PATCH_GUIDE(request("PATCH", { definitionsAndCaveats: "\uD800" }), context(id))).status).toBe(400);
+    expect((await PATCH_GUIDE(request("PATCH", { ...guide, settings: source.settings }), context(id))).status).toBe(400);
+    expect((await PATCH_GUIDE(request("PATCH", guide), context("bad-id"))).status).toBe(404);
+    mocks.currentUser.mockResolvedValue(other);
+    expect((await PATCH_GUIDE(request("PATCH", guide), context(id))).status).toBe(404);
+    mocks.currentUser.mockResolvedValue(owner);
+    mocks.canManage.mockResolvedValue(false);
+    expect((await PATCH_GUIDE(request("PATCH", guide), context(id))).status).toBe(403);
+    mocks.currentUser.mockResolvedValue(null);
+    expect((await PATCH_GUIDE(request("PATCH", guide), context(id))).status).toBe(401);
+    expect(await loadDataSource(owner.orgId, id)).toMatchObject({ guide: null });
   });
 });

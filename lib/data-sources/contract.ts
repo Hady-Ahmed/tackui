@@ -52,6 +52,26 @@ export const createDataSourceSchema = z.object({
 export const updateDataSourceSchema = createDataSourceSchema.extend({ secret: credential.optional() });
 export const testDataSourceSchema = updateDataSourceSchema.extend({ id: z.uuid().optional() });
 
+export const DATA_SOURCE_GUIDE_FIELDS = {
+  whenToUse: { label: "When to use it", maxLength: 600 },
+  importantTables: { label: "Important tables and views", maxLength: 800 },
+  definitionsAndCaveats: { label: "Definitions and caveats", maxLength: 1200 },
+} as const;
+
+function guideText(maxLength: number) {
+  return z.string().trim().max(maxLength)
+    .refine((value) => !value.includes("\0") && !/[\uD800-\uDFFF]/u.test(value), "Remove invalid text characters.");
+}
+
+export const dataSourceGuideSchema = z.strictObject({
+  whenToUse: guideText(DATA_SOURCE_GUIDE_FIELDS.whenToUse.maxLength).default(""),
+  importantTables: guideText(DATA_SOURCE_GUIDE_FIELDS.importantTables.maxLength).default(""),
+  definitionsAndCaveats: guideText(DATA_SOURCE_GUIDE_FIELDS.definitionsAndCaveats.maxLength).default(""),
+});
+
+export type DataSourceGuide = z.infer<typeof dataSourceGuideSchema>;
+export const dataSourceGuideFields = Object.keys(DATA_SOURCE_GUIDE_FIELDS) as (keyof DataSourceGuide)[];
+
 export type DataSourceSettings = z.infer<typeof dataSourceSettingsSchema>;
 export type DataSourceInput = z.infer<typeof createDataSourceSchema>;
-export type DataSourceSummary = { id: string; name: string; engine: DataSourceEngine; settings?: DataSourceSettings };
+export type DataSourceSummary = { id: string; name: string; engine: DataSourceEngine; guide?: DataSourceGuide; settings?: DataSourceSettings };
