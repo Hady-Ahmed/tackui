@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen } from "@testing-library/react";
-import type { UserMessage } from "@ag-ui/core";
+import type { Message, UserMessage } from "@ag-ui/core";
 import type { ComponentType, PropsWithChildren } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConversationChatView } from "./conversation-chat-view";
@@ -33,7 +33,7 @@ vi.mock("@copilotkit/react-core/v2", () => ({
           isRunning?: boolean;
         };
       };
-      messages?: Array<UserMessage | { role: "reasoning"; content: string }>;
+      messages?: Message[];
     }) => {
       const Cursor = messageView?.cursor ?? (() => <span data-testid="live-cursor" />);
       const ReasoningHeader = messageView?.reasoningMessage?.header;
@@ -46,6 +46,9 @@ vi.mock("@copilotkit/react-core/v2", () => ({
           {isConnecting && <Indicator />}
           {isRunning && <Cursor />}
           {messageView?.assistantMessage?.toolbarVisible !== false && <button type="button">Copy</button>}
+          {messages?.map((message) => message.role === "assistant" && message.content && (
+            <p key={message.id}>{message.content}</p>
+          ))}
           {UserMessageView && user && <UserMessageView message={user} />}
           {ReasoningHeader && reasoning && (
             <ReasoningHeader hasContent={Boolean(reasoning.content)} isOpen={reasoningStreaming} isStreaming={reasoningStreaming} />
@@ -97,6 +100,29 @@ describe("ConversationChatView", () => {
 
     view.rerender(<ConversationChatView />);
     expect(screen.getByRole("button", { name: "Copy" })).toBeTruthy();
+  });
+
+  it("points legacy replies to the result card instead of displaying the original expiry", () => {
+    const expires = "2027-01-01T17:22:23.803538+00:00";
+    const unrelated = "2027-01-01T17:24:00.000000+00:00";
+    const messages: Message[] = [
+      { id: "request", role: "user", content: "Show 500 orders." },
+      { id: "call", role: "assistant", toolCalls: [
+        { id: "save", type: "function", function: { name: "save_data_source_result", arguments: "{}" } },
+      ] },
+      { id: "result", role: "tool", toolCallId: "save", content: JSON.stringify({
+        result_id: "14836a1d-b2c7-4175-add2-36d8671cbf17", thread_id: "chat", source: "Orders",
+        columns: ["c0_order_number", "c1_amount"], row_count: 500, truncated: false, expires_at: expires,
+      }) },
+      { id: "reply", role: "assistant", content: `500 orders. Expires: \`${expires.replaceAll("-", "‑")}\`.` },
+      { id: "next-request", role: "user", content: "What is the log timestamp?" },
+      { id: "next-reply", role: "assistant", content: `Log times: ${expires} and ${unrelated}.` },
+    ];
+    const view = render(<ConversationChatView messages={messages} isConnecting />);
+    expect(screen.getByText("500 orders. Expires: see the result card.")).toBeTruthy();
+    expect(screen.getByText(`Log times: ${expires} and ${unrelated}.`)).toBeTruthy();
+    view.rerender(<ConversationChatView messages={messages} />);
+    expect(screen.getByText("500 orders. Expires: see the result card.")).toBeTruthy();
   });
 
   it("omits the text bubble and copy action for a file-only message during replay and live chat", () => {

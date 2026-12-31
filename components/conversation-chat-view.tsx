@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState, type ComponentProps } from "react";
+import { useEffect, useMemo, useState, type ComponentProps } from "react";
 import { CopilotChat, CopilotChatAttachmentRenderer, CopilotChatUserMessage, type CopilotChatReasoningMessage } from "@copilotkit/react-core/v2";
 import { attachmentId } from "@/lib/attachments/parts";
+import { showSavedQueryExpiryOnCard } from "@/lib/tools/saved-query-reply";
 import { ImagePreview } from "./image-preview";
 import { ChatToolCallsView } from "./tools/tool-renders";
 
@@ -112,9 +113,14 @@ export function OpeningConversation() {
 }
 
 export function ConversationChatView(props: ComponentProps<typeof CopilotChat.View>) {
+  const messages = useMemo(
+    () => props.messages && showSavedQueryExpiryOnCard(props.messages),
+    [props.messages],
+  );
   return (
     <CopilotChat.View
       {...props}
+      messages={messages}
       connectingIndicator={OpeningConversation}
       messageView={props.isConnecting ? replayMessageView : props.messageView ?? chatMessageView}
     />

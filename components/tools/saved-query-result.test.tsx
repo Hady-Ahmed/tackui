@@ -143,6 +143,7 @@ describe("SavedQueryResult", () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json(latest)));
     render(<SavedQueryResult result={original} toolCallId="saved-query" />);
 
+    expect(screen.queryByText("Expires")).toBeNull();
     expect((await screen.findByText("Expired")).querySelector("time")?.dateTime).toBe(latest.expires_at);
     expect(screen.getByText("Last run").querySelector("time")?.dateTime).toBe(latest.queried_at);
     expect(screen.queryByRole("table")).toBeNull();

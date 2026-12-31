@@ -128,7 +128,7 @@ async def test_download_keeps_the_complete_query_from_the_original_read(app, cli
         finished = connection.execute(text("SELECT clock_timestamp()")).scalar_one()
     if saved:
         assert str(file["saved_result_id"]) == result["result_id"]
-        assert file["expires_at"] == datetime.fromisoformat(result["expires_at"])
+        assert "expires_at" not in result and "queried_at" not in result
     else:
         assert file["saved_result_id"] is None
         assert started + timedelta(hours=24) <= file["expires_at"] <= finished + timedelta(hours=24)
@@ -148,9 +148,13 @@ async def test_download_keeps_the_complete_query_from_the_original_read(app, cli
     assert client.post(url, headers=admin_headers(), json={"thread_id": actor.thread_id}).status_code == 422
     if saved:
         result_url = f"/platform/data-source-results/{result['result_id']}"
+        initial = client.post(result_url, headers=admin_headers(), json=actor.model_dump())
+        assert initial.status_code == 200, initial.text
+        original = initial.json()
+        assert file["expires_at"] == datetime.fromisoformat(original["expires_at"])
         rerun = client.post(f"{result_url}/rerun", headers=admin_headers(), json={
             **actor.model_dump(), "source": source_payload, "query": spec.model_dump(),
-            "expected_expires_at": result["expires_at"],
+            "expected_expires_at": original["expires_at"],
         })
         assert rerun.status_code == 200, rerun.text
         fresh = rerun.json()
@@ -184,7 +188,7 @@ async def test_download_keeps_the_complete_query_from_the_original_read(app, cli
         assert history["status"] == "expired"
         assert datetime.fromisoformat(history["expires_at"]) == deadline
         assert datetime.fromisoformat(history["queried_at"]) == datetime.fromisoformat(fresh["queried_at"])
-        assert datetime.fromisoformat(history["queried_at"]) > datetime.fromisoformat(result["queried_at"])
+        assert datetime.fromisoformat(history["queried_at"]) > datetime.fromisoformat(original["queried_at"])
         assert client.post(result_url, headers=admin_headers(), json=scope(user="other").model_dump()).status_code == 404
         assert client.post(result_url, headers=admin_headers(), json={**actor.model_dump(), "export": True}).status_code == 404
         assert client.post(fresh_url, headers=admin_headers(), json=actor.model_dump()).status_code == 404
