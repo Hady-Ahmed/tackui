@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { downloadQueryFile } from "./query-chart";
-import { SavedQueryResult } from "./saved-query-result";
+import { ConversationRunPendingContext, SavedQueryResult } from "./saved-query-result";
 
 vi.mock("./query-chart", () => ({
   chartButton: "",
@@ -16,6 +16,13 @@ const reference = {
   source: "Reporting", columns: ["order", "total"], row_count: 500, truncated: false, chart,
 };
 const dataset = Array.from({ length: 500 }, (_, index) => ({ order: `Order ${index + 1}`, total: index }));
+
+type ResultFetcher = (path: string, options?: RequestInit) => Promise<Response>;
+
+function stubResultFetch(fetcher: ResultFetcher, checkSaved: ResultFetcher = async () => new Response(null, { status: 204 })) {
+  vi.stubGlobal("fetch", (...args: Parameters<ResultFetcher>) =>
+    (args[0].includes("/rerun?") ? checkSaved : fetcher)(...args));
+}
 
 afterEach(() => {
   cleanup();
@@ -33,7 +40,7 @@ describe("SavedQueryResult", () => {
         ...(params.has("chart") && { chart_rows: dataset }),
       });
     });
-    vi.stubGlobal("fetch", fetcher);
+    stubResultFetch(fetcher);
     render(<SavedQueryResult result={reference} toolCallId="saved-query" />);
 
     const table = await screen.findByRole("table");
@@ -56,7 +63,7 @@ describe("SavedQueryResult", () => {
   it("shows the kept count and size limit from the loaded snapshot", async () => {
     const rows = dataset.slice(0, 63);
     const sql = "SELECT order_number, total, note FROM orders LIMIT 500;";
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
+    stubResultFetch(vi.fn().mockResolvedValue(Response.json({
       ...reference, row_count: rows.length, truncated: true,
       truncation: { reason: "size_limit", limit: 256_000 },
       query_details: { sql, row_limit: 500 },
@@ -73,7 +80,7 @@ describe("SavedQueryResult", () => {
   });
 
   it("keeps query details with an explanation when SQL exceeds the copy limit", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
+    stubResultFetch(vi.fn().mockResolvedValue(Response.json({
       ...reference,
       query_details: { sql: null, row_limit: 500, sql_unavailable: { reason: "size_limit", max_bytes: 16_000 } },
       rows: dataset.slice(0, 50), chart_rows: dataset,
@@ -102,7 +109,7 @@ describe("SavedQueryResult", () => {
         } },
       }))
       .mockResolvedValueOnce(new Response(sql));
-    vi.stubGlobal("fetch", fetcher);
+    stubResultFetch(fetcher);
     render(<SavedQueryResult result={reference} toolCallId="saved-query" />);
 
     fireEvent.click(await screen.findByText("Query details"));
@@ -119,9 +126,11 @@ describe("SavedQueryResult", () => {
       .mockResolvedValueOnce(new Response(null, { status: 404 }))
       .mockResolvedValueOnce(Response.json(fresh))
       .mockResolvedValueOnce(Response.json({ ...fresh, rows: dataset.slice(0, 50), chart_rows: dataset }));
-    vi.stubGlobal("fetch", fetcher);
+    stubResultFetch(fetcher);
     const { container } = render(<SavedQueryResult result={{ ...reference, run_id: "run" }} toolCallId="saved-query" />);
-    fireEvent.click(await screen.findByRole("button", { name: "Rerun query" }));
+    const rerun = screen.getByRole<HTMLButtonElement>("button", { name: "Rerun query" });
+    await waitFor(() => expect(rerun.disabled).toBe(false));
+    fireEvent.click(rerun);
     expect(await screen.findByRole("table")).toBeTruthy();
     expect(screen.getByText("Chart has 500 points")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Rerun query" })).toBeTruthy();
@@ -140,7 +149,7 @@ describe("SavedQueryResult", () => {
   it("shows the latest timestamps when reopening an expired result that was rerun", async () => {
     const original = { ...reference, queried_at: "2026-12-26T12:00:00Z", expires_at: "2026-12-27T12:00:00Z" };
     const latest = { status: "expired", queried_at: "2026-12-28T13:00:00Z", expires_at: "2026-12-29T13:00:00Z" };
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json(latest)));
+    stubResultFetch(vi.fn().mockResolvedValue(Response.json(latest)));
     render(<SavedQueryResult result={original} toolCallId="saved-query" />);
 
     expect((await screen.findByText("Expired")).querySelector("time")?.dateTime).toBe(latest.expires_at);
@@ -150,9 +159,9 @@ describe("SavedQueryResult", () => {
     expect(screen.getByRole("button", { name: "Rerun query" }).hasAttribute("disabled")).toBe(false);
   });
 
-  it("offers rerun before expiry and retains the previous rows while it runs", async () => {
+  it("enables the first rerun only after confirming the original 500-row query was saved", async () => {
     const current = {
-      ...reference, queried_at: new Date(Date.now() - 3_600_000).toISOString(),
+      ...reference, run_id: "run", queried_at: new Date(Date.now() - 3_600_000).toISOString(),
       expires_at: new Date(Date.now() + 900_000).toISOString(),
     };
     const fresh = {
@@ -168,14 +177,32 @@ describe("SavedQueryResult", () => {
         rows: [{ order: "Updated order", total: 25 }, ...dataset.slice(1, 50)],
         chart_rows: dataset,
       }));
-    vi.stubGlobal("fetch", fetcher);
-    render(<SavedQueryResult result={current} toolCallId="saved-query" />);
+    const saved = Promise.withResolvers<Response>();
+    const checkSaved = vi.fn().mockReturnValue(saved.promise);
+    stubResultFetch(fetcher, checkSaved);
+    const card = <SavedQueryResult result={current} toolCallId="saved-query" />;
+    const view = render(<ConversationRunPendingContext.Provider value={true}>{card}</ConversationRunPendingContext.Provider>);
     const lastRun = () => screen.getByText("Last run").querySelector("time")?.dateTime;
     expect(await screen.findByRole("cell", { name: "Order 1" })).toBeTruthy();
+    expect(screen.getByText("Chart has 500 points")).toBeTruthy();
     expect(lastRun()).toBe(current.queried_at);
     expect(screen.getByText("Expires").querySelector("time")?.dateTime).toBe(current.expires_at);
-    expect(screen.getByRole("button", { name: "Download CSV" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Rerun query" }));
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Download CSV" }).disabled).toBe(false);
+    const rerun = screen.getByRole<HTMLButtonElement>("button", { name: "Rerun query" });
+    expect(rerun.disabled).toBe(true);
+    expect(checkSaved).not.toHaveBeenCalled();
+    fireEvent.click(rerun);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+
+    view.rerender(<ConversationRunPendingContext.Provider value={false}>{card}</ConversationRunPendingContext.Provider>);
+    expect(checkSaved).toHaveBeenCalledExactlyOnceWith(
+      `/api/data-sources/results/${reference.result_id}/rerun?thread=thread&toolCallId=saved-query&runId=run`,
+      { signal: expect.any(AbortSignal) },
+    );
+    expect(rerun.disabled).toBe(true);
+    await act(async () => { saved.resolve(new Response(null, { status: 204 })); });
+    expect(rerun.disabled).toBe(false);
+    fireEvent.click(rerun);
     expect(screen.getByRole("cell", { name: "Order 1" })).toBeTruthy();
     expect(lastRun()).toBe(current.queried_at);
     expect(screen.getByRole("button", { name: "Running query…" }).hasAttribute("disabled")).toBe(true);
@@ -185,6 +212,23 @@ describe("SavedQueryResult", () => {
     expect(screen.queryByRole("cell", { name: "Order 1" })).toBeNull();
     expect(lastRun()).toBe(fresh.queried_at);
     expect(screen.getByText("Expires").querySelector("time")?.dateTime).toBe(fresh.expires_at);
+    expect(checkSaved).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps rerun disabled if the saved query could not be verified, and lets the user check again", async () => {
+    const checkSaved = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    stubResultFetch(vi.fn().mockResolvedValue(Response.json({
+      ...reference, rows: dataset.slice(0, 50), chart_rows: dataset,
+    })), checkSaved);
+    render(<SavedQueryResult result={reference} toolCallId="saved-query" />);
+
+    expect(await screen.findByText("Could not verify that the original query was saved.")).toBeTruthy();
+    const rerun = screen.getByRole<HTMLButtonElement>("button", { name: "Rerun query" });
+    expect(rerun.disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    await waitFor(() => expect(rerun.disabled).toBe(false));
   });
 
   it("expires the table and SQL download at the same time", async () => {
@@ -197,7 +241,7 @@ describe("SavedQueryResult", () => {
         download: { id: "fcc7d421-177c-46ba-9d60-2ebe5ffc985f", thread_id: "thread" },
       } },
     };
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
+    stubResultFetch(vi.fn().mockResolvedValue(Response.json({
       ...active, rows: dataset.slice(0, 50), chart_rows: dataset,
     })));
     await act(async () => render(<SavedQueryResult result={active} toolCallId="saved-query" />));

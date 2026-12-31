@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
 import { z } from "zod";
 import {
   queryColumnLabels, savedResultRead, SAVED_QUERY_PAGE_SIZE, savedResultReference, type ExpiredSavedResult, type QueryResult,
@@ -12,6 +12,8 @@ import { QueryResultDetails, QueryResultSummary } from "./query-result-details";
 type Reference = z.infer<typeof savedResultReference>;
 type Rows = QueryResult["rows"];
 
+export const ConversationRunPendingContext = createContext(false);
+
 function loadError(status: number) {
   if (status === 429) return "Too many result requests. Wait a moment and try again.";
   return "Could not load the query result. Try again.";
@@ -22,6 +24,8 @@ const rerunError = z.object({ error: z.string() });
 
 export function SavedQueryResult({ result, toolCallId }: { result: Reference; toolCallId: string }) {
   const { result_id, thread_id, run_id } = result;
+  const conversationRunPending = useContext(ConversationRunPendingContext);
+  const rerunStatusId = useId();
   const target = useRef<HTMLElement>(null);
   const heading = useRef<HTMLParagraphElement>(null);
   const [snapshot, setSnapshot] = useState(result);
@@ -29,6 +33,7 @@ export function SavedQueryResult({ result, toolCallId }: { result: Reference; to
   const [initialLoaded, setInitialLoaded] = useState(false);
   const [expired, setExpired] = useState(false);
   const [expiredTimestamps, setExpiredTimestamps] = useState<ExpiredSavedResult>();
+  const [rerunAvailability, setRerunAvailability] = useState<"checking" | "ready" | "unavailable">("checking");
   const [rerunning, setRerunning] = useState(false);
   const [rerunFailure, setRerunFailure] = useState("");
   const [page, setPage] = useState(1);
@@ -45,6 +50,7 @@ export function SavedQueryResult({ result, toolCallId }: { result: Reference; to
   const version = initialLoaded && expires_at ? `&expiresAt=${encodeURIComponent(expires_at)}` : "";
   const rows = pages[page];
   const pageCount = Math.max(1, Math.ceil(row_count / SAVED_QUERY_PAGE_SIZE));
+  const rerunStatus = rerunAvailability !== "ready" && (initialLoaded || expired);
 
   const reloadLatest = useCallback(() => {
     setPages({});
@@ -74,6 +80,21 @@ export function SavedQueryResult({ result, toolCallId }: { result: Reference; to
     const timer = window.setTimeout(() => setExpired(true), Math.min(2_147_483_647, Math.max(0, remaining)));
     return () => window.clearTimeout(timer);
   }, [expired, expires_at, initialLoaded]);
+
+  useEffect(() => {
+    if (!inView || conversationRunPending || rerunAvailability !== "checking") return;
+    const controller = new AbortController();
+    const params = new URLSearchParams({ thread: thread_id, toolCallId, ...(run_id && { runId: run_id }) });
+    void (async () => {
+      try {
+        const response = await fetch(`${path}/rerun?${params}`, { signal: controller.signal });
+        if (!controller.signal.aborted) setRerunAvailability(response.status === 204 ? "ready" : "unavailable");
+      } catch {
+        if (!controller.signal.aborted) setRerunAvailability("unavailable");
+      }
+    })();
+    return () => controller.abort();
+  }, [inView, conversationRunPending, rerunAvailability, path, thread_id, toolCallId, run_id]);
 
   useEffect(() => {
     if (!inView || rows || error || expired) return;
@@ -185,7 +206,12 @@ export function SavedQueryResult({ result, toolCallId }: { result: Reference; to
           )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <button type="button" className={chartButton} disabled={rerunning || downloading || (!expired && !initialLoaded)} onClick={() => void rerun()}>
+          <button
+            type="button" className={chartButton}
+            disabled={rerunAvailability !== "ready" || rerunning || downloading || (!expired && !initialLoaded)}
+            aria-describedby={rerunStatus ? rerunStatusId : undefined}
+            onClick={() => void rerun()}
+          >
             {rerunning ? "Running query…" : "Rerun query"}
           </button>
           {!expired && (
@@ -195,6 +221,16 @@ export function SavedQueryResult({ result, toolCallId }: { result: Reference; to
           )}
         </div>
       </div>
+      {rerunStatus && (
+        <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+          <p id={rerunStatusId} role="status">
+            {rerunAvailability === "checking" ? "Rerun will be available after the original query is saved." : "Could not verify that the original query was saved."}
+          </p>
+          {rerunAvailability === "unavailable" && (
+            <button type="button" className={chartButton} onClick={() => setRerunAvailability("checking")}>Check again</button>
+          )}
+        </div>
+      )}
       {query_details && <QueryResultDetails key={expires_at} details={query_details} downloadExpired={expired} />}
       {expired ? (
         <p role={rerunFailure ? "alert" : "status"} className="mt-2 text-sm text-zinc-700 dark:text-zinc-300">

@@ -4,6 +4,7 @@ import { useEffect, useState, type ComponentProps } from "react";
 import { CopilotChat, CopilotChatAttachmentRenderer, CopilotChatUserMessage, type CopilotChatReasoningMessage } from "@copilotkit/react-core/v2";
 import { attachmentId } from "@/lib/attachments/parts";
 import { ImagePreview } from "./image-preview";
+import { ConversationRunPendingContext } from "./tools/saved-query-result";
 import { ChatToolCallsView } from "./tools/tool-renders";
 
 const OPENING_DELAY_MS = 200;
@@ -113,10 +114,12 @@ export function OpeningConversation() {
 
 export function ConversationChatView(props: ComponentProps<typeof CopilotChat.View>) {
   return (
-    <CopilotChat.View
-      {...props}
-      connectingIndicator={OpeningConversation}
-      messageView={props.isConnecting ? replayMessageView : props.messageView ?? chatMessageView}
-    />
+    <ConversationRunPendingContext.Provider value={Boolean(props.isRunning || props.isConnecting)}>
+      <CopilotChat.View
+        {...props}
+        connectingIndicator={OpeningConversation}
+        messageView={props.isConnecting ? replayMessageView : props.messageView ?? chatMessageView}
+      />
+    </ConversationRunPendingContext.Provider>
   );
 }
