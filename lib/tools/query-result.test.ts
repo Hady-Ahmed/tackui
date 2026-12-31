@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseChartResult, queryResultCsv } from "./query-result";
+import { parseQueryResult, queryResultCsv } from "./query-result";
 
 const payload = {
   source: "Reporting",
@@ -14,7 +14,7 @@ const payload = {
 
 describe("data-source charts", () => {
   it("accepts chart columns from the same result and exports all returned columns in order", () => {
-    const result = parseChartResult(payload);
+    const result = parseQueryResult(payload);
     expect(result).toEqual(payload);
     expect(queryResultCsv(result!)).toBe(
       'c0_well,c1_oil,c2_gas,c3_note\r\n' +
@@ -32,6 +32,6 @@ describe("data-source charts", () => {
     { ...payload, rows: [{ ...payload.rows[1], c1_oil: "1e999" }] },
     { ...payload, rows: [] },
   ])("rejects an invalid chart contract", (result) => {
-    expect(parseChartResult(result)).toBeNull();
+    expect(parseQueryResult(result)).toBeNull();
   });
 });

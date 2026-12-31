@@ -52,6 +52,25 @@ describe("SavedQueryResult", () => {
     ]);
   });
 
+  it("shows the kept count and size limit from the loaded snapshot", async () => {
+    const rows = dataset.slice(0, 63);
+    const sql = "SELECT order_number, total, note FROM orders LIMIT 500;";
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
+      ...reference, row_count: rows.length, truncated: true,
+      truncation: { reason: "size_limit", limit: 256_000 },
+      query_details: { sql, row_limit: 500 },
+      rows: rows.slice(0, 50), chart_rows: rows,
+    })));
+    render(<SavedQueryResult result={reference} toolCallId="saved-query" />);
+
+    expect(await screen.findByText("Reporting · 63 rows kept")).toBeTruthy();
+    expect(screen.getByText("The next row would exceed the 256 KB result size limit.")).toBeTruthy();
+    expect(screen.getByText("Chart has 63 points")).toBeTruthy();
+    expect(screen.getByText(/Page 1 of 2/)).toBeTruthy();
+    fireEvent.click(screen.getByText("Query details"));
+    expect(screen.getByRole("region", { name: "SQL statement" }).textContent).toBe(sql);
+  });
+
   it("replaces an expired result in place and loads the fresh chart and first page", async () => {
     const fresh = { ...reference, expires_at: new Date(Date.now() + 60_000).toISOString() };
     const fetcher = vi.fn()

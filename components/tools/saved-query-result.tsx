@@ -7,6 +7,7 @@ import {
 } from "@/lib/tools/query-result";
 import { chartButton, downloadQueryFile, QueryChart } from "./query-chart";
 import { QueryResultTable } from "./query-chart-result";
+import { QueryResultDetails, QueryResultSummary } from "./query-result-details";
 
 type Reference = z.infer<typeof savedResultReference>;
 type Rows = QueryResult["rows"];
@@ -35,7 +36,7 @@ export function SavedQueryResult({ result, toolCallId }: { result: Reference; to
   const [error, setError] = useState("");
   const [downloadError, setDownloadError] = useState("");
   const [downloading, setDownloading] = useState(false);
-  const { source, columns, chart, chart_error, row_count, truncated, queried_at, expires_at } = snapshot;
+  const { source, columns, chart, chart_error, row_count, truncated, truncation, query_details, queried_at, expires_at } = snapshot;
   const labels = useMemo(() => queryColumnLabels(columns), [columns]);
   const path = `/api/data-sources/results/${result_id}`;
   const url = `${path}?thread=${encodeURIComponent(thread_id)}`;
@@ -165,9 +166,7 @@ export function SavedQueryResult({ result, toolCallId }: { result: Reference; to
       <div className={`flex flex-wrap items-center justify-between gap-2 ${!expired && chart && chartRows ? "mt-4 border-t border-zinc-200 pt-3 dark:border-zinc-800" : ""}`}>
         <div className="min-w-0">
           <p ref={heading} tabIndex={-1} className="text-sm font-semibold">Query results</p>
-          <p className="wrap-anywhere text-xs text-zinc-500 dark:text-zinc-400">
-            {source} · {row_count} {row_count === 1 ? "row" : "rows"}{truncated ? " · Result truncated" : ""}
-          </p>
+          <QueryResultSummary source={source} rowCount={row_count} truncated={truncated} truncation={truncation} />
           {(queried_at || expires_at) && (!expired || initialLoaded) && (
             <p className="flex flex-wrap gap-x-3 text-xs text-zinc-500 dark:text-zinc-400">
               {queried_at && <span>Last run <time dateTime={queried_at}>{resultTimeFormat.format(new Date(queried_at))}</time></span>}
@@ -188,6 +187,7 @@ export function SavedQueryResult({ result, toolCallId }: { result: Reference; to
           )}
         </div>
       </div>
+      {query_details && <QueryResultDetails key={expires_at} details={query_details} />}
       {expired ? (
         <p role={rerunFailure ? "alert" : "status"} className="mt-2 text-sm text-zinc-700 dark:text-zinc-300">
           {rerunFailure || "The saved rows are unavailable. Rerun the query to load fresh data."}

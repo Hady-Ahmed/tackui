@@ -2,9 +2,10 @@
 
 import { queryCellText, queryColumnLabels, queryResultCsv, type QueryResult } from "@/lib/tools/query-result";
 import { chartButton, downloadQueryFile, QueryChart } from "./query-chart";
+import { QueryResultDetails, QueryResultSummary } from "./query-result-details";
 
 export function QueryChartResult({ result }: { result: QueryResult }) {
-  const { chart, chart_error, columns, rows, source, truncated } = result;
+  const { chart, chart_error, columns, rows, source, truncated, truncation, query_details } = result;
   const labels = queryColumnLabels(columns);
 
   return (
@@ -14,9 +15,7 @@ export function QueryChartResult({ result }: { result: QueryResult }) {
       <div className={`flex flex-wrap items-center justify-between gap-2 ${chart ? "mt-4 border-t border-zinc-200 pt-3 dark:border-zinc-800" : ""}`}>
         <div className="min-w-0">
           <p className="text-sm font-semibold">Query results</p>
-          <p className="wrap-anywhere text-xs text-zinc-500 dark:text-zinc-400">
-            {source} · {rows.length} {rows.length === 1 ? "row" : "rows"}{truncated ? " · Result truncated" : ""}
-          </p>
+          <QueryResultSummary source={source} rowCount={rows.length} truncated={truncated} truncation={truncation} />
         </div>
         <button
           type="button"
@@ -26,6 +25,7 @@ export function QueryChartResult({ result }: { result: QueryResult }) {
           Download CSV
         </button>
       </div>
+      {query_details && <QueryResultDetails details={query_details} />}
       <QueryResultTable source={source} columns={columns} rows={rows} labels={labels} />
     </section>
   );

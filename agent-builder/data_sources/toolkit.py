@@ -14,7 +14,9 @@ import jwt
 from agno.tools.function import Function
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import Date, DateTime, Numeric, String, and_, column, func, inspect, literal, select, table, text
-from sqlalchemy.engine import Connection
+from sqlalchemy.engine import Connection, Dialect
+from sqlalchemy.exc import CompileError
+from sqlalchemy.sql import Select
 from sqlalchemy.sql import quoted_name
 
 from data_sources.connections import AttachedSource, DataSourceEndpointError, Source, create_source_engine
@@ -24,6 +26,7 @@ DATA_SOURCE_DEP = "data_source_grant"
 MAX_TABLES = 80
 MAX_ROWS = 100
 MAX_RESULT_BYTES = 40_000
+MAX_COPY_SQL_BYTES = 16_000
 DECIMAL_VALUE = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 
 
@@ -320,25 +323,69 @@ def build_read_query(connection: Connection, request: QuerySpec):
     return statement.limit(request.limit + 1)
 
 
+def _sql_for_copy(statement: Select, dialect: Dialect) -> str | None:
+    # A DBAPI placeholder style can double literal percent signs. The copied
+    # statement goes directly into a SQL client instead of through the DBAPI.
+    display_dialect = type(dialect)(paramstyle="named")
+
+    class CopyCompiler(display_dialect.statement_compiler):
+        def render_literal_value(self, value, type_):
+            if isinstance(value, str):
+                if "\x00" in value:
+                    raise CompileError("Cannot copy a string containing a null character.")
+                quoted = value.replace("'", "''")
+                if dialect.name == "mssql":
+                    return f"N'{quoted}'"
+                if "\\" in value:
+                    if dialect.name == "mysql":
+                        # Keep the same value with or without NO_BACKSLASH_ESCAPES.
+                        return f"CONVERT(X'{value.encode('utf-8').hex()}' USING utf8mb4)"
+                    if dialect.name in {"postgresql", "snowflake"}:
+                        quoted = quoted.replace("\\", "\\\\")
+                        prefix = "E" if dialect.name == "postgresql" else ""
+                        return f"{prefix}'{quoted}'"
+                return f"'{quoted}'"
+            if (isinstance(value, float) and not math.isfinite(value)) or (
+                isinstance(value, Decimal) and not value.is_finite()
+            ):
+                raise CompileError("Cannot copy a non-finite number as a SQL literal.")
+            return super().render_literal_value(value, type_)
+
+    try:
+        sql = str(CopyCompiler(display_dialect, statement, compile_kwargs={"literal_binds": True})) + ";"
+        if len(sql.encode("utf-8")) <= MAX_COPY_SQL_BYTES:
+            return sql
+    except (CompileError, UnicodeError):
+        pass
+    return None
+
+
 def run_read_query(connection: Connection, request: QuerySpec, max_bytes: int = MAX_RESULT_BYTES):
     statement = build_read_query(connection, request)
     if request.limit > MAX_ROWS and connection.dialect.supports_server_side_cursors:
         statement = statement.execution_options(stream_results=True, max_row_buffer=16)
     rows = []
     size = 0
-    truncated = False
+    truncation = None
     with connection.execute(statement) as result:
         for row in result.mappings():
             if len(rows) == request.limit:
-                truncated = True
+                truncation = {"reason": "row_limit", "limit": request.limit}
                 break
             encoded = json.dumps(json_query_value(dict(row)), default=str)
             size += len(encoded.encode("utf-8"))
             if size > max_bytes:
-                truncated = True
+                truncation = {"reason": "size_limit", "limit": max_bytes}
                 break
             rows.append(json.loads(encoded))
-        return {"columns": list(result.keys()), "rows": rows, "truncated": truncated}
+        columns = list(result.keys())
+    response = {"columns": columns, "rows": rows, "truncated": truncation is not None}
+    if truncation:
+        response["truncation"] = truncation
+    sql = _sql_for_copy(statement.limit(request.limit), connection.dialect)
+    if sql is not None:
+        response["query_details"] = {"sql": sql, "row_limit": request.limit}
+    return response
 
 
 def test_data_source(source: Source):
@@ -525,6 +572,7 @@ class DataSourcesToolkit:
         and series_indices for the numeric measures. Use zero-based select indices and sort in display order.
         One query with chart displays its table and chart together in chat. Summarize the results without
         recreating the table or chart. If chart_error is returned, explain it or retry with suitable columns.
+        If truncated, report the kept row count and the reason in truncation. Chat displays query_details.
         Report the source, relevant filters and units when known, and never assume missing rows are zero."""
         result = await self._use(source_id, lambda connection: run_read_query(connection, query))
         add_chart(result, chart)
@@ -536,7 +584,8 @@ class DataSourcesToolkit:
         just as in query_data_source. Pass chart with kind (bar or line), title, x_index and
         series_indices for the chart the user wants. Otherwise a chart is added when the columns support one.
         The tool returns a row count and a result reference.
-        Tell the user if the result was truncated. The UI displays the rows, chart and CSV."""
+        If truncated, report the kept row count and the reason in truncation. The UI displays the rows,
+        chart, CSV and query details."""
         run = self.saved_run
         source = self.sources.get(source_id)
         if run is None or source is None:

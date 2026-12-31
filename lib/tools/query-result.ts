@@ -13,11 +13,21 @@ const chartSpec = z.object({
   series: z.array(z.string()).min(1).max(6),
 });
 
+const queryDetails = z.object({
+  sql: z.string().min(1).max(16_000),
+  row_limit: z.number().int().min(1).max(MAX_SAVED_ROWS),
+});
+
 const queryResult = z.object({
   source: z.string(),
   columns: z.array(z.string()).min(1).max(20),
   rows: z.array(queryRow).max(100),
   truncated: z.boolean(),
+  truncation: z.discriminatedUnion("reason", [
+    z.object({ reason: z.literal("row_limit"), limit: z.number().int().min(1).max(MAX_SAVED_ROWS) }),
+    z.object({ reason: z.literal("size_limit"), limit: z.number().int().min(1).max(256_000) }),
+  ]).optional(),
+  query_details: queryDetails.optional(),
   chart: chartSpec.optional(),
   chart_error: z.string().optional(),
 });
@@ -45,6 +55,7 @@ export const savedResultExport = savedResultMetadata.extend({
 
 export type QueryResult = z.infer<typeof queryResult>;
 export type QueryChartSpec = z.infer<typeof chartSpec>;
+export type QueryDetails = z.infer<typeof queryDetails>;
 type Cell = QueryResult["rows"][number][string];
 
 const decimal = /^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/;
@@ -54,12 +65,11 @@ export function chartNumber(value: Cell): number | null {
   return typeof number === "number" && Number.isFinite(number) ? number : null;
 }
 
-export function parseChartResult(value: unknown): QueryResult | null {
+export function parseQueryResult(value: unknown): QueryResult | null {
   const parsed = queryResult.safeParse(value);
   if (!parsed.success) return null;
   const result = parsed.data;
-  const { chart, chart_error, columns, rows } = result;
-  if (!chart && !chart_error) return null;
+  const { chart, columns, rows } = result;
   if (new Set(columns).size !== columns.length ||
       rows.some((row) => columns.some((column) => !Object.hasOwn(row, column)))) return null;
 

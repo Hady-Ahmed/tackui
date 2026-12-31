@@ -14,7 +14,7 @@ import {
   prettyJson,
   toKeyValueRows,
 } from "@/lib/tools/format";
-import { DATA_QUERY_TOOL, parseChartResult, SAVED_QUERY_TOOL, savedResultReference } from "@/lib/tools/query-result";
+import { DATA_QUERY_TOOL, parseQueryResult, SAVED_QUERY_TOOL, savedResultReference } from "@/lib/tools/query-result";
 import { QueryChartResult } from "./query-chart-result";
 import { SavedQueryResult } from "./saved-query-result";
 
@@ -127,7 +127,7 @@ function tryParse(value: unknown): unknown {
 
 function DataQueryToolResult(props: Parameters<typeof ToolCallRow>[0]) {
   const { rawResult } = props;
-  const result = useMemo(() => parseChartResult(tryParse(rawResult)), [rawResult]);
+  const result = useMemo(() => parseQueryResult(tryParse(rawResult)), [rawResult]);
   return result ? <QueryChartResult key={rawResult} result={result} /> : <ToolCallRow {...props} />;
 }
 

@@ -103,6 +103,26 @@ describe("ToolRenders", () => {
     expect(screen.getByRole("status").textContent).toContain("Rows 1–4 of 4");
   });
 
+  it("explains a quick query row limit and copies its SQL from Query details without a chart", async () => {
+    const sql = "SELECT well FROM reporting.wells ORDER BY well LIMIT 2;";
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    renderResult({
+      source: "Reporting", columns: ["well"], rows: [{ well: "A" }, { well: "B" }],
+      truncated: true, truncation: { reason: "row_limit", limit: 2 },
+      query_details: { sql, row_limit: 2 },
+    }, "query_data_source");
+
+    expect(screen.getByText("Reporting · 2 rows kept")).toBeTruthy();
+    expect(screen.getByText("More rows matched than the 2-row limit.")).toBeTruthy();
+    expect(screen.getByRole("table")).toBeTruthy();
+    fireEvent.click(screen.getByText("Query details"));
+    expect(screen.getByRole("region", { name: "SQL statement" }).textContent).toBe(sql);
+    fireEvent.click(screen.getByRole("button", { name: "Copy SQL" }));
+    expect(await screen.findByText("SQL copied.")).toBeTruthy();
+    expect(writeText).toHaveBeenCalledWith(sql);
+  });
+
   it("zooms to a dragged range, switches to panning, and can select another range", () => {
     renderResult({
       source: "Reporting",

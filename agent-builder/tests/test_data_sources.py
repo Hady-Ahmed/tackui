@@ -187,7 +187,7 @@ def test_structured_query_compiles_safe_joins_and_binds_values(monkeypatch, dial
         )] if relation.schema_name == "reporting" else []
 
     monkeypatch.setattr(toolkit, "relation_columns", columns)
-    example = "a quoted well name 'A'"
+    example = "Baker's \\ 100%"
     spec = QuerySpec.model_validate({
         "table": {"schema_name": "reporting", "name": "production"},
         "joins": [{"table": {"schema_name": "reporting", "name": "wells"}, "left": {"column": "id"},
@@ -204,6 +204,19 @@ def test_structured_query_compiles_safe_joins_and_binds_values(monkeypatch, dial
     assert "GROUP BY" in compiled
     assert example not in compiled
     assert example in statement.params.values()
+
+    copied = toolkit._sql_for_copy(toolkit.build_read_query(None, spec).limit(spec.limit), dialect)
+    assert copied is not None
+    copied = " ".join(copied.split())
+    assert "LEFT OUTER JOIN" in copied
+    assert "GROUP BY" in copied
+    assert "ORDER BY c1_sum_volume DESC" in copied
+    assert "TOP 4" in copied if dialect.name == "mssql" else copied.endswith("LIMIT 4;")
+    if dialect.name == "mysql":
+        assert f"CONVERT(X'{example.encode().hex()}' USING utf8mb4)" in copied
+    else:
+        prefix, backslash = {"postgresql": ("E", "\\\\"), "mssql": ("N", "\\"), "snowflake": ("", "\\\\")}[dialect.name]
+        assert f"{prefix}'Baker''s {backslash} 100%'" in copied
 
 
 def test_snowflake_driver_configuration_uses_the_account_and_key_without_rendering_secret():
@@ -229,17 +242,41 @@ def test_snowflake_driver_configuration_uses_the_account_and_key_without_renderi
     engine.dispose()
 
 
-def test_hard_output_limit_marks_truncation(monkeypatch):
+@pytest.mark.parametrize(("spec_type", "limit", "max_bytes"), [
+    (QuerySpec, 25, toolkit.MAX_RESULT_BYTES),
+    (SavedQuerySpec, 500, toolkit.MAX_SAVED_BYTES),
+])
+@pytest.mark.parametrize("reason", ["row_limit", "size_limit", None])
+def test_result_reports_the_bound_that_truncated_rows(monkeypatch, spec_type, limit, max_bytes, reason):
     monkeypatch.setattr(toolkit, "relation_columns", lambda *_: [{"name": "well_id", "type": String()}])
     engine = create_engine("sqlite://")
+    value = "x" * (max_bytes // 3) if reason == "size_limit" else "Well"
+    count = 3 if reason == "size_limit" else limit + (reason == "row_limit")
     with engine.begin() as connection:
         connection.exec_driver_sql("CREATE TABLE production (well_id TEXT)")
-        connection.exec_driver_sql("INSERT INTO production VALUES ('A'), ('B'), ('C')")
+        connection.exec_driver_sql("INSERT INTO production VALUES (?)", [(value,)] * count)
+        spec = spec_type(table=Relation(schema_name="main", name="production"),
+                         select=[{"column": {"column": "well_id"}}], limit=limit)
+        result = toolkit.run_read_query(connection, spec, max_bytes)
+    assert len(result["rows"]) == (2 if reason == "size_limit" else limit)
+    assert result["truncated"] == (reason is not None)
+    assert result.get("truncation") == (None if reason is None else {
+        "reason": reason, "limit": max_bytes if reason == "size_limit" else limit,
+    })
+    assert result["query_details"]["row_limit"] == limit
+
+
+def test_query_remains_available_when_copy_sql_is_too_large(monkeypatch):
+    monkeypatch.setattr(toolkit, "MAX_COPY_SQL_BYTES", 16)
+    monkeypatch.setattr(toolkit, "relation_columns", lambda *_: [{"name": "well_id", "type": String()}])
+    with create_engine("sqlite://").begin() as connection:
+        connection.exec_driver_sql("CREATE TABLE production (well_id TEXT)")
+        connection.exec_driver_sql("INSERT INTO production VALUES ('A')")
         spec = QuerySpec(table=Relation(schema_name="main", name="production"),
-                         select=[{"column": {"column": "well_id"}}], limit=2)
+                         select=[{"column": {"column": "well_id"}}])
         result = toolkit.run_read_query(connection, spec)
-    assert len(result["rows"]) == 2
-    assert result["truncated"] is True
+    assert result["rows"] == [{"c0_well_id": "A"}]
+    assert "query_details" not in result
 
 
 @pytest.mark.asyncio
@@ -352,7 +389,10 @@ async def test_real_postgres_grants_view_and_materialized_view(postgres_dsn, mon
         ))
         try:
             connection.execute(sql.SQL("CREATE TABLE {}.production (well text, volume integer)").format(sql.Identifier(schema)))
-            connection.execute(sql.SQL("INSERT INTO {}.production VALUES ('A', 100), ('A', 120)").format(sql.Identifier(schema)))
+            well = "Baker's \\ 100%"
+            connection.execute(sql.SQL("INSERT INTO {}.production VALUES (%s, 100), (%s, 120)").format(
+                sql.Identifier(schema),
+            ), (well, well))
             connection.execute(sql.SQL("CREATE TABLE {}.private (salary integer)").format(sql.Identifier(schema)))
             connection.execute(sql.SQL("CREATE VIEW {}.overview AS SELECT * FROM {}.production").format(*[sql.Identifier(schema)] * 2))
             connection.execute(sql.SQL("CREATE MATERIALIZED VIEW {}.snapshot AS SELECT * FROM {}.production").format(*[sql.Identifier(schema)] * 2))
@@ -371,9 +411,14 @@ async def test_real_postgres_grants_view_and_materialized_view(postgres_dsn, mon
             assert json.loads(await tools.describe_data_relation(source.id, overview))["columns"] == [
                 {"name": "well", "type": "TEXT"}, {"name": "volume", "type": "INTEGER"},
             ]
-            query = QuerySpec(table=overview, select=[{"column": {"column": "volume"}, "aggregate": "sum"}])
+            query = QuerySpec(table=overview, select=[{"column": {"column": "volume"}, "aggregate": "sum"}],
+                              filters=[{"column": {"column": "well"}, "operator": "contains", "value": well}])
             result = json.loads(await tools.query_data_source(source.id, query))
             assert result["rows"] == [{"c0_sum_volume": 220}]
+            with connection.transaction():
+                connection.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(role)))
+                connection.execute("SET LOCAL standard_conforming_strings = off")
+                assert connection.execute(result["query_details"]["sql"]).fetchall() == [(220,)]
             denied = query.model_copy(update={"table": Relation(schema_name=schema, name="private")})
             assert "error" in json.loads(await tools.query_data_source(source.id, denied))
         finally:

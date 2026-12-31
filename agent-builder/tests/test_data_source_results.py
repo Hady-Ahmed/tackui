@@ -25,10 +25,13 @@ def test_result_pages_chart_and_export_share_the_saved_rows(app, client):
     actor = scope()
     result_id = store.reserve(actor, "run")
     chart = {"kind": "bar", "title": "Production", "x": "well", "series": ["oil", "gas"]}
+    truncation = {"reason": "row_limit", "limit": 500}
+    query_details = {"sql": "SELECT well, oil, gas, note FROM production LIMIT 500;", "row_limit": 500}
     rows = [{"well": f"Well {i:03}", "oil": i, "gas": i * 2, "note": "production"} for i in range(1, 501)]
     assert store.save(result_id, {
         "source": "Reporting", "row_count": len(rows), "chart": chart,
-        "columns": ["well", "oil", "gas", "note"], "truncated": False,
+        "columns": ["well", "oil", "gas", "note"], "truncated": True,
+        "truncation": truncation, "query_details": query_details,
     }, rows)
     url = f"/platform/data-source-results/{result_id}"
 
@@ -36,6 +39,8 @@ def test_result_pages_chart_and_export_share_the_saved_rows(app, client):
     assert first.status_code == 200, first.text
     page = first.json()
     assert datetime.fromisoformat(page["expires_at"]) - datetime.fromisoformat(page["queried_at"]) == timedelta(hours=24)
+    assert page["truncation"] == truncation
+    assert page["query_details"] == query_details
     assert page["rows"] == rows[:50]
     assert page["chart_rows"] == [
         {key: row[key] for key in ("well", "oil", "gas")} for row in rows
