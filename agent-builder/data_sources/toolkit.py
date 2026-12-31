@@ -603,7 +603,7 @@ class DataSourcesToolkit:
         series_indices for the chart the user wants. Otherwise a chart is added when the columns support one.
         The tool returns a row count and a result reference.
         If truncated, report the kept row count and the reason in truncation. The UI displays the rows,
-        chart, CSV and query details."""
+        chart, CSV and query details. Refer the user to the result card for the current run and expiry times."""
         run = self.saved_run
         source = self.sources.get(source_id)
         if run is None or source is None:
@@ -614,6 +614,8 @@ class DataSourcesToolkit:
 
         try:
             result = await anyio.to_thread.run_sync(save_query_result, run, source, query, chart, limiter=self.limiter)
+            result.pop("queried_at", None)
+            result.pop("expires_at", None)
             return json.dumps({**result, "run_id": run.run_id})
         except QueryError as error:
             return json.dumps({"error": str(error)})

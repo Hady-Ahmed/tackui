@@ -41,11 +41,22 @@ describe("GET /api/data-sources/results/[id]", () => {
     });
   });
 
-  it("downloads all stored rows as CSV with formula-like text escaped", async () => {
+  it("downloads all 500 stored rows with table labels and formula-like text escaped", async () => {
+    vi.mocked(agentosRequest).mockResolvedValue({
+      ...payload,
+      columns: ["c0_order_number", "c1_amount", "c2_order_note"],
+      rows: Array.from({ length: 500 }, (_, index) => ({
+        c0_order_number: index + 1, c1_amount: (index + 1) * 2, c2_order_note: "=12+4",
+      })),
+      row_count: 500,
+    });
     const response = await GET(request("&download=1"), context);
     expect(response.status).toBe(200);
     expect(response.headers.get("content-disposition")).toBe('attachment; filename="query-results.csv"');
-    expect(await response.text()).toBe("well\r\n'=12+4\r\n");
+    expect((await response.text()).trimEnd().split("\r\n")).toEqual([
+      "order number,amount,order note",
+      ...Array.from({ length: 500 }, (_, index) => `${index + 1},${(index + 1) * 2},'=12+4`),
+    ]);
     expect(checkUserLimit).toHaveBeenCalledWith(user.id, "dataSourceResultExport");
   });
 

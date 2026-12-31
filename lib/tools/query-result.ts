@@ -132,6 +132,8 @@ function csvCell(value: Cell): string {
 }
 
 export function queryResultCsv({ columns, rows }: Pick<QueryResult, "columns" | "rows">): string {
-  const records = [columns, ...rows.map((row) => columns.map((column) => row[column]))];
+  const labels = queryColumnLabels(columns);
+  const headers = columns.map((column) => labels.get(column) ?? column);
+  const records = [headers, ...rows.map((row) => columns.map((column) => row[column]))];
   return records.map((record) => record.map(csvCell).join(",")).join("\r\n") + "\r\n";
 }

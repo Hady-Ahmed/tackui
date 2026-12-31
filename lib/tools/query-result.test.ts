@@ -17,10 +17,17 @@ describe("data-source charts", () => {
     const result = parseQueryResult(payload);
     expect(result).toEqual(payload);
     expect(queryResultCsv(result!)).toBe(
-      'c0_well,c1_oil,c2_gas,c3_note\r\n' +
+      'well,oil,gas,note\r\n' +
       '"Well ""A"", north",-10.250,,"First line\nSecond line"\r\n' +
       "Well B,9007199254740993,25,'  =12+4\r\n",
     );
+  });
+
+  it("keeps the table's distinct fallback labels when display names would collide", () => {
+    expect(queryResultCsv({
+      columns: ["c0_total_sales", "c1_total_sales", "c2_quoted,header", "c3_=formula"],
+      rows: [{ c0_total_sales: 2, c1_total_sales: 3, "c2_quoted,header": 4, "c3_=formula": 5 }],
+    })).toBe('c0_total_sales,c1_total_sales,"quoted,header",\'=formula\r\n2,3,4,5\r\n');
   });
 
   it.each([
