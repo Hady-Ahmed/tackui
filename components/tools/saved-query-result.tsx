@@ -38,7 +38,7 @@ export function SavedQueryResult({ result, toolCallId }: { result: Reference; to
   const [downloadError, setDownloadError] = useState("");
   const [downloading, setDownloading] = useState(false);
   const { source, columns, chart, chart_error, row_count, truncated, truncation, query_details, expires_at } = snapshot;
-  const { queried_at, expires_at: displayedExpiry } = expiredTimestamps ?? (initialLoaded ? snapshot : {});
+  const { queried_at, expires_at: displayedExpiry } = expiredTimestamps ?? (!expired || initialLoaded ? snapshot : {});
   const labels = useMemo(() => queryColumnLabels(columns), [columns]);
   const path = `/api/data-sources/results/${result_id}`;
   const url = `${path}?thread=${encodeURIComponent(thread_id)}`;
