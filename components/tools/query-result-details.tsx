@@ -26,10 +26,11 @@ export function QueryResultSummary({ source, rowCount, truncated, truncation }: 
   );
 }
 
-export function QueryResultDetails({ details }: { details: QueryDetails }) {
+export function QueryResultDetails({ details, downloadExpired = false }: { details: QueryDetails; downloadExpired?: boolean }) {
   const [status, setStatus] = useState("");
   const [downloading, setDownloading] = useState(false);
   const unavailableId = useId();
+  const expiredId = useId();
   const unavailable = details.sql === null ? details.sql_unavailable : null;
   const download = unavailable?.reason === "size_limit" ? unavailable.download : undefined;
 
@@ -44,7 +45,7 @@ export function QueryResultDetails({ details }: { details: QueryDetails }) {
   }
 
   async function downloadSql() {
-    if (!download) return;
+    if (!download || downloadExpired) return;
     setDownloading(true);
     setStatus("");
     try {
@@ -78,12 +79,14 @@ export function QueryResultDetails({ details }: { details: QueryDetails }) {
             Copy SQL
           </button>
           {download && (
-            <button type="button" className={chartButton} disabled={downloading} onClick={() => void downloadSql()}>
+            <button type="button" className={chartButton} disabled={downloading || downloadExpired}
+              aria-describedby={downloadExpired ? expiredId : undefined} onClick={() => void downloadSql()}>
               {downloading ? "Downloading…" : "Download SQL"}
             </button>
           )}
           <span>SQL row limit {numberFormat.format(details.row_limit)}</span>
           {(!unavailable || download) && <span role="status">{status}</span>}
+          {download && downloadExpired && <span id={expiredId}>The SQL download has expired.</span>}
         </div>
         {unavailable ? (
           <p id={unavailableId} className="text-xs text-zinc-700 dark:text-zinc-300">

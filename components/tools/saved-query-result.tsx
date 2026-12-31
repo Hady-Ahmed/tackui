@@ -187,7 +187,7 @@ export function SavedQueryResult({ result, toolCallId }: { result: Reference; to
           )}
         </div>
       </div>
-      {query_details && <QueryResultDetails key={expires_at} details={query_details} />}
+      {query_details && <QueryResultDetails key={expires_at} details={query_details} downloadExpired={expired} />}
       {expired ? (
         <p role={rerunFailure ? "alert" : "status"} className="mt-2 text-sm text-zinc-700 dark:text-zinc-300">
           {rerunFailure || "The saved rows are unavailable. Rerun the query to load fresh data."}

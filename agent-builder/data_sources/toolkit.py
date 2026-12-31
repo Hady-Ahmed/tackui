@@ -21,7 +21,7 @@ from sqlalchemy.sql import Select
 from sqlalchemy.sql import quoted_name
 
 from data_sources.connections import AttachedSource, DataSourceEndpointError, Source, create_source_engine
-from data_sources.results import MAX_SAVED_BYTES, MAX_SAVED_ROWS, DataSourceResults, ResultScope
+from data_sources.results import MAX_SAVED_BYTES, MAX_SAVED_ROWS, DataSourceResults, ResultScope, set_sql_download
 
 DATA_SOURCE_DEP = "data_source_grant"
 MAX_TABLES = 80
@@ -476,15 +476,11 @@ class SavedResultRun:
 
 
 def _attach_sql_download(result: dict, run: SavedResultRun, sql: str):
-    unavailable = result["query_details"]["sql_unavailable"]
     try:
         query_id = run.store.save_query_sql(run.scope, sql)
     except SQLAlchemyError:
         query_id = None
-    if query_id is None:
-        unavailable["download_unavailable"] = True
-    else:
-        unavailable["download"] = {"id": str(query_id), "thread_id": run.scope.thread_id}
+    set_sql_download(result, query_id, run.scope.thread_id)
 
 
 def save_query_result(run: SavedResultRun, source: AttachedSource, query: SavedQuerySpec,
@@ -502,15 +498,13 @@ def save_query_result(run: SavedResultRun, source: AttachedSource, query: SavedQ
         with source_connection(source) as connection:
             result = run_read_query(connection, query, MAX_SAVED_BYTES, capture_sql=oversized_sql.append)
             queried_at = datetime.now(timezone.utc).isoformat()
-        if oversized_sql:
-            _attach_sql_download(result, run, oversized_sql[0])
         chart_spec = chart or suggested_saved_chart(source.name, result["columns"], result["rows"])
         add_chart(result, chart_spec)
         if not chart_spec:
             result["chart_error"] = "Select a category and a numeric measure to chart these rows."
         rows = result.pop("rows")
         metadata = {"source": source.name, "row_count": len(rows), "queried_at": queried_at, **result}
-        expires_at = run.store.save(result_id, metadata, rows)
+        expires_at = run.store.save(result_id, metadata, rows, download_sql=oversized_sql[0] if oversized_sql else None)
         if expires_at is None:
             raise QueryError("The result took too long to save. Try a smaller query.")
         return {**metadata, "expires_at": expires_at.isoformat(),

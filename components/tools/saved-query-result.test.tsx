@@ -174,17 +174,29 @@ describe("SavedQueryResult", () => {
     expect(screen.getByText("Expires").querySelector("time")?.dateTime).toBe(fresh.expires_at);
   });
 
-  it("replaces the open table with a rerun action when its timer expires", async () => {
+  it("expires the table and SQL download at the same time", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-30T12:00:00Z"));
-    const active = { ...reference, expires_at: "2026-12-30T12:01:00Z" };
+    const active = {
+      ...reference, expires_at: "2026-12-30T12:01:00Z",
+      query_details: { sql: null, row_limit: 500, sql_unavailable: {
+        reason: "size_limit" as const, max_bytes: 16_000,
+        download: { id: "fcc7d421-177c-46ba-9d60-2ebe5ffc985f", thread_id: "thread" },
+      } },
+    };
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
       ...active, rows: dataset.slice(0, 50), chart_rows: dataset,
     })));
     await act(async () => render(<SavedQueryResult result={active} toolCallId="saved-query" />));
     expect(screen.getByRole("table")).toBeTruthy();
     expect(screen.getByText(/2026/).getAttribute("datetime")).toBe(active.expires_at);
-    act(() => vi.advanceTimersByTime(60_000));
+    fireEvent.click(screen.getByText("Query details"));
+    const download = screen.getByRole("button", { name: "Download SQL" });
+    act(() => vi.advanceTimersByTime(59_999));
+    expect(download.hasAttribute("disabled")).toBe(false);
+    act(() => vi.advanceTimersByTime(1));
+    expect(download.hasAttribute("disabled")).toBe(true);
+    expect(screen.getByText("The SQL download has expired.")).toBeTruthy();
     expect(screen.queryByRole("table")).toBeNull();
     expect(screen.queryByRole("button", { name: "Download CSV" })).toBeNull();
     expect(screen.getByRole("button", { name: "Rerun query" })).toBeTruthy();

@@ -5,7 +5,8 @@ from uuid import UUID, uuid4
 from fastapi import FastAPI, HTTPException, Response
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from sqlalchemy import text
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.exc import SQLAlchemyError
 
 MAX_SAVED_ROWS = 500
 MAX_SAVED_BYTES = 256_000
@@ -43,6 +44,16 @@ CREATE TABLE IF NOT EXISTS data_source_query_sql (
     byte_size integer NOT NULL CHECK (byte_size > 0)
 );
 CREATE INDEX IF NOT EXISTS data_source_query_sql_expiry ON data_source_query_sql (expires_at);
+ALTER TABLE data_source_query_sql ADD COLUMN IF NOT EXISTS saved_result_id uuid
+    REFERENCES data_source_result (id) ON DELETE CASCADE;
+CREATE UNIQUE INDEX IF NOT EXISTS data_source_query_sql_saved_result ON data_source_query_sql (saved_result_id)
+    WHERE saved_result_id IS NOT NULL;
+UPDATE data_source_query_sql AS sql_file
+SET saved_result_id = result.id, expires_at = result.expires_at
+FROM data_source_result AS result
+WHERE sql_file.saved_result_id IS NULL
+  AND sql_file.id::text = result.metadata #>> '{query_details,sql_unavailable,download,id}'
+  AND sql_file.org_id = result.org_id AND sql_file.user_id = result.user_id AND sql_file.thread_id = result.thread_id;
 """
 
 
@@ -76,6 +87,14 @@ _ACTIVE_RESULT = """
 def _snapshot_metadata(metadata: dict, expires_at: datetime) -> dict:
     queried_at = metadata.get("queried_at") or (expires_at - timedelta(hours=24)).isoformat()
     return {**metadata, "queried_at": queried_at, "expires_at": expires_at.isoformat()}
+
+
+def set_sql_download(metadata: dict, query_id: UUID | None, thread_id: str):
+    unavailable = metadata["query_details"]["sql_unavailable"]
+    if query_id is None:
+        unavailable["download_unavailable"] = True
+    else:
+        unavailable["download"] = {"id": str(query_id), "thread_id": thread_id}
 
 
 class DataSourceResults:
@@ -134,12 +153,13 @@ class DataSourceResults:
                 ON CONFLICT DO NOTHING RETURNING id
             """), params).scalar_one_or_none()
 
-    def save(self, result_id: UUID, metadata: dict, rows: list[dict]) -> datetime | None:
+    def save(self, result_id: UUID, metadata: dict, rows: list[dict], *, download_sql: str | None = None) -> datetime | None:
         with self.engine.begin() as connection:
             saved = connection.execute(text("""
                 UPDATE data_source_result
                 SET metadata = CAST(:metadata AS jsonb), pending = false, expires_at = now() + interval '24 hours'
-                WHERE id = :id AND pending AND expires_at > now() RETURNING expires_at, card_id
+                WHERE id = :id AND pending AND expires_at > now()
+                RETURNING expires_at, card_id, org_id, user_id, thread_id
             """), {"id": result_id, "metadata": json.dumps(metadata)}).mappings().one_or_none()
             if not saved:
                 return None
@@ -161,9 +181,23 @@ class DataSourceResults:
                           AND previous.org_id = fresh.org_id AND previous.user_id = fresh.user_id
                           AND previous.thread_id = fresh.thread_id
                         RETURNING previous.id
+                    ), retired_sql AS (
+                        DELETE FROM data_source_query_sql WHERE saved_result_id IN (SELECT id FROM retired)
                     )
                     DELETE FROM data_source_result_row WHERE result_id IN (SELECT id FROM retired)
                 """), {"id": result_id})
+            if download_sql is not None:
+                scope = ResultScope(org_id=saved["org_id"], user_id=saved["user_id"], thread_id=saved["thread_id"])
+                try:
+                    with connection.begin_nested():
+                        query_id = self._save_query_sql(connection, scope, download_sql,
+                                                        saved_result_id=result_id, expires_at=saved["expires_at"])
+                except SQLAlchemyError:
+                    query_id = None
+                set_sql_download(metadata, query_id, scope.thread_id)
+                connection.execute(text("""
+                    UPDATE data_source_result SET metadata = CAST(:metadata AS jsonb) WHERE id = :id
+                """), {"id": result_id, "metadata": json.dumps(metadata)})
             return saved["expires_at"]
 
     def release(self, result_id: UUID):
@@ -174,44 +208,53 @@ class DataSourceResults:
             """), {"id": result_id})
 
     def save_query_sql(self, scope: ResultScope, sql: str) -> UUID | None:
+        with self.engine.begin() as connection:
+            return self._save_query_sql(connection, scope, sql)
+
+    def _save_query_sql(self, connection: Connection, scope: ResultScope, sql: str, *,
+                        saved_result_id: UUID | None = None, expires_at: datetime | None = None) -> UUID | None:
         byte_size = len(sql.encode("utf-8"))
         if not 0 < byte_size <= 20_000_000:
             return None
-        with self.engine.begin() as connection:
-            if not connection.execute(text("SELECT pg_try_advisory_xact_lock(45283, 3)")).scalar_one():
-                return None
-            connection.execute(text("""
-                DELETE FROM data_source_query_sql WHERE id IN (
-                    SELECT id FROM data_source_query_sql WHERE expires_at <= now()
-                    ORDER BY expires_at LIMIT 32
-                )
-            """))
-            params = {**scope.model_dump(), "id": uuid4(), "sql": sql, "byte_size": byte_size}
-            usage = connection.execute(text("""
-                SELECT count(*) AS stored, COALESCE(sum(byte_size), 0) AS bytes,
-                       count(*) FILTER (WHERE org_id = :org_id) AS workspace_stored,
-                       COALESCE(sum(byte_size) FILTER (WHERE org_id = :org_id), 0) AS workspace_bytes,
-                       count(*) FILTER (WHERE user_id = :user_id) AS user_stored,
-                       COALESCE(sum(byte_size) FILTER (WHERE user_id = :user_id), 0) AS user_bytes
-                FROM data_source_query_sql WHERE expires_at > now()
-            """), params).mappings().one()
-            if (
-                usage["stored"] >= 2_000 or usage["bytes"] + byte_size > 200_000_000
-                or usage["workspace_stored"] >= 200 or usage["workspace_bytes"] + byte_size > 50_000_000
-                or usage["user_stored"] >= 30 or usage["user_bytes"] + byte_size > 20_000_000
-            ):
-                return None
-            return connection.execute(text("""
-                INSERT INTO data_source_query_sql (id, org_id, user_id, thread_id, sql_text, byte_size)
-                VALUES (:id, :org_id, :user_id, :thread_id, :sql, :byte_size) RETURNING id
-            """), params).scalar_one()
+        if not connection.execute(text("SELECT pg_try_advisory_xact_lock(45283, 3)")).scalar_one():
+            return None
+        connection.execute(text("""
+            DELETE FROM data_source_query_sql WHERE id IN (
+                SELECT id FROM data_source_query_sql WHERE expires_at <= now()
+                ORDER BY expires_at LIMIT 32 FOR UPDATE SKIP LOCKED
+            )
+        """))
+        params = {**scope.model_dump(), "id": uuid4(), "sql": sql, "byte_size": byte_size,
+                  "saved_result_id": saved_result_id, "expires_at": expires_at}
+        usage = connection.execute(text("""
+            SELECT count(*) AS stored, COALESCE(sum(byte_size), 0) AS bytes,
+                   count(*) FILTER (WHERE org_id = :org_id) AS workspace_stored,
+                   COALESCE(sum(byte_size) FILTER (WHERE org_id = :org_id), 0) AS workspace_bytes,
+                   count(*) FILTER (WHERE user_id = :user_id) AS user_stored,
+                   COALESCE(sum(byte_size) FILTER (WHERE user_id = :user_id), 0) AS user_bytes
+            FROM data_source_query_sql WHERE expires_at > now()
+        """), params).mappings().one()
+        if (
+            usage["stored"] >= 2_000 or usage["bytes"] + byte_size > 200_000_000
+            or usage["workspace_stored"] >= 200 or usage["workspace_bytes"] + byte_size > 50_000_000
+            or usage["user_stored"] >= 30 or usage["user_bytes"] + byte_size > 20_000_000
+        ):
+            return None
+        return connection.execute(text("""
+            INSERT INTO data_source_query_sql (id, org_id, user_id, thread_id, sql_text, byte_size, saved_result_id, expires_at)
+            VALUES (:id, :org_id, :user_id, :thread_id, :sql, :byte_size, :saved_result_id,
+                    COALESCE(:expires_at, now() + interval '24 hours')) RETURNING id
+        """), params).scalar_one()
 
     def read_query_sql(self, query_id: UUID, scope: ResultScope) -> str | None:
         with self.engine.connect() as connection:
             return connection.execute(text("""
-                SELECT sql_text FROM data_source_query_sql
-                WHERE id = :id AND org_id = :org_id AND user_id = :user_id
-                  AND thread_id = :thread_id AND expires_at > now()
+                SELECT sql_file.sql_text FROM data_source_query_sql AS sql_file
+                LEFT JOIN data_source_result AS result ON result.id = sql_file.saved_result_id
+                WHERE sql_file.id = :id AND sql_file.org_id = :org_id AND sql_file.user_id = :user_id
+                  AND sql_file.thread_id = :thread_id
+                  AND (CASE WHEN sql_file.saved_result_id IS NULL THEN sql_file.expires_at > now()
+                            ELSE result.metadata IS NOT NULL AND result.expires_at > now() END)
             """), {**scope.model_dump(), "id": query_id}).scalar_one_or_none()
 
     def reference(self, card_id: UUID, scope: ResultScope) -> dict | None:

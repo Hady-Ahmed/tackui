@@ -8,7 +8,7 @@ from sqlalchemy import String, create_engine, text
 
 from data_sources import toolkit
 from data_sources.connections import AttachedSource
-from data_sources.results import ResultScope
+from data_sources.results import DataSourceResults, ResultScope
 from data_sources.toolkit import suggested_saved_chart
 from platform_test_helpers import admin_headers, user_headers
 
@@ -73,9 +73,10 @@ def test_result_pages_chart_and_export_share_the_saved_rows(app, client):
 @pytest.mark.parametrize("saved", [False, True])
 async def test_download_keeps_the_complete_query_from_the_original_read(app, client, tmp_path, monkeypatch, saved):
     store, actor = app.state.data_source_results, scope()
-    source = AttachedSource(id="source", name="Reporting", secret="test-password", settings={
+    source_payload = {"id": "source", "name": "Reporting", "secret": "test-password", "settings": {
         "engine": "postgres", "host": "db.example.com", "port": 5432, "database": "reporting", "username": "reader",
-    })
+    }}
+    source = AttachedSource.model_validate(source_payload)
     source_db = create_engine(f"sqlite:///{tmp_path / 'source.db'}")
     with source_db.begin() as connection:
         connection.exec_driver_sql("CREATE TABLE production (well TEXT)")
@@ -92,13 +93,13 @@ async def test_download_keeps_the_complete_query_from_the_original_read(app, cli
 
     monkeypatch.setattr(toolkit, "source_connection", open_source)
     stored_statements = []
-    save_sql = store.save_query_sql
+    save_sql = store._save_query_sql
 
-    def record_sql(scope, sql):
+    def record_sql(connection, scope, sql, **options):
         stored_statements.append(sql)
-        return save_sql(scope, sql)
+        return save_sql(connection, scope, sql, **options)
 
-    monkeypatch.setattr(store, "save_query_sql", record_sql)
+    monkeypatch.setattr(store, "_save_query_sql", record_sql)
     run = toolkit.SavedResultRun(store, actor, "run")
     tools = toolkit.DataSourcesToolkit([source], saved_run=run)
     values = [f"{'é' * 1_800}{index}" for index in range(5)]
@@ -110,13 +111,27 @@ async def test_download_keeps_the_complete_query_from_the_original_read(app, cli
         limit=limit,
     )
     handler = tools.save_data_source_result if saved else tools.query_data_source
+    with store.engine.connect() as connection:
+        started = connection.execute(text("SELECT clock_timestamp()")).scalar_one()
     raw = await handler(source.id, spec)
     assert len(raw.encode()) < 16_000
-    details = json.loads(raw)["query_details"]
+    result = json.loads(raw)
+    details = result["query_details"]
     assert details["sql"] is None
     download = details["sql_unavailable"]["download"]
     assert download["thread_id"] == actor.thread_id
     url = f"/platform/data-source-sql/{download['id']}"
+    with store.engine.connect() as connection:
+        file = connection.execute(text("""
+            SELECT saved_result_id, expires_at FROM data_source_query_sql WHERE id = :id
+        """), {"id": download["id"]}).mappings().one()
+        finished = connection.execute(text("SELECT clock_timestamp()")).scalar_one()
+    if saved:
+        assert str(file["saved_result_id"]) == result["result_id"]
+        assert file["expires_at"] == datetime.fromisoformat(result["expires_at"])
+    else:
+        assert file["saved_result_id"] is None
+        assert started + timedelta(hours=24) <= file["expires_at"] <= finished + timedelta(hours=24)
     response = client.post(url, headers=admin_headers(), json=actor.model_dump())
     expected = ('SELECT source_0."well" AS c0_well\nFROM "main"."production" AS source_0\nWHERE '
                 + " AND ".join(f"source_0.\"well\" != '{value}'" for value in values)
@@ -131,11 +146,81 @@ async def test_download_keeps_the_complete_query_from_the_original_read(app, cli
         assert client.post(url, headers=admin_headers(), json=other.model_dump()).status_code == 404
     assert client.post(url, headers=user_headers("runner"), json=actor.model_dump()).status_code in (401, 403)
     assert client.post(url, headers=admin_headers(), json={"thread_id": actor.thread_id}).status_code == 422
-    with store.engine.begin() as connection:
-        connection.execute(text("UPDATE data_source_query_sql SET expires_at = now() WHERE id = :id"), {"id": download["id"]})
-    assert client.post(url, headers=admin_headers(), json=actor.model_dump()).status_code == 404
-    assert connections == [source.id]
+    if saved:
+        result_url = f"/platform/data-source-results/{result['result_id']}"
+        rerun = client.post(f"{result_url}/rerun", headers=admin_headers(), json={
+            **actor.model_dump(), "source": source_payload, "query": spec.model_dump(),
+            "expected_expires_at": result["expires_at"],
+        })
+        assert rerun.status_code == 200, rerun.text
+        fresh = rerun.json()
+        assert fresh["result_id"] == result["result_id"]
+        fresh_expiry = datetime.fromisoformat(fresh["expires_at"])
+        assert fresh_expiry > file["expires_at"]
+        fresh_id = fresh["query_details"]["sql_unavailable"]["download"]["id"]
+        assert fresh_id != download["id"]
+        fresh_url = f"/platform/data-source-sql/{fresh_id}"
+        assert client.post(url, headers=admin_headers(), json=actor.model_dump()).status_code == 404
+        assert client.post(fresh_url, headers=admin_headers(), json=actor.model_dump()).content == response.content
+        with store.engine.begin() as connection:
+            fresh_file = connection.execute(text("""
+                SELECT saved_result_id, expires_at FROM data_source_query_sql WHERE id = :id
+            """), {"id": fresh_id}).mappings().one()
+            assert fresh_file["expires_at"] == fresh_expiry
+            connection.execute(text("UPDATE data_source_result SET expires_at = now() WHERE id = :id"),
+                               {"id": fresh_file["saved_result_id"]})
+        assert client.post(result_url, headers=admin_headers(), json=actor.model_dump()).status_code == 404
+        assert client.post(fresh_url, headers=admin_headers(), json=actor.model_dump()).status_code == 404
+    else:
+        with store.engine.begin() as connection:
+            connection.execute(text("UPDATE data_source_query_sql SET expires_at = now() WHERE id = :id"),
+                               {"id": download["id"]})
+        assert client.post(url, headers=admin_headers(), json=actor.model_dump()).status_code == 404
+    assert connections == [source.id] * (2 if saved else 1)
     source_db.dispose()
+
+
+def test_existing_saved_downloads_adopt_their_result_expiry(app):
+    store, actor = app.state.data_source_results, scope()
+    sql = "SELECT '" + "a" * 16_000 + "';"
+    legacy_id = store.save_query_sql(actor, sql)
+    assert legacy_id
+    quick_id = store.save_query_sql(actor, sql)
+    assert quick_id
+    result_id = store.reserve(actor, "run")
+    assert result_id
+    metadata = {"query_details": {"sql_unavailable": {"download": {"id": str(legacy_id)}}}}
+    expires = store.save(result_id, metadata, [])
+    with store.engine.begin() as connection:
+        legacy_expiry = connection.execute(text("SELECT expires_at FROM data_source_query_sql WHERE id = :id"),
+                                           {"id": legacy_id}).scalar_one()
+        assert legacy_expiry < expires
+        quick_expiry = connection.execute(text("SELECT expires_at FROM data_source_query_sql WHERE id = :id"),
+                                          {"id": quick_id}).scalar_one()
+
+    DataSourceResults(store.engine)
+
+    with store.engine.connect() as connection:
+        query_file = text("SELECT saved_result_id, expires_at FROM data_source_query_sql WHERE id = :id")
+        assert connection.execute(query_file, {"id": legacy_id}).one() == (result_id, expires)
+        assert connection.execute(query_file, {"id": quick_id}).one() == (None, quick_expiry)
+
+
+def test_a_sql_storage_error_keeps_the_saved_rows_available(app, client, monkeypatch):
+    store, actor = app.state.data_source_results, scope()
+    result_id = store.reserve(actor, "run")
+    details = {"sql": None, "row_limit": 500, "sql_unavailable": {"reason": "size_limit", "max_bytes": 16_000}}
+
+    def fail_storage(connection, *_args, **_options):
+        connection.execute(text("SELECT 1 / 0"))
+
+    monkeypatch.setattr(store, "_save_query_sql", fail_storage)
+    expiry = store.save(result_id, {"query_details": details}, [{"well": "A"}], download_sql="SELECT 'A';")
+    assert expiry
+    result = client.post(f"/platform/data-source-results/{result_id}", headers=admin_headers(), json=actor.model_dump())
+    assert result.status_code == 200
+    assert result.json()["rows"] == [{"well": "A"}]
+    assert result.json()["query_details"]["sql_unavailable"]["download_unavailable"] is True
 
 
 def test_query_sql_storage_caps_artifacts_per_user_and_prunes_expired_files(app):
