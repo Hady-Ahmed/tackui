@@ -60,10 +60,19 @@ export const savedResultReference = savedResultMetadata.extend({
   run_id: z.string().min(1).max(200).optional(),
 });
 
-export const savedResultPage = savedResultMetadata.extend({
+const savedResultPage = savedResultMetadata.extend({
   rows: z.array(queryRow).max(SAVED_QUERY_PAGE_SIZE),
   chart_rows: z.array(queryRow).max(MAX_SAVED_ROWS).optional(),
 });
+
+const expiredSavedResult = z.object({
+  status: z.literal("expired"),
+  queried_at: z.iso.datetime({ offset: true }),
+  expires_at: z.iso.datetime({ offset: true }),
+});
+
+export const savedResultRead = z.union([expiredSavedResult, savedResultPage]);
+export type ExpiredSavedResult = z.infer<typeof expiredSavedResult>;
 
 export const savedResultExport = savedResultMetadata.extend({
   rows: z.array(queryRow).max(MAX_SAVED_ROWS),

@@ -167,9 +167,26 @@ async def test_download_keeps_the_complete_query_from_the_original_read(app, cli
                 SELECT saved_result_id, expires_at FROM data_source_query_sql WHERE id = :id
             """), {"id": fresh_id}).mappings().one()
             assert fresh_file["expires_at"] == fresh_expiry
-            connection.execute(text("UPDATE data_source_result SET expires_at = now() WHERE id = :id"),
-                               {"id": fresh_file["saved_result_id"]})
-        assert client.post(result_url, headers=admin_headers(), json=actor.model_dump()).status_code == 404
+            deadline = connection.execute(text("""
+                UPDATE data_source_result SET expires_at = now() WHERE id = :id RETURNING expires_at
+            """), {"id": fresh_file["saved_result_id"]}).scalar_one()
+            connection.execute(text("""
+                UPDATE data_source_result_timestamps SET expires_at = :deadline WHERE card_id = :id
+            """), {"deadline": deadline, "id": fresh["result_id"]})
+        assert store.reserve(scope(user="cleanup"), "run")
+        assert store.reference(fresh["result_id"], actor) is None
+        with store.engine.connect() as connection:
+            assert connection.execute(text("SELECT count(*) FROM data_source_result_row")).scalar_one() == 0
+        reopened = client.post(result_url, headers=admin_headers(), json={**actor.model_dump(), "include_chart": True})
+        assert reopened.status_code == 200
+        history = reopened.json()
+        assert history.keys() == {"status", "queried_at", "expires_at"}
+        assert history["status"] == "expired"
+        assert datetime.fromisoformat(history["expires_at"]) == deadline
+        assert datetime.fromisoformat(history["queried_at"]) == datetime.fromisoformat(fresh["queried_at"])
+        assert datetime.fromisoformat(history["queried_at"]) > datetime.fromisoformat(result["queried_at"])
+        assert client.post(result_url, headers=admin_headers(), json=scope(user="other").model_dump()).status_code == 404
+        assert client.post(result_url, headers=admin_headers(), json={**actor.model_dump(), "export": True}).status_code == 404
         assert client.post(fresh_url, headers=admin_headers(), json=actor.model_dump()).status_code == 404
     else:
         with store.engine.begin() as connection:
@@ -204,6 +221,32 @@ def test_existing_saved_downloads_adopt_their_result_expiry(app):
         query_file = text("SELECT saved_result_id, expires_at FROM data_source_query_sql WHERE id = :id")
         assert connection.execute(query_file, {"id": legacy_id}).one() == (result_id, expires)
         assert connection.execute(query_file, {"id": quick_id}).one() == (None, quick_expiry)
+
+
+@pytest.mark.parametrize("older_history", [False, True])
+def test_backfills_timestamps_from_existing_expired_snapshots(app, client, older_history):
+    store, actor = app.state.data_source_results, scope()
+    result_id = store.reserve(actor, "old-result")
+    assert store.save(result_id, {"row_count": 0}, [])
+    with store.engine.begin() as connection:
+        if older_history:
+            connection.execute(text("""
+                UPDATE data_source_result_timestamps
+                SET queried_at = queried_at - interval '2 days', expires_at = expires_at - interval '2 days'
+                WHERE card_id = :id
+            """), {"id": result_id})
+        else:
+            connection.execute(text("DELETE FROM data_source_result_timestamps WHERE card_id = :id"), {"id": result_id})
+        deadline = connection.execute(text("""
+            UPDATE data_source_result SET expires_at = now() WHERE id = :id RETURNING expires_at
+        """), {"id": result_id}).scalar_one()
+    DataSourceResults(store.engine)
+    assert store.reserve(scope(user="cleanup"), "run")
+    response = client.post(f"/platform/data-source-results/{result_id}", headers=admin_headers(), json=actor.model_dump())
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "expired", "queried_at": (deadline - timedelta(hours=24)).isoformat(), "expires_at": deadline.isoformat(),
+    }
 
 
 def test_a_sql_storage_error_keeps_the_saved_rows_available(app, client, monkeypatch):

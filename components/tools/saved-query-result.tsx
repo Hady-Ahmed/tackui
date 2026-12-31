@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
 import {
-  queryColumnLabels, savedResultPage, SAVED_QUERY_PAGE_SIZE, savedResultReference, type QueryResult,
+  queryColumnLabels, savedResultRead, SAVED_QUERY_PAGE_SIZE, savedResultReference, type ExpiredSavedResult, type QueryResult,
 } from "@/lib/tools/query-result";
 import { chartButton, downloadQueryFile, QueryChart } from "./query-chart";
 import { QueryResultTable } from "./query-chart-result";
@@ -28,6 +28,7 @@ export function SavedQueryResult({ result, toolCallId }: { result: Reference; to
   const [inView, setInView] = useState(() => typeof IntersectionObserver === "undefined");
   const [initialLoaded, setInitialLoaded] = useState(false);
   const [expired, setExpired] = useState(false);
+  const [expiredTimestamps, setExpiredTimestamps] = useState<ExpiredSavedResult>();
   const [rerunning, setRerunning] = useState(false);
   const [rerunFailure, setRerunFailure] = useState("");
   const [page, setPage] = useState(1);
@@ -36,7 +37,8 @@ export function SavedQueryResult({ result, toolCallId }: { result: Reference; to
   const [error, setError] = useState("");
   const [downloadError, setDownloadError] = useState("");
   const [downloading, setDownloading] = useState(false);
-  const { source, columns, chart, chart_error, row_count, truncated, truncation, query_details, queried_at, expires_at } = snapshot;
+  const { source, columns, chart, chart_error, row_count, truncated, truncation, query_details, expires_at } = snapshot;
+  const { queried_at, expires_at: displayedExpiry } = expiredTimestamps ?? (!expired || initialLoaded ? snapshot : {});
   const labels = useMemo(() => queryColumnLabels(columns), [columns]);
   const path = `/api/data-sources/results/${result_id}`;
   const url = `${path}?thread=${encodeURIComponent(thread_id)}`;
@@ -52,6 +54,7 @@ export function SavedQueryResult({ result, toolCallId }: { result: Reference; to
     setDownloadError("");
     setInitialLoaded(false);
     setExpired(false);
+    setExpiredTimestamps(undefined);
   }, []);
 
   useEffect(() => {
@@ -87,12 +90,17 @@ export function SavedQueryResult({ result, toolCallId }: { result: Reference; to
           }
           return;
         }
-        const data = savedResultPage.safeParse(await response.json());
-        if (!data.success || (includeChart && data.data.chart && data.data.chart_rows?.length !== data.data.row_count)) {
-          throw new Error(loadError(502));
-        }
+        const parsed = savedResultRead.safeParse(await response.json());
+        if (!parsed.success) throw new Error(loadError(502));
         if (controller.signal.aborted) return;
-        const { rows: pageRows, chart_rows: points, ...metadata } = data.data;
+        const data = parsed.data;
+        if ("status" in data) {
+          setExpiredTimestamps(data);
+          setExpired(true);
+          return;
+        }
+        if (includeChart && data.chart && data.chart_rows?.length !== data.row_count) throw new Error(loadError(502));
+        const { rows: pageRows, chart_rows: points, ...metadata } = data;
         setPages((current) => ({ ...current, [page]: pageRows }));
         if (includeChart) {
           setSnapshot({ ...metadata, result_id, thread_id });
@@ -140,7 +148,7 @@ export function SavedQueryResult({ result, toolCallId }: { result: Reference; to
       const response = await fetch(`${path}/rerun`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ thread: thread_id, toolCallId, runId: run_id, expiresAt: expires_at }),
+        body: JSON.stringify({ thread: thread_id, toolCallId, runId: run_id, expiresAt: displayedExpiry ?? expires_at }),
       });
       const data: unknown = await response.json();
       if (!response.ok) {
@@ -167,11 +175,11 @@ export function SavedQueryResult({ result, toolCallId }: { result: Reference; to
         <div className="min-w-0">
           <p ref={heading} tabIndex={-1} className="text-sm font-semibold">Query results</p>
           <QueryResultSummary source={source} rowCount={row_count} truncated={truncated} truncation={truncation} />
-          {(queried_at || expires_at) && (!expired || initialLoaded) && (
+          {(queried_at || displayedExpiry) && (
             <p className="flex flex-wrap gap-x-3 text-xs text-zinc-500 dark:text-zinc-400">
               {queried_at && <span>Last run <time dateTime={queried_at}>{resultTimeFormat.format(new Date(queried_at))}</time></span>}
-              {expires_at && (
-                <span>{expired ? "Expired " : "Expires "}<time dateTime={expires_at}>{resultTimeFormat.format(new Date(expires_at))}</time></span>
+              {displayedExpiry && (
+                <span>{expired ? "Expired " : "Expires "}<time dateTime={displayedExpiry}>{resultTimeFormat.format(new Date(displayedExpiry))}</time></span>
               )}
             </p>
           )}

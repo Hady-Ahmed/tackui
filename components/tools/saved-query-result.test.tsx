@@ -137,6 +137,19 @@ describe("SavedQueryResult", () => {
     ]);
   });
 
+  it("shows the latest timestamps when reopening an expired result that was rerun", async () => {
+    const original = { ...reference, queried_at: "2026-12-26T12:00:00Z", expires_at: "2026-12-27T12:00:00Z" };
+    const latest = { status: "expired", queried_at: "2026-12-28T13:00:00Z", expires_at: "2026-12-29T13:00:00Z" };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json(latest)));
+    render(<SavedQueryResult result={original} toolCallId="saved-query" />);
+
+    expect((await screen.findByText("Expired")).querySelector("time")?.dateTime).toBe(latest.expires_at);
+    expect(screen.getByText("Last run").querySelector("time")?.dateTime).toBe(latest.queried_at);
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Download CSV" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Rerun query" }).hasAttribute("disabled")).toBe(false);
+  });
+
   it("offers rerun before expiry and retains the previous rows while it runs", async () => {
     const current = {
       ...reference, queried_at: new Date(Date.now() - 3_600_000).toISOString(),

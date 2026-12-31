@@ -3,7 +3,7 @@ import { AgentosError, agentosRequest } from "@/lib/agents/builder";
 import { getCurrentUser } from "@/lib/auth/context";
 import { query } from "@/lib/db/pg";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
-import { queryResultCsv, savedResultExport, savedResultPage } from "@/lib/tools/query-result";
+import { queryResultCsv, savedResultExport, savedResultRead } from "@/lib/tools/query-result";
 
 const search = z.object({
   thread: z.string().min(1).max(200),
@@ -46,8 +46,15 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
       ...(expiresAt && { expected_expires_at: expiresAt }),
     });
     if (!download) {
-      const parsed = savedResultPage.safeParse(payload);
+      const parsed = savedResultRead.safeParse(payload);
       if (!parsed.success) return failure("The query result could not be loaded.", 502);
+      if ("status" in parsed.data) {
+        const conversation = await query(
+          "SELECT 1 FROM thread_metadata WHERE thread_id = $1 AND org_id = $2 AND user_id = $3",
+          [thread, user.orgId, user.id],
+        );
+        if (!conversation.rowCount) return failure("This query result is unavailable or has expired.", 404);
+      }
       return Response.json(parsed.data, { headers: privateHeaders });
     }
     const parsed = savedResultExport.safeParse(payload);

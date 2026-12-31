@@ -54,6 +54,25 @@ FROM data_source_result AS result
 WHERE sql_file.saved_result_id IS NULL
   AND sql_file.id::text = result.metadata #>> '{query_details,sql_unavailable,download,id}'
   AND sql_file.org_id = result.org_id AND sql_file.user_id = result.user_id AND sql_file.thread_id = result.thread_id;
+CREATE TABLE IF NOT EXISTS data_source_result_timestamps (
+    card_id uuid NOT NULL,
+    org_id text NOT NULL,
+    user_id text NOT NULL,
+    thread_id text NOT NULL,
+    queried_at timestamptz NOT NULL,
+    expires_at timestamptz NOT NULL,
+    PRIMARY KEY (card_id, org_id, user_id, thread_id)
+);
+INSERT INTO data_source_result_timestamps (card_id, org_id, user_id, thread_id, queried_at, expires_at)
+SELECT DISTINCT ON (COALESCE(card_id, id), org_id, user_id, thread_id)
+       COALESCE(card_id, id), org_id, user_id, thread_id,
+       COALESCE((metadata ->> 'queried_at')::timestamptz, expires_at - interval '24 hours'), expires_at
+FROM data_source_result
+WHERE metadata IS NOT NULL
+ORDER BY COALESCE(card_id, id), org_id, user_id, thread_id, created_at DESC
+ON CONFLICT (card_id, org_id, user_id, thread_id) DO UPDATE
+SET queried_at = EXCLUDED.queried_at, expires_at = EXCLUDED.expires_at
+WHERE data_source_result_timestamps.expires_at < EXCLUDED.expires_at;
 """
 
 
@@ -198,6 +217,15 @@ class DataSourceResults:
                 connection.execute(text("""
                     UPDATE data_source_result SET metadata = CAST(:metadata AS jsonb) WHERE id = :id
                 """), {"id": result_id, "metadata": json.dumps(metadata)})
+            connection.execute(text("""
+                INSERT INTO data_source_result_timestamps (card_id, org_id, user_id, thread_id, queried_at, expires_at)
+                SELECT COALESCE(card_id, id), org_id, user_id, thread_id,
+                       COALESCE((metadata ->> 'queried_at')::timestamptz, expires_at - interval '24 hours'), expires_at
+                FROM data_source_result WHERE id = :id
+                ON CONFLICT (card_id, org_id, user_id, thread_id) DO UPDATE
+                SET queried_at = EXCLUDED.queried_at, expires_at = EXCLUDED.expires_at
+                WHERE data_source_result_timestamps.expires_at < EXCLUDED.expires_at
+            """), {"id": result_id})
             return saved["expires_at"]
 
     def release(self, result_id: UUID):
@@ -271,7 +299,17 @@ class DataSourceResults:
             saved = connection.execute(text(_ACTIVE_RESULT),
                                        {**request.model_dump(), "id": result_id}).mappings().one_or_none()
             if saved is None:
-                return None
+                if request.export:
+                    return None
+                expired = connection.execute(text("""
+                    SELECT queried_at, expires_at FROM data_source_result_timestamps
+                    WHERE card_id = :id AND org_id = :org_id AND user_id = :user_id AND thread_id = :thread_id
+                      AND expires_at <= now()
+                """), {**request.model_dump(), "id": result_id}).mappings().one_or_none()
+                if expired is None:
+                    return None
+                return {"status": "expired", "queried_at": expired["queried_at"].isoformat(),
+                        "expires_at": expired["expires_at"].isoformat()}
             if request.expected_expires_at is not None and saved["expires_at"] != request.expected_expires_at:
                 raise ResultVersionChanged
             metadata, snapshot_id = saved["metadata"], saved["id"]

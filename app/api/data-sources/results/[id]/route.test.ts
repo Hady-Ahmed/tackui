@@ -20,6 +20,7 @@ const context = { params: Promise.resolve({ id }) };
 const user = { id: "owner", orgId: "workspace", role: "user", name: "Owner", email: null };
 const request = (suffix = "") => new Request(`http://localhost/api/data-sources/results/${id}?thread=chat${suffix}`);
 const payload = { source: "Reporting", columns: ["well"], rows: [{ well: "=12+4" }], row_count: 1, truncated: false };
+const expired = { status: "expired", queried_at: "2026-12-29T12:00:00+00:00", expires_at: "2026-12-30T12:00:00+00:00" };
 
 beforeEach(() => {
   vi.mocked(getCurrentUser).mockResolvedValue(user);
@@ -63,9 +64,27 @@ describe("GET /api/data-sources/results/[id]", () => {
     expect(agentosRequest).not.toHaveBeenCalled();
   });
 
-  it("returns the same not-found status for inaccessible and expired results", async () => {
+  it("returns not found when the result and its timestamps are unavailable", async () => {
     vi.mocked(agentosRequest).mockRejectedValue(new AgentosError(404, "Not found"));
     expect((await GET(request(), context)).status).toBe(404);
+  });
+
+  it("returns only the expired timestamps for an existing conversation owned by the caller", async () => {
+    vi.mocked(agentosRequest).mockResolvedValue({ ...payload, ...expired });
+    vi.mocked(query).mockResolvedValueOnce({ rows: [], rowCount: 0, command: "SELECT", oid: 0, fields: [] })
+      .mockResolvedValueOnce({ rows: [{}], rowCount: 1, command: "SELECT", oid: 0, fields: [] });
+    const response = await GET(request("&chart=1"), context);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(await response.json()).toEqual(expired);
+    expect(query).toHaveBeenLastCalledWith(expect.stringContaining("FROM thread_metadata"), ["chat", user.orgId, user.id]);
+  });
+
+  it("withholds historical timestamps when the conversation is missing or belongs to another user", async () => {
+    vi.mocked(agentosRequest).mockResolvedValue(expired);
+    const response = await GET(request(), context);
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: "This query result is unavailable or has expired." });
   });
 
   it("keeps exports on the version the browser was showing", async () => {
