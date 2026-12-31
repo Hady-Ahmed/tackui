@@ -93,3 +93,53 @@ def test_global_throughput_cap_counts_completed_attempts(app):
         assert result
         store.release(result)
     assert store.reserve(scope(user="runner-after-cap", workspace="new"), "run") is None
+
+
+def test_rerun_uses_same_card_after_cleanup_with_fresh_rows_and_expiration(app, client, monkeypatch):
+    from contextlib import nullcontext
+
+    from data_sources import toolkit
+
+    store = app.state.data_source_results
+    actor = scope()
+    card = store.reserve(actor, "run")
+    old_expiry = store.save(card, {
+        "source": "Reporting", "columns": ["well", "oil"], "row_count": 1, "truncated": False,
+    }, [{"well": "A", "oil": 1}])
+    assert old_expiry
+    with store.engine.begin() as connection:
+        connection.execute(text("UPDATE data_source_result SET expires_at = now() WHERE id = :id"), {"id": card})
+    assert store.reserve(scope(user="other", workspace="other"), "cleanup")
+    assert store.reference(card, actor) is None
+
+    reads = []
+
+    def read(connection, query, max_bytes):
+        reads.append(query.model_dump())
+        return {"columns": ["well", "oil"], "rows": [{"well": "A", "oil": 99}], "truncated": False}
+
+    monkeypatch.setattr(toolkit, "source_connection", lambda source: nullcontext(None))
+    monkeypatch.setattr(toolkit, "run_read_query", read)
+    payload = {
+        **actor.model_dump(),
+        "source": {"id": "source", "name": "Reporting", "secret": "current-key",
+                   "settings": {"engine": "postgres", "host": "db.example.com", "port": 5432, "database": "reporting", "username": "reader"}},
+        "query": {"table": {"schema_name": "reporting", "name": "production"},
+                  "select": [{"column": {"column": "well"}}, {"column": {"column": "oil"}}], "limit": 500},
+    }
+    url = f"/platform/data-source-results/{card}"
+    assert client.post(f"{url}/rerun", headers=user_headers("runner"), json=payload).status_code in (401, 403)
+    response = client.post(f"{url}/rerun", headers=admin_headers(), json=payload)
+    assert response.status_code == 200, response.text
+    revived = response.json()
+    assert revived["result_id"] == str(card)
+    assert revived["expires_at"] > old_expiry.isoformat()
+    assert reads[0]["table"]["name"] == "production"
+    assert reads[0]["limit"] == 500
+    assert client.post(f"{url}/rerun", headers=admin_headers(), json=payload).json() == revived
+    assert len(reads) == 1
+    page = client.post(url, headers=admin_headers(), json={**actor.model_dump(), "include_chart": True}).json()
+    assert page["rows"] == [{"well": "A", "oil": 99}]
+    assert page["chart_rows"] == page["rows"]
+    assert page["expires_at"] == revived["expires_at"]
+    assert client.post(url, headers=admin_headers(), json=scope(user="other").model_dump()).status_code == 404

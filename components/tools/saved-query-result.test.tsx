@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SavedQueryResult } from "./saved-query-result";
 
@@ -18,6 +18,7 @@ const dataset = Array.from({ length: 500 }, (_, index) => ({ order: `Order ${ind
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -32,7 +33,7 @@ describe("SavedQueryResult", () => {
       });
     });
     vi.stubGlobal("fetch", fetcher);
-    render(<SavedQueryResult result={reference} />);
+    render(<SavedQueryResult result={reference} toolCallId="saved-query" />);
 
     const table = await screen.findByRole("table");
     expect(within(table).getAllByRole("row")).toHaveLength(51);
@@ -51,10 +52,42 @@ describe("SavedQueryResult", () => {
     ]);
   });
 
-  it("explains when the saved result has expired", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status: 404 })));
-    render(<SavedQueryResult result={reference} />);
-    expect((await screen.findByRole("alert")).textContent).toContain("expired or is unavailable");
+  it("replaces an expired result in place and loads the fresh chart and first page", async () => {
+    const fresh = { ...reference, expires_at: new Date(Date.now() + 60_000).toISOString() };
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(Response.json(fresh))
+      .mockResolvedValueOnce(Response.json({ ...fresh, rows: dataset.slice(0, 50), chart_rows: dataset }));
+    vi.stubGlobal("fetch", fetcher);
+    const { container } = render(<SavedQueryResult result={{ ...reference, run_id: "run" }} toolCallId="saved-query" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Rerun query" }));
+    expect(await screen.findByRole("table")).toBeTruthy();
+    expect(screen.getByText("Chart has 500 points")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Rerun query" })).toBeNull();
+    expect(container.querySelector("time")?.dateTime).toBe(fresh.expires_at);
+    expect(fetcher.mock.calls[1]).toEqual([
+      `/api/data-sources/results/${reference.result_id}/rerun`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ thread: "thread", toolCallId: "saved-query", runId: "run" }),
+      },
+    ]);
+  });
+
+  it("replaces the open table with a rerun action when its timer expires", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-30T12:00:00Z"));
+    const active = { ...reference, expires_at: "2026-12-30T12:01:00Z" };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
+      ...active, rows: dataset.slice(0, 50), chart_rows: dataset,
+    })));
+    await act(async () => render(<SavedQueryResult result={active} toolCallId="saved-query" />));
+    expect(screen.getByRole("table")).toBeTruthy();
+    expect(screen.getByText(/2026/).getAttribute("datetime")).toBe(active.expires_at);
+    act(() => vi.advanceTimersByTime(60_000));
     expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Download CSV" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Rerun query" })).toBeTruthy();
   });
 });

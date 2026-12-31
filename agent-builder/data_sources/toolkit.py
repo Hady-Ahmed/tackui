@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Literal
+from uuid import UUID
 
 import anyio
 import jwt
@@ -27,6 +28,10 @@ DECIMAL_VALUE = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0
 
 
 class QueryError(ValueError):
+    pass
+
+
+class SavedResultLimited(QueryError):
     pass
 
 
@@ -417,6 +422,33 @@ class SavedResultRun:
     run_id: str
 
 
+def save_query_result(run: SavedResultRun, source: AttachedSource, query: SavedQuerySpec,
+                      chart: ChartSpec | None, card_id: UUID | None = None) -> dict:
+    result_id = run.store.reserve(run.scope, run.run_id, card_id)
+    if result_id is None:
+        if card_id and (current := run.store.reference(card_id, run.scope)):
+            return current
+        raise SavedResultLimited("Larger query results are temporarily limited. Use a smaller query or try again later.")
+    expires_at = None
+    try:
+        with source_connection(source) as connection:
+            result = run_read_query(connection, query, MAX_SAVED_BYTES)
+        chart_spec = chart or suggested_saved_chart(source.name, result["columns"], result["rows"])
+        add_chart(result, chart_spec)
+        if not chart_spec:
+            result["chart_error"] = "Select a category and a numeric measure to chart these rows."
+        rows = result.pop("rows")
+        metadata = {"source": source.name, "row_count": len(rows), **result}
+        expires_at = run.store.save(result_id, metadata, rows)
+        if expires_at is None:
+            raise QueryError("The result took too long to save. Try a smaller query.")
+        return {**metadata, "expires_at": expires_at.isoformat(),
+                "result_id": str(card_id or result_id), "thread_id": run.scope.thread_id}
+    finally:
+        if expires_at is None:
+            run.store.release(result_id)
+
+
 class DataSourcesToolkit:
     def __init__(self, sources: list[AttachedSource], guides: dict[str, SourceGuide] | None = None,
                  saved_run: SavedResultRun | None = None):
@@ -510,30 +542,9 @@ class DataSourcesToolkit:
             return json.dumps({"error": "Only one larger result can be created per reply. Send a new message to try again."})
         self.saved_result_attempted = True
 
-        def save():
-            result_id = run.store.reserve(run.scope, run.run_id)
-            if result_id is None:
-                raise QueryError("Larger query results are temporarily limited. Use a smaller query or try again later.")
-            saved = False
-            try:
-                with source_connection(source) as connection:
-                    result = run_read_query(connection, query, MAX_SAVED_BYTES)
-                chart_spec = chart or suggested_saved_chart(source.name, result["columns"], result["rows"])
-                add_chart(result, chart_spec)
-                if not chart_spec:
-                    result["chart_error"] = "Select a category and a numeric measure to chart these rows."
-                rows = result.pop("rows")
-                metadata = {"source": source.name, "row_count": len(rows), **result}
-                saved = run.store.save(result_id, metadata, rows)
-                if not saved:
-                    raise QueryError("The result took too long to save. Try a smaller query.")
-                return {**metadata, "result_id": str(result_id), "thread_id": run.scope.thread_id}
-            finally:
-                if not saved:
-                    run.store.release(result_id)
-
         try:
-            return json.dumps(await anyio.to_thread.run_sync(save, limiter=self.limiter))
+            result = await anyio.to_thread.run_sync(save_query_result, run, source, query, chart, limiter=self.limiter)
+            return json.dumps({**result, "run_id": run.run_id})
         except QueryError as error:
             return json.dumps({"error": str(error)})
         except Exception:

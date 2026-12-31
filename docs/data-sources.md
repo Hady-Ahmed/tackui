@@ -41,7 +41,7 @@ Hover over the plot to see row values. Drag a box over the plot to zoom into the
 
 ### Request a larger result
 
-Ask “Show me 500 rows in one table and a bar chart, and let me download the CSV.” For explicit requests for 101–500 rows, the agent can save one query result. The table shows 50 rows per page, the chart uses all the selected series values, and **Download CSV** includes all the saved rows. A request that only gives a row count gets a bar chart when the result contains a suitable category and measure. Paging and downloading use the saved result, so changes to the source database during the conversation do not change what the export contains. The result stays available in that conversation for 24 hours.
+Ask “Show me 500 rows in one table and a bar chart, and let me download the CSV.” For explicit requests for 101–500 rows, the agent can save one query result. The table shows 50 rows per page, the chart uses all the selected series values, and **Download CSV** includes all the saved rows. A request that only gives a row count gets a bar chart when the result contains a suitable category and measure. Paging and downloading use the saved result, so changes to the source database during the conversation do not change what the export contains. The card shows when the result expires, 24 hours after the rows were saved. Select **Rerun query** after expiration to apply the original query to the current source data and refresh the same card. The source must still be attached to the agent, and the new result gets its own 24-hour window.
 
 Quick queries still default to 25 rows and are capped at 100 rows or 40,000 serialized row bytes. Larger results are capped at 500 rows and 256,000 serialized row bytes. The card reports truncation if the query matches more rows than the requested count or the byte budget allows.
 
@@ -65,7 +65,9 @@ Quick queries still default to 25 rows and are capped at 100 rows or 40,000 seri
 - `PATCH /api/data-sources/[id]` and `DELETE /api/data-sources/[id]` update or remove a workspace connection for an admin.
 - `PATCH /api/data-sources/[id]/guide` replaces or clears a source guide for an admin without probing the connection.
 - `GET /api/data-sources/results/[id]` reads an authorized saved result page or downloads its CSV. Page and export requests have separate per-user rate limits.
+- `POST /api/data-sources/results/[id]/rerun` resolves the query from the original tool call in the owner's saved conversation and checks the agent's current source attachment. It submits the same structured query and chart specification to AgentOS under the same larger-query limits. The result card keeps its reference when its data is refreshed.
 - `POST /platform/data-source-results/[id]` is the AgentOS service-only saved-result read endpoint.
+- `POST /platform/data-source-results/[id]/rerun` is the service-only rerun endpoint.
 - `POST /platform/data-sources/test` is the AgentOS service-only probe. The same connection adapter is used for the probe and chat tools.
 
 For each engine, check a real connection with a read-only login that has one readable table, one readable view, and one withheld relation. Verify discovery, describe, a grouped query, and removal or credential rotation. Use a reporting copy or synthetic data for this check.

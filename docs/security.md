@@ -13,7 +13,7 @@ App action requests go only to Composio’s fixed HTTPS API. A signed run suppli
 
 Workspace data sources use write-only credentials and a short-lived grant tied to the runner and AgentOS component. Tenant-supplied database hosts are checked at setup and again at the AgentOS socket. The shared query toolkit compiles bounded reads and relies on the database login's grants for data visibility. See [Data sources](data-sources.md#runtime-and-storage).
 
-Larger query results are saved with the signed workspace identity and the verified runner and conversation. TackUI resolves the actor from the session for each page or export and refuses deleted conversations. AgentOS verifies that the result belongs to that actor and conversation and remains within its lifetime. Page and CSV responses are private and uncached. AgentOS checks shared rate, concurrency, and retention limits before opening a larger source read.
+Larger query results are saved with the signed workspace identity and the verified runner and conversation. TackUI resolves the actor from the session for each page, export, or rerun and refuses deleted conversations. AgentOS verifies that the result belongs to that actor and conversation and remains within its lifetime. Page and CSV responses are private and uncached. For a rerun, TackUI uses the original stored tool arguments, verifies the agent's current source attachment, and reloads the workspace credential. AgentOS checks shared rate, concurrency, and retention limits before opening a larger source read.
 
 ## SSRF guard
 

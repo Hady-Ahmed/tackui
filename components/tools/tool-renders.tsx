@@ -49,9 +49,10 @@ export function ToolRenders({ agentId }: ToolRendersProps) {
       name: SAVED_QUERY_TOOL,
       parameters: dataQueryParameters,
       group: false,
-      render: ({ name, status, parameters, result }) => (
+      render: ({ name, status, parameters, result, toolCallId }) => (
         <SavedDataQueryToolResult
           name={name}
+          toolCallId={toolCallId}
           running={status === "inProgress" || status === "executing"}
           parameters={parameters}
           rawResult={status === "complete" ? result : undefined}
@@ -130,9 +131,11 @@ function DataQueryToolResult(props: Parameters<typeof ToolCallRow>[0]) {
   return result ? <QueryChartResult key={rawResult} result={result} /> : <ToolCallRow {...props} />;
 }
 
-function SavedDataQueryToolResult(props: Parameters<typeof ToolCallRow>[0]) {
+function SavedDataQueryToolResult(props: Parameters<typeof ToolCallRow>[0] & { toolCallId: string }) {
   const result = useMemo(() => savedResultReference.safeParse(tryParse(props.rawResult)), [props.rawResult]);
-  return result.success ? <SavedQueryResult key={result.data.result_id} result={result.data} /> : <ToolCallRow {...props} />;
+  return result.success
+    ? <SavedQueryResult key={result.data.result_id} result={result.data} toolCallId={props.toolCallId} />
+    : <ToolCallRow {...props} />;
 }
 
 function isErrorResult(

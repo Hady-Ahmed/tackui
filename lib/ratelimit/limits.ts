@@ -33,6 +33,7 @@ export const LIMITS = {
   chatAttachmentRead: { max: 120, windowMs: 60_000 },
   dataSourceResultRead: { max: 60, windowMs: 60_000 },
   dataSourceResultExport: { max: 8, windowMs: 60_000 },
+  dataSourceResultRerun: { max: 6, windowMs: 60_000 },
   /** Per-user: reachability probe (outbound fetch). 30/min. */
   reachabilityProbe: { max: 30, windowMs: 60_000 },
   /** Per-user: agent mutations (POST/PATCH/DELETE /api/agents). 10/min,

@@ -24,11 +24,13 @@ const queryResult = z.object({
 
 const savedResultMetadata = queryResult.omit({ rows: true }).extend({
   row_count: z.number().int().min(0).max(MAX_SAVED_ROWS),
+  expires_at: z.iso.datetime({ offset: true }).optional(),
 });
 
 export const savedResultReference = savedResultMetadata.extend({
   result_id: z.uuid(),
   thread_id: z.string().min(1).max(200),
+  run_id: z.string().min(1).max(200).optional(),
 });
 
 export const savedResultPage = savedResultMetadata.extend({

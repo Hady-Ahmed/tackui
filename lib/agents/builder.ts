@@ -195,8 +195,8 @@ export type { AgentosComponentResponse };
 /**
  * The single AgentOS HTTP entry point. Mints a fresh service token per
  * call, throws AgentosError with a caller-safe status on any failure.
- * 10s timeout — the AgentOS is same-host infrastructure; a hung call
- * should fail the builder request, not hold it open.
+ * The default timeout is 10s. Callers that execute a bounded source query
+ * can pass a longer timeout for database discovery and the read.
  *
  * Bodies: JSON objects are serialized and sent with the application/json
  * Content-Type; a FormData body (the knowledge multipart uploads) passes
@@ -210,6 +210,7 @@ export async function agentosRequest<T>(
   method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
   path: string,
   body?: unknown,
+  { timeoutMs = 10_000 }: { timeoutMs?: number } = {},
 ): Promise<T> {
   if (!AGENTOS_ENABLED) {
     throw new AgentosError(503, "The agent builder isn't enabled on this deployment.");
@@ -237,7 +238,7 @@ export async function agentosRequest<T>(
           : {}),
       },
       ...(body !== undefined ? { body: isForm ? body : JSON.stringify(body) } : {}),
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(timeoutMs),
       cache: "no-store",
     });
   } catch (error) {

@@ -1,9 +1,9 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { z } from "zod";
+import { z } from "zod";
 import {
-  queryColumnLabels, savedResultPage, SAVED_QUERY_PAGE_SIZE, type QueryResult, type savedResultReference,
+  queryColumnLabels, savedResultPage, SAVED_QUERY_PAGE_SIZE, savedResultReference, type QueryResult,
 } from "@/lib/tools/query-result";
 import { chartButton, downloadQueryFile, QueryChart } from "./query-chart";
 import { QueryResultTable } from "./query-chart-result";
@@ -12,23 +12,33 @@ type Reference = z.infer<typeof savedResultReference>;
 type Rows = QueryResult["rows"];
 
 function loadError(status: number) {
-  if (status === 404) return "This query result has expired or is unavailable. Run the query again to get a fresh result.";
   if (status === 429) return "Too many result requests. Wait a moment and try again.";
   return "Could not load the query result. Try again.";
 }
 
-export function SavedQueryResult({ result }: { result: Reference }) {
-  const { result_id, thread_id, source, columns, chart, chart_error, row_count, truncated } = result;
+const expiresFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+const rerunError = z.object({ error: z.string() });
+
+export function SavedQueryResult({ result, toolCallId }: { result: Reference; toolCallId: string }) {
+  const { result_id, thread_id, run_id } = result;
   const target = useRef<HTMLElement>(null);
+  const heading = useRef<HTMLParagraphElement>(null);
+  const [snapshot, setSnapshot] = useState(result);
   const [inView, setInView] = useState(() => typeof IntersectionObserver === "undefined");
+  const [initialLoaded, setInitialLoaded] = useState(false);
+  const [expired, setExpired] = useState(false);
+  const [rerunning, setRerunning] = useState(false);
+  const [rerunFailure, setRerunFailure] = useState("");
   const [page, setPage] = useState(1);
   const [pages, setPages] = useState<Record<number, Rows>>({});
   const [chartRows, setChartRows] = useState<Rows>();
   const [error, setError] = useState("");
   const [downloadError, setDownloadError] = useState("");
   const [downloading, setDownloading] = useState(false);
+  const { source, columns, chart, chart_error, row_count, truncated, expires_at } = snapshot;
   const labels = useMemo(() => queryColumnLabels(columns), [columns]);
-  const url = `/api/data-sources/results/${result_id}?thread=${encodeURIComponent(thread_id)}`;
+  const path = `/api/data-sources/results/${result_id}`;
+  const url = `${path}?thread=${encodeURIComponent(thread_id)}`;
   const rows = pages[page];
   const pageCount = Math.max(1, Math.ceil(row_count / SAVED_QUERY_PAGE_SIZE));
 
@@ -44,29 +54,44 @@ export function SavedQueryResult({ result }: { result: Reference }) {
   }, [inView]);
 
   useEffect(() => {
-    if (!inView || rows || error) return;
+    if (!initialLoaded || !expires_at || expired) return;
+    const remaining = Date.parse(expires_at) - Date.now();
+    const timer = window.setTimeout(() => setExpired(true), Math.min(2_147_483_647, Math.max(0, remaining)));
+    return () => window.clearTimeout(timer);
+  }, [expired, expires_at, initialLoaded]);
+
+  useEffect(() => {
+    if (!inView || rows || error || expired) return;
     const controller = new AbortController();
-    const includeChart = chart && !chartRows;
+    const includeChart = !initialLoaded;
     void (async () => {
       try {
         const response = await fetch(`${url}&page=${page}${includeChart ? "&chart=1" : ""}`, { signal: controller.signal });
         if (!response.ok) {
-          if (!controller.signal.aborted) setError(loadError(response.status));
+          if (!controller.signal.aborted) {
+            if (response.status === 404) setExpired(true);
+            else setError(loadError(response.status));
+          }
           return;
         }
         const data = savedResultPage.safeParse(await response.json());
-        if (!data.success || (includeChart && data.data.chart_rows?.length !== row_count)) {
+        if (!data.success || (includeChart && data.data.chart && data.data.chart_rows?.length !== data.data.row_count)) {
           throw new Error(loadError(502));
         }
         if (controller.signal.aborted) return;
-        setPages((current) => ({ ...current, [page]: data.data.rows }));
-        if (data.data.chart_rows) setChartRows(data.data.chart_rows);
+        const { rows: pageRows, chart_rows: points, ...metadata } = data.data;
+        setPages((current) => ({ ...current, [page]: pageRows }));
+        if (includeChart) {
+          setSnapshot({ ...metadata, result_id, thread_id });
+          setChartRows(points);
+          setInitialLoaded(true);
+        }
       } catch {
         if (!controller.signal.aborted) setError(loadError(502));
       }
     })();
     return () => controller.abort();
-  }, [inView, rows, error, page, chart, chartRows, row_count, url]);
+  }, [inView, rows, error, expired, page, initialLoaded, result_id, thread_id, url]);
 
   function changePage(next: number) {
     setError("");
@@ -79,7 +104,8 @@ export function SavedQueryResult({ result }: { result: Reference }) {
     try {
       const response = await fetch(`${url}&download=1`);
       if (!response.ok) {
-        setDownloadError(loadError(response.status));
+        if (response.status === 404) setExpired(true);
+        else setDownloadError(loadError(response.status));
         return;
       }
       downloadQueryFile(await response.blob(), "query-results.csv");
@@ -90,39 +116,90 @@ export function SavedQueryResult({ result }: { result: Reference }) {
     }
   }
 
+  async function rerun() {
+    setRerunning(true);
+    setRerunFailure("");
+    try {
+      const response = await fetch(`${path}/rerun`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ thread: thread_id, toolCallId, runId: run_id }),
+      });
+      const data: unknown = await response.json();
+      if (!response.ok) {
+        const message = rerunError.safeParse(data);
+        setRerunFailure(message.success ? message.data.error : "Could not rerun the query. Try again.");
+        return;
+      }
+      const renewed = savedResultReference.parse(data);
+      setSnapshot(renewed);
+      setPages({});
+      setPage(1);
+      setChartRows(undefined);
+      setError("");
+      setDownloadError("");
+      setInitialLoaded(false);
+      setExpired(false);
+      heading.current?.focus();
+    } catch {
+      setRerunFailure("Could not rerun the query. Try again.");
+    } finally {
+      setRerunning(false);
+    }
+  }
+
   return (
     <section ref={target} aria-label="Data source result" className="my-2 w-full min-w-0 rounded-lg border border-zinc-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-900">
-      {chart && chartRows && <QueryChart chart={chart} rows={chartRows} labels={labels} />}
-      {chart_error && <p className="mb-2 text-sm text-zinc-700 dark:text-zinc-300">{chart_error}</p>}
-      <div className={`flex flex-wrap items-center justify-between gap-2 ${chart && chartRows ? "mt-4 border-t border-zinc-200 pt-3 dark:border-zinc-800" : ""}`}>
+      {!expired && chart && chartRows && <QueryChart chart={chart} rows={chartRows} labels={labels} />}
+      {!expired && chart_error && <p className="mb-2 text-sm text-zinc-700 dark:text-zinc-300">{chart_error}</p>}
+      <div className={`flex flex-wrap items-center justify-between gap-2 ${!expired && chart && chartRows ? "mt-4 border-t border-zinc-200 pt-3 dark:border-zinc-800" : ""}`}>
         <div className="min-w-0">
-          <p className="text-sm font-semibold">Query results</p>
+          <p ref={heading} tabIndex={-1} className="text-sm font-semibold">Query results</p>
           <p className="wrap-anywhere text-xs text-zinc-500 dark:text-zinc-400">
             {source} · {row_count} {row_count === 1 ? "row" : "rows"}{truncated ? " · Result truncated" : ""}
           </p>
+          {expires_at && (!expired || initialLoaded) && (
+            <p className="text-xs text-zinc-500 dark:text-zinc-400">
+              {expired ? "Expired " : "Expires "}<time dateTime={expires_at}>{expiresFormat.format(new Date(expires_at))}</time>
+            </p>
+          )}
         </div>
-        <button type="button" className={chartButton} disabled={downloading} onClick={() => void downloadCsv()}>
-          {downloading ? "Downloading…" : "Download CSV"}
-        </button>
+        {expired ? (
+          <button type="button" className={chartButton} disabled={rerunning} onClick={() => void rerun()}>
+            {rerunning ? "Running query…" : "Rerun query"}
+          </button>
+        ) : (
+          <button type="button" className={chartButton} disabled={downloading} onClick={() => void downloadCsv()}>
+            {downloading ? "Downloading…" : "Download CSV"}
+          </button>
+        )}
       </div>
-      {downloadError && <p role="alert" className="mt-2 text-sm text-red-700 dark:text-red-300">{downloadError}</p>}
-      {rows && <QueryResultTable source={source} columns={columns} rows={rows} labels={labels} />}
-      {error ? (
-        <div className="mt-2 flex flex-wrap items-center gap-2">
-          <p role="alert" className="text-sm text-red-700 dark:text-red-300">{error}</p>
-          <button type="button" className={chartButton} onClick={() => setError("")}>Retry</button>
-        </div>
-      ) : !rows && <p role="status" className="mt-2 text-sm text-zinc-500 dark:text-zinc-400">Loading query result…</p>}
-      {pageCount > 1 && (
-        <nav aria-label="Query result pages" className="mt-2 flex flex-wrap items-center justify-between gap-2">
-          <p aria-live="polite" className="text-xs text-zinc-500 dark:text-zinc-400">
-            Page {page} of {pageCount}{rows && ` · Rows ${(page - 1) * SAVED_QUERY_PAGE_SIZE + 1}–${(page - 1) * SAVED_QUERY_PAGE_SIZE + rows.length}`}
-          </p>
-          <div className="flex gap-1.5">
-            <button type="button" className={chartButton} disabled={page === 1} onClick={() => changePage(page - 1)}>Previous</button>
-            <button type="button" className={chartButton} disabled={page === pageCount} onClick={() => changePage(page + 1)}>Next</button>
-          </div>
-        </nav>
+      {expired ? (
+        <p role={rerunFailure ? "alert" : "status"} className="mt-2 text-sm text-zinc-700 dark:text-zinc-300">
+          {rerunFailure || "The saved rows are unavailable. Rerun the query to load fresh data."}
+        </p>
+      ) : (
+        <>
+          {downloadError && <p role="alert" className="mt-2 text-sm text-red-700 dark:text-red-300">{downloadError}</p>}
+          {rows && <QueryResultTable source={source} columns={columns} rows={rows} labels={labels} />}
+          {error ? (
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <p role="alert" className="text-sm text-red-700 dark:text-red-300">{error}</p>
+              <button type="button" className={chartButton} onClick={() => setError("")}>Retry</button>
+            </div>
+          ) : !rows && <p role="status" className="mt-2 text-sm text-zinc-500 dark:text-zinc-400">Loading query result…</p>}
+          {pageCount > 1 && (
+            <nav aria-label="Query result pages" className="mt-2 flex flex-wrap items-center justify-between gap-2">
+              <p aria-live="polite" className="text-xs text-zinc-500 dark:text-zinc-400">
+                Page {page} of {pageCount}{rows && ` · Rows ${(page - 1) * SAVED_QUERY_PAGE_SIZE + 1}–${(page - 1) * SAVED_QUERY_PAGE_SIZE + rows.length}`}
+              </p>
+              <div className="flex gap-1.5">
+                <button type="button" className={chartButton} disabled={page === 1} onClick={() => changePage(page - 1)}>Previous</button>
+                <button type="button" className={chartButton} disabled={page === pageCount} onClick={() => changePage(page + 1)}>Next</button>
+              </div>
+            </nav>
+          )}
+        </>
       )}
     </section>
   );
