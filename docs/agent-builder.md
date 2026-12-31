@@ -1356,6 +1356,8 @@ The builder’s **Apps** section selects Composio apps for a chat agent. Connect
 
 ## Data sources
 
+Attached agents can save explicit requests for 101–500 rows as one paged chat result. The AgentOS tool returns a reference to the saved rows, which Chat uses for the table, chart, and CSV. See [larger results](data-sources.md#request-a-larger-result).
+
 Workspace admins connect databases from **Data sources** and can write optional guides for them. The builder's **Data sources** picker can preview a guide and attaches a saved connection to an agent by ID. The run gate verifies the attachment in the current workspace. AgentOS adds the shared database discovery and read tools and gives the model any saved source guides as reference before its first tool call. Users can request tables and interactive bar or line charts from the attached data in Chat. See [Data sources](data-sources.md).
 
 ## MCP servers — `lib/connectors/connector-store.ts`

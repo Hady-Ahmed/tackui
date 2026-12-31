@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Added: Show data-source query details in Chat.** See how many rows were kept and which limit truncated the result. Open **Query details** to copy the SQL or download it when it exceeds 16 KB. The download expires with the saved result.
+- **Added: Save larger data-source query results in Chat.** Ask for up to 500 rows and get one paged table, chart, and CSV from the same saved result. Reopen an expired result to see when the latest query ran and expired, or rerun the original query.
 - **Added: Interactive bar and line charts for data-source agents.** Ask for a chart in Chat, draw a box to zoom on both axes, pan or toggle series, and download the current view as PNG or the returned table as CSV.
 - **Fixed: Restore keyboard focus when closing a data-source guide.** Focus returns to the guide action on the source row after saving, clearing, or canceling.
 - **Fixed: Connect PostgreSQL data sources with trusted TLS certificates.** AgentOS passes the CA bundle explicitly to the PostgreSQL driver.

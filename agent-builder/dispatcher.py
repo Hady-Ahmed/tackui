@@ -1082,7 +1082,10 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
             try:
                 if not source_grant or claimed_agent_id != agent_id:
                     raise QueryError("Data source access changed. Try again.")
-                data_source_toolkit = toolkit_for_run(source_grant, agent_id, claims.get("sub"))
+                data_source_toolkit = toolkit_for_run(
+                    source_grant, agent_id, claims.get("sub"), request.app.state.data_source_results,
+                    run_input.thread_id, run_input.run_id,
+                )
             except QueryError as error:
                 return StreamingResponse(
                     iter([encoder.encode(RunErrorEvent(

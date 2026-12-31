@@ -543,6 +543,7 @@ export async function resolveBuilderRequirements(
         const guides = Object.fromEntries(sources.flatMap(({ id, guide }) => guide ? [[id, guide]] : []));
         const grant = jwt.sign({
           agent_id: agent.remoteAgentId,
+          org_id: user.orgId,
           sources: sources.map(({ id, name, settings, secret }) => ({ id, name, settings, secret })),
           ...(Object.keys(guides).length ? { guides } : {}),
         }, AGENTOS_JWT_SECRET, {

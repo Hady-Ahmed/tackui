@@ -516,6 +516,8 @@ copy interactions. Pure helpers live in `lib/tools/format.ts`.
 
 Chart-bearing `query_data_source` results render inline as standalone cards. The renderer validates the chart and its column references against the tool result before drawing. The same payload supplies the table and CSV, including after history replay. See [Chart results in Chat](data-sources.md#chart-results-in-chat).
 
+Larger data-source results carry a reference in the tool message. The authenticated result endpoint loads table pages, chart columns, and the full CSV from the same AgentOS snapshot. A rerun reads the original arguments from the conversation's persisted tool events and replaces the saved rows only after success. Page and export requests check the version shown in Chat so they can reload the result if another tab refreshed it. See [Request a larger result](data-sources.md#request-a-larger-result).
+
 CopilotKit renders AG-UI reasoning messages separately from tool calls.
 When the agent supplies reasoning text, the violet **Reasoning** control
 expands it. Live reasoning shows **Thinking…**. History replay uses the
