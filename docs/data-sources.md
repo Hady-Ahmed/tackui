@@ -39,7 +39,7 @@ Hover over the plot to see row values. Drag a box over the plot to zoom into the
 
 **Download PNG** saves the current view and visible series. **Download CSV** exports every kept row and column in query order, including rows outside the current view and columns for hidden series. Text that spreadsheets could interpret as a formula is exported as literal text.
 
-Open **Query details** and select **Copy SQL** to run the SELECT in a SQL client using your own database access. The statement includes the filters, sorting, and requested row limit. A result that reached TackUI’s size limit can return more rows when run directly. Previously saved results can gain SQL details on rerun.
+Open **Query details** and select **Copy SQL** to run the SELECT in a SQL client using your own database access. The statement includes the filters, sorting, and requested row limit. A result that reached TackUI’s size limit can return more rows when run directly. If the SQL text exceeds 16 KB, **Query details** still shows the row limit and explains why **Copy SQL** is unavailable. Previously saved results can gain SQL details on rerun.
 
 ### Request a larger result
 

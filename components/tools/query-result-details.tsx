@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import type { QueryDetails, QueryResult } from "@/lib/tools/query-result";
 import { chartButton } from "./query-chart";
 
@@ -28,8 +28,11 @@ export function QueryResultSummary({ source, rowCount, truncated, truncation }: 
 
 export function QueryResultDetails({ details }: { details: QueryDetails }) {
   const [copyStatus, setCopyStatus] = useState("");
+  const unavailableId = useId();
+  const unavailable = details.sql === null ? details.sql_unavailable : null;
 
   async function copySql() {
+    if (details.sql === null) return;
     try {
       await navigator.clipboard.writeText(details.sql);
       setCopyStatus("SQL copied.");
@@ -45,13 +48,24 @@ export function QueryResultDetails({ details }: { details: QueryDetails }) {
       </summary>
       <div className="px-2.5 pb-2.5">
         <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300">
-          <button type="button" className={chartButton} onClick={() => void copySql()}>Copy SQL</button>
+          <button type="button" className={chartButton} disabled={unavailable !== null}
+            aria-describedby={unavailable ? unavailableId : undefined} onClick={() => void copySql()}>
+            Copy SQL
+          </button>
           <span>SQL row limit {numberFormat.format(details.row_limit)}</span>
-          <span role="status">{copyStatus}</span>
+          {!unavailable && <span role="status">{copyStatus}</span>}
         </div>
-        <pre tabIndex={0} role="region" aria-label="SQL statement" className="max-h-48 overflow-auto rounded-md bg-zinc-50 p-2.5 text-xs dark:bg-zinc-950">
-          <code>{details.sql}</code>
-        </pre>
+        {unavailable ? (
+          <p id={unavailableId} className="text-xs text-zinc-700 dark:text-zinc-300">
+            {unavailable.reason === "size_limit"
+              ? `The statement exceeds the ${numberFormat.format(unavailable.max_bytes / 1_000)} KB limit for copying SQL.`
+              : "The statement couldn’t be formatted for copying."}
+          </p>
+        ) : (
+          <pre tabIndex={0} role="region" aria-label="SQL statement" className="max-h-48 overflow-auto rounded-md bg-zinc-50 p-2.5 text-xs dark:bg-zinc-950">
+            <code>{details.sql}</code>
+          </pre>
+        )}
       </div>
     </details>
   );

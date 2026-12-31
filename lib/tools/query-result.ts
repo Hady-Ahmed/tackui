@@ -13,10 +13,20 @@ const chartSpec = z.object({
   series: z.array(z.string()).min(1).max(6),
 });
 
-const queryDetails = z.object({
-  sql: z.string().min(1).max(16_000),
+const queryDetailsBase = z.object({
   row_limit: z.number().int().min(1).max(MAX_SAVED_ROWS),
 });
+
+const queryDetails = z.union([
+  queryDetailsBase.extend({ sql: z.string().min(1).max(16_000) }),
+  queryDetailsBase.extend({
+    sql: z.null(),
+    sql_unavailable: z.discriminatedUnion("reason", [
+      z.object({ reason: z.literal("size_limit"), max_bytes: z.number().int().positive() }),
+      z.object({ reason: z.literal("render_failed") }),
+    ]),
+  }),
+]);
 
 const queryResult = z.object({
   source: z.string(),

@@ -205,7 +205,7 @@ def test_structured_query_compiles_safe_joins_and_binds_values(monkeypatch, dial
     assert example not in compiled
     assert example in statement.params.values()
 
-    copied = toolkit._sql_for_copy(toolkit.build_read_query(None, spec).limit(spec.limit), dialect)
+    copied = toolkit._query_details(toolkit.build_read_query(None, spec), dialect, spec.limit)["sql"]
     assert copied is not None
     copied = " ".join(copied.split())
     assert "LEFT OUTER JOIN" in copied
@@ -266,17 +266,21 @@ def test_result_reports_the_bound_that_truncated_rows(monkeypatch, spec_type, li
     assert result["query_details"]["row_limit"] == limit
 
 
-def test_query_remains_available_when_copy_sql_is_too_large(monkeypatch):
-    monkeypatch.setattr(toolkit, "MAX_COPY_SQL_BYTES", 16)
+@pytest.mark.parametrize(("values", "unavailable"), [
+    ([f"{'é' * 1_800}{index}" for index in range(5)], {"reason": "size_limit", "max_bytes": 16_000}),
+    (["well\x00name"], {"reason": "render_failed"}),
+])
+def test_query_details_explain_when_copy_sql_is_unavailable(monkeypatch, values, unavailable):
     monkeypatch.setattr(toolkit, "relation_columns", lambda *_: [{"name": "well_id", "type": String()}])
     with create_engine("sqlite://").begin() as connection:
         connection.exec_driver_sql("CREATE TABLE production (well_id TEXT)")
         connection.exec_driver_sql("INSERT INTO production VALUES ('A')")
         spec = QuerySpec(table=Relation(schema_name="main", name="production"),
-                         select=[{"column": {"column": "well_id"}}])
+                         select=[{"column": {"column": "well_id"}}],
+                         filters=[{"column": {"column": "well_id"}, "operator": "ne", "value": value} for value in values])
         result = toolkit.run_read_query(connection, spec)
     assert result["rows"] == [{"c0_well_id": "A"}]
-    assert "query_details" not in result
+    assert result["query_details"] == {"row_limit": 25, "sql": None, "sql_unavailable": unavailable}
 
 
 @pytest.mark.asyncio

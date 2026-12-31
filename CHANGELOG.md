@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
-- **Added: Show data-source query details in Chat.** See how many rows were kept and which limit truncated the result. Open **Query details** to copy the SQL.
+- **Added: Show data-source query details in Chat.** See how many rows were kept and which limit truncated the result. Open **Query details** to copy the SQL or see why copying is unavailable.
 - **Added: Save larger data-source query results in Chat.** Ask for up to 500 rows and get one paged table, chart, and CSV from the same saved result. See when it last ran and when it expires, and rerun the original query at any time.
 - **Added: Interactive bar and line charts for data-source agents.** Ask for a chart in Chat, draw a box to zoom on both axes, pan or toggle series, and download the current view as PNG or the returned table as CSV.
 - **Fixed: Restore keyboard focus when closing a data-source guide.** Focus returns to the guide action on the source row after saving, clearing, or canceling.

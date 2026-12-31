@@ -71,6 +71,25 @@ describe("SavedQueryResult", () => {
     expect(screen.getByRole("region", { name: "SQL statement" }).textContent).toBe(sql);
   });
 
+  it("keeps query details with an explanation when SQL exceeds the copy limit", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
+      ...reference,
+      query_details: { sql: null, row_limit: 500, sql_unavailable: { reason: "size_limit", max_bytes: 16_000 } },
+      rows: dataset.slice(0, 50), chart_rows: dataset,
+    })));
+    render(<SavedQueryResult result={reference} toolCallId="saved-query" />);
+
+    fireEvent.click(await screen.findByText("Query details"));
+    const copy = screen.getByRole("button", { name: "Copy SQL" });
+    const message = screen.getByText("The statement exceeds the 16 KB limit for copying SQL.");
+    expect(copy.hasAttribute("disabled")).toBe(true);
+    expect(copy.getAttribute("aria-describedby")).toBe(message.id);
+    expect(screen.getByText("SQL row limit 500")).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "SQL statement" })).toBeNull();
+    expect(screen.getByRole("table")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Download CSV" })).toBeTruthy();
+  });
+
   it("replaces an expired result in place and loads the fresh chart and first page", async () => {
     const fresh = { ...reference, expires_at: new Date(Date.now() + 60_000).toISOString() };
     const fetcher = vi.fn()

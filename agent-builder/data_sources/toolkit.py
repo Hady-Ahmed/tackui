@@ -323,7 +323,7 @@ def build_read_query(connection: Connection, request: QuerySpec):
     return statement.limit(request.limit + 1)
 
 
-def _sql_for_copy(statement: Select, dialect: Dialect) -> str | None:
+def _query_details(statement: Select, dialect: Dialect, row_limit: int) -> dict:
     # A DBAPI placeholder style can double literal percent signs. The copied
     # statement goes directly into a SQL client instead of through the DBAPI.
     display_dialect = type(dialect)(paramstyle="named")
@@ -352,12 +352,15 @@ def _sql_for_copy(statement: Select, dialect: Dialect) -> str | None:
             return super().render_literal_value(value, type_)
 
     try:
-        sql = str(CopyCompiler(display_dialect, statement, compile_kwargs={"literal_binds": True})) + ";"
-        if len(sql.encode("utf-8")) <= MAX_COPY_SQL_BYTES:
-            return sql
+        compiler = CopyCompiler(display_dialect, statement.limit(row_limit), compile_kwargs={"literal_binds": True})
+        sql = str(compiler) + ";"
+        sql_bytes = len(sql.encode("utf-8"))
     except (CompileError, UnicodeError):
-        pass
-    return None
+        return {"row_limit": row_limit, "sql": None, "sql_unavailable": {"reason": "render_failed"}}
+    if sql_bytes > MAX_COPY_SQL_BYTES:
+        return {"row_limit": row_limit, "sql": None,
+                "sql_unavailable": {"reason": "size_limit", "max_bytes": MAX_COPY_SQL_BYTES}}
+    return {"row_limit": row_limit, "sql": sql}
 
 
 def run_read_query(connection: Connection, request: QuerySpec, max_bytes: int = MAX_RESULT_BYTES):
@@ -379,12 +382,10 @@ def run_read_query(connection: Connection, request: QuerySpec, max_bytes: int = 
                 break
             rows.append(json.loads(encoded))
         columns = list(result.keys())
-    response = {"columns": columns, "rows": rows, "truncated": truncation is not None}
+    response = {"columns": columns, "rows": rows, "truncated": truncation is not None,
+                "query_details": _query_details(statement, connection.dialect, request.limit)}
     if truncation:
         response["truncation"] = truncation
-    sql = _sql_for_copy(statement.limit(request.limit), connection.dialect)
-    if sql is not None:
-        response["query_details"] = {"sql": sql, "row_limit": request.limit}
     return response
 
 
