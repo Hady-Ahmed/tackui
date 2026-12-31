@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { downloadQueryFile } from "./query-chart";
 import { SavedQueryResult } from "./saved-query-result";
 
 vi.mock("./query-chart", () => ({
@@ -88,6 +89,28 @@ describe("SavedQueryResult", () => {
     expect(screen.queryByRole("region", { name: "SQL statement" })).toBeNull();
     expect(screen.getByRole("table")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Download CSV" })).toBeTruthy();
+  });
+
+  it("downloads oversized SQL from its stored reference on demand", async () => {
+    const id = "fcc7d421-177c-46ba-9d60-2ebe5ffc985f";
+    const sql = `SELECT '${"é".repeat(9_000)}' LIMIT 500;`;
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(Response.json({
+        ...reference, rows: dataset.slice(0, 50), chart_rows: dataset,
+        query_details: { sql: null, row_limit: 500, sql_unavailable: {
+          reason: "size_limit", max_bytes: 16_000, download: { id, thread_id: "thread" },
+        } },
+      }))
+      .mockResolvedValueOnce(new Response(sql));
+    vi.stubGlobal("fetch", fetcher);
+    render(<SavedQueryResult result={reference} toolCallId="saved-query" />);
+
+    fireEvent.click(await screen.findByText("Query details"));
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Download SQL" }));
+    await waitFor(() => expect(downloadQueryFile).toHaveBeenCalledWith(expect.any(Blob), "query.sql"));
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fetcher).toHaveBeenLastCalledWith(`/api/data-sources/sql/${id}?thread=thread`);
   });
 
   it("replaces an expired result in place and loads the fresh chart and first page", async () => {

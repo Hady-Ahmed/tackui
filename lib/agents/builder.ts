@@ -206,12 +206,12 @@ export type { AgentosComponentResponse };
  * Error copy is authored here. In particular, a transport failure after a write
  * leaves its outcome unknown so callers can ask the user to reload before retrying.
  */
-export async function agentosRequest<T>(
+export async function agentosResponse(
   method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
   path: string,
   body?: unknown,
   { timeoutMs = 10_000 }: { timeoutMs?: number } = {},
-): Promise<T> {
+): Promise<Response> {
   if (!AGENTOS_ENABLED) {
     throw new AgentosError(503, "The agent builder isn't enabled on this deployment.");
   }
@@ -268,6 +268,16 @@ export async function agentosRequest<T>(
       "The agent builder is unavailable right now — please try again shortly.",
     );
   }
+  return res;
+}
+
+export async function agentosRequest<T>(
+  method: Parameters<typeof agentosResponse>[0],
+  path: string,
+  body?: unknown,
+  options?: { timeoutMs?: number },
+): Promise<T> {
+  const res = await agentosResponse(method, path, body, options);
   if (res.status === 204) return undefined as T;
   // Reading the response can fail after the platform has sent the headers.
   // Treat that the same as losing the connection before headers arrived.

@@ -1,8 +1,8 @@
 "use client";
 
 import { useId, useState } from "react";
-import type { QueryDetails, QueryResult } from "@/lib/tools/query-result";
-import { chartButton } from "./query-chart";
+import { QUERY_SQL_FILENAME, type QueryDetails, type QueryResult } from "@/lib/tools/query-result";
+import { chartButton, downloadQueryFile } from "./query-chart";
 
 const numberFormat = new Intl.NumberFormat();
 
@@ -27,17 +27,42 @@ export function QueryResultSummary({ source, rowCount, truncated, truncation }: 
 }
 
 export function QueryResultDetails({ details }: { details: QueryDetails }) {
-  const [copyStatus, setCopyStatus] = useState("");
+  const [status, setStatus] = useState("");
+  const [downloading, setDownloading] = useState(false);
   const unavailableId = useId();
   const unavailable = details.sql === null ? details.sql_unavailable : null;
+  const download = unavailable?.reason === "size_limit" ? unavailable.download : undefined;
 
   async function copySql() {
     if (details.sql === null) return;
     try {
       await navigator.clipboard.writeText(details.sql);
-      setCopyStatus("SQL copied.");
+      setStatus("SQL copied.");
     } catch {
-      setCopyStatus("Couldn’t copy SQL. You can select and copy it below.");
+      setStatus("Couldn’t copy SQL. You can select and copy it below.");
+    }
+  }
+
+  async function downloadSql() {
+    if (!download) return;
+    setDownloading(true);
+    setStatus("");
+    try {
+      const params = new URLSearchParams({ thread: download.thread_id });
+      const response = await fetch(`/api/data-sources/sql/${download.id}?${params}`);
+      if (response.status === 404) {
+        setStatus("This SQL download is unavailable or has expired.");
+      } else if (response.status === 429) {
+        setStatus("Too many downloads. Wait a moment and try again.");
+      } else if (response.ok) {
+        downloadQueryFile(await response.blob(), QUERY_SQL_FILENAME);
+      } else {
+        setStatus("Couldn’t download SQL. Try again.");
+      }
+    } catch {
+      setStatus("Couldn’t download SQL. Try again.");
+    } finally {
+      setDownloading(false);
     }
   }
 
@@ -52,14 +77,20 @@ export function QueryResultDetails({ details }: { details: QueryDetails }) {
             aria-describedby={unavailable ? unavailableId : undefined} onClick={() => void copySql()}>
             Copy SQL
           </button>
+          {download && (
+            <button type="button" className={chartButton} disabled={downloading} onClick={() => void downloadSql()}>
+              {downloading ? "Downloading…" : "Download SQL"}
+            </button>
+          )}
           <span>SQL row limit {numberFormat.format(details.row_limit)}</span>
-          {!unavailable && <span role="status">{copyStatus}</span>}
+          {(!unavailable || download) && <span role="status">{status}</span>}
         </div>
         {unavailable ? (
           <p id={unavailableId} className="text-xs text-zinc-700 dark:text-zinc-300">
             {unavailable.reason === "size_limit"
               ? `The statement exceeds the ${numberFormat.format(unavailable.max_bytes / 1_000)} KB limit for copying SQL.`
               : "The statement couldn’t be formatted for copying."}
+            {unavailable.reason === "size_limit" && unavailable.download_unavailable && " The SQL download couldn’t be saved."}
           </p>
         ) : (
           <pre tabIndex={0} role="region" aria-label="SQL statement" className="max-h-48 overflow-auto rounded-md bg-zinc-50 p-2.5 text-xs dark:bg-zinc-950">

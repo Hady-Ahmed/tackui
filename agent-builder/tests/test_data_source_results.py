@@ -1,8 +1,13 @@
+import json
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 
-from sqlalchemy import text
+import pytest
+from sqlalchemy import String, create_engine, text
 
+from data_sources import toolkit
+from data_sources.connections import AttachedSource
 from data_sources.results import ResultScope
 from data_sources.toolkit import suggested_saved_chart
 from platform_test_helpers import admin_headers, user_headers
@@ -64,6 +69,89 @@ def test_result_pages_chart_and_export_share_the_saved_rows(app, client):
         assert connection.execute(text("SELECT count(*) FROM data_source_result_row")).scalar_one() == 0
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("saved", [False, True])
+async def test_download_keeps_the_complete_query_from_the_original_read(app, client, tmp_path, monkeypatch, saved):
+    store, actor = app.state.data_source_results, scope()
+    source = AttachedSource(id="source", name="Reporting", secret="test-password", settings={
+        "engine": "postgres", "host": "db.example.com", "port": 5432, "database": "reporting", "username": "reader",
+    })
+    source_db = create_engine(f"sqlite:///{tmp_path / 'source.db'}")
+    with source_db.begin() as connection:
+        connection.exec_driver_sql("CREATE TABLE production (well TEXT)")
+        connection.exec_driver_sql("INSERT INTO production VALUES ('A')")
+    columns = [{"name": "well", "type": String()}]
+    monkeypatch.setattr(toolkit, "relation_columns", lambda *_: columns)
+    connections = []
+
+    @contextmanager
+    def open_source(_source):
+        connections.append(_source.id)
+        with source_db.connect() as connection:
+            yield connection
+
+    monkeypatch.setattr(toolkit, "source_connection", open_source)
+    stored_statements = []
+    save_sql = store.save_query_sql
+
+    def record_sql(scope, sql):
+        stored_statements.append(sql)
+        return save_sql(scope, sql)
+
+    monkeypatch.setattr(store, "save_query_sql", record_sql)
+    run = toolkit.SavedResultRun(store, actor, "run")
+    tools = toolkit.DataSourcesToolkit([source], saved_run=run)
+    values = [f"{'é' * 1_800}{index}" for index in range(5)]
+    limit = 500 if saved else 25
+    spec = (toolkit.SavedQuerySpec if saved else toolkit.QuerySpec)(
+        table={"schema_name": "main", "name": "production"},
+        select=[{"column": {"column": "well"}}],
+        filters=[{"column": {"column": "well"}, "operator": "ne", "value": value} for value in values],
+        limit=limit,
+    )
+    handler = tools.save_data_source_result if saved else tools.query_data_source
+    raw = await handler(source.id, spec)
+    assert len(raw.encode()) < 16_000
+    details = json.loads(raw)["query_details"]
+    assert details["sql"] is None
+    download = details["sql_unavailable"]["download"]
+    assert download["thread_id"] == actor.thread_id
+    url = f"/platform/data-source-sql/{download['id']}"
+    response = client.post(url, headers=admin_headers(), json=actor.model_dump())
+    expected = ('SELECT source_0."well" AS c0_well\nFROM "main"."production" AS source_0\nWHERE '
+                + " AND ".join(f"source_0.\"well\" != '{value}'" for value in values)
+                + f"\n LIMIT {limit} OFFSET 0;")
+    assert response.status_code == 200, response.text
+    assert len(stored_statements) == 1
+    assert response.content == stored_statements[0].encode("utf-8")
+    assert response.text.split() == expected.split()
+    assert response.headers["cache-control"] == "private, no-store"
+    assert len(response.content) > 16_000
+    for other in [scope(user="someone-else"), scope(workspace="other"), scope(thread="other-chat")]:
+        assert client.post(url, headers=admin_headers(), json=other.model_dump()).status_code == 404
+    assert client.post(url, headers=user_headers("runner"), json=actor.model_dump()).status_code in (401, 403)
+    assert client.post(url, headers=admin_headers(), json={"thread_id": actor.thread_id}).status_code == 422
+    with store.engine.begin() as connection:
+        connection.execute(text("UPDATE data_source_query_sql SET expires_at = now() WHERE id = :id"), {"id": download["id"]})
+    assert client.post(url, headers=admin_headers(), json=actor.model_dump()).status_code == 404
+    assert connections == [source.id]
+    source_db.dispose()
+
+
+def test_query_sql_storage_caps_artifacts_per_user_and_prunes_expired_files(app):
+    store, actor = app.state.data_source_results, scope()
+    sql = "SELECT '" + "a" * 16_000 + "';"
+    for _ in range(30):
+        assert store.save_query_sql(actor, sql)
+    assert store.save_query_sql(scope(workspace="other"), sql) is None
+    assert store.save_query_sql(scope(user="other"), sql)
+    with store.engine.begin() as connection:
+        connection.execute(text("UPDATE data_source_query_sql SET expires_at = now()"))
+    assert store.save_query_sql(actor, sql)
+    with store.engine.connect() as connection:
+        assert connection.execute(text("SELECT count(*) FROM data_source_query_sql")).scalar_one() == 1
+
+
 def test_simultaneous_requests_share_the_user_slot_and_failed_reads_count_toward_rate(app):
     store = app.state.data_source_results
     actor = scope()
@@ -106,8 +194,6 @@ def test_global_throughput_cap_counts_completed_attempts(app):
 def test_rerun_uses_same_card_after_cleanup_with_fresh_rows_and_expiration(app, client, monkeypatch):
     from contextlib import nullcontext
 
-    from data_sources import toolkit
-
     store = app.state.data_source_results
     actor = scope()
     card = store.reserve(actor, "run")
@@ -122,7 +208,7 @@ def test_rerun_uses_same_card_after_cleanup_with_fresh_rows_and_expiration(app, 
 
     reads = []
 
-    def read(connection, query, max_bytes):
+    def read(connection, query, max_bytes, *, capture_sql=None):
         reads.append(query.model_dump())
         return {"columns": ["well", "oil"], "rows": [{"well": "A", "oil": 99}], "truncated": False}
 
@@ -158,8 +244,6 @@ def test_rerun_uses_same_card_after_cleanup_with_fresh_rows_and_expiration(app, 
 def test_active_rerun_replaces_rows_atomically_and_keeps_each_attempt_in_the_limit(app, client, monkeypatch):
     from contextlib import nullcontext
 
-    from data_sources import toolkit
-
     store, actor = app.state.data_source_results, scope()
     card = store.reserve(actor, "original")
     metadata = {"source": "Reporting", "columns": ["oil"], "row_count": 1, "truncated": False}
@@ -167,7 +251,7 @@ def test_active_rerun_replaces_rows_atomically_and_keeps_each_attempt_in_the_lim
     url = f"/platform/data-source-results/{card}"
     calls = []
 
-    def read(connection, query, max_bytes):
+    def read(connection, query, max_bytes, *, capture_sql=None):
         calls.append(query)
         assert store.reference(card, actor)["expires_at"] == previous.isoformat()
         if len(calls) == 1:

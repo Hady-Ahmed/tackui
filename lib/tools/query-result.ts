@@ -3,6 +3,7 @@ import { z } from "zod";
 export const DATA_QUERY_TOOL = "query_data_source";
 export const SAVED_QUERY_TOOL = "save_data_source_result";
 export const SAVED_QUERY_PAGE_SIZE = 50;
+export const QUERY_SQL_FILENAME = "query.sql";
 const MAX_SAVED_ROWS = 500;
 const queryRow = z.record(z.string(), z.json());
 
@@ -22,7 +23,12 @@ const queryDetails = z.union([
   queryDetailsBase.extend({
     sql: z.null(),
     sql_unavailable: z.discriminatedUnion("reason", [
-      z.object({ reason: z.literal("size_limit"), max_bytes: z.number().int().positive() }),
+      z.object({
+        reason: z.literal("size_limit"),
+        max_bytes: z.number().int().positive(),
+        download: z.object({ id: z.uuid(), thread_id: z.string().min(1).max(200) }).optional(),
+        download_unavailable: z.literal(true).optional(),
+      }),
       z.object({ reason: z.literal("render_failed") }),
     ]),
   }),

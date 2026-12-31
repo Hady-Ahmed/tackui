@@ -2,6 +2,7 @@ import json
 import math
 import os
 import re
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
@@ -15,7 +16,7 @@ from agno.tools.function import Function
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import Date, DateTime, Numeric, String, and_, column, func, inspect, literal, select, table, text
 from sqlalchemy.engine import Connection, Dialect
-from sqlalchemy.exc import CompileError
+from sqlalchemy.exc import CompileError, SQLAlchemyError
 from sqlalchemy.sql import Select
 from sqlalchemy.sql import quoted_name
 
@@ -323,7 +324,8 @@ def build_read_query(connection: Connection, request: QuerySpec):
     return statement.limit(request.limit + 1)
 
 
-def _query_details(statement: Select, dialect: Dialect, row_limit: int) -> dict:
+def _query_details(statement: Select, dialect: Dialect, row_limit: int,
+                   capture_sql: Callable[[str], None] | None = None) -> dict:
     # A DBAPI placeholder style can double literal percent signs. The copied
     # statement goes directly into a SQL client instead of through the DBAPI.
     display_dialect = type(dialect)(paramstyle="named")
@@ -358,12 +360,15 @@ def _query_details(statement: Select, dialect: Dialect, row_limit: int) -> dict:
     except (CompileError, UnicodeError):
         return {"row_limit": row_limit, "sql": None, "sql_unavailable": {"reason": "render_failed"}}
     if sql_bytes > MAX_COPY_SQL_BYTES:
+        if capture_sql is not None:
+            capture_sql(sql)
         return {"row_limit": row_limit, "sql": None,
                 "sql_unavailable": {"reason": "size_limit", "max_bytes": MAX_COPY_SQL_BYTES}}
     return {"row_limit": row_limit, "sql": sql}
 
 
-def run_read_query(connection: Connection, request: QuerySpec, max_bytes: int = MAX_RESULT_BYTES):
+def run_read_query(connection: Connection, request: QuerySpec, max_bytes: int = MAX_RESULT_BYTES,
+                   *, capture_sql: Callable[[str], None] | None = None):
     statement = build_read_query(connection, request)
     if request.limit > MAX_ROWS and connection.dialect.supports_server_side_cursors:
         statement = statement.execution_options(stream_results=True, max_row_buffer=16)
@@ -383,7 +388,7 @@ def run_read_query(connection: Connection, request: QuerySpec, max_bytes: int = 
             rows.append(json.loads(encoded))
         columns = list(result.keys())
     response = {"columns": columns, "rows": rows, "truncated": truncation is not None,
-                "query_details": _query_details(statement, connection.dialect, request.limit)}
+                "query_details": _query_details(statement, connection.dialect, request.limit, capture_sql)}
     if truncation:
         response["truncation"] = truncation
     return response
@@ -470,6 +475,18 @@ class SavedResultRun:
     run_id: str
 
 
+def _attach_sql_download(result: dict, run: SavedResultRun, sql: str):
+    unavailable = result["query_details"]["sql_unavailable"]
+    try:
+        query_id = run.store.save_query_sql(run.scope, sql)
+    except SQLAlchemyError:
+        query_id = None
+    if query_id is None:
+        unavailable["download_unavailable"] = True
+    else:
+        unavailable["download"] = {"id": str(query_id), "thread_id": run.scope.thread_id}
+
+
 def save_query_result(run: SavedResultRun, source: AttachedSource, query: SavedQuerySpec,
                       chart: ChartSpec | None, card_id: UUID | None = None,
                       expected_expires_at: datetime | None = None) -> dict:
@@ -481,9 +498,12 @@ def save_query_result(run: SavedResultRun, source: AttachedSource, query: SavedQ
         raise SavedResultLimited("Larger query results are temporarily limited. Use a smaller query or try again later.")
     expires_at = None
     try:
+        oversized_sql = []
         with source_connection(source) as connection:
-            result = run_read_query(connection, query, MAX_SAVED_BYTES)
+            result = run_read_query(connection, query, MAX_SAVED_BYTES, capture_sql=oversized_sql.append)
             queried_at = datetime.now(timezone.utc).isoformat()
+        if oversized_sql:
+            _attach_sql_download(result, run, oversized_sql[0])
         chart_spec = chart or suggested_saved_chart(source.name, result["columns"], result["rows"])
         add_chart(result, chart_spec)
         if not chart_spec:
@@ -575,7 +595,10 @@ class DataSourcesToolkit:
         recreating the table or chart. If chart_error is returned, explain it or retry with suitable columns.
         If truncated, report the kept row count and the reason in truncation. Chat displays query_details.
         Report the source, relevant filters and units when known, and never assume missing rows are zero."""
-        result = await self._use(source_id, lambda connection: run_read_query(connection, query))
+        oversized_sql = []
+        result = await self._use(source_id, lambda connection: run_read_query(connection, query, capture_sql=oversized_sql.append))
+        if oversized_sql and self.saved_run is not None and "error" not in result:
+            await anyio.to_thread.run_sync(_attach_sql_download, result, self.saved_run, oversized_sql[0], limiter=self.limiter)
         add_chart(result, chart)
         return json.dumps(result)
 

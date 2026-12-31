@@ -2,7 +2,7 @@ import json
 from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Response
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
@@ -33,6 +33,16 @@ CREATE TABLE IF NOT EXISTS data_source_result_row (
     cells jsonb NOT NULL,
     PRIMARY KEY (result_id, position)
 );
+CREATE TABLE IF NOT EXISTS data_source_query_sql (
+    id uuid PRIMARY KEY,
+    org_id text NOT NULL,
+    user_id text NOT NULL,
+    thread_id text NOT NULL,
+    expires_at timestamptz NOT NULL DEFAULT (now() + interval '24 hours'),
+    sql_text text NOT NULL,
+    byte_size integer NOT NULL CHECK (byte_size > 0)
+);
+CREATE INDEX IF NOT EXISTS data_source_query_sql_expiry ON data_source_query_sql (expires_at);
 """
 
 
@@ -163,6 +173,47 @@ class DataSourceResults:
                 WHERE id = :id AND pending
             """), {"id": result_id})
 
+    def save_query_sql(self, scope: ResultScope, sql: str) -> UUID | None:
+        byte_size = len(sql.encode("utf-8"))
+        if not 0 < byte_size <= 20_000_000:
+            return None
+        with self.engine.begin() as connection:
+            if not connection.execute(text("SELECT pg_try_advisory_xact_lock(45283, 3)")).scalar_one():
+                return None
+            connection.execute(text("""
+                DELETE FROM data_source_query_sql WHERE id IN (
+                    SELECT id FROM data_source_query_sql WHERE expires_at <= now()
+                    ORDER BY expires_at LIMIT 32
+                )
+            """))
+            params = {**scope.model_dump(), "id": uuid4(), "sql": sql, "byte_size": byte_size}
+            usage = connection.execute(text("""
+                SELECT count(*) AS stored, COALESCE(sum(byte_size), 0) AS bytes,
+                       count(*) FILTER (WHERE org_id = :org_id) AS workspace_stored,
+                       COALESCE(sum(byte_size) FILTER (WHERE org_id = :org_id), 0) AS workspace_bytes,
+                       count(*) FILTER (WHERE user_id = :user_id) AS user_stored,
+                       COALESCE(sum(byte_size) FILTER (WHERE user_id = :user_id), 0) AS user_bytes
+                FROM data_source_query_sql WHERE expires_at > now()
+            """), params).mappings().one()
+            if (
+                usage["stored"] >= 2_000 or usage["bytes"] + byte_size > 200_000_000
+                or usage["workspace_stored"] >= 200 or usage["workspace_bytes"] + byte_size > 50_000_000
+                or usage["user_stored"] >= 30 or usage["user_bytes"] + byte_size > 20_000_000
+            ):
+                return None
+            return connection.execute(text("""
+                INSERT INTO data_source_query_sql (id, org_id, user_id, thread_id, sql_text, byte_size)
+                VALUES (:id, :org_id, :user_id, :thread_id, :sql, :byte_size) RETURNING id
+            """), params).scalar_one()
+
+    def read_query_sql(self, query_id: UUID, scope: ResultScope) -> str | None:
+        with self.engine.connect() as connection:
+            return connection.execute(text("""
+                SELECT sql_text FROM data_source_query_sql
+                WHERE id = :id AND org_id = :org_id AND user_id = :user_id
+                  AND thread_id = :thread_id AND expires_at > now()
+            """), {**scope.model_dump(), "id": query_id}).scalar_one_or_none()
+
     def reference(self, card_id: UUID, scope: ResultScope) -> dict | None:
         with self.engine.connect() as connection:
             saved = connection.execute(text(_ACTIVE_RESULT), {**scope.model_dump(), "id": card_id}).mappings().one_or_none()
@@ -212,3 +263,10 @@ def attach_data_source_result_routes(app: FastAPI, store: DataSourceResults):
         if result is None:
             raise HTTPException(status_code=404, detail="This query result is unavailable or has expired.")
         return result
+
+    @app.post("/platform/data-source-sql/{query_id}")
+    def download_query_sql(query_id: UUID, scope: ResultScope):
+        sql = store.read_query_sql(query_id, scope)
+        if sql is None:
+            raise HTTPException(status_code=404, detail="This SQL download is unavailable or has expired.")
+        return Response(sql, media_type="application/sql; charset=utf-8", headers={"Cache-Control": "private, no-store"})
