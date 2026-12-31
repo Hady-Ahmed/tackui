@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
 
 from sqlalchemy import text
 
@@ -33,8 +34,10 @@ def test_result_pages_chart_and_export_share_the_saved_rows(app, client):
 
     first = client.post(url, headers=admin_headers(), json={**actor.model_dump(), "include_chart": True})
     assert first.status_code == 200, first.text
-    assert first.json()["rows"] == rows[:50]
-    assert first.json()["chart_rows"] == [
+    page = first.json()
+    assert datetime.fromisoformat(page["expires_at"]) - datetime.fromisoformat(page["queried_at"]) == timedelta(hours=24)
+    assert page["rows"] == rows[:50]
+    assert page["chart_rows"] == [
         {key: row[key] for key in ("well", "oil", "gas")} for row in rows
     ]
     last = client.post(url, headers=admin_headers(), json={**actor.model_dump(), "page": 10})
@@ -142,6 +145,8 @@ def test_rerun_uses_same_card_after_cleanup_with_fresh_rows_and_expiration(app, 
     assert page["rows"] == [{"well": "A", "oil": 99}]
     assert page["chart_rows"] == page["rows"]
     assert page["expires_at"] == revived["expires_at"]
+    assert page["queried_at"] == revived["queried_at"]
+    assert datetime.fromisoformat(revived["queried_at"]) >= old_expiry - timedelta(hours=24)
     assert client.post(url, headers=admin_headers(), json=scope(user="other").model_dump()).status_code == 404
 
 
@@ -176,6 +181,7 @@ def test_active_rerun_replaces_rows_atomically_and_keeps_each_attempt_in_the_lim
     }
     assert client.post(f"{url}/rerun", headers=admin_headers(), json=payload).status_code == 422
     assert client.post(url, headers=admin_headers(), json=actor.model_dump()).json()["rows"] == [{"oil": 1}]
+    assert datetime.fromisoformat(store.reference(card, actor)["queried_at"]) == previous - timedelta(hours=24)
     response = client.post(f"{url}/rerun", headers=admin_headers(), json=payload)
     assert response.status_code == 200, response.text
     fresh = response.json()

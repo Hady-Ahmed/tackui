@@ -4,7 +4,7 @@ import os
 import re
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
@@ -435,12 +435,13 @@ def save_query_result(run: SavedResultRun, source: AttachedSource, query: SavedQ
     try:
         with source_connection(source) as connection:
             result = run_read_query(connection, query, MAX_SAVED_BYTES)
+            queried_at = datetime.now(timezone.utc).isoformat()
         chart_spec = chart or suggested_saved_chart(source.name, result["columns"], result["rows"])
         add_chart(result, chart_spec)
         if not chart_spec:
             result["chart_error"] = "Select a category and a numeric measure to chart these rows."
         rows = result.pop("rows")
-        metadata = {"source": source.name, "row_count": len(rows), **result}
+        metadata = {"source": source.name, "row_count": len(rows), "queried_at": queried_at, **result}
         expires_at = run.store.save(result_id, metadata, rows)
         if expires_at is None:
             raise QueryError("The result took too long to save. Try a smaller query.")

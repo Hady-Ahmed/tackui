@@ -24,6 +24,7 @@ const queryResult = z.object({
 
 const savedResultMetadata = queryResult.omit({ rows: true }).extend({
   row_count: z.number().int().min(0).max(MAX_SAVED_ROWS),
+  queried_at: z.iso.datetime({ offset: true }).optional(),
   expires_at: z.iso.datetime({ offset: true }).optional(),
 });
 

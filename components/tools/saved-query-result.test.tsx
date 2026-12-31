@@ -77,8 +77,14 @@ describe("SavedQueryResult", () => {
   });
 
   it("offers rerun before expiry and retains the previous rows while it runs", async () => {
-    const current = { ...reference, expires_at: new Date(Date.now() + 900_000).toISOString() };
-    const fresh = { ...reference, expires_at: new Date(Date.now() + 3_600_000).toISOString() };
+    const current = {
+      ...reference, queried_at: new Date(Date.now() - 3_600_000).toISOString(),
+      expires_at: new Date(Date.now() + 900_000).toISOString(),
+    };
+    const fresh = {
+      ...reference, queried_at: new Date().toISOString(),
+      expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+    };
     const pending = Promise.withResolvers<Response>();
     const fetcher = vi.fn()
       .mockResolvedValueOnce(Response.json({ ...current, rows: dataset.slice(0, 50), chart_rows: dataset }))
@@ -90,15 +96,21 @@ describe("SavedQueryResult", () => {
       }));
     vi.stubGlobal("fetch", fetcher);
     render(<SavedQueryResult result={current} toolCallId="saved-query" />);
+    const lastRun = () => screen.getByText("Last run").querySelector("time")?.dateTime;
     expect(await screen.findByRole("cell", { name: "Order 1" })).toBeTruthy();
+    expect(lastRun()).toBe(current.queried_at);
+    expect(screen.getByText("Expires").querySelector("time")?.dateTime).toBe(current.expires_at);
     expect(screen.getByRole("button", { name: "Download CSV" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Rerun query" }));
     expect(screen.getByRole("cell", { name: "Order 1" })).toBeTruthy();
+    expect(lastRun()).toBe(current.queried_at);
     expect(screen.getByRole("button", { name: "Running query…" }).hasAttribute("disabled")).toBe(true);
     expect(JSON.parse(fetcher.mock.calls[1][1].body)).toMatchObject({ expiresAt: current.expires_at });
     await act(async () => { pending.resolve(Response.json(fresh)); });
     expect(await screen.findByRole("cell", { name: "Updated order" })).toBeTruthy();
     expect(screen.queryByRole("cell", { name: "Order 1" })).toBeNull();
+    expect(lastRun()).toBe(fresh.queried_at);
+    expect(screen.getByText("Expires").querySelector("time")?.dateTime).toBe(fresh.expires_at);
   });
 
   it("replaces the open table with a rerun action when its timer expires", async () => {

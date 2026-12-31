@@ -16,7 +16,7 @@ function loadError(status: number) {
   return "Could not load the query result. Try again.";
 }
 
-const expiresFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+const resultTimeFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "medium" });
 const rerunError = z.object({ error: z.string() });
 
 export function SavedQueryResult({ result, toolCallId }: { result: Reference; toolCallId: string }) {
@@ -35,7 +35,7 @@ export function SavedQueryResult({ result, toolCallId }: { result: Reference; to
   const [error, setError] = useState("");
   const [downloadError, setDownloadError] = useState("");
   const [downloading, setDownloading] = useState(false);
-  const { source, columns, chart, chart_error, row_count, truncated, expires_at } = snapshot;
+  const { source, columns, chart, chart_error, row_count, truncated, queried_at, expires_at } = snapshot;
   const labels = useMemo(() => queryColumnLabels(columns), [columns]);
   const path = `/api/data-sources/results/${result_id}`;
   const url = `${path}?thread=${encodeURIComponent(thread_id)}`;
@@ -168,9 +168,12 @@ export function SavedQueryResult({ result, toolCallId }: { result: Reference; to
           <p className="wrap-anywhere text-xs text-zinc-500 dark:text-zinc-400">
             {source} · {row_count} {row_count === 1 ? "row" : "rows"}{truncated ? " · Result truncated" : ""}
           </p>
-          {expires_at && (!expired || initialLoaded) && (
-            <p className="text-xs text-zinc-500 dark:text-zinc-400">
-              {expired ? "Expired " : "Expires "}<time dateTime={expires_at}>{expiresFormat.format(new Date(expires_at))}</time>
+          {(queried_at || expires_at) && (!expired || initialLoaded) && (
+            <p className="flex flex-wrap gap-x-3 text-xs text-zinc-500 dark:text-zinc-400">
+              {queried_at && <span>Last run <time dateTime={queried_at}>{resultTimeFormat.format(new Date(queried_at))}</time></span>}
+              {expires_at && (
+                <span>{expired ? "Expired " : "Expires "}<time dateTime={expires_at}>{resultTimeFormat.format(new Date(expires_at))}</time></span>
+              )}
             </p>
           )}
         </div>

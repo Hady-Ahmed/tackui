@@ -1,5 +1,5 @@
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI, HTTPException
@@ -61,6 +61,11 @@ _ACTIVE_RESULT = """
       AND metadata IS NOT NULL AND expires_at > now()
     ORDER BY created_at DESC LIMIT 1
 """
+
+
+def _snapshot_metadata(metadata: dict, expires_at: datetime) -> dict:
+    queried_at = metadata.get("queried_at") or (expires_at - timedelta(hours=24)).isoformat()
+    return {**metadata, "queried_at": queried_at, "expires_at": expires_at.isoformat()}
 
 
 class DataSourceResults:
@@ -163,7 +168,7 @@ class DataSourceResults:
             saved = connection.execute(text(_ACTIVE_RESULT), {**scope.model_dump(), "id": card_id}).mappings().one_or_none()
             if saved is None:
                 return None
-            return {**saved["metadata"], "expires_at": saved["expires_at"].isoformat(),
+            return {**_snapshot_metadata(saved["metadata"], saved["expires_at"]),
                     "result_id": str(card_id), "thread_id": scope.thread_id}
 
     def read(self, result_id: UUID, request: ResultRead) -> dict | None:
@@ -183,7 +188,7 @@ class DataSourceResults:
                 WHERE result_id = :id AND position > :start AND position <= :end
                 ORDER BY position
             """), {"id": snapshot_id, "start": start, "end": start + limit}).scalars())
-            response = {**metadata, "expires_at": saved["expires_at"].isoformat(), "rows": rows}
+            response = {**_snapshot_metadata(metadata, saved["expires_at"]), "rows": rows}
             chart = metadata.get("chart")
             if request.include_chart and not request.export and chart:
                 keys = [chart["x"], *chart["series"]]
