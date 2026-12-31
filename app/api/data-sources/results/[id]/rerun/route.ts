@@ -9,10 +9,12 @@ import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import { savedResultReference } from "@/lib/tools/query-result";
 
 const identifier = z.string().min(1).max(200);
-const rerunRequest = z.strictObject({
+const originalQueryRequest = z.strictObject({
   thread: identifier,
   toolCallId: identifier,
   runId: identifier.optional(),
+});
+const rerunRequest = originalQueryRequest.extend({
   expiresAt: z.iso.datetime({ offset: true }).optional(),
 });
 
@@ -23,6 +25,25 @@ const failed = "Could not rerun the query. Check the data source and try again."
 
 function failure(error: string, status: number) {
   return Response.json({ error }, { status, headers });
+}
+
+export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  const user = await getCurrentUser();
+  if (!user) return failure("Sign in to check this query.", 401);
+
+  const limited = checkUserLimit(user.id, "dataSourceResultRead");
+  if (limited) return limited;
+
+  const id = z.uuid().safeParse((await params).id);
+  const input = originalQueryRequest.safeParse(Object.fromEntries(new URL(request.url).searchParams));
+  if (!id.success || !input.success) return failure("Invalid query rerun request.", 400);
+
+  try {
+    const original = await loadSavedQuery({ ...input.data, resultId: id.data }, user);
+    return original ? new Response(null, { status: 204, headers }) : failure(missing, 404);
+  } catch {
+    return failure("Could not check the original query. Try again.", 502);
+  }
 }
 
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {

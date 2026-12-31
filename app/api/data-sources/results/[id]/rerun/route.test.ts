@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentosError, agentosRequest } from "@/lib/agents/builder";
 import { getCurrentUser } from "@/lib/auth/context";
 import { query } from "@/lib/db/pg";
-import { POST } from "./route";
+import { GET, POST } from "./route";
 
 const { getAgent, loadSource, userLimit } = vi.hoisted(() => ({
   getAgent: vi.fn(), loadSource: vi.fn(), userLimit: vi.fn(),
@@ -51,6 +51,10 @@ function storedRun(stored: unknown[] = events) {
   vi.mocked(query).mockResolvedValue({ rows: [{ agent_id: "agent", events: stored }], rowCount: 1, command: "SELECT", oid: 0, fields: [] });
 }
 
+function readinessRequest(data = new URLSearchParams(body)) {
+  return new Request(`http://localhost/api/data-sources/results/${id}/rerun?${data}`);
+}
+
 beforeEach(() => {
   vi.stubEnv("BETTER_AUTH_URL", "http://localhost");
   vi.mocked(getCurrentUser).mockResolvedValue(user);
@@ -60,6 +64,42 @@ beforeEach(() => {
   vi.mocked(agentosRequest).mockResolvedValue(result);
 });
 afterEach(() => { vi.resetAllMocks(); vi.unstubAllEnvs(); });
+
+describe("GET /api/data-sources/results/[id]/rerun", () => {
+  it("confirms the matching query is saved without contacting the data source", async () => {
+    const response = await GET(readinessRequest(), context);
+    expect(response.status).toBe(204);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(await response.text()).toBe("");
+    expect(userLimit).toHaveBeenCalledWith(user.id, "dataSourceResultRead");
+    expect(query).toHaveBeenCalledWith(expect.stringContaining("tm.user_id = $2 AND tm.org_id = $3"), [
+      body.thread, user.id, user.orgId, body.runId,
+    ]);
+    expect(getAgent).not.toHaveBeenCalled();
+    expect(loadSource).not.toHaveBeenCalled();
+    expect(agentosRequest).not.toHaveBeenCalled();
+  });
+
+  it("withholds readiness until the matching tool result is in the stored conversation", async () => {
+    vi.mocked(query).mockResolvedValueOnce({ rows: [], rowCount: 0, command: "SELECT", oid: 0, fields: [] });
+    expect((await GET(readinessRequest(), context)).status).toBe(404);
+    storedRun(events.slice(0, -1));
+    expect((await GET(readinessRequest(), context)).status).toBe(404);
+    storedRun([...events.slice(0, -1), { ...events[4], content: JSON.stringify({ ...result, result_id: source_id }) }]);
+    expect((await GET(readinessRequest(), context)).status).toBe(404);
+    storedRun();
+    expect((await GET(readinessRequest(), context)).status).toBe(204);
+  });
+
+  it("rejects anonymous, invalid, and rate-limited requests before loading the query", async () => {
+    vi.mocked(getCurrentUser).mockResolvedValueOnce(null);
+    expect((await GET(readinessRequest(), context)).status).toBe(401);
+    expect((await GET(readinessRequest(new URLSearchParams({ thread: "chat" })), context)).status).toBe(400);
+    userLimit.mockReturnValueOnce(Response.json({ error: "Limit" }, { status: 429 }));
+    expect((await GET(readinessRequest(), context)).status).toBe(429);
+    expect(query).not.toHaveBeenCalled();
+  });
+});
 
 describe("POST /api/data-sources/results/[id]/rerun", () => {
   it("reconstructs the original query and chart from the owner's saved events", async () => {
