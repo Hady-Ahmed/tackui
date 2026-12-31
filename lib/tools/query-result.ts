@@ -1,0 +1,77 @@
+import { z } from "zod";
+
+export const DATA_QUERY_TOOL = "query_data_source";
+
+const chartSpec = z.object({
+  kind: z.enum(["bar", "line"]),
+  title: z.string().trim().min(1).max(120),
+  x: z.string(),
+  series: z.array(z.string()).min(1).max(6),
+});
+
+const queryResult = z.object({
+  source: z.string(),
+  columns: z.array(z.string()).min(1).max(20),
+  rows: z.array(z.record(z.string(), z.json())).max(100),
+  truncated: z.boolean(),
+  chart: chartSpec.optional(),
+  chart_error: z.string().optional(),
+});
+
+export type QueryResult = z.infer<typeof queryResult>;
+export type QueryChartSpec = z.infer<typeof chartSpec>;
+type Cell = QueryResult["rows"][number][string];
+
+const decimal = /^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/;
+
+export function chartNumber(value: Cell): number | null {
+  const number = typeof value === "string" && decimal.test(value) ? Number(value) : value;
+  return typeof number === "number" && Number.isFinite(number) ? number : null;
+}
+
+export function parseChartResult(value: unknown): QueryResult | null {
+  const parsed = queryResult.safeParse(value);
+  if (!parsed.success) return null;
+  const result = parsed.data;
+  const { chart, chart_error, columns, rows } = result;
+  if (!chart && !chart_error) return null;
+  if (new Set(columns).size !== columns.length ||
+      rows.some((row) => columns.some((column) => !Object.hasOwn(row, column)))) return null;
+
+  if (chart) {
+    const keys = [chart.x, ...chart.series];
+    if (new Set(keys).size !== keys.length || keys.some((key) => !columns.includes(key))) return null;
+    if (rows.some((row) => row[chart.x] === null || typeof row[chart.x] === "object")) return null;
+    for (const key of chart.series) {
+      const values = rows.map((row) => row[key]).filter((cell) => cell !== null);
+      if (!values.length || values.some((cell) => chartNumber(cell) === null)) return null;
+    }
+  }
+  return result;
+}
+
+export function queryCellText(value: Cell): string {
+  if (value === null) return "";
+  return typeof value === "object" ? JSON.stringify(value) : String(value);
+}
+
+export function queryColumnLabels(columns: string[]): Map<string, string> {
+  const labels = columns.map((column) => column.replace(/^c\d+_/, "").replaceAll("_", " "));
+  return new Map(columns.map((column, index) => [
+    column,
+    labels.indexOf(labels[index]) === labels.lastIndexOf(labels[index]) ? labels[index] : column,
+  ]));
+}
+
+function csvCell(value: Cell): string {
+  let text = queryCellText(value);
+  if (typeof value === "string" && !decimal.test(value) && /^[\s\uFEFF]*[=+@-]|^[\r\n\t]/.test(value)) {
+    text = "'" + text;
+  }
+  return /[",\r\n]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text;
+}
+
+export function queryResultCsv({ columns, rows }: QueryResult): string {
+  const records = [columns, ...rows.map((row) => columns.map((column) => row[column]))];
+  return records.map((record) => record.map(csvCell).join(",")).join("\r\n") + "\r\n";
+}

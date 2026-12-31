@@ -3,6 +3,7 @@
 import { Fragment, createContext, memo, useContext, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { z } from "zod";
 import { CopilotChatToolCallsView, useRenderTool, type CopilotChatToolCallGroupProps, type CopilotChatToolCallsViewProps } from "@copilotkit/react-core/v2";
 import {
   argPreview,
@@ -13,10 +14,14 @@ import {
   prettyJson,
   toKeyValueRows,
 } from "@/lib/tools/format";
+import { DATA_QUERY_TOOL, parseChartResult } from "@/lib/tools/query-result";
+import { QueryChartResult } from "./query-chart-result";
 
 interface ToolRendersProps {
   agentId: string;
 }
+
+const dataQueryParameters = z.unknown();
 
 export function ToolRenders({ agentId }: ToolRendersProps) {
   useRenderTool(
@@ -35,6 +40,22 @@ export function ToolRenders({ agentId }: ToolRendersProps) {
           />
         );
       },
+    },
+    [agentId],
+  );
+  useRenderTool(
+    {
+      name: DATA_QUERY_TOOL,
+      parameters: dataQueryParameters,
+      group: false,
+      render: ({ name, status, parameters, result }) => (
+        <DataQueryToolResult
+          name={name}
+          running={status === "inProgress" || status === "executing"}
+          parameters={parameters}
+          rawResult={status === "complete" ? result : undefined}
+        />
+      ),
     },
     [agentId],
   );
@@ -84,6 +105,12 @@ function tryParse(value: unknown): unknown {
   } catch {
     return value;
   }
+}
+
+function DataQueryToolResult(props: Parameters<typeof ToolCallRow>[0]) {
+  const { rawResult } = props;
+  const result = useMemo(() => parseChartResult(tryParse(rawResult)), [rawResult]);
+  return result ? <QueryChartResult key={rawResult} result={result} /> : <ToolCallRow {...props} />;
 }
 
 function isErrorResult(

@@ -1,9 +1,11 @@
 import json
+import math
 import os
+import re
 from contextlib import contextmanager
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Literal
+from typing import Annotated, Literal
 
 import anyio
 import jwt
@@ -19,6 +21,7 @@ DATA_SOURCE_DEP = "data_source_grant"
 MAX_TABLES = 80
 MAX_ROWS = 100
 MAX_RESULT_BYTES = 40_000
+DECIMAL_VALUE = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 
 
 class QueryError(ValueError):
@@ -72,6 +75,49 @@ class QuerySpec(QueryPart):
     filters: list[Filter] = Field(default_factory=list, max_length=20)
     order_by: list[Order] = Field(default_factory=list, max_length=5)
     limit: int = Field(default=25, ge=1, le=MAX_ROWS)
+
+
+ChartIndex = Annotated[int, Field(strict=True, ge=0, le=19)]
+
+
+class ChartSpec(QueryPart):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    kind: Literal["bar", "line"]
+    title: str = Field(min_length=1, max_length=120)
+    x_index: ChartIndex
+    series_indices: list[ChartIndex] = Field(min_length=1, max_length=6)
+
+
+def chart_columns(chart: ChartSpec, columns: list[str], rows: list[dict]):
+    indices = [chart.x_index, *chart.series_indices]
+    if len(set(indices)) != len(indices) or any(index < 0 or index >= len(columns) for index in indices):
+        raise QueryError("Choose distinct chart columns from the query's select list.")
+    x, *series = [columns[index] for index in indices]
+    if not rows:
+        raise QueryError("The query returned no rows to chart.")
+    if any(not isinstance(row[x], (str, int, float, bool)) for row in rows):
+        raise QueryError("Choose a category column with a value in every row.")
+    for column_name in series:
+        values = [row[column_name] for row in rows if row[column_name] is not None]
+        if not values or not all(is_chart_number(value) for value in values):
+            raise QueryError("Each chart series needs numeric values. Nulls are shown as gaps.")
+    return {"kind": chart.kind, "title": chart.title, "x": x, "series": series}
+
+
+def is_chart_number(value: object) -> bool:
+    if type(value) in (int, float):
+        return math.isfinite(value)
+    return isinstance(value, str) and bool(DECIMAL_VALUE.fullmatch(value)) and math.isfinite(float(value))
+
+
+def json_query_value(value):
+    if (type(value) is int and abs(value) > 2**53 - 1) or (type(value) is float and not math.isfinite(value)):
+        return str(value)
+    if isinstance(value, dict):
+        return {key: json_query_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [json_query_value(item) for item in value]
+    return value
 
 
 @contextmanager
@@ -269,7 +315,7 @@ def run_read_query(connection: Connection, request: QuerySpec):
     size = 0
     truncated = False
     for row in result.mappings():
-        encoded = json.dumps(dict(row), default=str)
+        encoded = json.dumps(json_query_value(dict(row)), default=str)
         size += len(encoded.encode("utf-8"))
         if len(rows) == request.limit or size > MAX_RESULT_BYTES:
             truncated = True
@@ -384,11 +430,21 @@ class DataSourcesToolkit:
             return {"columns": [{"name": item["name"], "type": item.get("data_type") or str(item["type"])} for item in columns]}
         return json.dumps(await self._use(source_id, describe))
 
-    async def query_data_source(self, source_id: str, query: QuerySpec) -> str:
+    async def query_data_source(self, source_id: str, query: QuerySpec, chart: ChartSpec | None = None) -> str:
         """Read data using a structured query. The base table index is 0, joins are numbered in order starting at 1.
         Sort by zero-based select index. Include filters and use aggregates for totals; result rows may be truncated.
+        For chart requests, pass chart with kind (bar or line), a title, x_index for the category or date,
+        and series_indices for the numeric measures. Use zero-based select indices and sort in display order.
+        One query with chart displays its table and chart together in chat. Summarize the results without
+        recreating the table or chart. If chart_error is returned, explain it or retry with suitable columns.
         Report the source, relevant filters and units when known, and never assume missing rows are zero."""
-        return json.dumps(await self._use(source_id, lambda connection: run_read_query(connection, query)))
+        result = await self._use(source_id, lambda connection: run_read_query(connection, query))
+        if chart is not None and "error" not in result:
+            try:
+                result["chart"] = chart_columns(chart, result["columns"], result["rows"])
+            except QueryError as error:
+                result["chart_error"] = str(error)
+        return json.dumps(result)
 
     def functions(self) -> list[Function]:
         discover = Function.from_callable(self.list_data_relations)
