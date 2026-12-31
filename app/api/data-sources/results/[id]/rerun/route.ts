@@ -13,6 +13,7 @@ const rerunRequest = z.strictObject({
   thread: identifier,
   toolCallId: identifier,
   runId: identifier.optional(),
+  expiresAt: z.iso.datetime({ offset: true }).optional(),
 });
 
 const headers = { "Cache-Control": "private, no-store" };
@@ -54,6 +55,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       source: { id: source.id, name: source.name, settings: source.settings, secret: source.secret },
       query: original.query,
       chart: original.chart,
+      ...(input.data.expiresAt && { expected_expires_at: input.data.expiresAt }),
     }, { timeoutMs: 45_000 });
     const result = savedResultReference.safeParse(payload);
     if (!result.success || result.data.result_id !== id.data || result.data.thread_id !== input.data.thread) {

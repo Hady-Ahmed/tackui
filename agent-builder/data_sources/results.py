@@ -3,7 +3,7 @@ from datetime import datetime
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
@@ -47,6 +47,11 @@ class ResultRead(ResultScope):
     page: int = Field(default=1, ge=1, le=MAX_SAVED_ROWS // PAGE_SIZE)
     include_chart: bool = False
     export: bool = False
+    expected_expires_at: AwareDatetime | None = None
+
+
+class ResultVersionChanged(Exception):
+    pass
 
 
 _ACTIVE_RESULT = """
@@ -65,7 +70,8 @@ class DataSourceResults:
             connection.execute(text("SELECT pg_advisory_xact_lock(45283, 1)"))
             connection.exec_driver_sql(_SCHEMA)
 
-    def reserve(self, scope: ResultScope, run_id: str, card_id: UUID | None = None) -> UUID | None:
+    def reserve(self, scope: ResultScope, run_id: str, card_id: UUID | None = None,
+                expected_expires_at: datetime | None = None) -> UUID | None:
         with self.engine.begin() as connection:
             # Serialize admission across replicas and release the lock before connecting to the source.
             if not connection.execute(text("SELECT pg_try_advisory_xact_lock(45283, 2)")).scalar_one():
@@ -77,13 +83,17 @@ class DataSourceResults:
                 )
             """))
             params = {**scope.model_dump(), "run_id": run_id, "id": uuid4(), "card_id": card_id}
-            if card_id and connection.execute(text("""
-                SELECT 1 FROM data_source_result
-                WHERE (id = :card_id OR card_id = :card_id)
-                  AND expires_at > now() AND (pending OR metadata IS NOT NULL)
-                LIMIT 1
-            """), params).scalar_one_or_none():
-                return None
+            replacing = False
+            if card_id:
+                current = connection.execute(text("""
+                    SELECT pending, expires_at FROM data_source_result
+                    WHERE (id = :card_id OR card_id = :card_id)
+                      AND org_id = :org_id AND user_id = :user_id AND thread_id = :thread_id
+                      AND expires_at > now() AND (pending OR metadata IS NOT NULL)
+                """), params).mappings().all()
+                if any(row["pending"] or row["expires_at"] != expected_expires_at for row in current):
+                    return None
+                replacing = bool(current)
             limits = connection.execute(text("""
                 SELECT count(*) AS stored,
                        count(*) FILTER (WHERE pending) AS running,
@@ -99,7 +109,7 @@ class DataSourceResults:
             if (
                 limits["stored"] >= 2000 or limits["running"] >= 8
                 or limits["workspace_running"] >= 3 or limits["user_running"] >= 1
-                or limits["workspace_saved"] >= 200 or limits["user_saved"] >= 30
+                or (not replacing and (limits["workspace_saved"] >= 200 or limits["user_saved"] >= 30))
                 or limits["recent"] >= 60 or limits["workspace_recent"] >= 15 or limits["user_recent"] >= 3
             ):
                 return None
@@ -114,8 +124,8 @@ class DataSourceResults:
             saved = connection.execute(text("""
                 UPDATE data_source_result
                 SET metadata = CAST(:metadata AS jsonb), pending = false, expires_at = now() + interval '24 hours'
-                WHERE id = :id AND pending AND expires_at > now() RETURNING expires_at
-            """), {"id": result_id, "metadata": json.dumps(metadata)}).scalar_one_or_none()
+                WHERE id = :id AND pending AND expires_at > now() RETURNING expires_at, card_id
+            """), {"id": result_id, "metadata": json.dumps(metadata)}).mappings().one_or_none()
             if not saved:
                 return None
             connection.execute(text("""
@@ -123,7 +133,23 @@ class DataSourceResults:
                 SELECT :id, ordinal, cells
                 FROM jsonb_array_elements(CAST(:rows AS jsonb)) WITH ORDINALITY AS data(cells, ordinal)
             """), {"id": result_id, "rows": json.dumps(rows)})
-            return saved
+            if saved["card_id"] is not None:
+                # Retire the previous rows in the same transaction. Keep its attempt in the rate window.
+                connection.execute(text("""
+                    WITH retired AS (
+                        UPDATE data_source_result AS previous
+                        SET metadata = NULL,
+                            expires_at = LEAST(previous.expires_at, previous.created_at + interval '2 minutes')
+                        FROM data_source_result AS fresh
+                        WHERE fresh.id = :id AND previous.id <> fresh.id AND previous.metadata IS NOT NULL
+                          AND (previous.id = fresh.card_id OR previous.card_id = fresh.card_id)
+                          AND previous.org_id = fresh.org_id AND previous.user_id = fresh.user_id
+                          AND previous.thread_id = fresh.thread_id
+                        RETURNING previous.id
+                    )
+                    DELETE FROM data_source_result_row WHERE result_id IN (SELECT id FROM retired)
+                """), {"id": result_id})
+            return saved["expires_at"]
 
     def release(self, result_id: UUID):
         with self.engine.begin() as connection:
@@ -141,11 +167,14 @@ class DataSourceResults:
                     "result_id": str(card_id), "thread_id": scope.thread_id}
 
     def read(self, result_id: UUID, request: ResultRead) -> dict | None:
-        with self.engine.begin() as connection:
-            saved = connection.execute(text(_ACTIVE_RESULT + " FOR SHARE"),
+        # The metadata, page and chart must stay on one snapshot during a concurrent refresh.
+        with self.engine.connect().execution_options(isolation_level="REPEATABLE READ") as connection:
+            saved = connection.execute(text(_ACTIVE_RESULT),
                                        {**request.model_dump(), "id": result_id}).mappings().one_or_none()
             if saved is None:
                 return None
+            if request.expected_expires_at is not None and saved["expires_at"] != request.expected_expires_at:
+                raise ResultVersionChanged
             metadata, snapshot_id = saved["metadata"], saved["id"]
             start = 0 if request.export else (request.page - 1) * PAGE_SIZE
             limit = MAX_SAVED_ROWS if request.export else PAGE_SIZE
@@ -171,7 +200,10 @@ class DataSourceResults:
 def attach_data_source_result_routes(app: FastAPI, store: DataSourceResults):
     @app.post("/platform/data-source-results/{result_id}")
     def read_result(result_id: UUID, request: ResultRead):
-        result = store.read(result_id, request)
+        try:
+            result = store.read(result_id, request)
+        except ResultVersionChanged:
+            raise HTTPException(status_code=409, detail="This query result has been refreshed.") from None
         if result is None:
             raise HTTPException(status_code=404, detail="This query result is unavailable or has expired.")
         return result

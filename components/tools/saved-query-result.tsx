@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
 import {
   queryColumnLabels, savedResultPage, SAVED_QUERY_PAGE_SIZE, savedResultReference, type QueryResult,
@@ -39,8 +39,19 @@ export function SavedQueryResult({ result, toolCallId }: { result: Reference; to
   const labels = useMemo(() => queryColumnLabels(columns), [columns]);
   const path = `/api/data-sources/results/${result_id}`;
   const url = `${path}?thread=${encodeURIComponent(thread_id)}`;
+  const version = initialLoaded && expires_at ? `&expiresAt=${encodeURIComponent(expires_at)}` : "";
   const rows = pages[page];
   const pageCount = Math.max(1, Math.ceil(row_count / SAVED_QUERY_PAGE_SIZE));
+
+  const reloadLatest = useCallback(() => {
+    setPages({});
+    setPage(1);
+    setChartRows(undefined);
+    setError("");
+    setDownloadError("");
+    setInitialLoaded(false);
+    setExpired(false);
+  }, []);
 
   useEffect(() => {
     if (inView || !target.current || typeof IntersectionObserver === "undefined") return;
@@ -66,10 +77,11 @@ export function SavedQueryResult({ result, toolCallId }: { result: Reference; to
     const includeChart = !initialLoaded;
     void (async () => {
       try {
-        const response = await fetch(`${url}&page=${page}${includeChart ? "&chart=1" : ""}`, { signal: controller.signal });
+        const response = await fetch(`${url}&page=${page}${includeChart ? "&chart=1" : version}`, { signal: controller.signal });
         if (!response.ok) {
           if (!controller.signal.aborted) {
             if (response.status === 404) setExpired(true);
+            else if (response.status === 409) reloadLatest();
             else setError(loadError(response.status));
           }
           return;
@@ -91,7 +103,7 @@ export function SavedQueryResult({ result, toolCallId }: { result: Reference; to
       }
     })();
     return () => controller.abort();
-  }, [inView, rows, error, expired, page, initialLoaded, result_id, thread_id, url]);
+  }, [inView, rows, error, expired, page, initialLoaded, result_id, thread_id, url, version, reloadLatest]);
 
   function changePage(next: number) {
     setError("");
@@ -102,9 +114,13 @@ export function SavedQueryResult({ result, toolCallId }: { result: Reference; to
     setDownloading(true);
     setDownloadError("");
     try {
-      const response = await fetch(`${url}&download=1`);
+      const response = await fetch(`${url}&download=1${version}`);
       if (!response.ok) {
         if (response.status === 404) setExpired(true);
+        else if (response.status === 409) {
+          reloadLatest();
+          setDownloadError("This result was refreshed. Download the updated CSV when it loads.");
+        }
         else setDownloadError(loadError(response.status));
         return;
       }
@@ -123,7 +139,7 @@ export function SavedQueryResult({ result, toolCallId }: { result: Reference; to
       const response = await fetch(`${path}/rerun`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ thread: thread_id, toolCallId, runId: run_id }),
+        body: JSON.stringify({ thread: thread_id, toolCallId, runId: run_id, expiresAt: expires_at }),
       });
       const data: unknown = await response.json();
       if (!response.ok) {
@@ -133,13 +149,7 @@ export function SavedQueryResult({ result, toolCallId }: { result: Reference; to
       }
       const renewed = savedResultReference.parse(data);
       setSnapshot(renewed);
-      setPages({});
-      setPage(1);
-      setChartRows(undefined);
-      setError("");
-      setDownloadError("");
-      setInitialLoaded(false);
-      setExpired(false);
+      reloadLatest();
       heading.current?.focus();
     } catch {
       setRerunFailure("Could not rerun the query. Try again.");
@@ -164,15 +174,16 @@ export function SavedQueryResult({ result, toolCallId }: { result: Reference; to
             </p>
           )}
         </div>
-        {expired ? (
-          <button type="button" className={chartButton} disabled={rerunning} onClick={() => void rerun()}>
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" className={chartButton} disabled={rerunning || downloading || (!expired && !initialLoaded)} onClick={() => void rerun()}>
             {rerunning ? "Running query…" : "Rerun query"}
           </button>
-        ) : (
-          <button type="button" className={chartButton} disabled={downloading} onClick={() => void downloadCsv()}>
-            {downloading ? "Downloading…" : "Download CSV"}
-          </button>
-        )}
+          {!expired && (
+            <button type="button" className={chartButton} disabled={downloading || rerunning || !initialLoaded} onClick={() => void downloadCsv()}>
+              {downloading ? "Downloading…" : "Download CSV"}
+            </button>
+          )}
+        </div>
       </div>
       {expired ? (
         <p role={rerunFailure ? "alert" : "status"} className="mt-2 text-sm text-zinc-700 dark:text-zinc-300">
@@ -180,6 +191,7 @@ export function SavedQueryResult({ result, toolCallId }: { result: Reference; to
         </p>
       ) : (
         <>
+          {rerunFailure && <p role="alert" className="mt-2 text-sm text-red-700 dark:text-red-300">{rerunFailure}</p>}
           {downloadError && <p role="alert" className="mt-2 text-sm text-red-700 dark:text-red-300">{downloadError}</p>}
           {rows && <QueryResultTable source={source} columns={columns} rows={rows} labels={labels} />}
           {error ? (

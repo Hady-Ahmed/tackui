@@ -10,6 +10,7 @@ const search = z.object({
   page: z.string().regex(/^(?:[1-9]|10)$/).transform(Number).default(1),
   chart: z.literal("1").optional(),
   download: z.literal("1").optional(),
+  expiresAt: z.iso.datetime({ offset: true }).optional(),
 });
 
 const privateHeaders = { "Cache-Control": "private, no-store" };
@@ -27,7 +28,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   const id = z.uuid().safeParse((await params).id);
   if (!input.success || !id.success) return failure("Invalid query result request.", 400);
 
-  const { thread, page, chart, download } = input.data;
+  const { thread, page, chart, download, expiresAt } = input.data;
   const limited = checkUserLimit(user.id, download ? "dataSourceResultExport" : "dataSourceResultRead");
   if (limited) return limited;
 
@@ -42,6 +43,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
       page,
       include_chart: Boolean(chart),
       export: Boolean(download),
+      ...(expiresAt && { expected_expires_at: expiresAt }),
     });
     if (!download) {
       const parsed = savedResultPage.safeParse(payload);
@@ -61,6 +63,9 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
       },
     });
   } catch (error) {
+    if (error instanceof AgentosError && error.status === 409) {
+      return failure("This query result has been refreshed.", 409);
+    }
     return error instanceof AgentosError && error.status === 404
       ? failure("This query result is unavailable or has expired.", 404)
       : failure("The query result could not be loaded. Try again.", 502);

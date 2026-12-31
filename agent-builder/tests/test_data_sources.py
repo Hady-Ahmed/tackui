@@ -265,7 +265,7 @@ async def test_saved_result_checks_limits_before_connecting_and_allows_one_attem
     store.reserve.assert_not_called()
     assert "temporarily limited" in json.loads(await tools.save_data_source_result(source.id, query))["error"]
     assert "one larger result" in json.loads(await tools.save_data_source_result(source.id, query))["error"]
-    store.reserve.assert_called_once_with(run.scope, run.run_id, None)
+    store.reserve.assert_called_once_with(run.scope, run.run_id, None, None)
     connect.assert_not_called()
 
 

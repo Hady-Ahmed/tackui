@@ -67,4 +67,15 @@ describe("GET /api/data-sources/results/[id]", () => {
     vi.mocked(agentosRequest).mockRejectedValue(new AgentosError(404, "Not found"));
     expect((await GET(request(), context)).status).toBe(404);
   });
+
+  it("keeps exports on the version the browser was showing", async () => {
+    const version = "2026-12-31T12:00:00+00:00";
+    vi.mocked(agentosRequest).mockRejectedValue(new AgentosError(409, "Refreshed"));
+    const response = await GET(request(`&download=1&expiresAt=${encodeURIComponent(version)}`), context);
+    expect(response.status).toBe(409);
+    expect(agentosRequest).toHaveBeenCalledWith("POST", `/platform/data-source-results/${id}`, {
+      org_id: user.orgId, user_id: user.id, thread_id: "chat", page: 1, include_chart: false, export: true,
+      expected_expires_at: version,
+    });
+  });
 });

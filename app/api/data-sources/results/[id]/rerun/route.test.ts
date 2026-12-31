@@ -63,7 +63,7 @@ afterEach(() => { vi.resetAllMocks(); vi.unstubAllEnvs(); });
 
 describe("POST /api/data-sources/results/[id]/rerun", () => {
   it("reconstructs the original query and chart from the owner's saved events", async () => {
-    const response = await POST(request(), context);
+    const response = await POST(request({ ...body, expiresAt: result.expires_at }), context);
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual(result);
     expect(query).toHaveBeenCalledWith(expect.stringContaining("tm.user_id = $2 AND tm.org_id = $3"), [
@@ -72,6 +72,7 @@ describe("POST /api/data-sources/results/[id]/rerun", () => {
     expect(loadSource).toHaveBeenCalledWith(user.orgId, source_id);
     expect(agentosRequest).toHaveBeenCalledWith("POST", `/platform/data-source-results/${id}/rerun`, {
       org_id: user.orgId, user_id: user.id, thread_id: body.thread, source, query: original.query, chart: original.chart,
+      expected_expires_at: result.expires_at,
     }, { timeoutMs: 45_000 });
   });
 

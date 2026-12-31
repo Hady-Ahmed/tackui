@@ -143,3 +143,62 @@ def test_rerun_uses_same_card_after_cleanup_with_fresh_rows_and_expiration(app, 
     assert page["chart_rows"] == page["rows"]
     assert page["expires_at"] == revived["expires_at"]
     assert client.post(url, headers=admin_headers(), json=scope(user="other").model_dump()).status_code == 404
+
+
+def test_active_rerun_replaces_rows_atomically_and_keeps_each_attempt_in_the_limit(app, client, monkeypatch):
+    from contextlib import nullcontext
+
+    from data_sources import toolkit
+
+    store, actor = app.state.data_source_results, scope()
+    card = store.reserve(actor, "original")
+    metadata = {"source": "Reporting", "columns": ["oil"], "row_count": 1, "truncated": False}
+    previous = store.save(card, metadata, [{"oil": 1}])
+    url = f"/platform/data-source-results/{card}"
+    calls = []
+
+    def read(connection, query, max_bytes):
+        calls.append(query)
+        assert store.reference(card, actor)["expires_at"] == previous.isoformat()
+        if len(calls) == 1:
+            raise toolkit.QueryError("Source unavailable")
+        return {"columns": ["oil"], "rows": [{"oil": 99}], "truncated": False}
+
+    monkeypatch.setattr(toolkit, "source_connection", lambda source: nullcontext(None))
+    monkeypatch.setattr(toolkit, "run_read_query", read)
+    payload = {
+        **actor.model_dump(),
+        "expected_expires_at": previous.isoformat(),
+        "source": {"id": "source", "name": "Reporting", "secret": "current-key",
+                   "settings": {"engine": "postgres", "host": "db.example.com", "port": 5432, "database": "reporting", "username": "reader"}},
+        "query": {"table": {"schema_name": "reporting", "name": "production"},
+                  "select": [{"column": {"column": "oil"}}], "limit": 500},
+    }
+    assert client.post(f"{url}/rerun", headers=admin_headers(), json=payload).status_code == 422
+    assert client.post(url, headers=admin_headers(), json=actor.model_dump()).json()["rows"] == [{"oil": 1}]
+    response = client.post(f"{url}/rerun", headers=admin_headers(), json=payload)
+    assert response.status_code == 200, response.text
+    fresh = response.json()
+    assert fresh["expires_at"] != previous.isoformat()
+    assert client.post(url, headers=admin_headers(), json=actor.model_dump()).json()["rows"] == [{"oil": 99}]
+    stale = client.post(url, headers=admin_headers(), json={
+        **actor.model_dump(), "expected_expires_at": previous.isoformat(), "export": True,
+    })
+    assert stale.status_code == 409
+    assert client.post(f"{url}/rerun", headers=admin_headers(), json=payload).json() == fresh
+    assert client.post(f"{url}/rerun", headers=admin_headers(), json={
+        **payload, "expected_expires_at": fresh["expires_at"],
+    }).status_code == 429
+    assert len(calls) == 2
+    with store.engine.connect() as connection:
+        assert connection.execute(text("SELECT count(*) FROM data_source_result_row")).scalar_one() == 1
+
+
+def test_only_one_request_can_refresh_the_same_active_snapshot(app):
+    store, actor = app.state.data_source_results, scope()
+    card = store.reserve(actor, "original")
+    previous = store.save(card, {"row_count": 0}, [])
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        attempts = list(pool.map(lambda i: store.reserve(actor, f"refresh-{i}", card, previous), range(5)))
+    assert sum(attempt is not None for attempt in attempts) == 1
+    assert store.reference(card, actor)["expires_at"] == previous.isoformat()

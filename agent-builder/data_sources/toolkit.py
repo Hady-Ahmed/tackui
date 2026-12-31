@@ -423,11 +423,13 @@ class SavedResultRun:
 
 
 def save_query_result(run: SavedResultRun, source: AttachedSource, query: SavedQuerySpec,
-                      chart: ChartSpec | None, card_id: UUID | None = None) -> dict:
-    result_id = run.store.reserve(run.scope, run.run_id, card_id)
+                      chart: ChartSpec | None, card_id: UUID | None = None,
+                      expected_expires_at: datetime | None = None) -> dict:
+    result_id = run.store.reserve(run.scope, run.run_id, card_id, expected_expires_at)
     if result_id is None:
         if card_id and (current := run.store.reference(card_id, run.scope)):
-            return current
+            if datetime.fromisoformat(current["expires_at"]) != expected_expires_at:
+                return current
         raise SavedResultLimited("Larger query results are temporarily limited. Use a smaller query or try again later.")
     expires_at = None
     try:

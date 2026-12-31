@@ -63,7 +63,8 @@ describe("SavedQueryResult", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Rerun query" }));
     expect(await screen.findByRole("table")).toBeTruthy();
     expect(screen.getByText("Chart has 500 points")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Rerun query" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Rerun query" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Download CSV" })).toBeTruthy();
     expect(container.querySelector("time")?.dateTime).toBe(fresh.expires_at);
     expect(fetcher.mock.calls[1]).toEqual([
       `/api/data-sources/results/${reference.result_id}/rerun`,
@@ -73,6 +74,31 @@ describe("SavedQueryResult", () => {
         body: JSON.stringify({ thread: "thread", toolCallId: "saved-query", runId: "run" }),
       },
     ]);
+  });
+
+  it("offers rerun before expiry and retains the previous rows while it runs", async () => {
+    const current = { ...reference, expires_at: new Date(Date.now() + 900_000).toISOString() };
+    const fresh = { ...reference, expires_at: new Date(Date.now() + 3_600_000).toISOString() };
+    const pending = Promise.withResolvers<Response>();
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(Response.json({ ...current, rows: dataset.slice(0, 50), chart_rows: dataset }))
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(Response.json({
+        ...fresh,
+        rows: [{ order: "Updated order", total: 25 }, ...dataset.slice(1, 50)],
+        chart_rows: dataset,
+      }));
+    vi.stubGlobal("fetch", fetcher);
+    render(<SavedQueryResult result={current} toolCallId="saved-query" />);
+    expect(await screen.findByRole("cell", { name: "Order 1" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Download CSV" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Rerun query" }));
+    expect(screen.getByRole("cell", { name: "Order 1" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Running query…" }).hasAttribute("disabled")).toBe(true);
+    expect(JSON.parse(fetcher.mock.calls[1][1].body)).toMatchObject({ expiresAt: current.expires_at });
+    await act(async () => { pending.resolve(Response.json(fresh)); });
+    expect(await screen.findByRole("cell", { name: "Updated order" })).toBeTruthy();
+    expect(screen.queryByRole("cell", { name: "Order 1" })).toBeNull();
   });
 
   it("replaces the open table with a rerun action when its timer expires", async () => {
