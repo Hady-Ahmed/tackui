@@ -28,6 +28,9 @@ PLATFORM_ADMIN_REQUESTS = [
     ("GET", "/platform/models", None),
     ("GET", "/platform/tools", None),
     ("POST", "/platform/data-sources/test", {}),
+    ("POST", "/platform/data-source-results/{result_id}", {}),
+    ("POST", "/platform/data-source-results/{card_id}/rerun", {}),
+    ("POST", "/platform/data-source-sql/{query_id}", {}),
     ("DELETE", "/platform/missions/{mission_id}/sessions/{thread_id}", None),
     # Knowledge (#233) — admin/service-token scope only (tackui proxies).
     ("GET", "/platform/knowledge/config", None),
