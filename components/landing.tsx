@@ -1,8 +1,9 @@
-import Image from "next/image";
+import Image, { type StaticImageData } from "next/image";
 import Link from "next/link";
 import { getCurrentUser } from "@/lib/auth/context";
 import { AGENTOS_ENABLED, DIRECT_CHAT_ENABLED, DIRECT_CHAT_OPENROUTER_API_KEY } from "@/lib/config/agentos";
 import { BILLING_ENABLED } from "@/lib/config/saas";
+import { DATA_SOURCE_ENGINES, type DataSourceEngine } from "@/lib/data-sources/contract";
 import { demoChatHref, demoPanelHref } from "@/lib/demo/demo-location";
 import { sampleAnswers, sampleStoreInsightsQuestion } from "@/lib/demo/sample-shop";
 import { appsEnabled } from "@/lib/integrations/composio/client";
@@ -11,6 +12,10 @@ import gmailLogo from "./app-logos/gmail.svg";
 import googleDriveLogo from "./app-logos/googledrive.svg";
 import notionLogo from "./app-logos/notion.svg";
 import slackLogo from "./app-logos/slack.svg";
+import sqlServerLogo from "./database-logos/microsoftsqlserver.svg";
+import mysqlLogo from "./database-logos/mysql.svg";
+import postgresLogo from "./database-logos/postgresql.svg";
+import snowflakeLogo from "./database-logos/snowflake.svg";
 import { DemoIcon, type DemoIconName } from "./demo/demo-icon";
 import sampleMug from "./demo/moss-glaze-mug.webp";
 import anthropicLogo from "./provider-logos/anthropic.svg";
@@ -44,6 +49,13 @@ const featuredApps = [
   { name: "GitHub", logo: githubLogo },
 ];
 
+const engineLogos = {
+  postgres: postgresLogo,
+  mysql: mysqlLogo,
+  mssql: sqlServerLogo,
+  snowflake: snowflakeLogo,
+} satisfies Record<DataSourceEngine, StaticImageData>;
+
 const agentWorkflows = [
   {
     id: "data",
@@ -75,6 +87,19 @@ const currency = new Intl.NumberFormat("en-US", { style: "currency", currency: "
 
 function Arrow() {
   return <DemoIcon name="arrow" className={styles.arrow} />;
+}
+
+function DatabaseEngines() {
+  return (
+    <ul className={styles.logoList} role="list" aria-label="Supported database engines">
+      {(Object.keys(engineLogos) as DataSourceEngine[]).map((engine) => (
+        <li key={engine}>
+          <Image src={engineLogos[engine]} width={16} height={16} alt="" unoptimized className={styles.engineLogo} />
+          {DATA_SOURCE_ENGINES[engine].label}
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 function AppExamples() {
@@ -262,7 +287,7 @@ export async function Landing() {
               </div>
               <p className={styles.heroNote}>{DIRECT_CHAT_ENABLED ? modelAccessNote : "Explore the sample shop without an account."}</p>
               {DIRECT_CHAT_ENABLED && (
-                <ul className={styles.providerList} role="list" aria-label="Examples of supported model providers">
+                <ul className={styles.logoList} role="list" aria-label="Examples of supported model providers">
                   {modelProviders.map(({ name, logo, monochrome }) => (
                     <li key={name}>
                       <Image src={logo} width={16} height={16} alt="" unoptimized className={monochrome ? styles.monochromeLogo : undefined} />
@@ -293,6 +318,7 @@ export async function Landing() {
                       <p>{showApps
                         ? `Give agents access to ${advertisedAppCount}+ apps through Composio, as well as built-in tools and MCP servers. Choose which actions need your approval.`
                         : description}</p>
+                      {id === "data" && <DatabaseEngines />}
                       {showApps && <AppExamples />}
                       <Link href={href} prefetch={false} className={styles.textLink}>{link} <Arrow /></Link>
                     </div>

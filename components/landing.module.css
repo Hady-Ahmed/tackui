@@ -104,7 +104,7 @@
 .heroDetails > p:first-child { color: var(--muted); font-size: clamp(1.05rem, 1.65vw, 1.28rem); line-height: 1.55; }
 .actions { flex-wrap: wrap; gap: .65rem; margin-top: 1.2rem; }
 .heroNote { padding-top: .7rem; color: var(--muted); font-size: .8125rem; line-height: 1.45; }
-.providerList {
+.logoList {
   display: flex;
   flex-wrap: wrap;
   gap: .45rem .55rem;
@@ -113,16 +113,17 @@
   font-size: .75rem;
   font-weight: 580;
 }
-.providerList li { display: flex; align-items: center; gap: .3rem; white-space: nowrap; }
-.providerList img { flex: none; }
+.logoList li { display: flex; align-items: center; gap: .3rem; white-space: nowrap; }
+.logoList img { flex: none; }
 :global(.dark) .monochromeLogo { filter: invert(1); }
+.engineLogo { box-sizing: content-box; border-radius: .25rem; background: #fff; padding: .15rem; }
 
 @container (max-width: 32rem) {
-  .providerList { display: grid; grid-template-columns: repeat(3, max-content); }
+  .heroDetails .logoList { display: grid; grid-template-columns: repeat(3, max-content); }
 }
 
 @container (max-width: 17.5rem) {
-  .providerList { grid-template-columns: repeat(2, max-content); }
+  .heroDetails .logoList { grid-template-columns: repeat(2, max-content); }
 }
 
 .productPreview {

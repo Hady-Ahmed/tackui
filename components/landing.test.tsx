@@ -38,6 +38,10 @@ describe("Hosted landing page", () => {
     expect(providers.getAllByRole("listitem").map((item) => item.textContent))
       .toEqual(["OpenAI", "Anthropic", "Google Gemini", "DeepSeek", "Groq", "OpenRouter"]);
     expect(screen.getByRole("link", { name: "Explore a sample sales chart" }).getAttribute("href")).toBe("/demo?example=products");
+    const engines = screen.getByRole("list", { name: "Supported database engines" });
+    expect(within(engines).getAllByRole("listitem").map((item) => item.textContent))
+      .toEqual(["PostgreSQL", "MySQL", "SQL Server", "Snowflake"]);
+    expect(engines.querySelectorAll("img")).toHaveLength(4);
     expect(screen.getByRole("link", { name: "Ask the sample knowledge base" }).getAttribute("href")).toBe("/demo?example=returns");
     expect(screen.getByRole("link", { name: "Try a research and email workflow" }).getAttribute("href")).toBe("/demo?example=research");
     expect(screen.getByText(/150\+ apps through Composio/i)).toBeTruthy();
