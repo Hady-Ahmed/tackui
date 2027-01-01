@@ -6,13 +6,15 @@ import { LandingMotion } from "./landing-motion";
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
+
+type Entry = Pick<IntersectionObserverEntry, "target" | "isIntersecting" | "intersectionRatio">;
 
 it("starts the conversation when the prompt enters view and queues the chart after the answer", () => {
   const observe = vi.fn();
   const unobserve = vi.fn();
   const disconnect = vi.fn();
-  type Entry = Pick<IntersectionObserverEntry, "target" | "isIntersecting" | "intersectionRatio">;
   let notify: (entries: Entry[]) => void = () => {};
   function MockObserver(callback: (entries: Entry[]) => void) {
     notify = callback;
@@ -56,6 +58,58 @@ it("keeps the preview usable without an intersection observer", () => {
   render(<LandingMotion><figure data-landing-motion="conversation" aria-label="Sample preview"><a href="/demo">Try the demo</a></figure></LandingMotion>);
   expect(screen.getByRole("link", { name: "Try the demo" }).getAttribute("href")).toBe("/demo");
   expect(screen.getByRole("figure", { name: "Sample preview" }).hasAttribute("data-landing-visible")).toBe(false);
+});
+
+it("leaves visible entrances still and prepares only the ones below the viewport", () => {
+  vi.spyOn(document.documentElement, "clientHeight", "get").mockReturnValue(800);
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    return new DOMRect(0, this.hasAttribute("data-below-fold") ? 1000 : 300, 100, 100);
+  });
+  const observe = vi.fn();
+  const unobserve = vi.fn();
+  vi.stubGlobal("IntersectionObserver", function () {
+    return { observe, unobserve, disconnect: vi.fn() };
+  });
+
+  render(
+    <LandingMotion>
+      <div data-landing-motion data-landing-entrance>Already visible</div>
+      <div data-landing-motion data-landing-entrance data-below-fold>
+        <a href="/demo">Below the fold</a>
+      </div>
+    </LandingMotion>,
+  );
+  const visible = screen.getByText("Already visible");
+  const link = screen.getByRole("link", { name: "Below the fold" });
+  const below = link.parentElement;
+  expect(visible.hasAttribute("data-landing-pending")).toBe(false);
+  expect(observe).toHaveBeenCalledExactlyOnceWith(below);
+  expect(below?.hasAttribute("data-landing-pending")).toBe(true);
+
+  fireEvent.focusIn(link);
+  expect(below?.hasAttribute("data-landing-pending")).toBe(false);
+  expect(unobserve).toHaveBeenCalledWith(below);
+});
+
+it("staggers paths that enter together and starts a later path immediately", () => {
+  let notify: (entries: Entry[]) => void = () => {};
+  vi.stubGlobal("IntersectionObserver", function (callback: typeof notify) {
+    notify = callback;
+    return { observe: vi.fn(), unobserve: vi.fn(), disconnect: vi.fn() };
+  });
+
+  render(
+    <LandingMotion>
+      <div data-landing-motion="path">Build</div>
+      <div data-landing-motion="path">Install</div>
+      <div data-landing-motion="path">Connect</div>
+    </LandingMotion>,
+  );
+  const paths = ["Build", "Install", "Connect"].map(label => screen.getByText(label));
+  const entries = paths.map(target => ({ target, isIntersecting: true, intersectionRatio: 0.5 }));
+  notify(entries.slice(0, 2));
+  notify(entries.slice(2));
+  expect(paths.map(path => path.style.getPropertyValue("--path-delay"))).toEqual(["0ms", "90ms", "0ms"]);
 });
 
 it("leaves the story in its final state when reduced motion is preferred", () => {

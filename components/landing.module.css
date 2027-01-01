@@ -402,41 +402,24 @@
   .chartRow:nth-child(2) { --row-delay: 160ms; }
   .chartRow:nth-child(3) { --row-delay: 260ms; }
 
-  .heroIntro[data-landing-visible] h1,
-  .workflowIntro[data-landing-visible],
-  .missionCopy[data-landing-visible],
-  .agentPaths h2[data-landing-visible],
-  .closing[data-landing-visible] h2 {
-    --arrive-y: .75rem;
-    animation: settleIn 690ms var(--motion-ease) backwards;
+  :is(.workflow, .missionPreview, .paths > div)[data-landing-pending] { opacity: 0; }
+
+  .workflow[data-landing-visible] {
+    --arrive-x: clamp(1.5rem, 3vw, 2.75rem);
+    animation: sectionEnter 720ms var(--motion-ease) backwards;
   }
 
-  .heroIntro[data-landing-visible] .heroDetails,
-  .closing[data-landing-visible] .actions {
-    --arrive-y: .65rem;
-    animation: settleIn 630ms var(--motion-ease) 90ms backwards;
+  .missionPreview[data-landing-visible] {
+    --arrive-x: clamp(1.5rem, 3vw, 2.75rem);
+    animation: missionEnter 830ms var(--motion-ease) backwards;
   }
 
-  .workflow[data-landing-visible] > div {
-    --arrive-x: .6rem;
-    animation: settleIn 640ms var(--motion-ease) 55ms backwards;
-  }
-
-  .workflow[data-landing-visible] .workflowIcon,
-  .paths [data-landing-visible] .pathIcon {
-    animation: featureIconArrive 700ms var(--motion-ease) backwards;
-  }
-
-  .timeline li[data-landing-visible]:not(.pending),
   .paths > [data-landing-visible] {
-    --arrive-y: .65rem;
-    animation: settleIn 640ms var(--motion-ease) var(--section-delay, 0ms) backwards;
+    --arrive-y: 2.25rem;
+    position: relative;
+    animation: sectionEnter 730ms var(--motion-ease) var(--path-delay, 0ms) backwards;
   }
 
-  .timeline li:nth-child(2), .paths > :nth-child(2) { --section-delay: 85ms; }
-  .paths > :nth-child(3) { --section-delay: 170ms; }
-
-  .paths > [data-landing-visible] { position: relative; }
   .paths > [data-landing-visible]::before {
     position: absolute;
     inset: -1px 0 auto;
@@ -444,17 +427,40 @@
     background: var(--link);
     content: "";
     transform-origin: left;
-    animation: pathRule 720ms var(--motion-ease) var(--section-delay, 0ms) both;
+    animation: pathRule 720ms var(--motion-ease) var(--path-delay, 0ms) both;
   }
 
   .pending[data-landing-visible] {
-    --arrive-y: .55rem;
-    animation: settleIn 700ms var(--motion-ease) 170ms backwards,
-      approvalArrive 1120ms ease-out 170ms backwards;
+    animation: approvalArrive 1120ms ease-out 250ms backwards;
   }
 
-  .pending[data-landing-visible] .timelineMark {
-    animation: featureIconArrive 720ms var(--motion-ease) 280ms backwards;
+  .closing:is([data-landing-pending], [data-landing-visible]) {
+    position: relative;
+    isolation: isolate;
+    background: var(--ground);
+  }
+
+  .closing:is([data-landing-pending], [data-landing-visible])::before {
+    position: absolute;
+    z-index: -1;
+    inset: 0;
+    background: var(--tint);
+    content: "";
+  }
+
+  .closing[data-landing-pending]::before { clip-path: inset(0 100% 0 0); }
+  .closing[data-landing-visible]::before { animation: closingWipe 850ms var(--motion-ease) backwards; }
+
+  @media (max-width: 48rem) {
+    .workflow[data-landing-visible], .missionPreview[data-landing-visible] {
+      --arrive-x: 0rem;
+      --arrive-y: 1.75rem;
+    }
+    .missionPreview[data-landing-visible] { animation-name: sectionEnter; }
+  }
+
+  @media (max-width: 35rem) {
+    .paths > [data-landing-visible] { --arrive-y: 1.75rem; }
   }
 
   .page :is(.primaryAction, .missionAction, .previewLink, .textLink) .arrow {
@@ -481,24 +487,30 @@
 }
 
 @keyframes thinkingDot {
-  0%, 100% { opacity: .5; transform: translateY(0); }
-  45% { opacity: 1; transform: translateY(-3px); }
+  0%, 100% { opacity: .45; }
+  45% { opacity: 1; }
 }
 
 @keyframes demoReveal {
-  from { opacity: 0; transform: translateY(5px); }
-  to { opacity: 1; transform: translateY(0); }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
-@keyframes settleIn {
-  from { transform: translate(var(--arrive-x, 0), var(--arrive-y, 0)); }
-  to { transform: translate(0, 0); }
+@keyframes sectionEnter {
+  from { opacity: 0; transform: translate(var(--arrive-x, 0), var(--arrive-y, 0)); }
+  to { opacity: 1; transform: translate(0, 0); }
 }
 
-@keyframes featureIconArrive {
-  from { clip-path: inset(0 38% 0 0 round .4rem); transform: translateX(-4px) scale(.94); }
-  to { clip-path: inset(0); transform: none; }
+@keyframes missionEnter {
+  from {
+    opacity: 0;
+    clip-path: inset(0 0 0 24% round 1rem);
+    transform: translate(var(--arrive-x, 0), var(--arrive-y, 0));
+  }
+  to { opacity: 1; clip-path: inset(0 round 1rem); transform: none; }
 }
+
+@keyframes closingWipe { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0); } }
 
 @keyframes pathRule {
   0% { transform: scaleX(0); opacity: .8; }

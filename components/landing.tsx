@@ -211,7 +211,7 @@ function MissionSection() {
   return (
     <section id="missions" className={styles.mission} aria-labelledby="missions-heading">
       <div className={`${styles.frame} ${styles.missionGrid}`}>
-        <div className={styles.missionCopy} data-landing-motion>
+        <div className={styles.missionCopy}>
           <h2 id="missions-heading">Give ongoing work a Mission.</h2>
           <p>Set a goal and a schedule. Your Mission keeps working in the background, reports what changed, and asks for approval when it needs you.</p>
           <p>Follow each check-in in the timeline and step in to steer, approve an action, or pause the work.</p>
@@ -219,7 +219,7 @@ function MissionSection() {
             Try the Mission demo <Arrow />
           </Link>
         </div>
-        <figure className={styles.missionPreview} aria-label="Sample shop Mission timeline">
+        <figure className={styles.missionPreview} aria-label="Sample shop Mission timeline" data-landing-motion data-landing-entrance>
           <div className={styles.missionPreviewHeader}>
             <div className={styles.missionMark}><DemoIcon name="mission" /></div>
             <div>
@@ -229,11 +229,11 @@ function MissionSection() {
             <span className={styles.schedule}>Daily · 9 AM</span>
           </div>
           <ol className={styles.timeline}>
-            <li data-landing-motion>
+            <li>
               <span className={styles.timelineMark}><DemoIcon name="check" /></span>
               <div><strong>Sales recap</strong><p>$684 in yesterday’s sales.</p></div>
             </li>
-            <li data-landing-motion>
+            <li>
               <span className={styles.timelineMark}><DemoIcon name="chart" /></span>
               <div><strong>Low stock flagged</strong><p>Only 6 moss glaze mugs left.</p></div>
             </li>
@@ -253,21 +253,21 @@ function MissionSection() {
 function AgentPaths() {
   return (
     <section id="agent-catalog" className={`${styles.frame} ${styles.agentPaths}`} aria-labelledby="agent-paths-heading">
-      <h2 id="agent-paths-heading" data-landing-motion>Get an agent your way.</h2>
+      <h2 id="agent-paths-heading">Get an agent your way.</h2>
       <div className={styles.paths}>
         {AGENTOS_ENABLED && (
-          <div data-landing-motion>
+          <div data-landing-motion="path" data-landing-entrance>
             <h3><DemoIcon name="builder" className={styles.pathIcon} />Build one</h3>
             <p>Give it instructions, choose a model, and add the knowledge and tools it needs. Build it in your workspace without code.</p>
             <Link href={demoPanelHref("builder")} prefetch={false} className={styles.textLink}>Try the builder <Arrow /></Link>
           </div>
         )}
-        <div data-landing-motion>
+        <div data-landing-motion="path" data-landing-entrance>
           <h3><DemoIcon name="catalog" className={styles.pathIcon} />Install one</h3>
           <p>Find a ready-made agent in the catalog and see what it needs before adding it to your workspace.</p>
           <Link href="/catalog" className={styles.textLink}>Browse the catalog <Arrow /></Link>
         </div>
-        <div data-landing-motion>
+        <div data-landing-motion="path" data-landing-entrance>
           <h3><DemoIcon name="plug" className={styles.pathIcon} />Connect one</h3>
           <p>Bring your own AG-UI backend and use it in the same chat, with streaming replies, tool activity, and saved conversations.</p>
           <a href="https://docs.ag-ui.com/quickstart/server" className={styles.textLink}>Connect an AG-UI agent <Arrow /></a>
@@ -311,7 +311,7 @@ export async function Landing() {
 
       <LandingMotion id="landing-content" tabIndex={-1}>
         <section className={`${styles.frame} ${styles.hero}`} aria-labelledby="landing-heading">
-          <div className={styles.heroIntro} data-landing-motion>
+          <div className={styles.heroIntro}>
             <h1 id="landing-heading">{DIRECT_CHAT_ENABLED ? <>Start with a chat.<br /><span>Put AI to work.</span></> : <>Your AI agents,<br /><span>in one workspace.</span></>}</h1>
             <div className={styles.heroDetails}>
               <p>{DIRECT_CHAT_ENABLED
@@ -339,7 +339,7 @@ export async function Landing() {
 
         {AGENTOS_ENABLED && (
           <section id="agents" className={`${styles.frame} ${styles.workflows}`} aria-labelledby="workflows-heading">
-            <div className={styles.workflowIntro} data-landing-motion>
+            <div className={styles.workflowIntro}>
               <h2 id="workflows-heading">Ask your data. Act in your apps.</h2>
               <p>Connect the sources you use and choose what each agent can see and do.</p>
             </div>
@@ -347,7 +347,7 @@ export async function Landing() {
               {agentWorkflows.map(({ id, icon, title, description, link, href }) => {
                 const showApps = id === "apps" && appCatalogEnabled;
                 return (
-                  <div key={id} className={styles.workflow} data-landing-motion>
+                  <div key={id} className={styles.workflow} data-landing-motion data-landing-entrance>
                     <DemoIcon name={icon} className={styles.workflowIcon} />
                     <div>
                       <h3>{title}</h3>
@@ -369,7 +369,7 @@ export async function Landing() {
         <MissionSection />
         <AgentPaths />
 
-        <section className={styles.closing} aria-labelledby="closing-heading" data-landing-motion>
+        <section className={styles.closing} aria-labelledby="closing-heading" data-landing-motion data-landing-entrance>
           <div className={`${styles.frame} ${styles.closingInner}`}>
             <h2 id="closing-heading">{DIRECT_CHAT_ENABLED ? "What will you work on first?" : "Open your own workspace."}</h2>
             <div className={styles.actions}>
