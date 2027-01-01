@@ -4,7 +4,7 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import { getCurrentUser } from "@/lib/auth/context";
 import { Landing } from "./landing";
 
-const config = vi.hoisted(() => ({ agentos: true, directChat: true, freeKey: "configured" }));
+const config = vi.hoisted(() => ({ agentos: true, directChat: true, freeKey: "configured", apps: true }));
 
 vi.mock("@/lib/config/agentos", () => ({
   get AGENTOS_ENABLED() { return config.agentos; },
@@ -13,11 +13,13 @@ vi.mock("@/lib/config/agentos", () => ({
 }));
 vi.mock("@/lib/config/saas", () => ({ BILLING_ENABLED: true }));
 vi.mock("@/lib/auth/context", () => ({ getCurrentUser: vi.fn() }));
+vi.mock("@/lib/integrations/composio/client", () => ({ appsEnabled: () => config.apps }));
 
 beforeEach(() => {
   config.agentos = true;
   config.directChat = true;
   config.freeKey = "configured";
+  config.apps = true;
   vi.mocked(getCurrentUser).mockResolvedValue(null);
 });
 
@@ -38,6 +40,11 @@ describe("Hosted landing page", () => {
     expect(screen.getByRole("link", { name: "Explore a sample sales chart" }).getAttribute("href")).toBe("/demo?example=products");
     expect(screen.getByRole("link", { name: "Ask the sample knowledge base" }).getAttribute("href")).toBe("/demo?example=returns");
     expect(screen.getByRole("link", { name: "Try a research and email workflow" }).getAttribute("href")).toBe("/demo?example=research");
+    expect(screen.getByText(/150\+ apps through Composio/i)).toBeTruthy();
+    const apps = within(screen.getByRole("list", { name: "Examples of connectable apps" }));
+    expect(apps.getAllByRole("img").map((logo) => logo.getAttribute("alt")))
+      .toEqual(["Gmail", "Google Drive", "Slack", "Notion", "GitHub"]);
+    expect(apps.getByRole("link", { name: "Browse apps" }).getAttribute("href")).toBe("/signup?redirect=%2Fapp%2Fapps");
     expect(within(screen.getByRole("region", { name: /give ongoing work a mission/i }))
       .getByRole("link", { name: "Try the Mission demo" }).getAttribute("href")).toBe("/demo?view=mission");
   });
@@ -50,6 +57,7 @@ describe("Hosted landing page", () => {
       expect(link.getAttribute("href")).toBe("/app");
     }
     expect(screen.getByRole("link", { name: "Go to app" }).getAttribute("href")).toBe("/app");
+    expect(screen.getByRole("link", { name: "Browse apps" }).getAttribute("href")).toBe("/app/apps");
     expect(screen.queryByRole("link", { name: "Sign in" })).toBeNull();
   });
 
@@ -84,5 +92,14 @@ describe("Hosted landing page", () => {
     expect(screen.queryByRole("link", { name: "Try the builder" })).toBeNull();
     expect(screen.getByRole("link", { name: "Browse the catalog" }).getAttribute("href")).toBe("/catalog");
     expect(screen.getByRole("link", { name: "Try the Mission demo" }).getAttribute("href")).toBe("/demo?view=mission");
+  });
+
+  it("keeps the workflow demo available without promoting the Apps catalog when disabled", async () => {
+    config.apps = false;
+    render(await Landing());
+
+    expect(screen.queryByRole("list", { name: "Examples of connectable apps" })).toBeNull();
+    expect(screen.queryByText(/150\+ apps through Composio/i)).toBeNull();
+    expect(screen.getByRole("link", { name: "Try a research and email workflow" }).getAttribute("href")).toBe("/demo?example=research");
   });
 });

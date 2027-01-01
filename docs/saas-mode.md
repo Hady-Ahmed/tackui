@@ -40,7 +40,9 @@ visitors and signup for new visitors when Direct Chat is available. When
 free chat is configured, the homepage explains that visitors can use their
 own provider API key or start with the included free OpenRouter option. The
 homepage also links to sample workflows for databases, knowledge bases, and
-apps. **Try the Mission demo** opens the sample Mission directly.
+apps. When the Apps catalog is configured, the app workflow shows example
+integrations and a **Browse apps** link. **Try the Mission demo** opens the
+sample Mission directly.
 
 The signed-in account menu links to **Try the demo** and **TackUI home**
 in hosted mode. The menu reads the deployment mode from `/api/auth/config`.

@@ -1,10 +1,17 @@
 import Image from "next/image";
 import Link from "next/link";
+import { authRedirectHref } from "@/lib/auth/auth-redirect";
 import { getCurrentUser } from "@/lib/auth/context";
 import { AGENTOS_ENABLED, DIRECT_CHAT_ENABLED, DIRECT_CHAT_OPENROUTER_API_KEY } from "@/lib/config/agentos";
 import { BILLING_ENABLED } from "@/lib/config/saas";
 import { demoChatHref, demoPanelHref } from "@/lib/demo/demo-location";
 import { sampleAnswers, sampleStoreInsightsQuestion } from "@/lib/demo/sample-shop";
+import { appsEnabled } from "@/lib/integrations/composio/client";
+import githubLogo from "./app-logos/github.svg";
+import gmailLogo from "./app-logos/gmail.svg";
+import googleDriveLogo from "./app-logos/googledrive.svg";
+import notionLogo from "./app-logos/notion.svg";
+import slackLogo from "./app-logos/slack.svg";
 import { DemoIcon, type DemoIconName } from "./demo/demo-icon";
 import sampleMug from "./demo/moss-glaze-mug.webp";
 import anthropicLogo from "./provider-logos/anthropic.svg";
@@ -29,8 +36,17 @@ const modelProviders = [
   { name: "OpenRouter", logo: openrouterLogo, monochrome: true },
 ];
 
+const featuredApps = [
+  { name: "Gmail", logo: gmailLogo },
+  { name: "Google Drive", logo: googleDriveLogo },
+  { name: "Slack", logo: slackLogo },
+  { name: "Notion", logo: notionLogo },
+  { name: "GitHub", logo: githubLogo },
+];
+
 const agentWorkflows = [
   {
+    id: "data",
     icon: "chart",
     title: "Query your databases",
     description: "Ask an agent about live workspace data. Explore the answer as a chart or table, inspect the SQL, and download the CSV.",
@@ -38,6 +54,7 @@ const agentWorkflows = [
     href: demoChatHref("products"),
   },
   {
+    id: "knowledge",
     icon: "document",
     title: "Get answers from your documents",
     description: "Create a reusable knowledge base from your documents and attach it to an agent. Ask a question and see the source behind the answer.",
@@ -45,18 +62,34 @@ const agentWorkflows = [
     href: demoChatHref("returns"),
   },
   {
+    id: "apps",
     icon: "mail",
     title: "Take action in your apps",
     description: "Give agents access to connected apps, built-in tools, and MCP servers. Choose which actions can run automatically and which need your approval.",
     link: "Try a research and email workflow",
     href: demoChatHref("research"),
   },
-] satisfies { icon: DemoIconName; title: string; description: string; link: string; href: string }[];
+] satisfies { id: string; icon: DemoIconName; title: string; description: string; link: string; href: string }[];
 
 const currency = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
 
 function Arrow() {
   return <DemoIcon name="arrow" className={styles.arrow} />;
+}
+
+function AppExamples({ catalogHref }: { catalogHref: string }) {
+  return (
+    <ul className={styles.appExamples} role="list" aria-label="Examples of connectable apps">
+      {featuredApps.map(({ name, logo }) => (
+        <li className={styles.appExampleLogo} key={name}>
+          <Image src={logo} width={22} height={22} alt={name} title={name} unoptimized />
+        </li>
+      ))}
+      <li>
+        <Link href={catalogHref} prefetch={false} className={styles.textLink}>Browse apps <Arrow /></Link>
+      </li>
+    </ul>
+  );
 }
 
 function ShopAnalystPreview() {
@@ -183,6 +216,8 @@ function AgentPaths() {
 export async function Landing() {
   const user = await getCurrentUser();
   const appHref = user ? "/app" : "/signup";
+  const appCatalogEnabled = appsEnabled();
+  const appCatalogHref = user ? "/app/apps" : authRedirectHref("/signup", "/app/apps");
   const startLabel = DIRECT_CHAT_ENABLED ? "Start chatting" : user ? "Open workspace" : "Get started";
   const modelAccessNote = DIRECT_CHAT_OPENROUTER_API_KEY
     ? "Bring your own API key or start with the included free OpenRouter option."
@@ -246,16 +281,22 @@ export async function Landing() {
               <p>Connect the sources you use and choose what each agent can see and do.</p>
             </div>
             <div className={styles.workflowList}>
-              {agentWorkflows.map(({ icon, title, description, link, href }) => (
-                <div key={title} className={styles.workflow}>
-                  <DemoIcon name={icon} className={styles.workflowIcon} />
-                  <div>
-                    <h3>{title}</h3>
-                    <p>{description}</p>
-                    <Link href={href} prefetch={false} className={styles.textLink}>{link} <Arrow /></Link>
+              {agentWorkflows.map(({ id, icon, title, description, link, href }) => {
+                const showApps = id === "apps" && appCatalogEnabled;
+                return (
+                  <div key={id} className={styles.workflow}>
+                    <DemoIcon name={icon} className={styles.workflowIcon} />
+                    <div>
+                      <h3>{title}</h3>
+                      <p>{showApps
+                        ? "Give agents access to 150+ apps through Composio, as well as built-in tools and MCP servers. Choose which actions need your approval."
+                        : description}</p>
+                      {showApps && <AppExamples catalogHref={appCatalogHref} />}
+                      <Link href={href} prefetch={false} className={styles.textLink}>{link} <Arrow /></Link>
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </section>
         )}
