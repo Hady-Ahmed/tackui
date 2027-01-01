@@ -4,6 +4,7 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Added: Try TackUI in a Sample shop.** Explore charts, SQL, and CSV, search a knowledge base, try a research-to-email workflow and image generation, try a daily store manager Mission, and explore Builder and Catalog without setting up an account or API key. Open the demo from the landing page or the signed-in account menu.
 - **Fixed: Keep the sidebar button accessible on a first mobile visit.** Notices appear below the chat header.
 - **Changed: Open Knowledge bases and Data sources from Workspace data.** The shortcut is available in both Chat and Missions.
 - **Added: View generated images in Chat.** Supported image models and the GPT Image toolkit can return images you can preview and download from a saved conversation. Direct chats can send images to supported vision models.

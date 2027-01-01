@@ -586,7 +586,7 @@ describe("proxy — cookie gate (AUTH_DISABLED=false)", () => {
 });
 
 describe("proxy — SAAS_PUBLIC_ROUTES mode matrix", () => {
-  // #521 pinned `/` both ways; this matrix pins the remaining four
+  // #521 pinned `/` both ways; this matrix pins the remaining
   // SAAS_PUBLIC_ROUTES entries across BOTH modes. The mode split is the
   // whole point of the two-branch PUBLIC_ROUTES (docs/saas-mode.md
   // "Route layout"): the marketing pages are public only under SaaS mode
@@ -596,7 +596,7 @@ describe("proxy — SAAS_PUBLIC_ROUTES mode matrix", () => {
   // makes its self-host GET 200 (failing the self-host pin). /catalog is
   // pinned at the gate only (200/307) — its page rendering is SaaS-aware
   // elsewhere and irrelevant here.
-  const SAAS_MARKETING_ROUTES = ["/terms", "/privacy", "/pricing", "/catalog"];
+  const SAAS_MARKETING_ROUTES = ["/terms", "/privacy", "/pricing", "/catalog", "/demo"];
 
   // #521's re-import pattern: the proxy evaluates env into consts at
   // module load, so every case gets a fresh import under the env it

@@ -815,10 +815,17 @@ export async function Landing() {
             chat that&apos;s actually yours.
           </p>
 
-          <div className="mt-8 flex flex-col items-center gap-3 sm:flex-row">
+          <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
+            <Link
+              href="/demo"
+              prefetch={false}
+              className="rounded-xl bg-gradient-to-b from-blue-500 to-blue-600 px-6 py-3 font-medium text-white shadow-lg shadow-blue-600/25 transition-all hover:from-blue-600 hover:to-blue-700 hover:shadow-xl hover:shadow-blue-600/30 active:scale-[0.98]"
+            >
+              Try the demo
+            </Link>
             <Link
               href="/signup"
-              className="rounded-xl bg-gradient-to-b from-blue-500 to-blue-600 px-6 py-3 font-medium text-white shadow-lg shadow-blue-600/25 transition-all hover:from-blue-600 hover:to-blue-700 hover:shadow-xl hover:shadow-blue-600/30 active:scale-[0.98]"
+              className="rounded-xl border border-zinc-300 px-6 py-3 font-medium text-zinc-700 transition-all hover:border-zinc-400 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:border-zinc-600 dark:hover:bg-zinc-900 active:scale-[0.98]"
             >
               Get started — free
             </Link>
@@ -826,7 +833,7 @@ export async function Landing() {
               href="https://github.com/Hady-Ahmed/tackui"
               target="_blank"
               rel="noreferrer"
-              className="rounded-xl border border-zinc-300 px-6 py-3 font-medium text-zinc-700 transition-all hover:border-zinc-400 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:border-zinc-600 dark:hover:bg-zinc-900 active:scale-[0.98]"
+              className="rounded-xl px-4 py-3 font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-900"
             >
               Self-host on GitHub
             </a>

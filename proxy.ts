@@ -13,12 +13,12 @@ const SAAS_MODE = process.env.SAAS_MODE === "true";
 // proxy and route-level IP limiters read the same value).
 
 // Auth pages are always public. Under SaaS mode the marketing landing page
-// (`/`), legal pages (`/terms`, `/privacy`), pricing, and the public agent
-// catalog are also public so anonymous visitors can read the marketing
+// (`/`), legal pages (`/terms`, `/privacy`), pricing, the sample demo, and
+// the public agent catalog are also public so visitors can explore the
 // site. Self-host mode keeps `/` gated (it IS the chat app, auth-required)
 // and redirects /catalog to /app server-side.
 const AUTH_ROUTES = ["/login", "/signup", "/verify-email", "/forgot-password", "/reset-password"];
-const SAAS_PUBLIC_ROUTES = ["/", "/terms", "/privacy", "/pricing", "/catalog"];
+const SAAS_PUBLIC_ROUTES = ["/", "/terms", "/privacy", "/pricing", "/catalog", "/demo"];
 const PUBLIC_ROUTES = SAAS_MODE
   ? [...AUTH_ROUTES, ...SAAS_PUBLIC_ROUTES]
   : AUTH_ROUTES;
