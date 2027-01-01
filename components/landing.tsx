@@ -19,6 +19,7 @@ import postgresLogo from "./database-logos/postgresql.svg";
 import snowflakeLogo from "./database-logos/snowflake.svg";
 import { DemoIcon, type DemoIconName } from "./demo/demo-icon";
 import sampleMug from "./demo/moss-glaze-mug.webp";
+import { LandingPreview } from "./landing-preview";
 import anthropicLogo from "./provider-logos/anthropic.svg";
 import azureLogo from "./provider-logos/azure-color.svg";
 import deepseekLogo from "./provider-logos/deepseek-color.svg";
@@ -155,7 +156,7 @@ function ShopAnalystPreview() {
   const [leader] = rows;
 
   return (
-    <figure className={styles.productPreview} aria-labelledby="shop-analyst-example">
+    <LandingPreview className={styles.productPreview} aria-labelledby="shop-analyst-example">
       <figcaption id="shop-analyst-example" className={styles.previewHeader}>
         <DemoIcon name="chat" />Shop analyst
       </figcaption>
@@ -170,7 +171,7 @@ function ShopAnalystPreview() {
             </div>
           </div>
         </div>
-        <div className={styles.chartResult}>
+        <div className={styles.chartResult} data-preview-motion-anchor>
           <p className={styles.chartTitle}><DemoIcon name="chart" />{result.chart?.title}</p>
           <dl className={styles.chart}>
             {rows.map(({ product, revenue }) => (
@@ -190,7 +191,7 @@ function ShopAnalystPreview() {
           </Link>
         </div>
       </div>
-    </figure>
+    </LandingPreview>
   );
 }
 
@@ -206,7 +207,7 @@ function MissionSection() {
             Try the Mission demo <Arrow />
           </Link>
         </div>
-        <figure className={styles.missionPreview} aria-label="Sample shop Mission timeline">
+        <LandingPreview className={styles.missionPreview} aria-label="Sample shop Mission timeline">
           <div className={styles.missionPreviewHeader}>
             <div className={styles.missionMark}><DemoIcon name="mission" /></div>
             <div>
@@ -224,14 +225,14 @@ function MissionSection() {
               <span className={styles.timelineMark}><DemoIcon name="chart" /></span>
               <div><strong>Low stock flagged</strong><p>Only 6 moss glaze mugs left.</p></div>
             </li>
-            <li className={styles.pending}>
+            <li className={styles.pending} data-preview-motion-anchor>
               <span className={styles.timelineMark}><DemoIcon name="mail" /></span>
               <div><strong>Restock request ready</strong><p>Waiting for your approval to send.</p></div>
               <Image src={sampleMug} width={48} height={48} alt="" />
             </li>
           </ol>
           <div className={styles.nextCheckIn}><span />Next check-in tomorrow at 9 AM</div>
-        </figure>
+        </LandingPreview>
       </div>
     </section>
   );

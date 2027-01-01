@@ -1,4 +1,5 @@
 .page {
+  --motion-ease: cubic-bezier(.16, 1, .3, 1);
   --ground: #f5f7fb;
   --paper: #fff;
   --ink: #121d32;
@@ -311,4 +312,67 @@
 
 @media (prefers-reduced-motion: reduce) {
   .headerAction, .primaryAction, .secondaryAction, .missionAction { transition: none; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .productPreview[data-preview-motion="played"] .prompt {
+    animation: conversationArrive 380ms var(--motion-ease) 30ms backwards;
+  }
+
+  .productPreview[data-preview-motion="played"] .reply {
+    animation: conversationArrive 440ms var(--motion-ease) 250ms backwards;
+  }
+
+  .productPreview[data-preview-motion="played"] .queryStatus path {
+    animation: queryConfirmed 310ms var(--motion-ease) 340ms backwards;
+  }
+
+  .productPreview[data-preview-motion="played"] .chartResult {
+    animation: conversationArrive 540ms var(--motion-ease) 450ms backwards;
+  }
+
+  .productPreview[data-preview-motion="played"] .chartTrack > span {
+    animation: revenueReveal 600ms var(--motion-ease) calc(530ms + var(--bar-delay, 0ms)) backwards;
+  }
+
+  .chartRow:nth-child(2) { --bar-delay: 55ms; }
+  .chartRow:nth-child(3) { --bar-delay: 110ms; }
+
+  .missionPreview[data-preview-motion="played"] .pending {
+    animation: approvalArrive 650ms var(--motion-ease);
+  }
+
+  .page :is(.primaryAction, .missionAction, .previewLink, .textLink) .arrow {
+    transition: transform 220ms var(--motion-ease);
+  }
+
+  .page :is(.primaryAction, .missionAction, .previewLink, .textLink):focus-visible .arrow {
+    transform: translateX(3px);
+  }
+
+  @media (hover: hover) {
+    .page :is(.primaryAction, .missionAction, .previewLink, .textLink):hover .arrow {
+      transform: translateX(3px);
+    }
+  }
+}
+
+@keyframes conversationArrive {
+  from { transform: translateY(7px); }
+  to { transform: translateY(0); }
+}
+
+@keyframes queryConfirmed {
+  from { stroke-dasharray: 18; stroke-dashoffset: 18; }
+  to { stroke-dasharray: 18; stroke-dashoffset: 0; }
+}
+
+@keyframes revenueReveal {
+  from { clip-path: inset(0 98% 0 0 round 1rem); }
+  to { clip-path: inset(0 round 1rem); }
+}
+
+@keyframes approvalArrive {
+  from { background-color: #fff9ed; }
+  to { background-color: #fff0cf; }
 }

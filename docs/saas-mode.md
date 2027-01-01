@@ -318,6 +318,9 @@ setting `RESEND_API_KEY` + `EMAIL_FROM`. Behavior details:
   and its free option are shown when configured. The homepage lists examples
   of supported model providers, including Azure. The model picker shows
   the models enabled on the deployment.
+  The homepage plays the conversation and chart sequence and highlights the
+  Mission approval once the relevant content comes into view. Both previews
+  render directly in their final state with reduced motion enabled.
   Provider marks are bundled locally from [Lobe Icons 1.107.0](https://github.com/lobehub/lobe-icons)
   with the MIT notice in `components/provider-logos/LICENSE.txt`.
   The sample Mission link is available wherever the public demo is enabled.
