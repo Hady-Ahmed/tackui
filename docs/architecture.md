@@ -731,7 +731,7 @@ recovery path.
 
 ## Static assets & branding
 
-- All icons use the `app/` file convention: `icon.svg` (static split-tack
+- All icons use the `app/` file convention: `icon.svg` (static layered
   SVG favicon), `apple-icon.tsx` (generated 180×180 PNG via `next/og`),
   `opengraph-image.tsx` + `twitter-image.tsx` (generated 1200×630
   social-share cards via `next/og`). The homepage reuses the SVG, and the

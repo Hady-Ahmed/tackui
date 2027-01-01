@@ -5,5 +5,5 @@ export const size = { width: 180, height: 180 };
 export const contentType = "image/png";
 
 export default function AppleIcon() {
-  return new ImageResponse(<TackMark size={size.width} square />, { ...size });
+  return new ImageResponse(<TackMark size={size.width} tile />, { ...size });
 }
