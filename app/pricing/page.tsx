@@ -6,6 +6,8 @@ import { getPlanLimits } from "@/lib/billing/plans";
 import { getPlanPriceLabels, type PlanPriceLabels } from "@/lib/billing/prices";
 import { MarketingLayout } from "@/components/marketing-layout";
 import { getCurrentUser } from "@/lib/auth/context";
+import { DemoIcon } from "@/components/demo/demo-icon";
+import styles from "@/components/marketing.module.css";
 
 /**
  * Pricing page — SaaS mode only. Self-host deployments redirect to `/app`.
@@ -26,7 +28,7 @@ const TIERS: { id: "free" | keyof PlanPriceLabels; tagline: string; features: st
     features: [
       "Run any agent from the catalog",
       "Daily usage limits on catalog agents (enough to get a feel)",
-      "Connect up to 3 agents — from the catalog or your own",
+      "Connect up to 3 agents, including your own and agents from the catalog",
       "1 agent running at a time",
       "Standard rate limits",
     ],
@@ -58,9 +60,9 @@ const TIERS: { id: "free" | keyof PlanPriceLabels; tagline: string; features: st
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
-  title: "Pricing — TackUI",
+  title: "Pricing | TackUI",
   description:
-    "Run real AI agents in your browser. Free to start — no setup required.",
+    "Run real AI agents in your browser. Start free with no setup required.",
 };
 
 export default async function PricingPage() {
@@ -69,95 +71,66 @@ export default async function PricingPage() {
   const [user, prices] = await Promise.all([getCurrentUser(), getPlanPriceLabels()]);
 
   return (
-    <MarketingLayout>
-      <div className="py-16">
-        <h1 className="text-center text-3xl font-semibold tracking-tight sm:text-4xl">
-          Run real AI agents in your browser.
-        </h1>
-        <p className="mt-2 text-center text-zinc-600 dark:text-zinc-400">
-          Start free — no setup required.
-        </p>
+    <MarketingLayout path="/pricing" signedIn={Boolean(user)}>
+      <header className={styles.pageIntro}>
+        <h1 className={styles.pageTitle}>Run real AI agents in your browser.</h1>
+        <p>Start free with no setup required.</p>
+      </header>
 
-        <div className="mt-12 grid gap-6 sm:grid-cols-3">
-          {TIERS.map((tier) => {
-            const limits = getPlanLimits(tier.id);
-            const isFree = tier.id === "free";
-            // Logged-in users get "Go to app" on every tier — plan
-            // management lives in the account menu, not here. Logged-out
-            // users get "Sign up free" (free tier) or "Sign in to
-            // upgrade" (paid tiers).
-            const label = user
-              ? "Go to app"
-              : isFree
-                ? "Sign up free"
-                : "Sign in to upgrade";
-            const href = user ? "/app" : isFree ? "/signup" : "/login?redirect=/app";
-            return (
-              <div
-                key={tier.id}
-                className={`flex flex-col rounded-xl border p-6 ${
-                  tier.id === "pro"
-                    ? "border-blue-300 ring-1 ring-blue-300 dark:border-blue-700 dark:ring-blue-700"
-                    : "border-zinc-200 dark:border-zinc-800"
-                }`}
-              >
-                <div className="flex items-baseline justify-between gap-2">
-                  <h2 className="text-lg font-semibold">{limits.label}</h2>
-                  <span className="text-sm font-medium text-zinc-700 dark:text-zinc-300">
-                    {tier.id === "free" ? "$0" : prices[tier.id] ?? "See price at checkout"}
-                  </span>
-                </div>
-                <p className="mt-1 text-sm text-zinc-500">{tier.tagline}</p>
-                {tier.id === "pro" && (
-                  <span className="mt-2 self-start rounded-full bg-blue-600 px-2 py-0.5 text-xs font-medium text-white">
-                    Popular
-                  </span>
-                )}
-                <ul className="mt-4 flex-1 space-y-2 text-sm">
-                  {tier.features.map((f) => (
-                    <li key={f} className="flex items-start gap-2">
-                      <span className="mt-0.5 text-blue-600 dark:text-blue-400">✓</span>
-                      <span>{f}</span>
-                    </li>
-                  ))}
-                </ul>
-                <Link
-                  href={href}
-                  className={`mt-6 block rounded-lg px-4 py-2 text-center text-sm font-medium transition-all ${
-                    isFree && !user
-                      ? "border border-zinc-300 text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800 active:scale-[0.98]"
-                      : "bg-zinc-900 text-white hover:bg-zinc-700 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200 active:scale-[0.98]"
-                  }`}
-                >
+      <div className={`${styles.cardGrid} ${styles.planGrid}`}>
+        {TIERS.map((tier) => {
+          const limits = getPlanLimits(tier.id);
+          const isFree = tier.id === "free";
+          const featured = tier.id === "pro";
+          // Plan management lives in the account menu after sign-in.
+          const label = user ? "Go to app" : isFree ? "Sign up free" : "Sign in to upgrade";
+          const href = user ? "/app" : isFree ? "/signup" : "/login?redirect=/app";
+          return (
+            <section
+              key={tier.id}
+              aria-labelledby={`plan-${tier.id}`}
+              className={`${styles.card} ${featured ? styles.planFeatured : ""}`}
+            >
+              <h2 id={`plan-${tier.id}`} className={styles.cardTitle}>{limits.label}</h2>
+              <p className={styles.planPrice}>
+                {tier.id === "free" ? "$0" : prices[tier.id] ?? "See price at checkout"}
+              </p>
+              <p className={`mt-2 text-sm ${styles.muted}`}>{tier.tagline}</p>
+              <ul className={`space-y-2 text-sm ${styles.planFeatures}`}>
+                {tier.features.map((feature) => (
+                  <li key={feature} className="flex items-start gap-2">
+                    <DemoIcon name="check" className={`mt-0.5 size-4 shrink-0 ${styles.planCheck}`} />
+                    <span>{feature}</span>
+                  </li>
+                ))}
+              </ul>
+              <div className={styles.cardAction}>
+                <Link href={href} className={`w-full text-center ${featured ? styles.primaryAction : styles.secondaryAction}`}>
                   {label}
                 </Link>
               </div>
-            );
-          })}
-        </div>
+            </section>
+          );
+        })}
+      </div>
 
-        <div className="mt-12 text-center text-sm text-zinc-500">
-          <p>
-            Catalog usage allowances are per agent and reset on a rolling
-            24-hour window. They apply to catalog agents only — agents you
-            connect yourself are not part of the catalog.
-          </p>
-        </div>
-
-        <div className="mt-12 text-center text-sm text-zinc-500">
-          <p>
-            Prefer to host it yourself?{" "}
-            <a
-              href="https://github.com/Hady-Ahmed/tackui"
-              target="_blank"
-              rel="noreferrer"
-              className="text-blue-600 hover:underline dark:text-blue-400"
-            >
-              TackUI is source available (Elastic License 2.0)
-            </a>{" "}
-            — self-host with unlimited everything.
-          </p>
-        </div>
+      <div className={`mt-8 max-w-[68ch] space-y-3 text-sm ${styles.muted}`}>
+        <p>
+          Catalog usage allowances reset on a rolling 24-hour window for each
+          agent. These limits apply only to agents from the catalog.
+        </p>
+        <p>
+          Prefer to host it yourself?{" "}
+          <a
+            href="https://github.com/Hady-Ahmed/tackui"
+            target="_blank"
+            rel="noreferrer"
+            className={styles.textLink}
+          >
+            TackUI is source available (Elastic License 2.0)
+          </a>.
+          Self-hosted deployments have no plan limits.
+        </p>
       </div>
     </MarketingLayout>
   );

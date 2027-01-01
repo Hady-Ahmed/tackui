@@ -1,146 +1,63 @@
+import type { ReactNode } from "react";
+import Image from "next/image";
 import Link from "next/link";
-import { getCurrentUser } from "@/lib/auth/context";
+import tackLogo from "@/app/icon.svg";
+import { AGENTOS_ENABLED } from "@/lib/config/agentos";
 import { BILLING_ENABLED } from "@/lib/config/saas";
 import { ThemeToggle } from "./theme-toggle";
+import styles from "./marketing.module.css";
 
-/**
- * Shared layout for SaaS marketing pages (landing, pricing, terms, privacy).
- *
- * Server component — calls getCurrentUser() to make the nav session-aware:
- * signed-in users see "Go to app" instead of "Sign in" / "Sign up free".
- * This keeps the landing page from showing a dead "Sign in" link to users
- * who are already authenticated.
- *
- * The header + footer are extracted here from landing.tsx so /terms,
- * /privacy, and /pricing get the same chrome instead of rendering as
- * orphaned text pages with just a "Back to home" link.
- */
-export async function MarketingLayout({
+export function MarketingLayout({
   children,
   signedIn,
+  path,
 }: {
-  children: React.ReactNode;
-  signedIn?: boolean;
+  children: ReactNode;
+  signedIn: boolean;
+  path: "/" | "/apps" | "/catalog" | "/pricing" | "/terms" | "/privacy";
 }) {
-  const hasSession = signedIn ?? Boolean(await getCurrentUser());
+  const home = path === "/";
+  const homeAnchor = home ? "#" : "/#";
 
   return (
-    <div className="flex min-h-screen flex-col bg-white text-zinc-900 dark:bg-black dark:text-zinc-100">
-      <header className="border-b border-zinc-200 dark:border-zinc-800">
-        <div className="mx-auto flex max-w-5xl items-center justify-between px-4 py-4 md:px-6">
-          <Link href="/" className="text-lg font-semibold tracking-tight">
+    <div className={styles.page} data-marketing-page>
+      <a href={home ? "#landing-content" : "#public-content"} className={styles.skip}>Skip to content</a>
+      <header className={styles.header}>
+        <div className={`${styles.frame} ${styles.headerInner}`}>
+          <Link href="/" className={styles.brand}>
+            <Image src={tackLogo} width={30} height={30} alt="" unoptimized />
             TackUI
           </Link>
-          {/* Desktop nav — full link set */}
-          <nav className="hidden items-center gap-6 text-sm md:flex">
-            <Link
-              href="/catalog"
-              className="text-zinc-600 transition-colors hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
-            >
-              Agents
-            </Link>
-            {BILLING_ENABLED && (
-              <Link
-                href="/pricing"
-                className="text-zinc-600 transition-colors hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
-              >
-                Pricing
-              </Link>
-            )}
-            <Link
-              href="/terms"
-              className="text-zinc-600 transition-colors hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
-            >
-              Terms
-            </Link>
-            <Link
-              href="/privacy"
-              className="text-zinc-600 transition-colors hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
-            >
-              Privacy
-            </Link>
-            <ThemeToggle collapsed />
-            {hasSession ? (
-              <Link
-                href="/app"
-                className="rounded-lg bg-zinc-900 px-4 py-2 font-medium text-white transition-colors hover:bg-zinc-700 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200 active:scale-[0.98]"
-              >
-                Go to app
-              </Link>
-            ) : (
-              <>
-                <Link
-                  href="/login"
-                  className="text-zinc-600 transition-colors hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
-                >
-                  Sign in
-                </Link>
-                <Link
-                  href="/signup"
-                  className="rounded-lg bg-zinc-900 px-4 py-2 font-medium text-white transition-colors hover:bg-zinc-700 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200 active:scale-[0.98]"
-                >
-                  Sign up free
-                </Link>
-              </>
-            )}
+          <nav aria-label="Main navigation" className={styles.nav}>
+            {AGENTOS_ENABLED && <a href={`${homeAnchor}agents`}>What agents do</a>}
+            <a href={`${homeAnchor}missions`}>Missions</a>
+            <Link href="/catalog" aria-current={path === "/catalog" ? "page" : undefined}>Agent catalog</Link>
+            {BILLING_ENABLED && <Link href="/pricing" aria-current={path === "/pricing" ? "page" : undefined}>Pricing</Link>}
           </nav>
-          {/* Mobile nav — compact CTA set (Terms/Privacy/Pricing are in the footer) */}
-          <nav className="flex items-center gap-2 md:hidden">
+          <div className={styles.account}>
             <ThemeToggle collapsed />
-            {hasSession ? (
-              <Link
-                href="/app"
-                className="rounded-lg bg-zinc-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-zinc-700 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200 active:scale-[0.98]"
-              >
-                Go to app
-              </Link>
-            ) : (
-              <>
-                <Link
-                  href="/login"
-                  className="px-2 text-sm text-zinc-600 transition-colors hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
-                >
-                  Sign in
-                </Link>
-                <Link
-                  href="/signup"
-                  className="rounded-lg bg-zinc-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-zinc-700 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200 active:scale-[0.98]"
-                >
-                  Sign up
-                </Link>
-              </>
-            )}
-          </nav>
+            {!signedIn && <Link href="/login" className={styles.signIn}>Sign in</Link>}
+            <Link href={signedIn ? "/app" : "/signup"} className={styles.headerAction}>
+              {signedIn ? "Go to app" : "Sign up"}
+            </Link>
+          </div>
         </div>
       </header>
 
-      <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col px-4 md:px-6">
-        {children}
-      </main>
+      {home ? children : (
+        <main id="public-content" className={styles.sectionContent} tabIndex={-1}>
+          {children}
+        </main>
+      )}
 
-      <footer className="border-t border-zinc-200 dark:border-zinc-800">
-        <div className="mx-auto flex max-w-5xl flex-col items-center justify-between gap-3 px-4 py-6 text-sm text-zinc-500 sm:flex-row md:px-6">
-          <p>© {new Date().getFullYear()} TackUI</p>
-          <div className="flex items-center gap-6">
-            <Link href="/catalog" className="hover:text-zinc-700 dark:hover:text-zinc-300">
-              Agents
-            </Link>
-            <Link href="/terms" className="hover:text-zinc-700 dark:hover:text-zinc-300">
-              Terms
-            </Link>
-            <Link href="/privacy" className="hover:text-zinc-700 dark:hover:text-zinc-300">
-              Privacy
-            </Link>
-            <a
-              href="https://github.com/Hady-Ahmed/tackui"
-              target="_blank"
-              rel="noreferrer"
-              className="hover:text-zinc-700 dark:hover:text-zinc-300"
-            >
-              GitHub
-            </a>
-          </div>
-        </div>
+      <footer className={`${styles.frame} ${styles.footer}`}>
+        <p>© {new Date().getFullYear()} TackUI</p>
+        <nav aria-label="Footer navigation">
+          {BILLING_ENABLED && <Link href="/pricing" aria-current={path === "/pricing" ? "page" : undefined}>Pricing</Link>}
+          <Link href="/terms" aria-current={path === "/terms" ? "page" : undefined}>Terms</Link>
+          <Link href="/privacy" aria-current={path === "/privacy" ? "page" : undefined}>Privacy</Link>
+          <a href="https://github.com/Hady-Ahmed/tackui">Self-host on GitHub</a>
+        </nav>
       </footer>
     </div>
   );

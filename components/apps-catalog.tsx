@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { AppLogo } from "@/components/app-logo";
+import { DemoIcon } from "@/components/demo/demo-icon";
+import styles from "@/components/marketing.module.css";
 import { BackToChat } from "@/components/back-to-chat";
 import { SidebarActionMenu } from "@/components/sidebar-action-menu";
 import { authRedirectHref } from "@/lib/auth/auth-redirect";
@@ -25,19 +27,20 @@ function AppRow({ entry, returnQuery, busy, onDisconnect }: {
   busy: string | null;
   onDisconnect: (entry: AppEntry) => void;
 }) {
-  const connected = returnQuery !== null && entry.status === "connected";
-  const reconnect = returnQuery !== null && entry.status === "reconnect";
+  const isPublic = returnQuery === null;
+  const connected = !isPublic && entry.status === "connected";
+  const reconnect = !isPublic && entry.status === "reconnect";
   const connectLabel = reconnect ? "Reconnect" : "Connect";
-  const connectHref = returnQuery === null
+  const connectHref = isPublic
     ? authRedirectHref("/signup", `/app/apps?${new URLSearchParams({ app: entry.slug })}`)
     : `${appAuthorizePath(entry.slug)}?${returnQuery}`;
 
   return (
-    <li className="flex min-w-0 items-center gap-3 border-b border-zinc-200/80 py-2.5 dark:border-zinc-800">
+    <li className={`flex min-w-0 items-center gap-3 ${isPublic ? styles.appRow : "border-b border-zinc-200/80 py-2.5 dark:border-zinc-800"}`}>
       <AppLogo key={entry.logoUrl} name={entry.name} logoUrl={entry.logoUrl} />
       <div className="min-w-0 flex-1">
         <h3 className="wrap-break-word text-sm font-semibold">{entry.name}</h3>
-        {entry.description && <p className="mt-0.5 line-clamp-2 wrap-break-word text-sm leading-snug text-zinc-600 dark:text-zinc-400">{entry.description}</p>}
+        {entry.description && <p className={`mt-0.5 line-clamp-2 wrap-break-word text-sm leading-snug ${isPublic ? styles.muted : "text-zinc-600 dark:text-zinc-400"}`}>{entry.description}</p>}
         {connected && <p className="mt-1 flex items-center gap-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
           <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-current" />Connected
         </p>}
@@ -46,7 +49,7 @@ function AppRow({ entry, returnQuery, busy, onDisconnect }: {
       <div className="flex shrink-0 flex-col items-stretch gap-1.5">
         {!connected && (
           <a href={connectHref} aria-label={`${connectLabel} ${entry.name}`}
-            className={actionClass}>
+            className={isPublic ? styles.compactAction : actionClass}>
             {connectLabel}
           </a>
         )}
@@ -117,6 +120,7 @@ export function AppsCatalog(props: AppsCatalogProps) {
   const available = results.filter((entry) => isPublic || !entry.status || entry.status === "available");
   const returnQuery = workspace ? new URLSearchParams({ return_to: workspace.returnTo }).toString() : null;
   const Container = isPublic ? "div" : "main";
+  const mutedClass = isPublic ? styles.muted : "text-zinc-600 dark:text-zinc-400";
 
   function renderApp(entry: AppEntry) {
     return <AppRow key={entry.slug} entry={entry} returnQuery={returnQuery} busy={busy}
@@ -124,11 +128,11 @@ export function AppsCatalog(props: AppsCatalogProps) {
   }
 
   return (
-    <Container className={isPublic ? "w-full py-8 sm:py-12" : "mx-auto min-h-dvh max-w-5xl px-4 py-7 text-zinc-900 sm:px-8 sm:py-10 dark:text-zinc-100"}>
-      <header className="mb-6 flex items-start justify-between gap-3">
+    <Container className={isPublic ? undefined : "mx-auto min-h-dvh max-w-5xl px-4 py-7 text-zinc-900 sm:px-8 sm:py-10 dark:text-zinc-100"}>
+      <header className={isPublic ? styles.pageIntro : "mb-6 flex items-start justify-between gap-3"}>
         <div>
-          <h1 className={isPublic ? "text-4xl font-semibold tracking-tight sm:text-5xl" : "text-3xl font-semibold tracking-tight"}>Apps</h1>
-          <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-400">
+          <h1 className={isPublic ? styles.pageTitle : "text-3xl font-semibold tracking-tight"}>Apps</h1>
+          <p className={isPublic ? undefined : `mt-2 text-sm ${mutedClass}`}>
             {isPublic ? "Find the apps you want to use with your TackUI agents." : "Connect an account once and use it with agents that have access to the app."}
           </p>
         </div>
@@ -145,20 +149,23 @@ export function AppsCatalog(props: AppsCatalogProps) {
         </p>
       )}
       {isPublic && !data && (
-        <p role="alert" className="text-sm text-zinc-600 dark:text-zinc-400">
-          Couldn’t load apps. <a href="/apps" className="underline">Try again</a>
+        <p role="alert" className={`text-sm ${styles.muted}`}>
+          Couldn’t load apps. <a href="/apps" className={styles.textLink}>Try again</a>
         </p>
       )}
       {!isPublic && !catalog && !error && <p role="status" className="text-sm text-zinc-500">Loading apps…</p>}
-      {data?.enabled === false && <p className="text-sm text-zinc-600 dark:text-zinc-400">
+      {data?.enabled === false && <p className={`text-sm ${mutedClass}`}>
         {isPublic ? "The Apps catalog is currently unavailable." : "Ask your TackUI administrator to enable the Apps catalog."}
       </p>}
       {data?.enabled && (
         <>
-          <input ref={searchInput} type="search" aria-label="Search apps" placeholder="Search apps…" value={search}
-            onChange={(event) => { setSearch(event.target.value); setPageSize(24); }}
-            className="mb-6 min-h-11 w-full rounded-lg border border-zinc-300 bg-white px-3 text-sm placeholder:text-zinc-500 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-500 dark:border-zinc-700 dark:bg-zinc-900 dark:placeholder:text-zinc-400" />
-          {results.length === 0 && <p className="text-sm text-zinc-600 dark:text-zinc-400">{search.trim() ? "No matching apps." : "No apps available."}</p>}
+          <div className={isPublic ? styles.appSearch : "mb-6"}>
+            {isPublic && <DemoIcon name="search" className={styles.searchIcon} />}
+            <input ref={searchInput} type="search" aria-label="Search apps" placeholder="Search apps…" value={search}
+              onChange={(event) => { setSearch(event.target.value); setPageSize(24); }}
+              className={isPublic ? styles.searchInput : "min-h-11 w-full rounded-lg border border-zinc-300 bg-white px-3 text-sm placeholder:text-zinc-500 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-500 dark:border-zinc-700 dark:bg-zinc-900 dark:placeholder:text-zinc-400"} />
+          </div>
+          {results.length === 0 && <p className={`text-sm ${mutedClass}`}>{search.trim() ? "No matching apps." : "No apps available."}</p>}
           {saved.length > 0 && (
             <section aria-labelledby="your-apps" className="mb-8">
               <h2 id="your-apps" className="text-lg font-semibold tracking-tight">Your apps</h2>
@@ -167,10 +174,10 @@ export function AppsCatalog(props: AppsCatalogProps) {
           )}
           {available.length > 0 && (
             <section aria-labelledby="explore-apps">
-              <h2 id="explore-apps" className="text-lg font-semibold tracking-tight">Explore apps</h2>
-              <ul className="mt-1 grid gap-x-8 md:grid-cols-2">{available.slice(0, pageSize).map(renderApp)}</ul>
+              <h2 id="explore-apps" className={isPublic ? styles.cardTitle : "text-lg font-semibold tracking-tight"}>Explore apps</h2>
+              <ul className={`grid md:grid-cols-2 ${isPublic ? styles.appList : "mt-1 gap-x-8"}`}>{available.slice(0, pageSize).map(renderApp)}</ul>
               {available.length > pageSize && <button type="button" onClick={() => setPageSize((size) => size + 24)}
-                className={`mt-5 ${actionClass}`}>Show more apps</button>}
+                className={`mt-5 ${isPublic ? styles.secondaryAction : actionClass}`}>Show more apps</button>}
             </section>
           )}
         </>

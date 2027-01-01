@@ -30,10 +30,16 @@ body {
   font-family: var(--font-geist-sans), var(--font-arabic), Arial, Helvetica, sans-serif;
 }
 
-/* Keep the landing page navigation visible on the first visit. */
-body:has(#landing-content) #notice-stack {
+/* Keep the public navigation visible on the first visit. */
+body:has([data-marketing-page]) #notice-stack {
   top: auto;
   bottom: max(1rem, env(safe-area-inset-bottom));
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html:has(#landing-content :is(#agents, #missions):target) {
+    scroll-behavior: smooth;
+  }
 }
 
 @media (max-width: 767px) {

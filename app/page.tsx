@@ -21,7 +21,7 @@ import { Landing } from "@/components/landing";
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
-  title: "TackUI — Chat with AI, build agents, and run Missions",
+  title: "TackUI | Chat with AI, build agents, and run Missions",
   description:
     "Start a chat, build agents that work with your data and apps, and give Missions goals to work on in the background. Explore TackUI in the sample shop demo.",
 };

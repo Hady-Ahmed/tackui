@@ -40,8 +40,13 @@ From the hosted homepage, **Start chatting** opens `/app` for signed-in
 visitors and signup for new visitors when Direct Chat is available. When
 free chat is configured, the homepage explains that visitors can use their
 own provider API key or start with the included free OpenRouter option. The
-homepage lists supported database engines and knowledge base upload formats
+model access note and example providers appear above the Shop analyst demo.
+The homepage lists supported database engines and knowledge base upload formats
 and links to sample workflows for databases, knowledge bases, and apps.
+The homepage, Pricing, Apps, Agent Catalog, Terms, and Privacy share a public
+header, footer, and light and dark themes. Navigation links to Pricing when
+billing is enabled. Terms and Privacy are in the footer. Homepage section
+links scroll smoothly unless the visitor prefers reduced motion.
 When the Apps catalog is configured, the app workflow shows example
 integrations and a **Browse apps** link to the public, searchable catalog.
 Selecting an app’s **Connect** action returns visitors to that app after

@@ -1,7 +1,7 @@
 import { ImageResponse } from "next/og";
 import { OgCard } from "@/lib/brand/tack-mark";
 
-export const alt = "TackUI — Build, install, and chat with your own AI agents";
+export const alt = "Build, install, and chat with your own AI agents in TackUI";
 export const size = { width: 1200, height: 630 };
 export const contentType = "image/png";
 

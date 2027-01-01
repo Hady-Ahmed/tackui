@@ -9,7 +9,7 @@ import { appsEnabled, listApps } from "@/lib/integrations/composio/client";
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
-  title: "App integrations — TackUI",
+  title: "App integrations | TackUI",
   description: "Search the apps you can connect to your TackUI agents, including Gmail, Google Drive, Slack, Notion, and GitHub.",
 };
 
@@ -20,7 +20,7 @@ export default async function PublicAppsPage() {
   const apps = enabled ? await listApps().catch(() => null) : [];
 
   return (
-    <MarketingLayout signedIn={false}>
+    <MarketingLayout path="/apps" signedIn={false}>
       <AppsCatalog publicCatalog={apps && { enabled, apps }} />
     </MarketingLayout>
   );

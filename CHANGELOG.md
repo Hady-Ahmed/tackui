@@ -4,6 +4,7 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: Apply the hosted homepage design across public pages.** Pricing, Apps, Agent Catalog, Terms, and Privacy share the same navigation and light and dark palettes.
 - **Changed: Refresh the TackUI logo.** Three stacked blue tiles appear on the homepage, in browser tabs, on Apple home screens, and in link previews.
 - **Changed: Start with Chat on the TackUI homepage.** See an animated Shop analyst example, check supported database engines and knowledge base upload formats, explore example model providers and app integrations, and try sample workflows. Search the public Apps catalog and select **Connect** to sign in or create an account, then return to the selected app. The first-visit cookie notice sits at the bottom of the viewport, leaving the navigation visible.
 - **Added: Try TackUI in a Sample shop.** Explore charts, SQL, and CSV, search a knowledge base, try a research-to-email workflow and image generation, try a daily store manager Mission, and explore Builder and Catalog without setting up an account or API key. Open the demo from the landing page or the signed-in account menu.

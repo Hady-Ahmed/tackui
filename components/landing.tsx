@@ -4,7 +4,6 @@ import type { CSSProperties } from "react";
 import tackLogo from "@/app/icon.svg";
 import { getCurrentUser } from "@/lib/auth/context";
 import { AGENTOS_ENABLED, DIRECT_CHAT_ENABLED, DIRECT_CHAT_OPENROUTER_API_KEY } from "@/lib/config/agentos";
-import { BILLING_ENABLED } from "@/lib/config/saas";
 import { DATA_SOURCE_ENGINES, type DataSourceEngine } from "@/lib/data-sources/contract";
 import { demoChatHref, demoPanelHref } from "@/lib/demo/demo-location";
 import { sampleAnswers, sampleStoreInsightsQuestion } from "@/lib/demo/sample-shop";
@@ -29,10 +28,10 @@ import geminiLogo from "./provider-logos/gemini-color.svg";
 import groqLogo from "./provider-logos/groq.svg";
 import openaiLogo from "./provider-logos/openai.svg";
 import openrouterLogo from "./provider-logos/openrouter.svg";
-import { ThemeToggle } from "./theme-toggle";
+import { MarketingLayout } from "./marketing-layout";
+import marketing from "./marketing.module.css";
 import styles from "./landing.module.css";
 
-const githubHref = "https://github.com/Hady-Ahmed/tackui";
 const sampleHref = demoPanelHref("chat");
 const missionHref = demoPanelHref("mission");
 const advertisedAppCount = 150;
@@ -211,12 +210,12 @@ function ShopAnalystPreview() {
 function MissionSection() {
   return (
     <section id="missions" className={styles.mission} aria-labelledby="missions-heading">
-      <div className={`${styles.frame} ${styles.missionGrid}`}>
+      <div className={`${marketing.frame} ${styles.missionGrid}`}>
         <div className={styles.missionCopy}>
           <h2 id="missions-heading">Give ongoing work a Mission.</h2>
           <p>Set a goal and a schedule. Your Mission keeps working in the background, reports what changed, and asks for approval when it needs you.</p>
           <p>Follow each check-in in the timeline and step in to steer, approve an action, or pause the work.</p>
-          <Link href={missionHref} prefetch={false} className={styles.missionAction}>
+          <Link href={missionHref} prefetch={false} className={`${marketing.primaryAction} ${styles.missionAction}`}>
             Try the Mission demo <Arrow />
           </Link>
         </div>
@@ -250,7 +249,7 @@ function MissionSection() {
 
 function AgentPaths() {
   return (
-    <section id="agent-catalog" className={`${styles.frame} ${styles.agentPaths}`} aria-labelledby="agent-paths-heading">
+    <section id="agent-catalog" className={`${marketing.frame} ${styles.agentPaths}`} aria-labelledby="agent-paths-heading">
       <h2 id="agent-paths-heading">Get an agent your way.</h2>
       <div className={styles.paths}>
         {AGENTOS_ENABLED && (
@@ -285,58 +284,40 @@ export async function Landing() {
     : "Connect your own API key from a supported model provider.";
 
   return (
-    <div className={styles.page}>
-      <a href="#landing-content" className={styles.skip}>Skip to content</a>
-      <header className={styles.header}>
-        <div className={`${styles.frame} ${styles.headerInner}`}>
-          <Link href="/" className={styles.brand}>
-            <Image src={tackLogo} width={30} height={30} alt="" unoptimized />
-            TackUI
-          </Link>
-          <nav aria-label="Main navigation" className={styles.nav}>
-            {AGENTOS_ENABLED && <a href="#agents">What agents do</a>}
-            <a href="#missions">Missions</a>
-            <Link href="/catalog">Agent catalog</Link>
-            {BILLING_ENABLED && <Link href="/pricing">Pricing</Link>}
-          </nav>
-          <div className={styles.account}>
-            <ThemeToggle collapsed />
-            {!user && <Link href="/login" className={styles.signIn}>Sign in</Link>}
-            <Link href={appHref} className={styles.headerAction}>{user ? "Go to app" : "Sign up"}</Link>
-          </div>
-        </div>
-      </header>
-
-      <LandingMotion id="landing-content" tabIndex={-1}>
-        <section className={`${styles.frame} ${styles.hero}`} aria-labelledby="landing-heading">
+    <MarketingLayout path="/" signedIn={Boolean(user)}>
+      <LandingMotion className={styles.landing} id="landing-content" tabIndex={-1}>
+        <section className={`${marketing.frame} ${styles.hero}`} aria-labelledby="landing-heading">
           <div className={styles.heroIntro}>
-            <h1 id="landing-heading">{DIRECT_CHAT_ENABLED ? <>Start with a chat.<br /><span>Put AI to work.</span></> : <>Your AI agents,<br /><span>in one workspace.</span></>}</h1>
+            <h1 id="landing-heading">{DIRECT_CHAT_ENABLED ? <>Start with a chat.<br /><span>Put agents to work.</span></> : <>Your AI agents,<br /><span>in one workspace.</span></>}</h1>
             <div className={styles.heroDetails}>
               <p>{DIRECT_CHAT_ENABLED
-                ? "Pick a model and start a conversation. Build an agent that works with your data and apps, or give a Mission a goal to work on in the background."
+                ? "Chat with the model you choose. Build agents that use your data and take action in your apps. Set a goal and let a Mission work on it in the background."
                 : "Install an agent from the catalog or connect your own backend. Explore what agents and background Missions can do in the sample shop."}</p>
               <div className={styles.actions}>
-                <Link href={appHref} className={styles.primaryAction}>{startLabel} <Arrow /></Link>
-                <Link href={sampleHref} prefetch={false} className={styles.secondaryAction}>Try the demo</Link>
+                <Link href={appHref} className={`${marketing.primaryAction} ${styles.arrowAction}`}>{startLabel} <Arrow /></Link>
+                <Link href={sampleHref} prefetch={false} className={marketing.secondaryAction}>Try the demo</Link>
               </div>
-              <p className={styles.heroNote}>{DIRECT_CHAT_ENABLED ? modelAccessNote : "Explore the sample shop without an account."}</p>
-              {DIRECT_CHAT_ENABLED && (
-                <ul className={styles.logoList} role="list" aria-label="Examples of supported model providers">
-                  {modelProviders.map(({ name, logo, monochrome }) => (
-                    <li key={name}>
-                      <Image src={logo} width={16} height={16} alt="" unoptimized className={monochrome ? styles.monochromeLogo : undefined} />
-                      {name}
-                    </li>
-                  ))}
-                </ul>
-              )}
+              {!DIRECT_CHAT_ENABLED && <p className={styles.heroNote}>Explore the sample shop without an account.</p>}
             </div>
           </div>
+          {DIRECT_CHAT_ENABLED && (
+            <div className={styles.heroModels}>
+              <p className={styles.heroNote}>{modelAccessNote}</p>
+              <ul className={styles.logoList} role="list" aria-label="Examples of supported model providers">
+                {modelProviders.map(({ name, logo, monochrome }) => (
+                  <li key={name}>
+                    <Image src={logo} width={16} height={16} alt="" unoptimized className={monochrome ? styles.monochromeLogo : undefined} />
+                    {name}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           <ShopAnalystPreview />
         </section>
 
         {AGENTOS_ENABLED && (
-          <section id="agents" className={`${styles.frame} ${styles.workflows}`} aria-labelledby="workflows-heading">
+          <section id="agents" className={`${marketing.frame} ${styles.workflows}`} aria-labelledby="workflows-heading">
             <div className={styles.workflowIntro}>
               <h2 id="workflows-heading">Ask your data. Act in your apps.</h2>
               <p>Connect the sources you use and choose what each agent can see and do.</p>
@@ -368,25 +349,16 @@ export async function Landing() {
         <AgentPaths />
 
         <section className={styles.closing} aria-labelledby="closing-heading" data-landing-motion data-landing-entrance>
-          <div className={`${styles.frame} ${styles.closingInner}`}>
+          <div className={`${marketing.frame} ${styles.closingInner}`}>
             <h2 id="closing-heading">{DIRECT_CHAT_ENABLED ? "What will you work on first?" : "Open your own workspace."}</h2>
             <div className={styles.actions}>
-              <Link href={appHref} className={styles.primaryAction}>{startLabel} <Arrow /></Link>
-              <Link href={sampleHref} prefetch={false} className={styles.secondaryAction}>Explore the sample shop</Link>
+              <Link href={appHref} className={`${marketing.primaryAction} ${styles.arrowAction}`}>{startLabel} <Arrow /></Link>
+              <Link href={sampleHref} prefetch={false} className={marketing.secondaryAction}>Explore the sample shop</Link>
             </div>
           </div>
         </section>
       </LandingMotion>
 
-      <footer className={`${styles.frame} ${styles.footer}`}>
-        <p>© {new Date().getFullYear()} TackUI</p>
-        <nav aria-label="Footer navigation">
-          {BILLING_ENABLED && <Link href="/pricing">Pricing</Link>}
-          <Link href="/terms">Terms</Link>
-          <Link href="/privacy">Privacy</Link>
-          <a href={githubHref}>Self-host on GitHub</a>
-        </nav>
-      </footer>
-    </div>
+    </MarketingLayout>
   );
 }
