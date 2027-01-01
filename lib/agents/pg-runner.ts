@@ -19,6 +19,7 @@ import {
 import type { Message, RunFinishedEvent, ToolCallResultEvent } from "@ag-ui/core";
 import { query, withTransaction } from "@/lib/db/pg";
 import { attachmentId, attachmentReferences } from "@/lib/attachments/parts";
+import { addGeneratedImageReferences } from "@/lib/attachments/generated-images";
 import { expireThreadAttachments, retainChatAttachments } from "@/lib/attachments/store";
 import { withKeyedLock } from "@/lib/db/keyed-lock";
 import { TEXT_LIMIT, logError } from "@/lib/log/error";
@@ -2084,6 +2085,7 @@ export class PostgresAgentRunner extends AgentRunner {
     );
     const owner = getRunnerUser();
     const refs = attachmentReferences(input.messages ?? []);
+    addGeneratedImageReferences(compactedEvents, refs);
     const result = refs.size && owner && events.some((event) => event.type === EventType.RUN_STARTED)
       ? await withTransaction(async (db) => {
           const result = await insert((sql, params) => db.query(sql, params));

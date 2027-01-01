@@ -14,7 +14,7 @@ export function hasFileInput(input: RunAgentInput): boolean {
 
 /** Keep history byte-light. Only the newest user message sends actual file
  * content to the agent; previous attachments remain visible in chat. */
-export async function materializeChatAttachments(input: RunAgentInput, user: RequestUser, agentId: string) {
+export async function materializeChatAttachments(input: RunAgentInput, user: RequestUser, agentId: string, modelAcceptsImages = false) {
   const refs = new Map<string, string>();
   const originals = new Map<string, Message>();
   for (const message of input.messages) {
@@ -34,7 +34,7 @@ export async function materializeChatAttachments(input: RunAgentInput, user: Req
 
   const newest = input.messages.findLast((message) => message.role === "user");
   const latestFiles = [...refs].filter(([, messageId]) => messageId === newest?.id).map(([id]) => files.get(id)!);
-  const policy = attachmentPolicy(agentId);
+  const policy = attachmentPolicy(agentId, modelAcceptsImages);
   const invalid = validateAttachmentFiles(latestFiles, policy);
   if (invalid) throw new AttachmentError(invalid);
 

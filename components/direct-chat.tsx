@@ -8,6 +8,7 @@ import {
 import type { CredentialCatalogEntry } from "@/lib/credentials/catalog";
 import { fieldForDepKey, providerForDepKey } from "@/lib/credentials/dep-keys";
 import { prettifyProviderLabel } from "@/lib/credentials/label";
+import { modelSupportsImageInput } from "@/lib/attachments/model-vision";
 import { AttachmentConversationView } from "./attachment-conversation-view";
 import { DirectChatModelPicker } from "./direct-chat-model-picker";
 import { ModalShell } from "./modal-shell";
@@ -133,7 +134,8 @@ export function DirectChatView(props: ComponentProps<typeof AttachmentConversati
     <div className="flex min-h-0 flex-1 flex-col">
       <AttachmentConversationView
         {...props}
-        allowAttachments={false}
+        allowAttachments={Boolean(chosenPersonalModel)}
+        allowImages={modelSupportsImageInput(chosenPersonalModel)}
         draftModel={value}
         onRestoreDraftModel={setSelection}
         composerActions={

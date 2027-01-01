@@ -3,15 +3,16 @@
 import Image from "next/image";
 import { useRef } from "react";
 
-export function ImagePreview({ url, name, wide = false }: {
+export function ImagePreview({ url, name, wide = false, square = false }: {
   url: string;
   name: string;
   wide?: boolean;
+  square?: boolean;
 }) {
   const viewer = useRef<HTMLDialogElement>(null);
   const actionClass = "inline-flex min-h-11 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-lg px-3 text-sm font-medium text-zinc-800 hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-blue-600 dark:text-zinc-200 dark:hover:bg-zinc-800 dark:focus-visible:outline-blue-400";
   const thumbnailClass = wide
-    ? "block aspect-video w-full focus-visible:-outline-offset-2 dark:bg-zinc-900"
+    ? `block ${square ? "aspect-square" : "aspect-video"} w-full focus-visible:-outline-offset-2 dark:bg-zinc-900`
     : "h-16 w-20 shrink-0 rounded-xl dark:bg-zinc-800";
 
   return (

@@ -159,6 +159,7 @@ function AttachmentComposer(props: ComponentProps<typeof CopilotChatInput>) {
 
 export function AttachmentConversationView({
   allowAttachments = true,
+  allowImages = true,
   beforeSubmit,
   composerActions,
   draftModel,
@@ -166,6 +167,7 @@ export function AttachmentConversationView({
   ...props
 }: ViewProps & {
   allowAttachments?: boolean;
+  allowImages?: boolean;
   beforeSubmit?: () => boolean;
   composerActions?: ReactNode;
   draftModel?: string;
@@ -174,7 +176,11 @@ export function AttachmentConversationView({
   const { copilotkit } = useCopilotKit();
   const { agentId, threadId } = useCopilotChatConfiguration() ?? {};
   const setup = useContext(ChatSetupDraftContext);
-  const [policy, setPolicy] = useState<AttachmentPolicy>();
+  const [loadedPolicy, setPolicy] = useState<AttachmentPolicy>();
+  const policy = loadedPolicy && !allowImages ? {
+    ...loadedPolicy,
+    formats: loadedPolicy.formats.filter((format) => !attachmentFormats[format].mime.startsWith("image/")),
+  } : loadedPolicy;
   const [draft, setDraft] = useState<DraftFile[]>([]);
   const [sending, setSending] = useState(false);
   const [progress, setProgress] = useState(false);
@@ -257,7 +263,7 @@ export function AttachmentConversationView({
     };
   }, []);
 
-  const enabled = Boolean(policy?.formats.length && !props.isConnecting);
+  const enabled = Boolean(allowAttachments && policy?.formats.length && !props.isConnecting);
   const accept = policy?.formats.flatMap((format) => attachmentFormats[format].extensions.map((ext) => "." + ext)).join(",");
 
   function add(files: File[]) {
@@ -304,7 +310,16 @@ export function AttachmentConversationView({
       props.onSubmitMessage(value);
       return;
     }
-    if (!enabled || transfer.current || !agentId || !threadId || props.isRunning || !props.onSubmitMessage) return;
+    if (transfer.current || !agentId || !threadId || props.isRunning || !props.onSubmitMessage) return;
+    if (!enabled || !policy) {
+      setError("Choose a model that accepts attachments, or remove the files to send your message.");
+      return;
+    }
+    const invalid = validateAttachmentFiles(draft.map(({ file }) => file), policy);
+    if (invalid) {
+      setError(invalid);
+      return;
+    }
     const agent = copilotkit.getAgent(agentId);
     if (!agent || agent.isRunning || agent.threadId !== threadId) return;
 

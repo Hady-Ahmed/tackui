@@ -4,7 +4,7 @@ Data sources are saved workspace database connections that builder agents can re
 
 ## Connect a database
 
-1. Open **Data sources** from the workspace menu or the **Data sources** section of the agent builder.
+1. Open **Workspace data** in the sidebar and select **Data sources**, or use the **Data sources** section of the agent builder.
 2. Select **Add data source** and enter a name that helps agent authors recognize the data.
 3. Choose an engine and enter the connection settings. Ask the database owner for a dedicated read-only identity with access to the data the whole workspace may use.
 4. Select **Test connection** to check access from AgentOS. The result shows a sample of discovered objects when available. When the login connects and finds no readable objects, Data sources shows a grants warning after saving.

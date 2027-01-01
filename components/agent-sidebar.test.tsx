@@ -398,7 +398,7 @@ describe("AgentSidebar — missions section", () => {
     expect(missions.getAttribute("aria-selected")).toBe("true");
     expect(screen.getByRole("button", { name: "New mission" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "New chat" })).toBeNull();
-    expect(screen.getByRole("link", { name: "Knowledge bases" }).getAttribute("href")).toBe("/knowledge");
+    expect(screen.getByRole("link", { name: "Workspace data" }).getAttribute("href")).toBe("/knowledge");
   });
 });
 
@@ -452,7 +452,7 @@ describe("AgentSidebar — navigation", () => {
     list.scrollTop = 70;
     fireEvent.click(screen.getByRole("button", { name: "All agents 5" }));
     const browser = screen.getByRole("region", { name: "All agents" });
-    expect(within(browser).getByRole("link", { name: "Knowledge bases" }).getAttribute("href")).toBe("/knowledge");
+    expect(screen.getByRole("link", { name: "Workspace data" }).getAttribute("href")).toBe("/knowledge");
     expect(within(browser).getAllByText(/^(Atlas|Birch|Cove|Lumen|Zebra)$/).map((row) => row.textContent))
       .toEqual(["Atlas", "Birch", "Cove", "Lumen", "Zebra"]);
     const search = within(browser).getByRole("searchbox", { name: "Search agents" });
@@ -469,11 +469,12 @@ describe("AgentSidebar — navigation", () => {
     await screen.findByText("No conversations yet");
   });
 
-  it("labels agent creation, catalog browsing and knowledge bases", () => {
+  it("labels agent creation and keeps Workspace data outside the agent list", () => {
     render(<AgentSidebar {...sidebarProps()} />);
     expect(screen.queryByRole("button", { name: "Direct chats" })).toBeNull();
     const agents = within(screen.getByRole("region", { name: "Agents" }));
-    expect(agents.getByRole("link", { name: "Knowledge bases" }).getAttribute("href")).toBe("/knowledge");
+    expect(screen.getByRole("link", { name: "Workspace data" }).getAttribute("href")).toBe("/knowledge");
+    expect(agents.queryByRole("link", { name: "Workspace data" })).toBeNull();
     const add = agents.getByRole("button", { name: "Add agent" });
     fireEvent.keyDown(add, { key: "ArrowDown" });
     const menu = screen.getByRole("menu", { name: "Add agent" });
@@ -489,12 +490,14 @@ describe("AgentSidebar — navigation", () => {
     expect(document.activeElement).toBe(add);
   });
 
-  it("places the collapsed Knowledge bases shortcut with the chat actions", () => {
-    render(<AgentSidebar {...sidebarProps({ collapsed: true, missionsEnabled: true })} />);
+  it("keeps Workspace data in the collapsed rail when switching views", () => {
+    const props = sidebarProps({ collapsed: true, missionsEnabled: true });
+    const view = render(<AgentSidebar {...props} />);
     const rail = within(screen.getByRole("complementary", { name: "Collapsed sidebar" }));
-    const chat = within(rail.getByRole("tabpanel", { name: "Chat" }));
-    const link = chat.getByRole("link", { name: "Knowledge bases" });
+    const link = rail.getByRole("link", { name: "Workspace data" });
     expect(link.getAttribute("href")).toBe("/knowledge");
-    expect(link.getAttribute("title")).toBe("Knowledge bases");
+    expect(link.getAttribute("title")).toBe("Workspace data");
+    view.rerender(<AgentSidebar {...props} tab="missions" />);
+    expect(rail.getByRole("link", { name: "Workspace data" })).toBe(link);
   });
 });

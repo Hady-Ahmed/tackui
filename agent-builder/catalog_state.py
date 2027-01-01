@@ -37,6 +37,7 @@ from agno.utils.log import log_warning
 
 import discovery
 from catalog import CatalogDB, CatalogSnapshot, ModelRow
+from chat_images import native_image_attrs
 from discovery import Discovery, ModelProvider, ToolEntry
 from models import platform_model_class
 
@@ -215,7 +216,7 @@ class CatalogState:
                 continue
             try:
                 _validate_attrs(entry.cls, row.attrs)
-                instance = _wrapper_for(entry)(id=row.id, **row.attrs)
+                instance = _wrapper_for(entry)(id=row.id, **native_image_attrs(row.provider_slug, row.id, row.attrs))
             except Exception as e:
                 log_warning(
                     f"catalog: model '{row.provider_slug}:{row.id}' does not construct "

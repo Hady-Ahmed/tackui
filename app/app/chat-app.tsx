@@ -5,6 +5,9 @@ import { ChatShell } from "@/components/chat-shell";
 import { UpgradedBanner } from "@/components/upgraded-banner";
 import { CheckoutCancelledBanner } from "@/components/checkout-cancelled-banner";
 import { approvalActivityRenderers } from "@/components/hitl/approval-card";
+import { generatedImageRenderer } from "@/components/generated-image-activity";
+
+const activityRenderers = [...approvalActivityRenderers, generatedImageRenderer];
 
 export function ChatApp({ directChatEnabled, initialDirectThreadId, initialAgentRequested }: {
   directChatEnabled: boolean;
@@ -19,7 +22,7 @@ export function ChatApp({ directChatEnabled, initialDirectThreadId, initialAgent
           #482) and ?upgrade_cancelled= (cancel, #519). */}
       <UpgradedBanner />
       <CheckoutCancelledBanner />
-      <CopilotKitProvider runtimeUrl="/api/copilotkit" renderActivityMessages={approvalActivityRenderers}>
+      <CopilotKitProvider runtimeUrl="/api/copilotkit" renderActivityMessages={activityRenderers}>
         <ChatShell directChatEnabled={directChatEnabled} initialDirectThreadId={initialDirectThreadId}
           initialAgentRequested={initialAgentRequested} />
       </CopilotKitProvider>

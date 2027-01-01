@@ -181,7 +181,7 @@ class DalleTools(Toolkit):
         content = (
             f"Image generated with model {self.model}:\n"
             + "\n".join(assets)
-            + "\nPass the asset URL to save_artifact as url=... with the listed "
+            + "\nIn a Mission, pass the asset URL to save_artifact as url=... with the listed "
             "mime type to store it as a mission artifact."
         )
         return ToolResult(content=content, images=images or None)

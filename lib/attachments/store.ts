@@ -4,6 +4,7 @@ import { query, withTransaction, type PgQueryable } from "@/lib/db/pg";
 import { logWarn } from "@/lib/log/error";
 import { deleteObject, isStorageConfigured, putObject } from "@/lib/storage/client";
 import { SAAS_MODE } from "@/lib/config/saas";
+import { DIRECT_CHAT_ID } from "@/lib/agents/direct-chat";
 import { ATTACHMENT_DRAFT_MS, type ChatAttachment } from "./policy";
 
 export class AttachmentError extends Error {
@@ -88,13 +89,14 @@ export async function stageAttachments(
 export async function getAttachmentForRead(user: RequestUser, id: string): Promise<AttachmentRow | undefined> {
   const result = await query<AttachmentRow>(
     `SELECT ${fields} FROM chat_attachments a
-     WHERE a.id = $1 AND a.user_id = $2 AND a.org_id = $3 AND a.ready
+     WHERE a.id = $1 AND a.user_id = $2 AND (a.org_id = $3 OR a.agent_id = $4) AND a.ready
        AND (a.expires_at > now() OR (a.expires_at IS NULL AND EXISTS (
          SELECT 1 FROM thread_metadata t
-         WHERE t.thread_id = a.thread_id AND t.user_id = a.user_id AND t.org_id = a.org_id
+         WHERE t.thread_id = a.thread_id AND t.user_id = a.user_id
+           AND (t.org_id = a.org_id OR (a.agent_id = $4 AND t.agent_id = $4))
        )))
        AND NOT EXISTS (SELECT 1 FROM deleted_threads d WHERE d.thread_id = a.thread_id)`,
-    [id, user.id, user.orgId],
+    [id, user.id, user.orgId, DIRECT_CHAT_ID],
   );
   return result.rows[0];
 }
@@ -102,9 +104,9 @@ export async function getAttachmentForRead(user: RequestUser, id: string): Promi
 export async function getAttachmentsForRun(user: RequestUser, threadId: string, agentId: string, ids: string[]) {
   const result = await query<AttachmentRow>(
     `SELECT ${fields} FROM chat_attachments
-     WHERE id = ANY($1::uuid[]) AND thread_id = $2 AND agent_id = $3 AND user_id = $4 AND org_id = $5
+     WHERE id = ANY($1::uuid[]) AND thread_id = $2 AND agent_id = $3 AND user_id = $4 AND (org_id = $5 OR agent_id = $6)
        AND ready AND (expires_at IS NULL OR expires_at > now())`,
-    [ids, threadId, agentId, user.id, user.orgId],
+    [ids, threadId, agentId, user.id, user.orgId, DIRECT_CHAT_ID],
   );
   return new Map(result.rows.map((row) => [row.id, row]));
 }
@@ -117,9 +119,9 @@ export async function retainChatAttachments(
   for (const [id, messageId] of references) {
     await db.query(
       `UPDATE chat_attachments SET expires_at = NULL WHERE id = $1 AND message_id::text = $2
-       AND thread_id = $3 AND user_id = $4 AND org_id = $5 AND ready
+       AND thread_id = $3 AND user_id = $4 AND (org_id = $5 OR agent_id = $6) AND ready
        AND (expires_at IS NULL OR expires_at > now())`,
-      [id, messageId, threadId, user.id, user.orgId],
+      [id, messageId, threadId, user.id, user.orgId, DIRECT_CHAT_ID],
     );
   }
 }
@@ -141,14 +143,15 @@ export async function cleanUpChatAttachments(): Promise<void> {
         AND (a.expires_at <= now() OR (
           a.expires_at IS NULL AND a.created_at < now() - interval '24 hours' AND NOT EXISTS (
             SELECT 1 FROM thread_metadata t JOIN organization o ON o.id = t.org_id JOIN "user" u ON u.id = t.user_id
-            WHERE t.thread_id = a.thread_id AND t.user_id = a.user_id AND t.org_id = a.org_id
+            WHERE t.thread_id = a.thread_id AND t.user_id = a.user_id
+              AND (t.org_id = a.org_id OR (a.agent_id = $1 AND t.agent_id = $1))
           )
         ))
       ORDER BY a.created_at LIMIT 50 FOR UPDATE SKIP LOCKED
     )
     UPDATE chat_attachments a SET cleanup_retry_at = now() + interval '5 minutes'
     FROM due WHERE a.id = due.id RETURNING a.id, a.storage_key
-  `);
+  `, [DIRECT_CHAT_ID]);
   for (const file of due.rows) {
     try {
       await deleteObject(file.storage_key);
