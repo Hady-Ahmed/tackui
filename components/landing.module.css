@@ -213,10 +213,12 @@
 .workflow { display: grid; grid-template-columns: 1.75rem minmax(0, 1fr); align-items: start; gap: .75rem; padding: 1.1rem 0 .85rem; border-bottom: 1px solid var(--line); }
 .workflow p { margin-top: .3rem; }
 .workflowIcon { width: 1.3rem; height: 1.3rem; margin-top: .15rem; color: var(--link); }
-.appExamples { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; margin-top: .7rem; }
-.appExampleLogo { display: grid; place-items: center; width: 2.35rem; height: 2.35rem; border-radius: .55rem; border: 1px solid var(--line); background: #fff; }
+.appExamples { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin-top: .7rem; }
+.appExampleLogo, .appCountTile { display: grid; place-items: center; width: 2.25rem; height: 2.25rem; border-radius: .55rem; border: 1px solid var(--line); }
+.appExampleLogo { background: #fff; }
 .appExampleLogo img { object-fit: contain; }
-.appExamples .textLink { margin: 0 0 0 .25rem; }
+.appCountTile { margin-right: .25rem; background: var(--tint); font-size: .75rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.appExamples .textLink { margin: 0; }
 
 .mission { margin-top: clamp(3rem, 5vw, 5rem); background: #13234d; color: #f3f6ff; }
 .workflows + .mission { margin-top: 0; }

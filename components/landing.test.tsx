@@ -44,7 +44,9 @@ describe("Hosted landing page", () => {
     const apps = within(screen.getByRole("list", { name: "Examples of connectable apps" }));
     expect(apps.getAllByRole("img").map((logo) => logo.getAttribute("alt")))
       .toEqual(["Gmail", "Google Drive", "Slack", "Notion", "GitHub"]);
-    expect(apps.getByRole("link", { name: "Browse apps" }).getAttribute("href")).toBe("/apps");
+    const browseApps = apps.getByRole("link", { name: "Browse apps" });
+    expect(within(browseApps).getByText("+150")).toBeTruthy();
+    expect(browseApps.getAttribute("href")).toBe("/apps");
     expect(within(screen.getByRole("region", { name: /give ongoing work a mission/i }))
       .getByRole("link", { name: "Try the Mission demo" }).getAttribute("href")).toBe("/demo?view=mission");
   });

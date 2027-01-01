@@ -25,6 +25,7 @@ import styles from "./landing.module.css";
 const githubHref = "https://github.com/Hady-Ahmed/tackui";
 const sampleHref = demoPanelHref("chat");
 const missionHref = demoPanelHref("mission");
+const advertisedAppCount = 150;
 
 const modelProviders = [
   { name: "OpenAI", logo: openaiLogo, monochrome: true },
@@ -85,7 +86,10 @@ function AppExamples() {
         </li>
       ))}
       <li>
-        <Link href="/apps" prefetch={false} className={styles.textLink}>Browse apps <Arrow /></Link>
+        <Link href="/apps" prefetch={false} className={styles.textLink}>
+          <span className={styles.appCountTile} aria-hidden="true">+{advertisedAppCount}</span>
+          Browse apps <Arrow />
+        </Link>
       </li>
     </ul>
   );
@@ -287,7 +291,7 @@ export async function Landing() {
                     <div>
                       <h3>{title}</h3>
                       <p>{showApps
-                        ? "Give agents access to 150+ apps through Composio, as well as built-in tools and MCP servers. Choose which actions need your approval."
+                        ? `Give agents access to ${advertisedAppCount}+ apps through Composio, as well as built-in tools and MCP servers. Choose which actions need your approval.`
                         : description}</p>
                       {showApps && <AppExamples />}
                       <Link href={href} prefetch={false} className={styles.textLink}>{link} <Arrow /></Link>
