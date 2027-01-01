@@ -1,6 +1,5 @@
 import Image from "next/image";
 import Link from "next/link";
-import { authRedirectHref } from "@/lib/auth/auth-redirect";
 import { getCurrentUser } from "@/lib/auth/context";
 import { AGENTOS_ENABLED, DIRECT_CHAT_ENABLED, DIRECT_CHAT_OPENROUTER_API_KEY } from "@/lib/config/agentos";
 import { BILLING_ENABLED } from "@/lib/config/saas";
@@ -77,7 +76,7 @@ function Arrow() {
   return <DemoIcon name="arrow" className={styles.arrow} />;
 }
 
-function AppExamples({ catalogHref }: { catalogHref: string }) {
+function AppExamples() {
   return (
     <ul className={styles.appExamples} role="list" aria-label="Examples of connectable apps">
       {featuredApps.map(({ name, logo }) => (
@@ -86,7 +85,7 @@ function AppExamples({ catalogHref }: { catalogHref: string }) {
         </li>
       ))}
       <li>
-        <Link href={catalogHref} prefetch={false} className={styles.textLink}>Browse apps <Arrow /></Link>
+        <Link href="/apps" prefetch={false} className={styles.textLink}>Browse apps <Arrow /></Link>
       </li>
     </ul>
   );
@@ -217,7 +216,6 @@ export async function Landing() {
   const user = await getCurrentUser();
   const appHref = user ? "/app" : "/signup";
   const appCatalogEnabled = appsEnabled();
-  const appCatalogHref = user ? "/app/apps" : authRedirectHref("/signup", "/app/apps");
   const startLabel = DIRECT_CHAT_ENABLED ? "Start chatting" : user ? "Open workspace" : "Get started";
   const modelAccessNote = DIRECT_CHAT_OPENROUTER_API_KEY
     ? "Bring your own API key or start with the included free OpenRouter option."
@@ -291,7 +289,7 @@ export async function Landing() {
                       <p>{showApps
                         ? "Give agents access to 150+ apps through Composio, as well as built-in tools and MCP servers. Choose which actions need your approval."
                         : description}</p>
-                      {showApps && <AppExamples catalogHref={appCatalogHref} />}
+                      {showApps && <AppExamples />}
                       <Link href={href} prefetch={false} className={styles.textLink}>{link} <Arrow /></Link>
                     </div>
                   </div>

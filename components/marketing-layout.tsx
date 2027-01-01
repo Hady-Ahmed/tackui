@@ -17,10 +17,12 @@ import { ThemeToggle } from "./theme-toggle";
  */
 export async function MarketingLayout({
   children,
+  signedIn,
 }: {
   children: React.ReactNode;
+  signedIn?: boolean;
 }) {
-  const user = await getCurrentUser();
+  const hasSession = signedIn ?? Boolean(await getCurrentUser());
 
   return (
     <div className="flex min-h-screen flex-col bg-white text-zinc-900 dark:bg-black dark:text-zinc-100">
@@ -58,7 +60,7 @@ export async function MarketingLayout({
               Privacy
             </Link>
             <ThemeToggle collapsed />
-            {user ? (
+            {hasSession ? (
               <Link
                 href="/app"
                 className="rounded-lg bg-zinc-900 px-4 py-2 font-medium text-white transition-colors hover:bg-zinc-700 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200 active:scale-[0.98]"
@@ -85,7 +87,7 @@ export async function MarketingLayout({
           {/* Mobile nav — compact CTA set (Terms/Privacy/Pricing are in the footer) */}
           <nav className="flex items-center gap-2 md:hidden">
             <ThemeToggle collapsed />
-            {user ? (
+            {hasSession ? (
               <Link
                 href="/app"
                 className="rounded-lg bg-zinc-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-zinc-700 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200 active:scale-[0.98]"

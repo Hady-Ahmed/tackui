@@ -5,8 +5,16 @@ Apps is the searchable catalog of services that TackUI can connect through Compo
 The hosted homepage shows a rounded count and example app logos when Apps is
 enabled. The count is based on the hosted catalog, which included 158 managed
 OAuth apps when the examples were added. The logos are bundled from the same
-`logos.composio.dev` service used by the catalog. **Browse apps** opens the
-catalog or takes signed-out visitors there after signup.
+`logos.composio.dev` service used by the catalog. **Browse apps** opens
+`/apps` on hosted TackUI. Visitors can search the catalog without an account.
+Selecting **Connect** opens signup with a sign-in link for existing users.
+Both paths return to the selected app under `/app/apps`, where the visitor
+can connect their account. Signed-in visitors who open `/apps` go directly
+to their workspace’s Apps page.
+
+The public page reads the same cached managed OAuth catalog as the workspace
+page. The authenticated Apps API supplies personal connection statuses and
+supports connection management.
 
 **Your apps** appears above **Explore apps** when you have saved connections. Choose **Manage** to disconnect an app or **Reconnect** when it needs you to sign in again. Search covers both sections. App logos load from Composio, with a letter tile for missing images.
 

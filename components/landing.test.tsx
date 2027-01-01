@@ -44,7 +44,7 @@ describe("Hosted landing page", () => {
     const apps = within(screen.getByRole("list", { name: "Examples of connectable apps" }));
     expect(apps.getAllByRole("img").map((logo) => logo.getAttribute("alt")))
       .toEqual(["Gmail", "Google Drive", "Slack", "Notion", "GitHub"]);
-    expect(apps.getByRole("link", { name: "Browse apps" }).getAttribute("href")).toBe("/signup?redirect=%2Fapp%2Fapps");
+    expect(apps.getByRole("link", { name: "Browse apps" }).getAttribute("href")).toBe("/apps");
     expect(within(screen.getByRole("region", { name: /give ongoing work a mission/i }))
       .getByRole("link", { name: "Try the Mission demo" }).getAttribute("href")).toBe("/demo?view=mission");
   });
@@ -57,7 +57,7 @@ describe("Hosted landing page", () => {
       expect(link.getAttribute("href")).toBe("/app");
     }
     expect(screen.getByRole("link", { name: "Go to app" }).getAttribute("href")).toBe("/app");
-    expect(screen.getByRole("link", { name: "Browse apps" }).getAttribute("href")).toBe("/app/apps");
+    expect(screen.getByRole("link", { name: "Browse apps" }).getAttribute("href")).toBe("/apps");
     expect(screen.queryByRole("link", { name: "Sign in" })).toBeNull();
   });
 

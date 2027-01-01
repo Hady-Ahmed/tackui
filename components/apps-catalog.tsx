@@ -5,22 +5,32 @@ import Link from "next/link";
 import { AppLogo } from "@/components/app-logo";
 import { BackToChat } from "@/components/back-to-chat";
 import { SidebarActionMenu } from "@/components/sidebar-action-menu";
+import { authRedirectHref } from "@/lib/auth/auth-redirect";
 import { appAuthorizePath, matchesApp, type AppConnectionStatus, type ComposioApp } from "@/lib/integrations/composio/contract";
 
-type AppEntry = ComposioApp & { status: AppConnectionStatus };
+type AppEntry = ComposioApp & { status?: AppConnectionStatus };
 type Catalog = { enabled: boolean; apps: AppEntry[] };
+type AppsCatalogProps = {
+  app?: string;
+  returnTo: string;
+  fromAccount: boolean;
+  connection?: "connected" | "error";
+} | { publicCatalog: { enabled: boolean; apps: ComposioApp[] } | null };
 
 const actionClass = "inline-flex min-h-10 items-center justify-center rounded-lg border border-zinc-300 px-3 text-sm font-medium text-zinc-800 hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-500 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-100 dark:hover:bg-zinc-800";
 
 function AppRow({ entry, returnQuery, busy, onDisconnect }: {
   entry: AppEntry;
-  returnQuery: string;
+  returnQuery: string | null;
   busy: string | null;
   onDisconnect: (entry: AppEntry) => void;
 }) {
-  const connected = entry.status === "connected";
-  const reconnect = entry.status === "reconnect";
+  const connected = returnQuery !== null && entry.status === "connected";
+  const reconnect = returnQuery !== null && entry.status === "reconnect";
   const connectLabel = reconnect ? "Reconnect" : "Connect";
+  const connectHref = returnQuery === null
+    ? authRedirectHref("/signup", `/app/apps?${new URLSearchParams({ app: entry.slug })}`)
+    : `${appAuthorizePath(entry.slug)}?${returnQuery}`;
 
   return (
     <li className="flex min-w-0 items-center gap-3 border-b border-zinc-200/80 py-2.5 dark:border-zinc-800">
@@ -35,7 +45,7 @@ function AppRow({ entry, returnQuery, busy, onDisconnect }: {
       </div>
       <div className="flex shrink-0 flex-col items-stretch gap-1.5">
         {!connected && (
-          <a href={`${appAuthorizePath(entry.slug)}?${returnQuery}`} aria-label={`${connectLabel} ${entry.name}`}
+          <a href={connectHref} aria-label={`${connectLabel} ${entry.name}`}
             className={actionClass}>
             {connectLabel}
           </a>
@@ -51,22 +61,20 @@ function AppRow({ entry, returnQuery, busy, onDisconnect }: {
   );
 }
 
-export function AppsCatalog({ app, returnTo, fromAccount, connection }: {
-  app?: string;
-  returnTo: string;
-  fromAccount: boolean;
-  connection?: "connected" | "error";
-}) {
+export function AppsCatalog(props: AppsCatalogProps) {
+  const isPublic = "publicCatalog" in props;
+  const workspace = isPublic ? null : props;
   const [catalog, setCatalog] = useState<Catalog | null>(null);
-  const [search, setSearch] = useState(app ?? "");
+  const [search, setSearch] = useState(workspace?.app ?? "");
   const [error, setError] = useState("");
   const [pageSize, setPageSize] = useState(24);
   const [refresh, setRefresh] = useState(0);
   const [busy, setBusy] = useState<string | null>(null);
-  const [notice, setNotice] = useState(connection === "connected" ? "Account connected." : "");
+  const [notice, setNotice] = useState(workspace?.connection === "connected" ? "Account connected." : "");
   const searchInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
+    if (isPublic) return;
     const controller = new AbortController();
     async function load() {
       try {
@@ -79,7 +87,7 @@ export function AppsCatalog({ app, returnTo, fromAccount, connection }: {
     }
     void load();
     return () => controller.abort();
-  }, [refresh]);
+  }, [isPublic, refresh]);
 
   async function disconnect(entry: AppEntry) {
     setBusy(entry.slug);
@@ -100,11 +108,15 @@ export function AppsCatalog({ app, returnTo, fromAccount, connection }: {
     }
   }
 
-  const results = (catalog?.apps ?? []).filter((entry) => matchesApp(entry, search));
-  const saved = results.filter((entry) => entry.status !== "available")
+  const data = isPublic ? props.publicCatalog : catalog;
+  const entries: AppEntry[] = data?.apps ?? [];
+  const selected = search === workspace?.app ? entries.find((entry) => entry.slug === search) : undefined;
+  const results = selected ? [selected] : entries.filter((entry) => matchesApp(entry, search));
+  const saved = results.filter((entry) => !isPublic && (entry.status === "connected" || entry.status === "reconnect"))
     .sort((a, b) => Number(b.status === "connected") - Number(a.status === "connected"));
-  const available = results.filter((entry) => entry.status === "available");
-  const returnQuery = new URLSearchParams({ return_to: returnTo }).toString();
+  const available = results.filter((entry) => isPublic || !entry.status || entry.status === "available");
+  const returnQuery = workspace ? new URLSearchParams({ return_to: workspace.returnTo }).toString() : null;
+  const Container = isPublic ? "div" : "main";
 
   function renderApp(entry: AppEntry) {
     return <AppRow key={entry.slug} entry={entry} returnQuery={returnQuery} busy={busy}
@@ -112,27 +124,36 @@ export function AppsCatalog({ app, returnTo, fromAccount, connection }: {
   }
 
   return (
-    <main className="mx-auto min-h-dvh max-w-5xl px-4 py-7 text-zinc-900 sm:px-8 sm:py-10 dark:text-zinc-100">
+    <Container className={isPublic ? "w-full py-8 sm:py-12" : "mx-auto min-h-dvh max-w-5xl px-4 py-7 text-zinc-900 sm:px-8 sm:py-10 dark:text-zinc-100"}>
       <header className="mb-6 flex items-start justify-between gap-3">
         <div>
-          <h1 className="text-3xl font-semibold tracking-tight">Apps</h1>
-          <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">Connect an account once and use it with agents that have access to the app.</p>
+          <h1 className={isPublic ? "text-4xl font-semibold tracking-tight sm:text-5xl" : "text-3xl font-semibold tracking-tight"}>Apps</h1>
+          <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-400">
+            {isPublic ? "Find the apps you want to use with your TackUI agents." : "Connect an account once and use it with agents that have access to the app."}
+          </p>
         </div>
-        <BackToChat href={returnTo !== "/app/apps" ? returnTo : fromAccount ? "/app/account" : "/app"}
-          label={fromAccount ? "Account settings" : "Back to chat"} />
+        {workspace && <BackToChat href={workspace.returnTo !== "/app/apps" ? workspace.returnTo : workspace.fromAccount ? "/app/account" : "/app"}
+          label={workspace.fromAccount ? "Account settings" : "Back to chat"} />}
       </header>
 
       {notice && <p role="status" className="mb-4 text-sm text-emerald-700 dark:text-emerald-400">{notice}</p>}
-      {connection === "error" && <p role="alert" className="mb-4 text-sm text-red-700 dark:text-red-400">The connection couldn’t be verified. Start the connection again from this page.</p>}
+      {workspace?.connection === "error" && <p role="alert" className="mb-4 text-sm text-red-700 dark:text-red-400">The connection couldn’t be verified. Start the connection again from this page.</p>}
       {error && (
         <p role="alert" className="mb-4 text-sm text-red-700 dark:text-red-400">
           {error}{" "}
           {!catalog && <button type="button" className="underline" onClick={() => { setError(""); setRefresh((value) => value + 1); }}>Try again</button>}
         </p>
       )}
-      {!catalog && !error && <p role="status" className="text-sm text-zinc-500">Loading apps…</p>}
-      {catalog?.enabled === false && <p className="text-sm text-zinc-600 dark:text-zinc-400">Ask your TackUI administrator to enable the Apps catalog.</p>}
-      {catalog?.enabled && (
+      {isPublic && !data && (
+        <p role="alert" className="text-sm text-zinc-600 dark:text-zinc-400">
+          Couldn’t load apps. <a href="/apps" className="underline">Try again</a>
+        </p>
+      )}
+      {!isPublic && !catalog && !error && <p role="status" className="text-sm text-zinc-500">Loading apps…</p>}
+      {data?.enabled === false && <p className="text-sm text-zinc-600 dark:text-zinc-400">
+        {isPublic ? "The Apps catalog is currently unavailable." : "Ask your TackUI administrator to enable the Apps catalog."}
+      </p>}
+      {data?.enabled && (
         <>
           <input ref={searchInput} type="search" aria-label="Search apps" placeholder="Search apps…" value={search}
             onChange={(event) => { setSearch(event.target.value); setPageSize(24); }}
@@ -154,7 +175,7 @@ export function AppsCatalog({ app, returnTo, fromAccount, connection }: {
           )}
         </>
       )}
-      <Link href="/app/connections" className="mt-6 inline-block text-sm text-zinc-600 underline dark:text-zinc-400">Manage other connections</Link>
-    </main>
+      {workspace && <Link href="/app/connections" className="mt-6 inline-block text-sm text-zinc-600 underline dark:text-zinc-400">Manage other connections</Link>}
+    </Container>
   );
 }

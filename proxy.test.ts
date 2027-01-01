@@ -596,7 +596,7 @@ describe("proxy — SAAS_PUBLIC_ROUTES mode matrix", () => {
   // makes its self-host GET 200 (failing the self-host pin). /catalog is
   // pinned at the gate only (200/307) — its page rendering is SaaS-aware
   // elsewhere and irrelevant here.
-  const SAAS_MARKETING_ROUTES = ["/terms", "/privacy", "/pricing", "/catalog", "/demo"];
+  const SAAS_MARKETING_ROUTES = ["/terms", "/privacy", "/pricing", "/catalog", "/apps", "/demo"];
 
   // #521's re-import pattern: the proxy evaluates env into consts at
   // module load, so every case gets a fresh import under the env it
@@ -645,4 +645,14 @@ describe("proxy — SAAS_PUBLIC_ROUTES mode matrix", () => {
       expect(res.headers.get("Location")).toContain("/login");
     },
   );
+
+  it("keeps workspace Apps and the connection API gated when public browsing is enabled", async () => {
+    const proxy = await importProxyForMode(true);
+    mockGetSessionCookie.mockReturnValue(null);
+
+    expect((await proxy(makeRequest("/app/apps", { ip: "1.2.3.4" }))).status).toBe(307);
+    for (const route of ["/api/apps", "/api/apps/gmail/authorize", "/api/apps/callback"]) {
+      expect((await proxy(makeRequest(route, { ip: "1.2.3.4" }))).status).toBe(401);
+    }
+  });
 });
