@@ -31,7 +31,7 @@ describe("Hosted landing page", () => {
       expect(link.getAttribute("href")).toBe("/signup");
     }
     expect(screen.getByRole("link", { name: "Try the demo" }).getAttribute("href")).toBe("/demo");
-    expect(screen.getByText(/free chat via openrouter/i)).toBeTruthy();
+    expect(screen.getByText("Connect your own API key from a supported provider, or start free with OpenRouter.")).toBeTruthy();
     expect(screen.getByRole("link", { name: "Explore a sample sales chart" }).getAttribute("href")).toBe("/demo?example=products");
     expect(screen.getByRole("link", { name: "Ask the sample knowledge base" }).getAttribute("href")).toBe("/demo?example=returns");
     expect(screen.getByRole("link", { name: "Try a research and email workflow" }).getAttribute("href")).toBe("/demo?example=research");
@@ -66,7 +66,7 @@ describe("Hosted landing page", () => {
     render(await Landing());
 
     expect(screen.getAllByRole("link", { name: "Start chatting" })).toHaveLength(2);
-    expect(screen.queryByText(/free chat via openrouter/i)).toBeNull();
+    expect(screen.queryByText(/start free with OpenRouter/i)).toBeNull();
   });
 
   it("keeps the catalog and demo available on agent-only deployments", async () => {

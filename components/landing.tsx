@@ -206,7 +206,7 @@ export async function Landing() {
                 <Link href={sampleHref} prefetch={false} className={styles.secondaryAction}>Try the demo</Link>
               </div>
               <p className={styles.heroNote}>{DIRECT_CHAT_ENABLED && DIRECT_CHAT_OPENROUTER_API_KEY
-                ? "Free chat via OpenRouter · No API key required"
+                ? "Connect your own API key from a supported provider, or start free with OpenRouter."
                 : "Explore the sample shop without an account."}</p>
             </div>
           </div>

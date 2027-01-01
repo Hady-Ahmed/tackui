@@ -36,9 +36,11 @@ is bypassed by the cookie gate + per-IP rate limit (Stripe calls
 server-to-server, signature-verified).
 
 From the hosted homepage, **Start chatting** opens `/app` for signed-in
-visitors and signup for new visitors when Direct Chat is available. The page
-links to sample workflows for databases, knowledge bases, and apps, and
-**Try the Mission demo** opens the sample Mission directly.
+visitors and signup for new visitors when Direct Chat is available. When
+free chat is configured, the homepage explains that visitors can use their
+own provider API key or start free with OpenRouter. The homepage also links
+to sample workflows for databases, knowledge bases, and apps. **Try the
+Mission demo** opens the sample Mission directly.
 
 The signed-in account menu links to **Try the demo** and **TackUI home**
 in hosted mode. The menu reads the deployment mode from `/api/auth/config`.
