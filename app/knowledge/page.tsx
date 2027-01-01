@@ -3,6 +3,7 @@
 import { useCallback, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { BackToChat } from "@/components/back-to-chat";
+import { WorkspaceDataNav } from "@/components/workspace-data-nav";
 import { KnowledgeManager } from "@/components/knowledge/knowledge-manager";
 import { authClient } from "@/lib/auth/auth-client";
 import { useAuthConfig } from "@/lib/auth/use-auth-config";
@@ -63,25 +64,20 @@ export default function KnowledgePage() {
   }
 
   return (
-    <div className="min-h-screen bg-zinc-50 dark:bg-black">
-      <div className="mx-auto max-w-4xl px-4 py-6 md:px-6 md:py-10">
-        <header className="mb-8 flex items-center justify-between gap-3">
-          <div>
-            <h1 className="text-2xl font-semibold text-zinc-900 dark:text-zinc-50">
-              Knowledge bases
-            </h1>
-            <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
-              Add documents your builder agents can search in chat.
-            </p>
-          </div>
+    <main className="min-h-dvh bg-zinc-50 dark:bg-black">
+      <div className="mx-auto max-w-4xl space-y-6 px-4 py-6 sm:px-6 sm:py-10">
+        <header className="flex items-center justify-between gap-3">
+          <h1 className="text-2xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">Workspace data</h1>
           <BackToChat />
         </header>
+        <WorkspaceDataNav current="knowledge" />
+        <p className="text-sm text-zinc-600 dark:text-zinc-400">Add documents your builder agents can search in chat.</p>
         <KnowledgeManager
           currentUserId={currentUserId}
           canManage={canManage === true}
           onUnauthorized={redirectToLogin}
         />
       </div>
-    </div>
+    </main>
   );
 }

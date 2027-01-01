@@ -518,7 +518,7 @@ export function ChatShell({ directChatEnabled = true, initialDirectThreadId, ini
     // browser's URL bar/toolbar, so an h-screen shell grows past the
     // visible viewport and the document scrolls — the composer's bottom
     // ends up under the browser chrome. dvh tracks the visible viewport.
-    <div className="flex h-dvh w-full overflow-hidden overscroll-none bg-zinc-50 dark:bg-black">
+    <div data-chat-shell className="flex h-dvh w-full overflow-hidden overscroll-none bg-zinc-50 dark:bg-black">
       <AgentSidebar
         agents={agents}
         activeAgent={activeAgent}

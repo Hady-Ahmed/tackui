@@ -32,6 +32,13 @@ body {
   font-family: var(--font-geist-sans), var(--font-arabic), Arial, Helvetica, sans-serif;
 }
 
+@media (max-width: 767px) {
+  body:has([data-chat-shell]) #notice-stack {
+    top: 3.5rem;
+    z-index: 30;
+  }
+}
+
 @media (forced-colors: none) {
   @supports selector(::-webkit-scrollbar) {
     .sidebar-scrollbar::-webkit-scrollbar {

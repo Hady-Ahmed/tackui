@@ -5,6 +5,7 @@ import { DIRECT_CHAT_ENABLED, DIRECT_CHAT_OPENROUTER_API_KEY } from "@/lib/confi
 import { FREE_ROUTER_DEP_KEY } from "./free-router";
 import { getCredentialDecrypted } from "@/lib/credentials/credential-store";
 import { fieldForDepKey, providerForDepKey } from "@/lib/credentials/dep-keys";
+import { modelSupportsImageInput } from "@/lib/attachments/model-vision";
 import { AgentosError, fetchAgentosModels } from "./builder";
 import {
   DIRECT_CHAT_FREE_MODEL, DIRECT_CHAT_FREE_UNAVAILABLE, DIRECT_CHAT_KEY_REQUIRED, DIRECT_CHAT_MODEL_CONTEXT,
@@ -17,6 +18,7 @@ const modelSelection = z.object({
 });
 const runContext = z.object({
   context: z.array(z.object({ description: z.string(), value: z.string() })),
+  messages: z.array(z.object({ role: z.string(), content: z.unknown().optional() })).optional(),
 });
 
 export async function checkDirectChatRun(
@@ -41,6 +43,11 @@ export async function checkDirectChatRun(
     model = modelSelection.parse(JSON.parse(selections[0].value));
   } catch {
     return fail(400, "Choose a model to continue.");
+  }
+  const latest = body.success ? body.data.messages?.findLast(({ role }) => role === "user") : undefined;
+  if (Array.isArray(latest?.content) && latest.content.some((part: unknown) =>
+    !!part && typeof part === "object" && "type" in part && part.type === "image") && !modelSupportsImageInput(model)) {
+    return fail(422, "Choose a model that accepts images or remove the image to continue.");
   }
   if (model.provider === DIRECT_CHAT_FREE_MODEL.provider) {
     if (model.id !== DIRECT_CHAT_FREE_MODEL.id) {

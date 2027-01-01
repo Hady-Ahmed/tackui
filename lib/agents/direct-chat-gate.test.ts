@@ -23,10 +23,10 @@ const model = {
   requires_key: true, name: "OpenAIResponses", platform_tier: true,
 };
 const selection = { id: model.id, provider: model.provider };
-function runRequest(context: Array<{ description: string; value: string }>) {
+function runRequest(context: Array<{ description: string; value: string }>, messages?: unknown[]) {
   return new Request("http://localhost/api/copilotkit/agent/direct-chat/run", {
     method: "POST",
-    body: JSON.stringify({ context }),
+    body: JSON.stringify({ context, messages }),
   });
 }
 
@@ -95,6 +95,16 @@ describe("checkDirectChatRun", () => {
     ]));
     expect(result).toMatchObject({ response: { status: 402 }, contextItems: [] });
     expect(await result.response?.json()).toMatchObject({ code: DIRECT_CHAT_KEY_REQUIRED });
+  });
+
+  it("refuses a latest image for a text model and accepts it for a vision model", async () => {
+    const messages = [{ role: "user", content: [{ type: "image" }] }];
+    expect((await checkDirectChatRun(user, runRequest([requestModel()], messages))).response?.status).toBe(422);
+    expect(getCredentialDecrypted).not.toHaveBeenCalled();
+
+    vi.mocked(fetchAgentosModels).mockResolvedValue([{ ...model, id: "gpt-4o-mini" }]);
+    const supported = await checkDirectChatRun(user, runRequest([requestModel("gpt-4o-mini")], messages));
+    expect(supported.response).toBeNull();
   });
 
   it("rejects an unlisted model before looking up credentials", async () => {

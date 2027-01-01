@@ -317,7 +317,7 @@ the relevant catalog listing.
   Attachment changes apply with the rest of the agent's settings on
   **Save changes**. The Knowledge bases page can still attach an agent
   directly from that base.
-- **Sidebar**: **Knowledge bases** next to the agent list opens `/knowledge`.
+- **Sidebar**: **Workspace data** opens `/knowledge` from Chat or Missions. Switch between **Knowledge bases** and **Data sources** on that page.
   The shortcut is also available when browsing all agents or viewing Missions.
   The collapsed rail shows the link as an icon.
 

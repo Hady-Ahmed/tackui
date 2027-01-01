@@ -1,10 +1,13 @@
 import { z } from "zod";
 import { getAgent } from "@/lib/agents/agent-store";
+import { DIRECT_CHAT_ID } from "@/lib/agents/direct-chat";
+import { DIRECT_CHAT_ENABLED } from "@/lib/config/agentos";
 import { getRequestUser } from "@/lib/auth/context";
 import { query } from "@/lib/db/pg";
 import { isMissionThread } from "@/lib/missions/thread-guard";
 import { checkUserLimit } from "@/lib/ratelimit/middleware";
 import { attachmentPolicy } from "@/lib/attachments/config";
+import { modelSupportsImageInput } from "@/lib/attachments/model-vision";
 import { validateAttachmentFiles } from "@/lib/attachments/policy";
 import { readBoundedBytes } from "@/lib/attachments/bytes";
 import { validateAttachment } from "@/lib/attachments/validate";
@@ -23,14 +26,20 @@ function json(payload: object, status = 200) {
   return Response.json(payload, { status, headers: { "Cache-Control": "no-store" } });
 }
 
+async function loadPolicy(user: { orgId: string }, agentId: string) {
+  if (agentId === DIRECT_CHAT_ID) return DIRECT_CHAT_ENABLED ? attachmentPolicy(agentId, true) : null;
+  const agent = await getAgent(agentId, user.orgId);
+  return agent ? attachmentPolicy(agentId, modelSupportsImageInput(agent.requirements?.model)) : null;
+}
+
 export async function GET(request: Request) {
   const user = await getRequestUser(request);
   if (!user) return json({ error: "Unauthorized" }, 401);
   const limited = checkUserLimit(user.id, "agentRead");
   if (limited) return limited;
   const agentId = new URL(request.url).searchParams.get("agentId");
-  if (!agentId || agentId.length > 200 || !await getAgent(agentId, user.orgId)) return json({ error: "Agent not found." }, 404);
-  return json(attachmentPolicy(agentId));
+  const policy = agentId && agentId.length <= 200 ? await loadPolicy(user, agentId) : null;
+  return policy ? json(policy) : json({ error: "Agent not found." }, 404);
 }
 
 export async function POST(request: Request) {
@@ -41,8 +50,8 @@ export async function POST(request: Request) {
   const target = uploadTarget.safeParse(Object.fromEntries(new URL(request.url).searchParams));
   if (!target.success) return json({ error: "Invalid attachment target." }, 400);
   const { agentId, threadId } = target.data;
-  if (!await getAgent(agentId, user.orgId)) return json({ error: "Agent not found." }, 404);
-  const policy = attachmentPolicy(agentId);
+  const policy = await loadPolicy(user, agentId);
+  if (!policy) return json({ error: "Agent not found." }, 404);
   if (!policy.formats.length) return json({ error: "Attachments are unavailable for this agent." }, 503);
 
   const contentType = request.headers.get("content-type") ?? "";
@@ -54,7 +63,8 @@ export async function POST(request: Request) {
     "SELECT user_id, org_id, agent_id FROM thread_metadata WHERE thread_id = $1", [threadId],
   );
   const thread = existing.rows[0];
-  if ((thread && (thread.user_id !== user.id || thread.org_id !== user.orgId || thread.agent_id !== agentId)) ||
+  if ((thread && (thread.user_id !== user.id || thread.agent_id !== agentId ||
+      (agentId !== DIRECT_CHAT_ID && thread.org_id !== user.orgId))) ||
       (await query("SELECT 1 FROM deleted_threads WHERE thread_id = $1", [threadId])).rowCount ||
       await isMissionThread(threadId)) {
     return json({ error: "Conversation not found." }, 404);

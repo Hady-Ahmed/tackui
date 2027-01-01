@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import jwt from "jsonwebtoken";
+import { EMPTY } from "rxjs";
 import type { AgentEntry } from "./agents.config";
 import type { RequestUser, RunContextItem } from "@/lib/auth/request-context";
 
@@ -140,7 +141,7 @@ function runMiddleware(
   middleware.run(input, {
     run: (i: unknown) => {
       Object.assign(captured, i);
-      return { subscribe: () => {} }; // minimal fake observable
+      return EMPTY;
     },
   } as never);
   return captured;
@@ -331,7 +332,7 @@ describe("getAgents", () => {
     const stubNext = {
       run: (input: typeof captured) => {
         Object.assign(captured, input);
-        return { subscribe: () => {} }; // minimal fake observable
+        return EMPTY;
       },
     };
 
@@ -381,7 +382,7 @@ describe("getAgents", () => {
         {
           run: (input: typeof captured) => {
             Object.assign(captured, input);
-            return { subscribe: () => {} };
+            return EMPTY;
           },
         } as never,
       );
@@ -537,7 +538,7 @@ describe("getAgents", () => {
         {
           run: (input: typeof captured) => {
             Object.assign(captured, input);
-            return { subscribe: () => {} };
+            return EMPTY;
           },
         } as never,
       );
@@ -670,7 +671,7 @@ describe("getAgents", () => {
             state: {},
             forwardedProps: {},
           },
-          { run: () => ({ subscribe: () => {} }) } as never,
+          { run: () => EMPTY } as never,
         ),
       ).toThrow(AGENT_CREDENTIAL_UNDECRYPTABLE_MESSAGE);
       // The exact-match pin: the classifier (classifyRunFailure) fires on

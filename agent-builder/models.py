@@ -30,6 +30,7 @@ from typing import Any, Dict, Optional
 from agno.exceptions import AgnoError, ModelAuthenticationError, ModelProviderError
 from agno.models.openrouter.openrouter import OpenRouter
 
+from chat_images import ResponsesImageOutput
 from credentials import resolve_credential
 
 
@@ -212,9 +213,12 @@ def platform_model_class(
     provider_cls: type, dep_key: str, platform_env_key: Optional[str], provider_slug: Optional[str] = None,
 ) -> type:
     """Generate the platform wrapper subclass for one discovered provider."""
+    bases = (PlatformMixin, ResponsesImageOutput, provider_cls) if provider_slug in (
+        "openai-responses", "azure-openai-responses",
+    ) else (PlatformMixin, provider_cls)
     return type(
         f"Platform{provider_cls.__name__}",
-        (PlatformMixin, provider_cls),
+        bases,
         {
             "credential_dep_key": dep_key,
             "platform_env_key": platform_env_key,

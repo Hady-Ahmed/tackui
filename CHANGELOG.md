@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Fixed: Keep the sidebar button accessible on a first mobile visit.** Notices appear below the chat header.
+- **Changed: Open Knowledge bases and Data sources from Workspace data.** The shortcut is available in both Chat and Missions.
+- **Added: View generated images in Chat.** Supported image models and the GPT Image toolkit can return images you can preview and download from a saved conversation. Direct chats can send images to supported vision models.
 - **Fixed: Enable Rerun query after the original query is saved.** The table, chart, and CSV remain available while the reply finishes.
 - **Fixed: Keep query exports and expiry consistent with the result card.** CSV headers match the table labels, and assistant replies point to the card for the current expiry.
 - **Added: Show data-source query details in Chat.** See how many rows were kept and which limit truncated the result. Open **Query details** to copy the SQL or download it when it exceeds 16 KB. The download expires with the saved result.

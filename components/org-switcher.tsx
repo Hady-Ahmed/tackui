@@ -253,12 +253,6 @@ export function OrgSwitcher({ compact = false, billing = null, workspaceSwitchHr
             }} className={menuItem}>
               Members
             </Link>
-            <Link href="/app/data-sources" aria-disabled={action !== null || undefined} onClick={(event) => {
-              if (action) event.preventDefault();
-              else setOpen(false);
-            }} className={menuItem}>
-              Data sources
-            </Link>
             {canManage && (
               <Link href="/app/mcp-servers" aria-disabled={action !== null || undefined} onClick={(event) => {
                 if (action) event.preventDefault();

@@ -15,6 +15,10 @@ import { describe, expect, it } from "vitest";
 
 const css = readFileSync(new URL("./globals.css", import.meta.url), "utf8");
 
+it("places mobile chat notices below the header and behind the sidebar", () => {
+  expect(css).toMatch(/@media \(max-width: 767px\)\s*\{\s*body:has\(\[data-chat-shell\]\) #notice-stack\s*\{\s*top: 3\.5rem;\s*z-index: 30;/);
+});
+
 /** The shim block, isolated from the surrounding CopilotKit CSS notes. */
 function mobileComposerShim(): string {
   const start = css.indexOf("/* Compact mobile composer");

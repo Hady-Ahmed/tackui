@@ -82,6 +82,7 @@ from agno.tools.function import Function
 from agno.utils.log import log_error, log_warning
 
 from catalog_state import CatalogState
+from chat_images import ChatImages
 from credentials import resolve_from_deps, reset_run_credentials, set_run_credentials
 from composio_apps import (
     REQUEST_MISSION_APP_ACTION, AppSetupError, chat_app_session, is_mission_app_action, mission_app_bundle_tools,
@@ -772,9 +773,12 @@ async def _stream_component_run(
 
         confirmation_calls = []
         chat_interrupts = []
+        chat_images = ChatImages() if mission_tool_names is None else None
 
         async def observe_pauses():
             async for chunk in response_stream:
+                if chat_images is not None:
+                    chat_images.collect(chunk)
                 # A confirmation resume can emit the failed tool event and
                 # continue to the model even after the tool raises StopAgentRun.
                 if recovery is not None and recovery.uncertain:
@@ -820,6 +824,9 @@ async def _stream_component_run(
         )
         try:
             async for event in events_iter:
+                if chat_images is not None and event.type == EventType.RUN_FINISHED:
+                    for image_event in chat_images.events():
+                        yield image_event
                 if mission_tool_names is not None:
                     # Only runtime-generated events carry policy decisions.
                     if isinstance(event, CustomEvent) and event.name in (
@@ -984,8 +991,9 @@ def attach_direct_chat_route(app: FastAPI, agent_os: AgentOS) -> None:
             content = message.content
             if isinstance(content, list):
                 content = "\n".join(part.text for part in content if part.type == "text")
-            if isinstance(content, str) and content.strip():
-                history.append(Message(role=message.role, content=content))
+            images = extract_media([message])[0] if message.role == "user" else []
+            if images or (isinstance(content, str) and content.strip()):
+                history.append(Message(role=message.role, content=content or None, images=images or None))
         if not history or history[-1].role != "user":
             return run_error("DIRECT_CHAT_MESSAGE_REQUIRED", "Enter a message to continue.")
 

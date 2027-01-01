@@ -349,14 +349,24 @@ the same provider slug when the vendor toolkit is stale. `toolkits/dalle.py`
 does this for `DalleTools`: agno's stock class pins the retired
 `dall-e-3`/`dall-e-2` models, while the local class keeps the `dalle` slug,
 the `dalle_api_key` credential contract, and the single `create_image`
-function but calls current OpenAI GPT Image models, stores the returned
-base64 bytes in the process-local asset store, and returns an
-`agentos-asset://` URL for `save_artifact` to resolve. It defaults to
+function but calls current OpenAI GPT Image models. Chat displays the image
+with a preview and download backed by private object storage. A Mission
+still receives an `agentos-asset://` URL for `save_artifact` to resolve.
+The toolkit defaults to
 1024×1024 JPEG output so generated art usually stays under common
 listing-image upload budgets (Etsy rejects images over 1 MB) instead of
 blocking a mission on oversized PNGs. The stock agno class
 (and `nano_banana`, which exposes the same function set) dedupe away as
 skipped duplicates.
+
+Native Gemini image models request both text and image output. AgentOS
+also reads native image output from configured OpenRouter models and
+OpenAI Responses image-generation tool results. For an OpenAI Responses
+Direct chat, the operator can configure the provider's image generation
+tool with `request_params={"tools":[{"type":"image_generation"}]}` on a
+supported model. Reserve that request override for Direct chat where it
+owns the tool list. The image toolkit is available when a builder agent
+needs image generation alongside other tools.
 
 The toolkit count the discovery scan logs at boot (`discovery: N model
 providers, N toolkits available on this deployment`) differs by

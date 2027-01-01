@@ -481,8 +481,8 @@ conversation. An agent link loads the selected workspace agent before
 opening its composer. **All agents** opens
 an alphabetical list searchable by name and description.
 **Add agent** opens links to create an agent or browse the catalog.
-**Knowledge bases** sits alongside the agents and opens the workspace's
-document library.
+**Workspace data** sits below the workspace switcher in Chat and Missions.
+It opens the document library and lets you switch to **Data sources**.
 The **Workspace** control above the view tabs names the active workspace,
 switches workspaces, and opens **Members**. The Members page can show a
 different workspace's roster while chat keeps its active workspace. When
@@ -533,8 +533,10 @@ Switching workspaces reopens an active direct conversation, including its
 draft and model selection. During the reload, the chat view shows the
 opening state until the selected conversation is ready. Leaving an agent
 chat opens a fresh direct chat in the destination. The stream records the model selection in conversation state so the picker can restore it with
-saved history. AgentOS streams a text reply from the conversation history
-without creating an AgentOS session.
+saved history. AgentOS streams replies from the conversation history
+without creating an AgentOS session. Supported personal models receive
+image attachments when selected. Image output uses the same private
+previews and downloads as builder chat. See [Chat attachments](chat-attachments.md).
 
 ### Multi-agent switching
 
@@ -665,7 +667,9 @@ geometry (`fixed top-4 left-1/2 -translate-x-1/2 z-50`, near-full width
 capped at `max-w-xl`) laid out as a click-through flex column with a
 gap: column layout cannot overlap siblings, and `pointer-events-none`
 on the host (cards carry `pointer-events-auto`) keeps the empty band
-and the inter-card gap from intercepting the user's first click. Each
+and the inter-card gap from intercepting the user's first click. On phones
+the chat notice stack starts below the header and sits behind the open
+sidebar and its backdrop. Each
 notice keeps its own card styling, dismissal, and aria roles; a new
 viewport notice joins by wrapping its card in `<NoticeSlot>` — never
 pin a second fixed top-center geometry (the #519 checkout-cancelled

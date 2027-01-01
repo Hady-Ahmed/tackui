@@ -4,6 +4,8 @@ import { canonicalApprovalPolicy, hasBuilderPolicy } from "@/lib/tools/permissio
 import type { AbstractAgent, RunAgentInput } from "@ag-ui/client";
 import { defer, map, switchMap } from "rxjs";
 import { hasFileInput, materializeChatAttachments } from "@/lib/attachments/agent-input";
+import { deliverGeneratedImages } from "@/lib/attachments/generated-images";
+import { modelSupportsImageInput } from "@/lib/attachments/model-vision";
 import jwt from "jsonwebtoken";
 import type { AgentEntry } from "./agents.config";
 import { listAgents, resolveAgentSecret } from "./agent-store";
@@ -67,7 +69,7 @@ const RESERVED_DEP_KEY =
 export async function getAgents(request?: Request): Promise<AgentsMap> {
   const user = await getRequestUser(request ?? new Request("http://localhost"));
   if (!user) throw new Error("No agents available — not authenticated.");
-  const map = await getAgentsForUser(user);
+  const agents = await getAgentsForUser(user);
   if (DIRECT_CHAT_ENABLED) {
     const token = jwt.sign(
       { sub: user.id, scopes: ["app:direct-chat"] },
@@ -78,16 +80,22 @@ export async function getAgents(request?: Request): Promise<AgentsMap> {
       url: `${AGENTOS_BASE_URL}/direct-chat`,
       headers: { Authorization: `Bearer ${token}` },
     });
-    agent.use((input, next) => next.run({
-      ...input,
-      context: getRunContextItems().map(({ description, value }) => ({ description, value })),
-      tools: [],
-      state: {},
-      forwardedProps: {},
-    }));
-    map[DIRECT_CHAT_ID] = agent;
+    agent.use((input, next) => {
+      const resolved = {
+        ...input,
+        context: getRunContextItems().map(({ description, value }) => ({ description, value })),
+        tools: [], state: {}, forwardedProps: {},
+      };
+      const events = hasFileInput(resolved)
+        ? defer(() => materializeChatAttachments(resolved, user, DIRECT_CHAT_ID, true)).pipe(
+            switchMap(({ input, restoreClientReferences }) => next.run(input).pipe(map(restoreClientReferences))),
+          )
+        : next.run(resolved);
+      return deliverGeneratedImages(events, user, { agentId: DIRECT_CHAT_ID, threadId: input.threadId });
+    });
+    agents[DIRECT_CHAT_ID] = agent;
   }
-  return map;
+  return agents;
 }
 
 /**
@@ -369,10 +377,12 @@ function createAgent(entry: AgentEntry, user: RequestUser, approvalPolicy?: stri
         user_id: user.id,
       },
     };
-    if (!hasFileInput(resolved)) return next.run(resolved);
-    return defer(() => materializeChatAttachments(resolved, user, entry.id)).pipe(
-      switchMap(({ input, restoreClientReferences }) => next.run(input).pipe(map(restoreClientReferences))),
-    );
+    const events = hasFileInput(resolved)
+      ? defer(() => materializeChatAttachments(resolved, user, entry.id, modelSupportsImageInput(entry.requirements?.model))).pipe(
+          switchMap(({ input, restoreClientReferences }) => next.run(input).pipe(map(restoreClientReferences))),
+        )
+      : next.run(resolved);
+    return deliverGeneratedImages(events, user, { agentId: entry.id, threadId: input.threadId });
   });
   return agent;
 }

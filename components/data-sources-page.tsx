@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import Link from "next/link";
 import { BackToChat } from "@/components/back-to-chat";
+import { WorkspaceDataNav } from "@/components/workspace-data-nav";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { extractErrorMessage } from "@/components/builder/builder-config";
 import {
@@ -343,15 +344,18 @@ export function DataSourcesPage({ openCreate = false, returnTo }: { openCreate?:
 
   return (
     <main className="min-h-dvh bg-zinc-50 text-zinc-900 dark:bg-black dark:text-zinc-100">
-      <div className="mx-auto max-w-3xl space-y-6 px-4 py-6 sm:px-6 sm:py-10">
-        <div className="flex justify-end"><BackToChat href={returnTo} label={returnTo ? "Back to conversation" : undefined} /></div>
-        <header className="flex flex-wrap items-start justify-between gap-4">
+      <div className="mx-auto max-w-4xl space-y-6 px-4 py-6 sm:px-6 sm:py-10">
+        <header className="flex items-center justify-between gap-3">
+          <h1 className="text-2xl font-semibold tracking-tight">Workspace data</h1>
+          <BackToChat href={returnTo} label={returnTo ? "Back to conversation" : undefined} />
+        </header>
+        <WorkspaceDataNav current="sources" />
+        <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <h1 className="text-2xl font-semibold tracking-tight">Data sources</h1>
-            <p className={`mt-2 max-w-lg ${muted}`}>Connect workspace databases so agents can answer questions using the data those connections can read.</p>
+            <p className={`max-w-lg ${muted}`}>Connect workspace databases so agents can answer questions using the data those connections can read.</p>
           </div>
           {data?.canManage && !editor && <button ref={addButton} type="button" className={primary} onClick={() => openEditor({ kind: "connection" }, null)}>Add data source</button>}
-        </header>
+        </div>
         {error && <div role="alert" className={errorStyle}>{error} <button type="button" className="ml-1 font-semibold underline" onClick={() => void refresh()}>Refresh</button></div>}
         {notice && <p role="status" className={notice.warning
           ? "rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200"
