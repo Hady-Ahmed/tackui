@@ -156,9 +156,8 @@ function ShopAnalystPreview() {
 
   return (
     <figure className={styles.productPreview} aria-labelledby="shop-analyst-example">
-      <figcaption className={styles.previewHeader}>
-        <span id="shop-analyst-example"><DemoIcon name="chat" />Shop analyst</span>
-        <span className={styles.sampleLabel}>Sample conversation</span>
+      <figcaption id="shop-analyst-example" className={styles.previewHeader}>
+        <DemoIcon name="chat" />Shop analyst
       </figcaption>
       <div className={styles.previewConversation}>
         <div className={styles.previewMessages}>
