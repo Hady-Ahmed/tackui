@@ -21,9 +21,9 @@ import { Landing } from "@/components/landing";
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
-  title: "TackUI — Build, install, and chat with your own AI agents",
+  title: "TackUI | Chat with AI, build agents, and run Missions",
   description:
-    "Build an agent without code, install a ready-made one from the catalog, or connect your own AG-UI backend — all in one ChatGPT-style chat.",
+    "Start a chat, build agents that work with your data and apps, and give Missions goals to work on in the background. Explore TackUI in the sample shop demo.",
 };
 
 export default function RootPage() {

@@ -2,7 +2,10 @@
 
 On hosted TackUI, select **Try the demo** on the landing page to open
 `/demo`. Visitors can explore the sample workspace without signing in,
-adding an API key, or connecting a database.
+adding an API key, or connecting a database. On the landing page,
+**Try the Mission demo** opens the Mission timeline and approval directly.
+The database, knowledge base, and app examples open their corresponding
+Chat workflows.
 Signed-in users can also open **Try the demo** from their account menu
 in Chat or Missions. The same menu links to **TackUI home**. **Back to workspace**
 returns signed-in users to the app. Signed-out visitors can select

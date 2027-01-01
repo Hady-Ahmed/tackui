@@ -29,11 +29,28 @@ The full environment-variable reference lives in
 Root `app/page.tsx` is a SaaS-aware router — `SAAS_MODE` renders
 `<Landing/>` (marketing), else redirects to `/app`. Chat lives at `/app` in
 both modes. Auth pages (`/login`, `/signup`, …) stay at their paths.
-`proxy.ts` makes `/`, `/catalog`, `/demo`, `/terms`, `/privacy`, `/pricing` public
-under SaaS mode
-(auth-gated under self-host, where `/` IS the chat). `/api/billing/webhook`
+`proxy.ts` makes `/`, `/catalog`, `/apps`, `/demo`, `/terms`, `/privacy`, `/pricing`,
+and the generated branding images (`/apple-icon`, `/opengraph-image`, and
+`/twitter-image`) public under SaaS mode. Self-host mode gates these routes.
+`/api/billing/webhook`
 is bypassed by the cookie gate + per-IP rate limit (Stripe calls
 server-to-server, signature-verified).
+
+From the hosted homepage, **Start chatting** opens `/app` for signed-in
+visitors and signup for new visitors when Direct Chat is available. When
+free chat is configured, the homepage explains that visitors can use their
+own provider API key or start with the included free OpenRouter option. The
+model access note and example providers appear above the Shop analyst demo.
+The homepage lists supported database engines and knowledge base upload formats
+and links to sample workflows for databases, knowledge bases, and apps.
+The homepage, Pricing, Apps, Agent Catalog, Terms, and Privacy share a public
+header, footer, and light and dark themes. Navigation links to Pricing when
+billing is enabled. Terms and Privacy are in the footer. Homepage section
+links scroll smoothly unless the visitor prefers reduced motion.
+When the Apps catalog is configured, the app workflow shows example
+integrations and a **Browse apps** link to the public, searchable catalog.
+Selecting an app’s **Connect** action returns visitors to that app after
+signup or sign-in. **Try the Mission demo** opens the sample Mission directly.
 
 The signed-in account menu links to **Try the demo** and **TackUI home**
 in hosted mode. The menu reads the deployment mode from `/api/auth/config`.
@@ -298,33 +315,38 @@ setting `RESEND_API_KEY` + `EMAIL_FROM`. Behavior details:
 
 ## Marketing + legal pages (SaaS-only)
 
-- `components/marketing-layout.tsx` — shared header/footer for SaaS
-  marketing pages. Session-aware: calls `getCurrentUser()`, shows "Go to
-  app" for signed-in users, "Sign in" + "Sign up free" for signed-out.
-- `components/landing.tsx` + `app/page.tsx` (SaaS → `<Landing/>`) — hero
-  with radial blue glow, outcome-first gradient headline + chat mockup; a
-  "three ways to get an agent" section (build in the builder / install
-  from the catalog / connect an AG-UI backend); an agent-builder spotlight
-  section (rendered only when `AGENTOS_ENABLED` — a boot-time env check,
-  not a health probe, so a builder outage never changes the page); a
-  catalog spotlight section with an illustrative template-card mockup
-  (static examples, not live catalog data); feature
-  cards with inline SVG icons; a "for developers: bring your own backend"
-  section where the protocol, self-host, and BYOB content lives; "Built
-  on" trust strip; final CTA. Copy rule: AG-UI appears only in the hero
-  badge, built-on strip, and developer section — the selling copy is
-  written for non-technical visitors and says TackUI. CSS animations in
-  `globals.css` (`fade-in-up`, `pulse-glow`). Linear/Vercel style.
+- `components/marketing-layout.tsx` — shared, session-aware header and
+  footer for the catalog, pricing, and legal pages.
+- `components/landing.tsx` and `components/landing.module.css` — hosted
+  homepage with its own light and dark palettes, session-aware links, a
+  sample agent conversation showing a sales question and its query result,
+  a sample Mission timeline, and links to the builder demo, agent catalog,
+  or AG-UI connection guide. Direct Chat and its free option are shown when
+  configured. The homepage lists examples of supported model providers,
+  including Azure. The model picker shows the models enabled on the
+  deployment.
+  The Shop analyst types the question, shows a brief thinking state, and
+  reveals its answer and chart. The chart waits until it scrolls into view.
+  As visitors scroll, workflow rows and agent paths enter together with
+  their content, the Mission timeline arrives as a panel, and the closing
+  band's tint wipes in. Headings and actions stay in place. With reduced
+  motion enabled, the page renders directly in its final state.
+  Provider marks are bundled locally from [Lobe Icons 1.107.0](https://github.com/lobehub/lobe-icons)
+  with the MIT notice in `components/provider-logos/LICENSE.txt`.
+  The sample Mission link is available wherever the public demo is enabled.
 - `app/pricing/page.tsx` — Free/Pro/Team tier cards. The dollar amounts
   live in Stripe; the page shows feature gates only. Session-aware buttons
   ("Go to app" for signed-in users). Redirects to `/app` when
   `!BILLING_ENABLED`.
+- `app/apps/page.tsx` — public [Apps catalog](apps.md), with live search over
+  the same managed OAuth apps used in the workspace. Signed-in visitors and
+  self-hosted deployments use `/app/apps`.
 - `app/demo/page.tsx` — [Sample shop demo](sample-shop-demo.md), accessible
   from **Try the demo** with no sign-in. Redirects to `/app` when `!SAAS_MODE`.
 - `app/terms/page.tsx` + `app/privacy/page.tsx` — ToS + Privacy (SaaS
   data practices: Stripe, Resend, Better Auth, Sentry). Wrapped in
   `MarketingLayout`. Redirect to `/app` when `!SAAS_MODE`.
-- The public SaaS pages (`/`, `/catalog`, `/demo`, `/terms`, `/privacy`, `/pricing`)
+- The public SaaS pages (`/`, `/catalog`, `/apps`, `/demo`, `/terms`, `/privacy`, `/pricing`)
   use `export const dynamic = "force-dynamic"` — they read `SAAS_MODE`/
   `BILLING_ENABLED` at request time (not baked at build time).
 - `components/cookie-notice.tsx` — minimal EU cookie notice, rendered in
@@ -332,6 +354,8 @@ setting `RESEND_API_KEY` + `EMAIL_FROM`. Behavior details:
   Renders through the shared notice stack (`components/notice-stack.tsx`,
   #512), so it never overlaps another live viewport notice — e.g. the
   post-checkout `?upgraded=` banner on a first-session checkout return.
+  On the homepage the notice sits at the bottom of the viewport so the
+  top navigation remains visible.
   The shared notice band starts below the chat header on phones, with
   the sidebar and its backdrop above it. The composer keeps the bottom
   of the viewport.

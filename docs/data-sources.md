@@ -17,6 +17,12 @@ Data sources are saved workspace database connections that builder agents can re
 | SQL Server | Host, port, database, SQL login, and password. Use a direct TCP endpoint. Routing endpoints that ask the driver to reconnect to a different destination are refused. |
 | Snowflake | Organization-account identifier, database, warehouse, service username, unencrypted private key in PEM format, and optionally a role. Configure the matching public key on the Snowflake user before connecting. |
 
+The hosted homepage shows the same engine names above the sample sales chart
+link. Its logos are bundled from [Devicon 2.18.0](https://github.com/devicons/devicon)
+and [Lobe Icons 1.107.0](https://github.com/lobehub/lobe-icons). The MIT notices
+are in `components/database-logos/DEVICON-LICENSE.txt` and
+`components/provider-logos/LICENSE.txt`.
+
 Permissions on tables, views, columns, and materialized views are configured on the database. For example, grant a reporting account read access to the relevant production views. The same access applies to each workspace member who uses the source through the agent. Query results can appear in agent responses, tool details, and saved conversation history.
 
 **Edit** a source to retest settings or rotate its credential. A blank credential preserves the saved value when the settings are unchanged. Saving rechecks the connection. Removing a source invalidates future runs for agents still attached to it. An author can detach it in the builder and save the agent. Catalog publication keeps workspace connections private to the original agent.

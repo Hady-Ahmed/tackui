@@ -1,4 +1,7 @@
-export type DemoIconName = "shop" | "chat" | "mission" | "builder" | "catalog" | "arrow" | "send" | "document" | "chart" | "trend" | "search" | "image" | "mail" | "check";
+export type DemoIconName =
+  | "shop" | "chat" | "mission" | "builder" | "catalog" | "arrow" | "send"
+  | "document" | "spreadsheet" | "slides" | "code" | "chart" | "trend"
+  | "search" | "image" | "mail" | "check" | "plug";
 
 const paths: Record<DemoIconName, string> = {
   shop: "M3 9v9h14V9M2 9l2-5h12l2 5M2 9c0 2 4 2 4 0 0 2 4 2 4 0 0 2 4 2 4 0 0 2 4 2 4 0M8 18v-4h4v4",
@@ -9,12 +12,16 @@ const paths: Record<DemoIconName, string> = {
   arrow: "M4 10h11m-4-4 4 4-4 4",
   send: "M10 16V4m-5 5 5-5 5 5",
   document: "M5 2.5h7l3 3V17.5H5zM12 2.5v4h3M8 10h4m-4 3h4",
+  spreadsheet: "M3 4h14v12H3zM3 8h14M3 12h14M9 8v8",
+  slides: "M3 4h14v10H3zM10 14v3m-3 0h6M6 7h8m-8 3h5",
+  code: "m6 6-4 4 4 4m8-8 4 4-4 4M11.5 4l-3 12",
   chart: "M3 3v14h14M7 13V9m4 4V5m4 8V7",
   trend: "M3 3v14h14M6 12l4-4 3 2 4-5",
   search: "M13.5 8.5a5 5 0 1 1-10 0 5 5 0 0 1 10 0ZM12 12l4.5 4.5",
   image: "M3 4h14v12H3zM3 14l4-4 3 3 3-3 4 4M13 7h.1",
   mail: "M3 5h14v10H3zM3 5l7 6 7-6",
   check: "m4 10 4 4 8-8",
+  plug: "M6 8h8v3a4 4 0 0 1-8 0zM8 4v4m4-4v4m-2 7v3",
 };
 
 export function DemoIcon({ name, className = "size-4" }: { name: DemoIconName; className?: string }) {

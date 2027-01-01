@@ -731,11 +731,12 @@ recovery path.
 
 ## Static assets & branding
 
-- All icons use the `app/` file convention: `icon.svg` (theme-aware static
+- All icons use the `app/` file convention: `icon.svg` (static layered
   SVG favicon), `apple-icon.tsx` (generated 180×180 PNG via `next/og`),
   `opengraph-image.tsx` + `twitter-image.tsx` (generated 1200×630
-  social-share cards via `next/og`, reusing `OgCard` from
-  `lib/brand/pin.tsx`). Next.js auto-wires these into `<head>` with
+  social-share cards via `next/og`). The homepage reuses the SVG, and the
+  generated images share its geometry through `TackMark` in
+  `lib/brand/tack-mark.tsx`. Next.js auto-wires the metadata into `<head>` with
   content-hashing. `public/` is empty and only needed for static
   URL-referenced assets like `robots.txt` — if any are added later, re-add
   the `COPY --from=builder /app/public ./public` line to the Dockerfile.

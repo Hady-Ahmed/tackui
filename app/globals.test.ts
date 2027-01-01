@@ -15,6 +15,14 @@ import { describe, expect, it } from "vitest";
 
 const css = readFileSync(new URL("./globals.css", import.meta.url), "utf8");
 
+it("keeps public page navigation clear of the cookie notice", () => {
+  expect(css).toMatch(/body:has\(\[data-marketing-page\]\) #notice-stack\s*\{\s*top: auto;\s*bottom: max\(1rem, env\(safe-area-inset-bottom\)\);/);
+});
+
+it("smooths landing section links only when motion is allowed", () => {
+  expect(css).toMatch(/@media \(prefers-reduced-motion: no-preference\)\s*\{\s*html:has\(#landing-content :is\(#agents, #missions\):target\)\s*\{\s*scroll-behavior: smooth;/);
+});
+
 it("places mobile chat notices below the header and behind the sidebar", () => {
   expect(css).toMatch(/@media \(max-width: 767px\)\s*\{\s*body:has\(\[data-chat-shell\]\) #notice-stack\s*\{\s*top: 3\.5rem;\s*z-index: 30;/);
 });

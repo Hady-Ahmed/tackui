@@ -300,6 +300,8 @@ the relevant catalog listing.
   while processing, and delete confirmation. Owners and org admins get
   one **Add documents** button. It opens a choice of files, pasted text,
   or a web page, with optional chunk settings for files and text.
+  File uploads accept `.pdf`, `.csv`, `.xlsx`, `.xls`, `.docx`, `.pptx`,
+  `.json`, `.md`, and `.txt`. The hosted homepage displays the same formats.
   The panel checks the viewer's embedding key before adding documents.
   If the key is missing, the panel identifies the provider and opens
   **Manage API keys & tokens** in a new tab. **Check again** checks the key without

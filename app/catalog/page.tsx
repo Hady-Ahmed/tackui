@@ -11,6 +11,7 @@ import { getCurrentUser } from "@/lib/auth/context";
 import { authRedirectHref } from "@/lib/auth/auth-redirect";
 import { MarketingLayout } from "@/components/marketing-layout";
 import { ExpandableText } from "@/components/expandable-text";
+import styles from "@/components/marketing.module.css";
 
 /**
  * Public agent catalog — the marketing-facing list of curated agents
@@ -36,7 +37,7 @@ import { ExpandableText } from "@/components/expandable-text";
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
-  title: "Agent Catalog — TackUI",
+  title: "Agent Catalog | TackUI",
   description:
     "Ready-to-use agents, one click to add to your workspace. Cards show what they need to run.",
 };
@@ -50,38 +51,34 @@ export default async function CatalogPage() {
   ]);
 
   return (
-    <MarketingLayout>
-      <div className="py-16">
-        <h1 className="text-center text-3xl font-semibold tracking-tight sm:text-4xl">
-          The agent catalog
-        </h1>
-        <p className="mx-auto mt-2 max-w-xl text-center text-zinc-600 dark:text-zinc-400">
+    <MarketingLayout path="/catalog" signedIn={Boolean(user)}>
+      <header className={styles.pageIntro}>
+        <h1 className={styles.pageTitle}>The agent catalog</h1>
+        <p>
           Ready-to-use agents, one click to add to your workspace. Cards
           show what they need to run.
         </p>
+      </header>
 
-        {templates.length === 0 ? (
-          <p className="mt-12 text-center text-sm text-zinc-400">
-            The catalog is launching soon — sign up to get started in the
-            meantime.
-          </p>
-        ) : (
-          <div className="mx-auto mt-12 grid max-w-3xl gap-5 sm:grid-cols-2">
-            {templates.map((template) => (
-              <PublicCatalogCard
-                key={template.id}
-                entry={template}
-                signedIn={Boolean(user)}
-              />
-            ))}
-          </div>
-        )}
-
-        <p className="mt-12 text-center text-sm text-zinc-500">
-          Every agent runs on the AG-UI protocol — your workspace, your
-          conversations.
+      {templates.length === 0 ? (
+        <p className={`text-sm ${styles.muted}`}>
+          The catalog is launching soon. You can sign up now to get started.
         </p>
-      </div>
+      ) : (
+        <div className={`${styles.cardGrid} ${styles.catalogGrid}`}>
+          {templates.map((template) => (
+            <PublicCatalogCard
+              key={template.id}
+              entry={template}
+              signedIn={Boolean(user)}
+            />
+          ))}
+        </div>
+      )}
+
+      <p className={`mt-8 text-sm ${styles.muted}`}>
+        Every catalog agent runs on the AG-UI protocol.
+      </p>
     </MarketingLayout>
   );
 }
@@ -109,36 +106,36 @@ function PublicCatalogCard({
   return (
     <div
       id={entry.slug}
-      className="flex flex-col rounded-xl border border-zinc-200 bg-white p-6 dark:border-zinc-800 dark:bg-zinc-950"
+      className={styles.card}
     >
       <div className="flex items-start justify-between gap-3">
         <div className="flex min-w-0 items-start gap-3">
           {entry.icon ? (
-            <span className="text-2xl leading-none" aria-hidden="true">
+            <span className={`text-xl leading-none ${styles.listingIcon}`} aria-hidden="true">
               {entry.icon}
             </span>
           ) : (
-            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-blue-100 text-sm font-medium text-blue-700 dark:bg-blue-950 dark:text-blue-300">
+            <span className={styles.listingIcon}>
               {entry.name.charAt(0).toUpperCase()}
             </span>
           )}
           <div className="min-w-0">
-            <h2 className="font-medium text-zinc-900 dark:text-zinc-50">
+            <h2 className={styles.cardTitle}>
               {entry.name}
             </h2>
             {entry.origin === "builder" ? (
-              <p className="mt-0.5 text-xs text-zinc-400">
+              <p className={`mt-1 text-xs ${styles.muted}`}>
                 {attributionLine(entry.authorName, entry.authorOrgName)}
               </p>
             ) : (
               entry.category && (
-                <p className="mt-0.5 text-xs text-zinc-400">{entry.category}</p>
+                <p className={`mt-1 text-xs ${styles.muted}`}>{entry.category}</p>
               )
             )}
           </div>
         </div>
         {entry.origin === "platform" && entry.requiredPlan && (
-          <span className="shrink-0 rounded-full bg-blue-600 px-2 py-0.5 text-[11px] font-medium text-white">
+          <span className={styles.planBadge}>
             {entry.requiredPlan === "pro" ? "Pro" : "Team"}
           </span>
         )}
@@ -152,25 +149,25 @@ function PublicCatalogCard({
         <ExpandableText
           text={entry.tagline}
           lines={2}
-          className="mt-3 text-sm font-medium text-zinc-700 dark:text-zinc-300"
+          className="mt-4 text-sm font-medium"
         />
       )}
       {entry.description && (
         <ExpandableText
           text={entry.description}
           lines={4}
-          className="mt-2 whitespace-pre-line text-sm text-zinc-500 dark:text-zinc-400"
+          className={`mt-2 whitespace-pre-line text-sm ${styles.muted}`}
         />
       )}
 
-      <div className="mt-auto pt-4">
+      <div className={styles.cardAction}>
         {entry.origin === "platform" && entry.requiredPlan && (
           // Plain statement — no "free" promise on a gated card; the
           // plan gate is enforced in-app after signup (the 🔒 state +
           // upgrade dialog). This is installability info, not a usage
           // limit — usage limits never appear on cards; they surface on
           // the pricing page and in the run 402, not in the browsing UI.
-          <p className="mb-3 text-xs text-zinc-400">
+          <p className={`mb-3 text-xs ${styles.muted}`}>
             {`Available on the ${
               entry.requiredPlan === "pro" ? "Pro" : "Team"
             } plan`}
@@ -180,17 +177,13 @@ function PublicCatalogCard({
           // The owned-copy deal, stated where the install decision is
           // made — the card must distinguish this from the platform
           // model's managed-plugin framing.
-          <p className="mb-3 text-xs text-zinc-400">
+          <p className={`mb-3 text-xs ${styles.muted}`}>
             Your copy uses your own API keys or tokens. The recipe stays the author&apos;s.
           </p>
         )}
         <Link
           href={signedIn ? listingHref : authRedirectHref("/signup", listingHref)}
-          className={`block rounded-lg px-4 py-2 text-center text-sm font-medium transition-all active:scale-[0.98] ${
-            signedIn
-              ? "bg-zinc-900 text-white hover:bg-zinc-700 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200"
-              : "bg-blue-600 text-white hover:bg-blue-700"
-          }`}
+          className={styles.primaryAction}
         >
           {/* Uniform signed-out CTA — per-card variations ("Try it free"
               vs "Get started") read as tier signals that don't exist. */}
