@@ -243,18 +243,18 @@ function AgentPaths() {
       <div className={styles.paths}>
         {AGENTOS_ENABLED && (
           <div>
-            <h3>Build one</h3>
+            <h3><DemoIcon name="builder" className={styles.pathIcon} />Build one</h3>
             <p>Give it instructions, choose a model, and add the knowledge and tools it needs. Build it in your workspace without code.</p>
             <Link href={demoPanelHref("builder")} prefetch={false} className={styles.textLink}>Try the builder <Arrow /></Link>
           </div>
         )}
         <div>
-          <h3>Install one</h3>
+          <h3><DemoIcon name="catalog" className={styles.pathIcon} />Install one</h3>
           <p>Find a ready-made agent in the catalog and see what it needs before adding it to your workspace.</p>
           <Link href="/catalog" className={styles.textLink}>Browse the catalog <Arrow /></Link>
         </div>
         <div>
-          <h3>Connect one</h3>
+          <h3><DemoIcon name="plug" className={styles.pathIcon} />Connect one</h3>
           <p>Bring your own AG-UI backend and use it in the same chat, with streaming replies, tool activity, and saved conversations.</p>
           <a href="https://docs.ag-ui.com/quickstart/server" className={styles.textLink}>Connect an AG-UI agent <Arrow /></a>
         </div>

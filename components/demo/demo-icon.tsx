@@ -1,7 +1,7 @@
 export type DemoIconName =
   | "shop" | "chat" | "mission" | "builder" | "catalog" | "arrow" | "send"
   | "document" | "spreadsheet" | "slides" | "code" | "chart" | "trend"
-  | "search" | "image" | "mail" | "check";
+  | "search" | "image" | "mail" | "check" | "plug";
 
 const paths: Record<DemoIconName, string> = {
   shop: "M3 9v9h14V9M2 9l2-5h12l2 5M2 9c0 2 4 2 4 0 0 2 4 2 4 0 0 2 4 2 4 0 0 2 4 2 4 0M8 18v-4h4v4",
@@ -21,6 +21,7 @@ const paths: Record<DemoIconName, string> = {
   image: "M3 4h14v12H3zM3 14l4-4 3 3 3-3 4 4M13 7h.1",
   mail: "M3 5h14v10H3zM3 5l7 6 7-6",
   check: "m4 10 4 4 8-8",
+  plug: "M6 8h8v3a4 4 0 0 1-8 0zM8 4v4m4-4v4m-2 7v3",
 };
 
 export function DemoIcon({ name, className = "size-4" }: { name: DemoIconName; className?: string }) {
