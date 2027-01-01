@@ -29,11 +29,14 @@ The full environment-variable reference lives in
 Root `app/page.tsx` is a SaaS-aware router — `SAAS_MODE` renders
 `<Landing/>` (marketing), else redirects to `/app`. Chat lives at `/app` in
 both modes. Auth pages (`/login`, `/signup`, …) stay at their paths.
-`proxy.ts` makes `/`, `/catalog`, `/terms`, `/privacy`, `/pricing` public
+`proxy.ts` makes `/`, `/catalog`, `/demo`, `/terms`, `/privacy`, `/pricing` public
 under SaaS mode
 (auth-gated under self-host, where `/` IS the chat). `/api/billing/webhook`
 is bypassed by the cookie gate + per-IP rate limit (Stripe calls
 server-to-server, signature-verified).
+
+The signed-in account menu links to **Try the demo** and **TackUI home**
+in hosted mode. The menu reads the deployment mode from `/api/auth/config`.
 
 ## Deploy to Railway after application CI
 
@@ -316,10 +319,12 @@ setting `RESEND_API_KEY` + `EMAIL_FROM`. Behavior details:
   live in Stripe; the page shows feature gates only. Session-aware buttons
   ("Go to app" for signed-in users). Redirects to `/app` when
   `!BILLING_ENABLED`.
+- `app/demo/page.tsx` — [Sample shop demo](sample-shop-demo.md), accessible
+  from **Try the demo** with no sign-in. Redirects to `/app` when `!SAAS_MODE`.
 - `app/terms/page.tsx` + `app/privacy/page.tsx` — ToS + Privacy (SaaS
   data practices: Stripe, Resend, Better Auth, Sentry). Wrapped in
   `MarketingLayout`. Redirect to `/app` when `!SAAS_MODE`.
-- All 5 public SaaS pages (`/`, `/catalog`, `/terms`, `/privacy`, `/pricing`)
+- The public SaaS pages (`/`, `/catalog`, `/demo`, `/terms`, `/privacy`, `/pricing`)
   use `export const dynamic = "force-dynamic"` — they read `SAAS_MODE`/
   `BILLING_ENABLED` at request time (not baked at build time).
 - `components/cookie-notice.tsx` — minimal EU cookie notice, rendered in

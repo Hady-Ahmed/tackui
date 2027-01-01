@@ -37,6 +37,10 @@ body {
     top: 3.5rem;
     z-index: 30;
   }
+
+  body:has([data-demo-shell]) #notice-stack {
+    top: 7.75rem;
+  }
 }
 
 @media (forced-colors: none) {

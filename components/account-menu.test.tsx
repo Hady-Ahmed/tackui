@@ -25,6 +25,7 @@ const { signOut, push, refresh, sessionState, authConfig } =
     },
     authConfig: {
       authDisabled: false,
+      saasMode: false,
       user: null as { name?: string; email?: string } | null,
     },
   }));
@@ -61,6 +62,34 @@ function renderMenu() {
   render(<AccountMenu collapsed />);
   fireEvent.click(screen.getByRole("button", { name: "Ada Lovelace" }));
 }
+
+describe("AccountMenu — hosted navigation", () => {
+  beforeEach(() => {
+    sessionState.session = {
+      user: { name: "Ada Lovelace", email: "ada@example.com", role: "user" },
+    };
+    authConfig.authDisabled = false;
+    authConfig.saasMode = false;
+  });
+
+  afterEach(() => {
+    authConfig.saasMode = false;
+    cleanup();
+  });
+
+  it("links to the demo and homepage in hosted mode", () => {
+    authConfig.saasMode = true;
+    renderMenu();
+    expect(screen.getByRole("link", { name: "Try the demo" }).getAttribute("href")).toBe("/demo");
+    expect(screen.getByRole("link", { name: "TackUI home" }).getAttribute("href")).toBe("/");
+  });
+
+  it("omits hosted links for a signed-in self-hosted account", () => {
+    renderMenu();
+    expect(screen.queryByRole("link", { name: "Try the demo" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "TackUI home" })).toBeNull();
+  });
+});
 
 describe("AccountMenu — inline action failures (#583)", () => {
   beforeEach(() => {

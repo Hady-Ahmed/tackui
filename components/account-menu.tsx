@@ -304,6 +304,16 @@ export function AccountMenu({ collapsed = false }: { collapsed?: boolean } = {})
               Admin settings
             </button>
           )}
+          {config?.saasMode && (
+            <div className="my-1 border-y border-zinc-200 py-1 dark:border-zinc-800">
+              <Link href="/demo" prefetch={false} onClick={closeMenu} className={menuItem}>
+                Try the demo
+              </Link>
+              <Link href="/" prefetch={false} onClick={closeMenu} className={menuItem}>
+                TackUI home
+              </Link>
+            </div>
+          )}
           <button
             onClick={() => void signOut()}
             aria-disabled={signingOut || undefined}

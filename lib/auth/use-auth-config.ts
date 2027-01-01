@@ -14,6 +14,7 @@ export interface AuthConfig {
   oidc: boolean;
   authDisabled: boolean;
   emailVerification: boolean;
+  saasMode: boolean;
   user: AuthConfigUser | null;
 }
 
@@ -34,12 +35,12 @@ async function fetchConfig(): Promise<AuthConfig | null> {
  * Fetches /api/auth/config once per page load and caches the result in
  * module state. Use this to learn whether AUTH_DISABLED is set and, when
  * it is, to render the synthetic admin identity client-side — without
- * requiring a real Better Auth session.
+ * requiring a real Better Auth session. The deployment mode is also
+ * available for links to hosted pages.
  *
  * Components that need the session (for sign out, real user details) should
- * still use `authClient.useSession()`. This hook only answers the question
- * "am I in solo mode, and if so, who am I?". When `authDisabled` is false,
- * `user` is null and the real session should be consulted.
+ * still use `authClient.useSession()`. When `authDisabled` is false, `user`
+ * is null and the real session should be consulted.
  */
 export function useAuthConfig(): {
   config: AuthConfig | null;
