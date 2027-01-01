@@ -43,6 +43,9 @@ describe("Hosted landing page", () => {
       .toEqual(["PostgreSQL", "MySQL", "SQL Server", "Snowflake"]);
     expect(engines.querySelectorAll("img")).toHaveLength(4);
     expect(screen.getByRole("link", { name: "Ask the sample knowledge base" }).getAttribute("href")).toBe("/demo?example=returns");
+    const fileTypes = screen.getByRole("list", { name: "Supported knowledge base file types" });
+    expect(within(fileTypes).getAllByRole("listitem").map((item) => item.textContent))
+      .toEqual(["PDF", "CSV", "XLSX", "XLS", "DOCX", "PPTX", "JSON", "MD", "TXT"]);
     expect(screen.getByRole("link", { name: "Try a research and email workflow" }).getAttribute("href")).toBe("/demo?example=research");
     expect(screen.getByText(/150\+ apps through Composio/i)).toBeTruthy();
     const apps = within(screen.getByRole("list", { name: "Examples of connectable apps" }));

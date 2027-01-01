@@ -12,6 +12,7 @@ import gmailLogo from "./app-logos/gmail.svg";
 import googleDriveLogo from "./app-logos/googledrive.svg";
 import notionLogo from "./app-logos/notion.svg";
 import slackLogo from "./app-logos/slack.svg";
+import { KNOWLEDGE_ACCEPT_EXTENSIONS } from "./builder/builder-config";
 import sqlServerLogo from "./database-logos/microsoftsqlserver.svg";
 import mysqlLogo from "./database-logos/mysql.svg";
 import postgresLogo from "./database-logos/postgresql.svg";
@@ -56,6 +57,14 @@ const engineLogos = {
   snowflake: snowflakeLogo,
 } satisfies Record<DataSourceEngine, StaticImageData>;
 
+const fileTypeIcons: Partial<Record<string, DemoIconName>> = {
+  ".csv": "spreadsheet",
+  ".xlsx": "spreadsheet",
+  ".xls": "spreadsheet",
+  ".pptx": "slides",
+  ".json": "code",
+};
+
 const agentWorkflows = [
   {
     id: "data",
@@ -96,6 +105,19 @@ function DatabaseEngines() {
         <li key={engine}>
           <Image src={engineLogos[engine]} width={16} height={16} alt="" unoptimized className={styles.engineLogo} />
           {DATA_SOURCE_ENGINES[engine].label}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function KnowledgeFileTypes() {
+  return (
+    <ul className={styles.logoList} role="list" aria-label="Supported knowledge base file types">
+      {KNOWLEDGE_ACCEPT_EXTENSIONS.map((extension) => (
+        <li key={extension}>
+          <DemoIcon name={fileTypeIcons[extension] ?? "document"} className={styles.fileTypeIcon} />
+          {extension.slice(1).toUpperCase()}
         </li>
       ))}
     </ul>
@@ -319,6 +341,7 @@ export async function Landing() {
                         ? `Give agents access to ${advertisedAppCount}+ apps through Composio, as well as built-in tools and MCP servers. Choose which actions need your approval.`
                         : description}</p>
                       {id === "data" && <DatabaseEngines />}
+                      {id === "knowledge" && <KnowledgeFileTypes />}
                       {showApps && <AppExamples />}
                       <Link href={href} prefetch={false} className={styles.textLink}>{link} <Arrow /></Link>
                     </div>
