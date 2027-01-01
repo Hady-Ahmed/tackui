@@ -312,12 +312,13 @@ setting `RESEND_API_KEY` + `EMAIL_FROM`. Behavior details:
 - `components/marketing-layout.tsx` — shared, session-aware header and
   footer for the catalog, pricing, and legal pages.
 - `components/landing.tsx` and `components/landing.module.css` — hosted
-  homepage with session-aware links, a sample agent conversation showing a
-  sales question and its query result, a sample Mission timeline, and links
-  to the builder demo, agent catalog, or AG-UI connection guide. Direct Chat
-  and its free option are shown when configured. The homepage lists examples
-  of supported model providers, including Azure. The model picker shows
-  the models enabled on the deployment.
+  homepage with its own light and dark palettes, session-aware links, a
+  sample agent conversation showing a sales question and its query result,
+  a sample Mission timeline, and links to the builder demo, agent catalog,
+  or AG-UI connection guide. Direct Chat and its free option are shown when
+  configured. The homepage lists examples of supported model providers,
+  including Azure. The model picker shows the models enabled on the
+  deployment.
   The Shop analyst types the question, shows a brief thinking state, and
   reveals its answer and chart. The chart waits until it scrolls into view.
   As visitors scroll, workflow rows and agent paths enter together with
