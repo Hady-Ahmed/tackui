@@ -1,5 +1,6 @@
 import Image, { type StaticImageData } from "next/image";
 import Link from "next/link";
+import type { CSSProperties } from "react";
 import { getCurrentUser } from "@/lib/auth/context";
 import { AGENTOS_ENABLED, DIRECT_CHAT_ENABLED, DIRECT_CHAT_OPENROUTER_API_KEY } from "@/lib/config/agentos";
 import { BILLING_ENABLED } from "@/lib/config/saas";
@@ -19,7 +20,7 @@ import postgresLogo from "./database-logos/postgresql.svg";
 import snowflakeLogo from "./database-logos/snowflake.svg";
 import { DemoIcon, type DemoIconName } from "./demo/demo-icon";
 import sampleMug from "./demo/moss-glaze-mug.webp";
-import { LandingPreview } from "./landing-preview";
+import { LandingMotion } from "./landing-motion";
 import anthropicLogo from "./provider-logos/anthropic.svg";
 import azureLogo from "./provider-logos/azure-color.svg";
 import deepseekLogo from "./provider-logos/deepseek-color.svg";
@@ -146,6 +147,7 @@ function AppExamples() {
 }
 
 function ShopAnalystPreview() {
+  const question = Array.from(sampleStoreInsightsQuestion.text);
   const result = sampleAnswers[sampleStoreInsightsQuestion.id].result;
   if (!result?.rows.length) return null;
 
@@ -156,22 +158,32 @@ function ShopAnalystPreview() {
   const [leader] = rows;
 
   return (
-    <LandingPreview className={styles.productPreview} aria-labelledby="shop-analyst-example">
+    <figure className={styles.productPreview} aria-labelledby="shop-analyst-example" data-landing-motion="conversation">
       <figcaption id="shop-analyst-example" className={styles.previewHeader}>
         <DemoIcon name="chat" />Shop analyst
       </figcaption>
       <div className={styles.previewConversation}>
         <div className={styles.previewMessages}>
-          <p className={styles.prompt}>{sampleStoreInsightsQuestion.text}</p>
+          <p className={styles.prompt} data-conversation-prompt>
+            <span className={styles.promptText}>{sampleStoreInsightsQuestion.text}</span>
+            <span className={styles.promptTyping} aria-hidden="true">
+              {question.map((character, index) => (
+                <span key={index} style={{ "--character-progress": index / question.length } as CSSProperties}>{character}</span>
+              ))}
+            </span>
+          </p>
           <div className={styles.reply}>
             <Image src="/icon.svg" width={28} height={28} alt="" unoptimized />
-            <div>
+            <div className={styles.replyContent}>
+              <span className={styles.thinking} aria-hidden="true">
+                <span className={styles.thinkingDots}><i /><i /><i /></span>Thinking
+              </span>
               <p className={styles.queryStatus}><DemoIcon name="check" />Queried {result.source.toLowerCase()}</p>
-              <p><strong>{leader.product}</strong> led December sales with <strong>{currency.format(leader.revenue)}</strong> in revenue.</p>
+              <p data-conversation-answer><strong>{leader.product}</strong> led December sales with <strong>{currency.format(leader.revenue)}</strong> in revenue.</p>
             </div>
           </div>
         </div>
-        <div className={styles.chartResult} data-preview-motion-anchor>
+        <div className={styles.chartResult} data-landing-motion="chart">
           <p className={styles.chartTitle}><DemoIcon name="chart" />{result.chart?.title}</p>
           <dl className={styles.chart}>
             {rows.map(({ product, revenue }) => (
@@ -191,7 +203,7 @@ function ShopAnalystPreview() {
           </Link>
         </div>
       </div>
-    </LandingPreview>
+    </figure>
   );
 }
 
@@ -199,7 +211,7 @@ function MissionSection() {
   return (
     <section id="missions" className={styles.mission} aria-labelledby="missions-heading">
       <div className={`${styles.frame} ${styles.missionGrid}`}>
-        <div className={styles.missionCopy}>
+        <div className={styles.missionCopy} data-landing-motion>
           <h2 id="missions-heading">Give ongoing work a Mission.</h2>
           <p>Set a goal and a schedule. Your Mission keeps working in the background, reports what changed, and asks for approval when it needs you.</p>
           <p>Follow each check-in in the timeline and step in to steer, approve an action, or pause the work.</p>
@@ -207,7 +219,7 @@ function MissionSection() {
             Try the Mission demo <Arrow />
           </Link>
         </div>
-        <LandingPreview className={styles.missionPreview} aria-label="Sample shop Mission timeline">
+        <figure className={styles.missionPreview} aria-label="Sample shop Mission timeline">
           <div className={styles.missionPreviewHeader}>
             <div className={styles.missionMark}><DemoIcon name="mission" /></div>
             <div>
@@ -217,22 +229,22 @@ function MissionSection() {
             <span className={styles.schedule}>Daily · 9 AM</span>
           </div>
           <ol className={styles.timeline}>
-            <li>
+            <li data-landing-motion>
               <span className={styles.timelineMark}><DemoIcon name="check" /></span>
               <div><strong>Sales recap</strong><p>$684 in yesterday’s sales.</p></div>
             </li>
-            <li>
+            <li data-landing-motion>
               <span className={styles.timelineMark}><DemoIcon name="chart" /></span>
               <div><strong>Low stock flagged</strong><p>Only 6 moss glaze mugs left.</p></div>
             </li>
-            <li className={styles.pending} data-preview-motion-anchor>
+            <li className={styles.pending} data-landing-motion>
               <span className={styles.timelineMark}><DemoIcon name="mail" /></span>
               <div><strong>Restock request ready</strong><p>Waiting for your approval to send.</p></div>
               <Image src={sampleMug} width={48} height={48} alt="" />
             </li>
           </ol>
           <div className={styles.nextCheckIn}><span />Next check-in tomorrow at 9 AM</div>
-        </LandingPreview>
+        </figure>
       </div>
     </section>
   );
@@ -241,21 +253,21 @@ function MissionSection() {
 function AgentPaths() {
   return (
     <section id="agent-catalog" className={`${styles.frame} ${styles.agentPaths}`} aria-labelledby="agent-paths-heading">
-      <h2 id="agent-paths-heading">Get an agent your way.</h2>
+      <h2 id="agent-paths-heading" data-landing-motion>Get an agent your way.</h2>
       <div className={styles.paths}>
         {AGENTOS_ENABLED && (
-          <div>
+          <div data-landing-motion>
             <h3><DemoIcon name="builder" className={styles.pathIcon} />Build one</h3>
             <p>Give it instructions, choose a model, and add the knowledge and tools it needs. Build it in your workspace without code.</p>
             <Link href={demoPanelHref("builder")} prefetch={false} className={styles.textLink}>Try the builder <Arrow /></Link>
           </div>
         )}
-        <div>
+        <div data-landing-motion>
           <h3><DemoIcon name="catalog" className={styles.pathIcon} />Install one</h3>
           <p>Find a ready-made agent in the catalog and see what it needs before adding it to your workspace.</p>
           <Link href="/catalog" className={styles.textLink}>Browse the catalog <Arrow /></Link>
         </div>
-        <div>
+        <div data-landing-motion>
           <h3><DemoIcon name="plug" className={styles.pathIcon} />Connect one</h3>
           <p>Bring your own AG-UI backend and use it in the same chat, with streaming replies, tool activity, and saved conversations.</p>
           <a href="https://docs.ag-ui.com/quickstart/server" className={styles.textLink}>Connect an AG-UI agent <Arrow /></a>
@@ -297,9 +309,9 @@ export async function Landing() {
         </div>
       </header>
 
-      <main id="landing-content" tabIndex={-1}>
+      <LandingMotion id="landing-content" tabIndex={-1}>
         <section className={`${styles.frame} ${styles.hero}`} aria-labelledby="landing-heading">
-          <div className={styles.heroIntro}>
+          <div className={styles.heroIntro} data-landing-motion>
             <h1 id="landing-heading">{DIRECT_CHAT_ENABLED ? <>Start with a chat.<br /><span>Put AI to work.</span></> : <>Your AI agents,<br /><span>in one workspace.</span></>}</h1>
             <div className={styles.heroDetails}>
               <p>{DIRECT_CHAT_ENABLED
@@ -327,7 +339,7 @@ export async function Landing() {
 
         {AGENTOS_ENABLED && (
           <section id="agents" className={`${styles.frame} ${styles.workflows}`} aria-labelledby="workflows-heading">
-            <div className={styles.workflowIntro}>
+            <div className={styles.workflowIntro} data-landing-motion>
               <h2 id="workflows-heading">Ask your data. Act in your apps.</h2>
               <p>Connect the sources you use and choose what each agent can see and do.</p>
             </div>
@@ -335,7 +347,7 @@ export async function Landing() {
               {agentWorkflows.map(({ id, icon, title, description, link, href }) => {
                 const showApps = id === "apps" && appCatalogEnabled;
                 return (
-                  <div key={id} className={styles.workflow}>
+                  <div key={id} className={styles.workflow} data-landing-motion>
                     <DemoIcon name={icon} className={styles.workflowIcon} />
                     <div>
                       <h3>{title}</h3>
@@ -357,7 +369,7 @@ export async function Landing() {
         <MissionSection />
         <AgentPaths />
 
-        <section className={styles.closing} aria-labelledby="closing-heading">
+        <section className={styles.closing} aria-labelledby="closing-heading" data-landing-motion>
           <div className={`${styles.frame} ${styles.closingInner}`}>
             <h2 id="closing-heading">{DIRECT_CHAT_ENABLED ? "What will you work on first?" : "Open your own workspace."}</h2>
             <div className={styles.actions}>
@@ -366,7 +378,7 @@ export async function Landing() {
             </div>
           </div>
         </section>
-      </main>
+      </LandingMotion>
 
       <footer className={`${styles.frame} ${styles.footer}`}>
         <p>© {new Date().getFullYear()} TackUI</p>

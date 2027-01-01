@@ -171,6 +171,7 @@
 }
 
 .prompt {
+  position: relative;
   width: fit-content;
   max-width: min(90%, 25rem);
   margin: 0 0 1.1rem auto;
@@ -182,8 +183,10 @@
   line-height: 1.5;
 }
 
+.promptTyping, .thinking { display: none; }
 .reply { display: flex; align-items: flex-start; gap: .65rem; max-width: 29rem; font-size: clamp(.9375rem, 1.5vw, 1.0625rem); line-height: 1.5; }
 .reply img { flex: none; }
+.replyContent { position: relative; }
 .reply strong { font-weight: 680; }
 .queryStatus { margin-bottom: .35rem; color: #d2f39d; font-size: .8125rem; font-weight: 570; }
 .queryStatus svg, .chartTitle svg { flex: none; }
@@ -315,31 +318,143 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .productPreview[data-preview-motion="played"] .prompt {
-    animation: conversationArrive 380ms var(--motion-ease) 30ms backwards;
+  .productPreview {
+    --typing-time: 820ms;
+    --thinking-time: 940ms;
+    --query-start: calc(var(--typing-time) + var(--thinking-time));
   }
 
-  .productPreview[data-preview-motion="played"] .reply {
-    animation: conversationArrive 440ms var(--motion-ease) 250ms backwards;
+  .productPreview[data-landing-visible] .promptText { opacity: 0; }
+  .productPreview[data-landing-visible] .promptTyping {
+    position: absolute;
+    inset: 0;
+    display: block;
+    padding: inherit;
   }
 
-  .productPreview[data-preview-motion="played"] .queryStatus path {
-    animation: queryConfirmed 310ms var(--motion-ease) 340ms backwards;
+  .promptTyping > span {
+    --typed-at: calc(35ms + var(--character-progress) * (var(--typing-time) - 35ms));
+    position: relative;
+    animation: demoType 1ms step-end var(--typed-at) both;
   }
 
-  .productPreview[data-preview-motion="played"] .chartResult {
-    animation: conversationArrive 540ms var(--motion-ease) 450ms backwards;
+  .promptTyping > span::after {
+    position: absolute;
+    inset: .05em -.12em .05em auto;
+    width: 1.5px;
+    background: currentColor;
+    content: "";
+    opacity: 0;
+    animation: typingCaret 24ms step-end var(--typed-at);
   }
 
-  .productPreview[data-preview-motion="played"] .chartTrack > span {
-    animation: revenueReveal 600ms var(--motion-ease) calc(530ms + var(--bar-delay, 0ms)) backwards;
+  .productPreview[data-landing-visible] .thinking {
+    position: absolute;
+    top: .1rem;
+    left: 0;
+    display: flex;
+    align-items: center;
+    gap: .55rem;
+    color: #d7e3ff;
+    font-size: .875rem;
+    font-weight: 570;
+    animation: thinkingWindow var(--thinking-time) linear var(--typing-time) both;
   }
 
-  .chartRow:nth-child(2) { --bar-delay: 55ms; }
-  .chartRow:nth-child(3) { --bar-delay: 110ms; }
+  .thinkingDots { display: flex; gap: .18rem; }
+  .thinkingDots i {
+    width: .25rem;
+    height: .25rem;
+    border-radius: 50%;
+    background: currentColor;
+    animation: thinkingDot 590ms ease-in-out calc(var(--typing-time) + var(--dot-delay, 0ms)) backwards;
+  }
+  .thinkingDots i:nth-child(2) { --dot-delay: 90ms; }
+  .thinkingDots i:nth-child(3) { --dot-delay: 180ms; }
 
-  .missionPreview[data-preview-motion="played"] .pending {
-    animation: approvalArrive 650ms var(--motion-ease);
+  .productPreview[data-landing-visible] .reply img {
+    animation: demoReveal 200ms var(--motion-ease) var(--typing-time) backwards;
+  }
+
+  .productPreview[data-landing-visible] .queryStatus {
+    animation: demoReveal 230ms var(--motion-ease) var(--query-start) backwards;
+  }
+
+  .productPreview[data-landing-visible] .queryStatus path {
+    animation: queryConfirmed 290ms var(--motion-ease) var(--query-start) backwards;
+  }
+
+  .productPreview[data-landing-visible] [data-conversation-answer] {
+    animation: demoReveal 330ms var(--motion-ease) calc(var(--query-start) + 180ms) backwards;
+  }
+
+  .productPreview[data-landing-visible]:not(:has(:focus-visible)) .chartRow :is(dt, dd > span) { opacity: 0; }
+  .productPreview[data-landing-visible]:not(:has(:focus-visible)) .chartTrack > span { clip-path: inset(0 100% 0 0); }
+  .productPreview[data-answer-shown] .chartResult[data-landing-visible] .chartRow :is(dt, dd > span) {
+    animation: demoReveal 420ms var(--motion-ease) var(--row-delay, 0ms) both;
+  }
+
+  .productPreview[data-answer-shown] .chartResult[data-landing-visible] .chartTrack > span {
+    animation: revenueReveal 540ms var(--motion-ease) calc(80ms + var(--row-delay, 0ms)) both;
+  }
+
+  .chartRow:nth-child(1) { --row-delay: 60ms; }
+  .chartRow:nth-child(2) { --row-delay: 160ms; }
+  .chartRow:nth-child(3) { --row-delay: 260ms; }
+
+  .heroIntro[data-landing-visible] h1,
+  .workflowIntro[data-landing-visible],
+  .missionCopy[data-landing-visible],
+  .agentPaths h2[data-landing-visible],
+  .closing[data-landing-visible] h2 {
+    --arrive-y: .75rem;
+    animation: settleIn 690ms var(--motion-ease) backwards;
+  }
+
+  .heroIntro[data-landing-visible] .heroDetails,
+  .closing[data-landing-visible] .actions {
+    --arrive-y: .65rem;
+    animation: settleIn 630ms var(--motion-ease) 90ms backwards;
+  }
+
+  .workflow[data-landing-visible] > div {
+    --arrive-x: .6rem;
+    animation: settleIn 640ms var(--motion-ease) 55ms backwards;
+  }
+
+  .workflow[data-landing-visible] .workflowIcon,
+  .paths [data-landing-visible] .pathIcon {
+    animation: featureIconArrive 700ms var(--motion-ease) backwards;
+  }
+
+  .timeline li[data-landing-visible]:not(.pending),
+  .paths > [data-landing-visible] {
+    --arrive-y: .65rem;
+    animation: settleIn 640ms var(--motion-ease) var(--section-delay, 0ms) backwards;
+  }
+
+  .timeline li:nth-child(2), .paths > :nth-child(2) { --section-delay: 85ms; }
+  .paths > :nth-child(3) { --section-delay: 170ms; }
+
+  .paths > [data-landing-visible] { position: relative; }
+  .paths > [data-landing-visible]::before {
+    position: absolute;
+    inset: -1px 0 auto;
+    height: 1px;
+    background: var(--link);
+    content: "";
+    transform-origin: left;
+    animation: pathRule 720ms var(--motion-ease) var(--section-delay, 0ms) both;
+  }
+
+  .pending[data-landing-visible] {
+    --arrive-y: .55rem;
+    animation: settleIn 700ms var(--motion-ease) 170ms backwards,
+      approvalArrive 1120ms ease-out 170ms backwards;
+  }
+
+  .pending[data-landing-visible] .timelineMark {
+    animation: featureIconArrive 720ms var(--motion-ease) 280ms backwards;
   }
 
   .page :is(.primaryAction, .missionAction, .previewLink, .textLink) .arrow {
@@ -357,9 +472,38 @@
   }
 }
 
-@keyframes conversationArrive {
-  from { transform: translateY(7px); }
-  to { transform: translateY(0); }
+@keyframes demoType { from { opacity: 0; } to { opacity: 1; } }
+@keyframes typingCaret { from { opacity: 1; } to { opacity: 0; } }
+
+@keyframes thinkingWindow {
+  0%, 100% { opacity: 0; }
+  12%, 88% { opacity: 1; }
+}
+
+@keyframes thinkingDot {
+  0%, 100% { opacity: .5; transform: translateY(0); }
+  45% { opacity: 1; transform: translateY(-3px); }
+}
+
+@keyframes demoReveal {
+  from { opacity: 0; transform: translateY(5px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes settleIn {
+  from { transform: translate(var(--arrive-x, 0), var(--arrive-y, 0)); }
+  to { transform: translate(0, 0); }
+}
+
+@keyframes featureIconArrive {
+  from { clip-path: inset(0 38% 0 0 round .4rem); transform: translateX(-4px) scale(.94); }
+  to { clip-path: inset(0); transform: none; }
+}
+
+@keyframes pathRule {
+  0% { transform: scaleX(0); opacity: .8; }
+  55% { opacity: .7; }
+  100% { transform: scaleX(1); opacity: 0; }
 }
 
 @keyframes queryConfirmed {
@@ -373,6 +517,7 @@
 }
 
 @keyframes approvalArrive {
-  from { background-color: #fff9ed; }
-  to { background-color: #fff0cf; }
+  0% { background-color: #fffaf0; box-shadow: inset 0 0 0 1px transparent; }
+  43% { background-color: #ffdb90; box-shadow: inset 0 0 0 2px #d18b2e; }
+  100% { background-color: #fff0cf; box-shadow: inset 0 0 0 1px transparent; }
 }
