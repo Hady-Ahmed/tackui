@@ -1,0 +1,71 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, render, screen, within } from "@testing-library/react";
+import { getCurrentUser } from "@/lib/auth/context";
+import { Landing } from "./landing";
+
+const config = vi.hoisted(() => ({ agentos: true, directChat: true, freeKey: "configured" }));
+
+vi.mock("@/lib/config/agentos", () => ({
+  get AGENTOS_ENABLED() { return config.agentos; },
+  get DIRECT_CHAT_ENABLED() { return config.directChat; },
+  get DIRECT_CHAT_OPENROUTER_API_KEY() { return config.freeKey; },
+}));
+vi.mock("@/lib/config/saas", () => ({ BILLING_ENABLED: true }));
+vi.mock("@/lib/auth/context", () => ({ getCurrentUser: vi.fn() }));
+
+beforeEach(() => {
+  config.agentos = true;
+  config.directChat = true;
+  config.freeKey = "configured";
+  vi.mocked(getCurrentUser).mockResolvedValue(null);
+});
+
+afterEach(cleanup);
+
+describe("Hosted landing page", () => {
+  it("takes a new visitor to signup and opens sample workflows without signup", async () => {
+    render(await Landing());
+
+    for (const link of screen.getAllByRole("link", { name: "Start chatting" })) {
+      expect(link.getAttribute("href")).toBe("/signup");
+    }
+    expect(screen.getByRole("link", { name: "Try the demo" }).getAttribute("href")).toBe("/demo");
+    expect(screen.getByText(/free chat via openrouter/i)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Explore a sample sales chart" }).getAttribute("href")).toBe("/demo?example=products");
+    expect(screen.getByRole("link", { name: "Ask the sample knowledge base" }).getAttribute("href")).toBe("/demo?example=returns");
+    expect(screen.getByRole("link", { name: "Try a research and email workflow" }).getAttribute("href")).toBe("/demo?example=research");
+    expect(within(screen.getByRole("region", { name: /give ongoing work a mission/i }))
+      .getByRole("link", { name: "Try the Mission demo" }).getAttribute("href")).toBe("/demo?view=mission");
+  });
+
+  it("takes a signed-in visitor directly to the app", async () => {
+    vi.mocked(getCurrentUser).mockResolvedValue({ id: "u1", orgId: "o1", role: "user", name: "Ada", email: null });
+    render(await Landing());
+
+    for (const link of screen.getAllByRole("link", { name: "Start chatting" })) {
+      expect(link.getAttribute("href")).toBe("/app");
+    }
+    expect(screen.getByRole("link", { name: "Go to app" }).getAttribute("href")).toBe("/app");
+    expect(screen.queryByRole("link", { name: "Sign in" })).toBeNull();
+  });
+
+  it("shows Direct Chat without advertising keyless model access when the free option is off", async () => {
+    config.freeKey = "";
+    render(await Landing());
+
+    expect(screen.getAllByRole("link", { name: "Start chatting" })).toHaveLength(2);
+    expect(screen.queryByText(/free chat via openrouter/i)).toBeNull();
+  });
+
+  it("keeps the catalog and demo available on agent-only deployments", async () => {
+    config.agentos = false;
+    config.directChat = false;
+    render(await Landing());
+
+    expect(screen.queryByRole("link", { name: "Start chatting" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Try the builder" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Browse the catalog" }).getAttribute("href")).toBe("/catalog");
+    expect(screen.getByRole("link", { name: "Try the Mission demo" }).getAttribute("href")).toBe("/demo?view=mission");
+  });
+});
