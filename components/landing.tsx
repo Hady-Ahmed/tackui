@@ -7,12 +7,27 @@ import { demoChatHref, demoPanelHref } from "@/lib/demo/demo-location";
 import { sampleAnswers, sampleStoreInsightsQuestion } from "@/lib/demo/sample-shop";
 import { DemoIcon, type DemoIconName } from "./demo/demo-icon";
 import sampleMug from "./demo/moss-glaze-mug.webp";
+import anthropicLogo from "./provider-logos/anthropic.svg";
+import deepseekLogo from "./provider-logos/deepseek-color.svg";
+import geminiLogo from "./provider-logos/gemini-color.svg";
+import groqLogo from "./provider-logos/groq.svg";
+import openaiLogo from "./provider-logos/openai.svg";
+import openrouterLogo from "./provider-logos/openrouter.svg";
 import { ThemeToggle } from "./theme-toggle";
 import styles from "./landing.module.css";
 
 const githubHref = "https://github.com/Hady-Ahmed/tackui";
 const sampleHref = demoPanelHref("chat");
 const missionHref = demoPanelHref("mission");
+
+const modelProviders = [
+  { name: "OpenAI", logo: openaiLogo, monochrome: true },
+  { name: "Anthropic", logo: anthropicLogo, monochrome: true },
+  { name: "Google Gemini", logo: geminiLogo, monochrome: false },
+  { name: "DeepSeek", logo: deepseekLogo, monochrome: false },
+  { name: "Groq", logo: groqLogo, monochrome: true },
+  { name: "OpenRouter", logo: openrouterLogo, monochrome: true },
+];
 
 const agentWorkflows = [
   {
@@ -169,6 +184,9 @@ export async function Landing() {
   const user = await getCurrentUser();
   const appHref = user ? "/app" : "/signup";
   const startLabel = DIRECT_CHAT_ENABLED ? "Start chatting" : user ? "Open workspace" : "Get started";
+  const modelAccessNote = DIRECT_CHAT_OPENROUTER_API_KEY
+    ? "Connect your own API key from a supported provider, or start free with OpenRouter."
+    : "Connect your own API key from a supported model provider.";
 
   return (
     <div className={styles.page}>
@@ -205,9 +223,17 @@ export async function Landing() {
                 <Link href={appHref} className={styles.primaryAction}>{startLabel} <Arrow /></Link>
                 <Link href={sampleHref} prefetch={false} className={styles.secondaryAction}>Try the demo</Link>
               </div>
-              <p className={styles.heroNote}>{DIRECT_CHAT_ENABLED && DIRECT_CHAT_OPENROUTER_API_KEY
-                ? "Connect your own API key from a supported provider, or start free with OpenRouter."
-                : "Explore the sample shop without an account."}</p>
+              <p className={styles.heroNote}>{DIRECT_CHAT_ENABLED ? modelAccessNote : "Explore the sample shop without an account."}</p>
+              {DIRECT_CHAT_ENABLED && (
+                <ul className={styles.providerList} role="list" aria-label="Examples of supported model providers">
+                  {modelProviders.map(({ name, logo, monochrome }) => (
+                    <li key={name}>
+                      <Image src={logo} width={16} height={16} alt="" unoptimized className={monochrome ? styles.monochromeLogo : undefined} />
+                      {name}
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
           </div>
           <ShopAnalystPreview />

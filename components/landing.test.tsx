@@ -32,6 +32,9 @@ describe("Hosted landing page", () => {
     }
     expect(screen.getByRole("link", { name: "Try the demo" }).getAttribute("href")).toBe("/demo");
     expect(screen.getByText("Connect your own API key from a supported provider, or start free with OpenRouter.")).toBeTruthy();
+    const providers = within(screen.getByRole("list", { name: "Examples of supported model providers" }));
+    expect(providers.getAllByRole("listitem").map((item) => item.textContent))
+      .toEqual(["OpenAI", "Anthropic", "Google Gemini", "DeepSeek", "Groq", "OpenRouter"]);
     expect(screen.getByRole("link", { name: "Explore a sample sales chart" }).getAttribute("href")).toBe("/demo?example=products");
     expect(screen.getByRole("link", { name: "Ask the sample knowledge base" }).getAttribute("href")).toBe("/demo?example=returns");
     expect(screen.getByRole("link", { name: "Try a research and email workflow" }).getAttribute("href")).toBe("/demo?example=research");
@@ -67,6 +70,8 @@ describe("Hosted landing page", () => {
 
     expect(screen.getAllByRole("link", { name: "Start chatting" })).toHaveLength(2);
     expect(screen.queryByText(/start free with OpenRouter/i)).toBeNull();
+    expect(screen.getByText("Connect your own API key from a supported model provider.")).toBeTruthy();
+    expect(screen.getByRole("list", { name: "Examples of supported model providers" })).toBeTruthy();
   });
 
   it("keeps the catalog and demo available on agent-only deployments", async () => {
@@ -75,6 +80,7 @@ describe("Hosted landing page", () => {
     render(await Landing());
 
     expect(screen.queryByRole("link", { name: "Start chatting" })).toBeNull();
+    expect(screen.queryByRole("list", { name: "Examples of supported model providers" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Try the builder" })).toBeNull();
     expect(screen.getByRole("link", { name: "Browse the catalog" }).getAttribute("href")).toBe("/catalog");
     expect(screen.getByRole("link", { name: "Try the Mission demo" }).getAttribute("href")).toBe("/demo?view=mission");
