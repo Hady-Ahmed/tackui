@@ -349,6 +349,8 @@ setting `RESEND_API_KEY` + `EMAIL_FROM`. Behavior details:
   Renders through the shared notice stack (`components/notice-stack.tsx`,
   #512), so it never overlaps another live viewport notice — e.g. the
   post-checkout `?upgraded=` banner on a first-session checkout return.
+  On the homepage the notice sits at the bottom of the viewport so the
+  top navigation remains visible.
   The shared notice band starts below the chat header on phones, with
   the sidebar and its backdrop above it. The composer keeps the bottom
   of the viewport.

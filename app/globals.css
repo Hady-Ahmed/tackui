@@ -30,6 +30,12 @@ body {
   font-family: var(--font-geist-sans), var(--font-arabic), Arial, Helvetica, sans-serif;
 }
 
+/* Keep the landing page navigation visible on the first visit. */
+body:has(#landing-content) #notice-stack {
+  top: auto;
+  bottom: max(1rem, env(safe-area-inset-bottom));
+}
+
 @media (max-width: 767px) {
   body:has([data-chat-shell]) #notice-stack {
     top: 3.5rem;
