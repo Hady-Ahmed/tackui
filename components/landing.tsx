@@ -41,7 +41,7 @@ const modelProviders = [
   { name: "DeepSeek", logo: deepseekLogo, monochrome: false },
   { name: "Groq", logo: groqLogo, monochrome: true },
   { name: "OpenRouter", logo: openrouterLogo, monochrome: true },
-  { name: "Azure", logo: azureLogo, monochrome: false, requiresSetup: true },
+  { name: "Azure", logo: azureLogo, monochrome: false },
 ];
 
 const featuredApps = [
@@ -312,10 +312,10 @@ export async function Landing() {
               <p className={styles.heroNote}>{DIRECT_CHAT_ENABLED ? modelAccessNote : "Explore the sample shop without an account."}</p>
               {DIRECT_CHAT_ENABLED && (
                 <ul className={styles.logoList} role="list" aria-label="Examples of supported model providers">
-                  {modelProviders.map(({ name, logo, monochrome, requiresSetup }) => (
-                    <li key={name} className={requiresSetup ? styles.providerSetup : undefined}>
+                  {modelProviders.map(({ name, logo, monochrome }) => (
+                    <li key={name}>
                       <Image src={logo} width={16} height={16} alt="" unoptimized className={monochrome ? styles.monochromeLogo : undefined} />
-                      {name}{requiresSetup && " (admin setup)"}
+                      {name}
                     </li>
                   ))}
                 </ul>
