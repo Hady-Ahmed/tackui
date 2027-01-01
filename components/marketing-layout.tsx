@@ -56,7 +56,7 @@ export function MarketingLayout({
           {BILLING_ENABLED && <Link href="/pricing" aria-current={path === "/pricing" ? "page" : undefined}>Pricing</Link>}
           <Link href="/terms" aria-current={path === "/terms" ? "page" : undefined}>Terms</Link>
           <Link href="/privacy" aria-current={path === "/privacy" ? "page" : undefined}>Privacy</Link>
-          <a href="https://github.com/Hady-Ahmed/tackui">Self-host on GitHub</a>
+          <a href="https://github.com/Hady-Ahmed/tackui">GitHub</a>
         </nav>
       </footer>
     </div>
