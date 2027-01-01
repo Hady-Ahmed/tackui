@@ -1,6 +1,7 @@
 import Image, { type StaticImageData } from "next/image";
 import Link from "next/link";
 import type { CSSProperties } from "react";
+import tackLogo from "@/app/icon.svg";
 import { getCurrentUser } from "@/lib/auth/context";
 import { AGENTOS_ENABLED, DIRECT_CHAT_ENABLED, DIRECT_CHAT_OPENROUTER_API_KEY } from "@/lib/config/agentos";
 import { BILLING_ENABLED } from "@/lib/config/saas";
@@ -173,7 +174,7 @@ function ShopAnalystPreview() {
             </span>
           </p>
           <div className={styles.reply}>
-            <Image src="/icon.svg" width={28} height={28} alt="" unoptimized />
+            <Image src={tackLogo} width={28} height={28} alt="" unoptimized />
             <div className={styles.replyContent}>
               <span className={styles.thinking} aria-hidden="true">
                 <span className={styles.thinkingDots}><i /><i /><i /></span>Thinking
@@ -292,7 +293,7 @@ export async function Landing() {
       <header className={styles.header}>
         <div className={`${styles.frame} ${styles.headerInner}`}>
           <Link href="/" className={styles.brand}>
-            <Image src="/icon.svg" width={30} height={30} alt="" unoptimized />
+            <Image src={tackLogo} width={30} height={30} alt="" unoptimized />
             TackUI
           </Link>
           <nav aria-label="Main navigation" className={styles.nav}>

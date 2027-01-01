@@ -29,9 +29,10 @@ The full environment-variable reference lives in
 Root `app/page.tsx` is a SaaS-aware router — `SAAS_MODE` renders
 `<Landing/>` (marketing), else redirects to `/app`. Chat lives at `/app` in
 both modes. Auth pages (`/login`, `/signup`, …) stay at their paths.
-`proxy.ts` makes `/`, `/catalog`, `/apps`, `/demo`, `/terms`, `/privacy`, `/pricing` public
-under SaaS mode
-(auth-gated under self-host, where `/` IS the chat). `/api/billing/webhook`
+`proxy.ts` makes `/`, `/catalog`, `/apps`, `/demo`, `/terms`, `/privacy`, `/pricing`,
+and the generated branding images (`/apple-icon`, `/opengraph-image`, and
+`/twitter-image`) public under SaaS mode. Self-host mode gates these routes.
+`/api/billing/webhook`
 is bypassed by the cookie gate + per-IP rate limit (Stripe calls
 server-to-server, signature-verified).
 

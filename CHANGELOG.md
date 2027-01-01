@@ -4,6 +4,7 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+- **Changed: Refresh the TackUI logo.** A flat split tack appears on the homepage, in browser tabs, on Apple home screens, and in link previews.
 - **Changed: Start with Chat on the TackUI homepage.** See an animated Shop analyst example, check supported database engines and knowledge base upload formats, explore example model providers and app integrations, and try sample workflows. Search the public Apps catalog and select **Connect** to sign in or create an account, then return to the selected app.
 - **Added: Try TackUI in a Sample shop.** Explore charts, SQL, and CSV, search a knowledge base, try a research-to-email workflow and image generation, try a daily store manager Mission, and explore Builder and Catalog without setting up an account or API key. Open the demo from the landing page or the signed-in account menu.
 - **Fixed: Keep the sidebar button accessible on a first mobile visit.** Notices appear below the chat header.
