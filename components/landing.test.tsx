@@ -75,7 +75,7 @@ describe("Hosted landing page", () => {
 
     const example = within(screen.getByRole("figure", { name: "Shop analyst" }));
     expect(example.getByText("Which products drove the most revenue in December?")).toBeTruthy();
-    expect(example.getByText("Queried sample shop sales")).toBeTruthy();
+    expect(example.getByText("Queried shop sales")).toBeTruthy();
     expect(example.getByText("December revenue by product")).toBeTruthy();
     expect(example.getAllByText("$4,700")).toHaveLength(2);
     expect(example.getByRole("link", { name: "Try this query" }).getAttribute("href")).toBe("/demo?example=products");

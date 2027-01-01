@@ -179,7 +179,7 @@ function ShopAnalystPreview() {
               <span className={styles.thinking} aria-hidden="true">
                 <span className={styles.thinkingDots}><i /><i /><i /></span>Thinking
               </span>
-              <p className={styles.queryStatus}><DemoIcon name="check" />Queried {result.source.toLowerCase()}</p>
+              <p className={styles.queryStatus}><DemoIcon name="check" />Queried shop sales</p>
               <p data-conversation-answer><strong>{leader.product}</strong> led December sales with <strong>{currency.format(leader.revenue)}</strong> in revenue.</p>
             </div>
           </div>
@@ -223,10 +223,7 @@ function MissionSection() {
         <figure className={styles.missionPreview} aria-label="Sample shop Mission timeline" data-landing-motion data-landing-entrance>
           <div className={styles.missionPreviewHeader}>
             <div className={styles.missionMark}><DemoIcon name="mission" /></div>
-            <div>
-              <p>Sample Mission</p>
-              <strong>Manage my store</strong>
-            </div>
+            <strong>Manage my store</strong>
             <span className={styles.schedule}>Daily · 9 AM</span>
           </div>
           <ol className={styles.timeline}>

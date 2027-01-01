@@ -251,7 +251,6 @@
 .mission .missionAction:focus-visible { outline-color: var(--mission-ink); }
 .missionPreview { padding: clamp(1rem, 2.65vw, 1.75rem); border-radius: 1rem; background: var(--paper); color: var(--ink); }
 .missionPreviewHeader { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; }
-.missionPreviewHeader p { color: var(--muted); font-size: .75rem; }
 .missionPreviewHeader strong { font-size: 1.1rem; font-weight: 660; letter-spacing: -.02em; }
 .missionMark { display: grid; width: 2.25rem; height: 2.25rem; place-items: center; border-radius: .65rem; background: var(--tint); color: var(--link); }
 .schedule { margin-left: auto; color: var(--muted); font-size: .75rem; white-space: nowrap; }
