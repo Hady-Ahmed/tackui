@@ -11,7 +11,9 @@ export const metadata: Metadata = {
   description: "Try sales charts, knowledge search, research, image generation, and a recurring Mission in TackUI’s sample workspace. No account required.",
 };
 
-export default async function DemoPage({ searchParams }: PageProps<"/demo">) {
+export default async function DemoPage({ searchParams }: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
   if (!SAAS_MODE) redirect("/app");
   return <SampleShopDemo location={getDemoLocation(await searchParams)} />;
 }
