@@ -185,7 +185,7 @@ export async function Landing() {
   const appHref = user ? "/app" : "/signup";
   const startLabel = DIRECT_CHAT_ENABLED ? "Start chatting" : user ? "Open workspace" : "Get started";
   const modelAccessNote = DIRECT_CHAT_OPENROUTER_API_KEY
-    ? "Connect your own API key from a supported provider, or start free with OpenRouter."
+    ? "Bring your own API key or start with the included free OpenRouter option."
     : "Connect your own API key from a supported model provider.";
 
   return (
