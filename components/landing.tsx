@@ -20,6 +20,7 @@ import snowflakeLogo from "./database-logos/snowflake.svg";
 import { DemoIcon, type DemoIconName } from "./demo/demo-icon";
 import sampleMug from "./demo/moss-glaze-mug.webp";
 import anthropicLogo from "./provider-logos/anthropic.svg";
+import azureLogo from "./provider-logos/azure-color.svg";
 import deepseekLogo from "./provider-logos/deepseek-color.svg";
 import geminiLogo from "./provider-logos/gemini-color.svg";
 import groqLogo from "./provider-logos/groq.svg";
@@ -40,6 +41,7 @@ const modelProviders = [
   { name: "DeepSeek", logo: deepseekLogo, monochrome: false },
   { name: "Groq", logo: groqLogo, monochrome: true },
   { name: "OpenRouter", logo: openrouterLogo, monochrome: true },
+  { name: "Azure", logo: azureLogo, monochrome: false, requiresSetup: true },
 ];
 
 const featuredApps = [
@@ -310,10 +312,10 @@ export async function Landing() {
               <p className={styles.heroNote}>{DIRECT_CHAT_ENABLED ? modelAccessNote : "Explore the sample shop without an account."}</p>
               {DIRECT_CHAT_ENABLED && (
                 <ul className={styles.logoList} role="list" aria-label="Examples of supported model providers">
-                  {modelProviders.map(({ name, logo, monochrome }) => (
-                    <li key={name}>
+                  {modelProviders.map(({ name, logo, monochrome, requiresSetup }) => (
+                    <li key={name} className={requiresSetup ? styles.providerSetup : undefined}>
                       <Image src={logo} width={16} height={16} alt="" unoptimized className={monochrome ? styles.monochromeLogo : undefined} />
-                      {name}
+                      {name}{requiresSetup && " (admin setup)"}
                     </li>
                   ))}
                 </ul>

@@ -36,7 +36,7 @@ describe("Hosted landing page", () => {
     expect(screen.getByText("Bring your own API key or start with the included free OpenRouter option.")).toBeTruthy();
     const providers = within(screen.getByRole("list", { name: "Examples of supported model providers" }));
     expect(providers.getAllByRole("listitem").map((item) => item.textContent))
-      .toEqual(["OpenAI", "Anthropic", "Google Gemini", "DeepSeek", "Groq", "OpenRouter"]);
+      .toEqual(["OpenAI", "Anthropic", "Google Gemini", "DeepSeek", "Groq", "OpenRouter", "Azure (admin setup)"]);
     expect(screen.getByRole("link", { name: "Explore a sample sales chart" }).getAttribute("href")).toBe("/demo?example=products");
     const engines = screen.getByRole("list", { name: "Supported database engines" });
     expect(within(engines).getAllByRole("listitem").map((item) => item.textContent))

@@ -129,6 +129,11 @@
 }
 
 @container (max-width: 32rem) {
+  .heroDetails .logoList { display: grid; grid-template-columns: repeat(4, max-content); }
+  .providerSetup { grid-column: span 2; }
+}
+
+@container (max-width: 22rem) {
   .heroDetails .logoList { display: grid; grid-template-columns: repeat(3, max-content); }
 }
 

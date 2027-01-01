@@ -316,8 +316,8 @@ setting `RESEND_API_KEY` + `EMAIL_FROM`. Behavior details:
   sales question and its query result, a sample Mission timeline, and links
   to the builder demo, agent catalog, or AG-UI connection guide. Direct Chat
   and its free option are shown when configured. The homepage lists examples
-  of supported model providers. The model picker shows the models enabled
-  on the deployment.
+  of supported model providers, with Azure marked as requiring admin setup.
+  The model picker shows the models enabled on the deployment.
   Provider marks are bundled locally from [Lobe Icons 1.107.0](https://github.com/lobehub/lobe-icons)
   with the MIT notice in `components/provider-logos/LICENSE.txt`.
   The sample Mission link is available wherever the public demo is enabled.

@@ -1262,6 +1262,16 @@ service-specific requirement automatically. A previously saved Azure key
 stays in its original entry. To use either of the new entries, save the
 correct key there.
 
+For self-hosted Azure OpenAI, set `AZURE_OPENAI_ENDPOINT` in the
+AgentOS service environment. For Claude on Microsoft Foundry, set
+`ANTHROPIC_FOUNDRY_BASE_URL` to the resource's Anthropic endpoint.
+In Docker Compose, pass these variables to the `agent-builder` service
+through an override. In **Admin → Models**, use **Add custom ID** under the
+appropriate provider and enter the Azure deployment name. The endpoint
+lives in the service environment because the catalog's inline attribute
+syntax does not accept URLs. Runners save the matching resource key in
+**API keys & tokens**.
+
 - **Catalog — derived, never hardcoded** (`lib/credentials/
   catalog.ts`): the provider list comes from the agent builder service at
   request time. LLM credential providers come from the distinct
