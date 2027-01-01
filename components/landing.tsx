@@ -4,7 +4,7 @@ import { getCurrentUser } from "@/lib/auth/context";
 import { AGENTOS_ENABLED, DIRECT_CHAT_ENABLED, DIRECT_CHAT_OPENROUTER_API_KEY } from "@/lib/config/agentos";
 import { BILLING_ENABLED } from "@/lib/config/saas";
 import { demoChatHref, demoPanelHref } from "@/lib/demo/demo-location";
-import { sampleAnswers } from "@/lib/demo/sample-shop";
+import { sampleAnswers, sampleStoreInsightsQuestion } from "@/lib/demo/sample-shop";
 import { DemoIcon, type DemoIconName } from "./demo/demo-icon";
 import sampleMug from "./demo/moss-glaze-mug.webp";
 import { ThemeToggle } from "./theme-toggle";
@@ -44,47 +44,54 @@ function Arrow() {
   return <DemoIcon name="arrow" className={styles.arrow} />;
 }
 
-function ChatPreview() {
-  return (
-    <div className={styles.chatPreview}>
-      <div className={styles.previewLabel}><DemoIcon name="chat" />{DIRECT_CHAT_ENABLED ? "Direct chat" : "Agent chat"}</div>
-      <p className={styles.prompt}>Help me write a short announcement for our spring collection.</p>
-      <div className={styles.reply}>
-        <Image src="/icon.svg" width={25} height={25} alt="" unoptimized />
-        <p>Spring just landed. Meet our new collection of everyday pieces, from hand-glazed mugs to soft linen for your table.</p>
-      </div>
-    </div>
-  );
-}
+function ShopAnalystPreview() {
+  const result = sampleAnswers[sampleStoreInsightsQuestion.id].result;
+  if (!result?.rows.length) return null;
 
-function SalesPreview() {
-  const rows = sampleAnswers.products.result?.rows.slice(0, 3).map((row) => ({
+  const rows = result.rows.slice(0, 3).map((row) => ({
     product: String(row.product),
     revenue: Number(row.revenue_usd),
-  })) ?? [];
-  const topRevenue = rows[0]?.revenue ?? 1;
+  }));
+  const [leader] = rows;
 
   return (
-    <div className={styles.salesPreview}>
-      <div className={styles.previewLabel}><DemoIcon name="chart" />Shop analyst <span>Sample data</span></div>
-      <p className={styles.chartTitle}>December revenue by product</p>
-      <dl className={styles.chart}>
-        {rows.map(({ product, revenue }) => (
-          <div key={product} className={styles.chartRow}>
-            <dt>{product}</dt>
-            <dd>
-              <div aria-hidden="true" className={styles.chartTrack}>
-                <span style={{ width: `${revenue / topRevenue * 100}%` }} />
-              </div>
-              <span>{currency.format(revenue)}</span>
-            </dd>
+    <figure className={styles.productPreview} aria-labelledby="shop-analyst-example">
+      <figcaption className={styles.previewHeader}>
+        <span id="shop-analyst-example"><DemoIcon name="chat" />Shop analyst</span>
+        <span className={styles.sampleLabel}>Sample conversation</span>
+      </figcaption>
+      <div className={styles.previewConversation}>
+        <div className={styles.previewMessages}>
+          <p className={styles.prompt}>{sampleStoreInsightsQuestion.text}</p>
+          <div className={styles.reply}>
+            <Image src="/icon.svg" width={28} height={28} alt="" unoptimized />
+            <div>
+              <p className={styles.queryStatus}><DemoIcon name="check" />Queried {result.source.toLowerCase()}</p>
+              <p><strong>{leader.product}</strong> led December sales with <strong>{currency.format(leader.revenue)}</strong> in revenue.</p>
+            </div>
           </div>
-        ))}
-      </dl>
-      <Link href={demoChatHref("products")} prefetch={false} className={styles.previewLink}>
-        Try the query <Arrow />
-      </Link>
-    </div>
+        </div>
+        <div className={styles.chartResult}>
+          <p className={styles.chartTitle}><DemoIcon name="chart" />{result.chart?.title}</p>
+          <dl className={styles.chart}>
+            {rows.map(({ product, revenue }) => (
+              <div key={product} className={styles.chartRow}>
+                <dt>{product}</dt>
+                <dd>
+                  <div aria-hidden="true" className={styles.chartTrack}>
+                    <span style={{ width: `${leader.revenue > 0 ? revenue / leader.revenue * 100 : 0}%` }} />
+                  </div>
+                  <span>{currency.format(revenue)}</span>
+                </dd>
+              </div>
+            ))}
+          </dl>
+          <Link href={demoChatHref(sampleStoreInsightsQuestion.id)} prefetch={false} className={styles.previewLink}>
+            Try this query <Arrow />
+          </Link>
+        </div>
+      </div>
+    </figure>
   );
 }
 
@@ -203,10 +210,7 @@ export async function Landing() {
                 : "Explore the sample shop without an account."}</p>
             </div>
           </div>
-          <figure className={styles.productPreview} aria-label="Example conversations in TackUI">
-            <ChatPreview />
-            <SalesPreview />
-          </figure>
+          <ShopAnalystPreview />
         </section>
 
         {AGENTOS_ENABLED && (

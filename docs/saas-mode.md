@@ -306,9 +306,10 @@ setting `RESEND_API_KEY` + `EMAIL_FROM`. Behavior details:
 - `components/marketing-layout.tsx` — shared, session-aware header and
   footer for the catalog, pricing, and legal pages.
 - `components/landing.tsx` and `components/landing.module.css` — hosted
-  homepage with session-aware links, a Direct Chat example, guided agent
-  workflows, a sample Mission timeline, and links to build, install, or
-  connect agents. Direct Chat and its free option are shown when configured.
+  homepage with session-aware links, a sample agent conversation showing a
+  sales question and its query result, a sample Mission timeline, and links
+  to build, install, or connect agents. Direct Chat and its free option are
+  shown when configured.
   The sample Mission link is available wherever the public demo is enabled.
 - `app/pricing/page.tsx` — Free/Pro/Team tier cards. The dollar amounts
   live in Stripe; the page shows feature gates only. Session-aware buttons

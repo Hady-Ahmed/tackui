@@ -50,6 +50,17 @@ describe("Hosted landing page", () => {
     expect(screen.queryByRole("link", { name: "Sign in" })).toBeNull();
   });
 
+  it("shows the sample shop question and query result in the same conversation", async () => {
+    render(await Landing());
+
+    const example = within(screen.getByRole("figure", { name: "Shop analyst" }));
+    expect(example.getByText("Which products drove the most revenue in December?")).toBeTruthy();
+    expect(example.getByText("Queried sample shop sales")).toBeTruthy();
+    expect(example.getByText("December revenue by product")).toBeTruthy();
+    expect(example.getAllByText("$4,700")).toHaveLength(2);
+    expect(example.getByRole("link", { name: "Try this query" }).getAttribute("href")).toBe("/demo?example=products");
+  });
+
   it("shows Direct Chat without advertising keyless model access when the free option is off", async () => {
     config.freeKey = "";
     render(await Landing());

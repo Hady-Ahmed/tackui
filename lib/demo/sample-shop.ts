@@ -1,7 +1,14 @@
 import type { QueryResult } from "@/lib/tools/query-result";
 
+export const sampleStoreInsightsQuestion = {
+  id: "products",
+  label: "Store insights",
+  description: "Find your best sellers in an interactive chart. Export the data or inspect the SQL.",
+  text: "Which products drove the most revenue in December?",
+} as const;
+
 export const sampleQuestions = [
-  { id: "products", label: "Store insights", description: "Find your best sellers in an interactive chart. Export the data or inspect the SQL.", text: "Which products drove the most revenue in December?" },
+  sampleStoreInsightsQuestion,
   { id: "weekly", label: "Weekly trends", description: "Compare collections over time and zoom in on the weeks that matter.", text: "Show weekly revenue by collection." },
   { id: "returns", label: "Search your documents", description: "Get answers from your own knowledge base, with the source attached.", text: "Can a customer return a personalized order?" },
   { id: "research", label: "Research & email", description: "Search the web, read the sources, and turn the findings into an email you can review.", text: "Research how to pitch our moss glaze mug and draft a launch note for the shop team." },
