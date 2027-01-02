@@ -255,6 +255,16 @@ for content mutations, `kbMutate` for registry writes).
 | `PUT/DELETE/GET /api/agents/[id]/knowledge/attachment` | The explicit attach/switch/detach + the attached-KB resolve, which also answers the viewer's curation bit and the owner's display name (`{kb, canCurate, kbOwnerName}` — `canCurate` server-derived from the same predicate `resolveCuratedKb` gates on (the builder form uses it for the document link); `kbOwnerName` is the KB owner's display name resolved from the Better Auth `"user"` table, #414 — the publish dialog's read-only owner line names them; null covers legacy no-owner rows and unresolvable ids, and the raw id never leaves the server). Author-only (agent-edit semantics); the lifecycle is above. |
 | `GET /api/agents/[id]/knowledge/config` + `GET /api/knowledge/config` | The capability signal's two read-only proxies (the deployment-wide embedder answer; member-readable, no author gate). The deployment-level route accepts `?includeKey=1` to report the embedding provider label and whether the viewer has saved its key. It returns no credential values. |
 
+## Citations in Chat
+
+When an attached agent cites a passage retrieved for its current reply,
+the Sources panel shows the retrieved document name and excerpt, plus a
+page or section when the index supplies it. Citations follow the same
+workspace read policy as the knowledge base. TackUI checks that workspace
+and corpus for both live citation delivery and conversation replay. If the
+corpus is no longer available, the saved reply remains readable and its
+citation excerpt is hidden.
+
 ## The `/knowledge` management page
 
 KBs are resources in their own right — the page manages them SOLO, and

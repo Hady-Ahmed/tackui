@@ -1,3 +1,4 @@
+import { isCitationEvent, validateCitationEvent, withoutCitationMessages } from "@/lib/chat/citation-events";
 import {
   AgentRunner,
   finalizeRunEvents,
@@ -1302,7 +1303,7 @@ export class PostgresAgentRunner extends AgentRunner {
               const runStartedEvent = processedEvent as RunStartedEvent;
               if (!runStartedEvent.input) {
                 const sanitizedMessages = input.messages
-                  ? input.messages.filter(
+                  ? withoutCitationMessages(input.messages).filter(
                       (message) => !historicMessageIds.has(message.id),
                     )
                   : undefined;
@@ -1547,6 +1548,12 @@ export class PostgresAgentRunner extends AgentRunner {
         : [];
       let insertedDecisions = false;
       for (const event of run.events) {
+        if (isCitationEvent(event)) {
+          const origin = thread?.agentId === DIRECT_CHAT_ID ? "direct" : "builder";
+          const validated = await validateCitationEvent(event, origin, viewer?.orgId);
+          if (validated) allHistoricEvents.push(validated);
+          continue;
+        }
         allHistoricEvents.push(event);
         if (event.type === EventType.RUN_STARTED && !insertedDecisions) {
           allHistoricEvents.push(...decisions);
@@ -1769,7 +1776,7 @@ export class PostgresAgentRunner extends AgentRunner {
 
   getThreadEvents(threadId: string): BaseEvent[] {
     if (!this.canReadThread(threadId)) return [];
-    return this.eventsCache.get(threadId) ?? [];
+    return (this.eventsCache.get(threadId) ?? []).filter((event) => !isCitationEvent(event));
   }
 
   getThreadState(threadId: string): Record<string, unknown> | null {
@@ -2062,7 +2069,9 @@ export class PostgresAgentRunner extends AgentRunner {
     const compactedEvents = compactEvents(events).map((event) =>
       redactReservedEvent(event as { input?: { context?: unknown } }, reserved) as BaseEvent,
     );
-    const safeInput = redactReservedContext(input as { context?: unknown }, reserved) as RunAgentInput;
+    const safeInput = redactReservedContext({
+      ...input, messages: withoutCitationMessages(input.messages ?? []),
+    }, reserved) as RunAgentInput;
     // The INSERT is conditional on the deleted_threads tombstone's
     // absence — one atomic statement, so a delete that committed before
     // this statement starts is honored even when the in-memory marker
@@ -2383,7 +2392,7 @@ export class PostgresAgentRunner extends AgentRunner {
 
     const agentId = request.agent.agentId ?? "default";
     const agentMessages = (request.agent as unknown as { messages?: Message[] }).messages;
-    const messages = agentMessages && withoutApprovalMessages(agentMessages);
+    const messages = agentMessages && withoutCitationMessages(withoutApprovalMessages(agentMessages));
     const userId = getRunnerUser()?.id ?? null;
     const orgId = getRunnerUser()?.orgId ?? null;
 

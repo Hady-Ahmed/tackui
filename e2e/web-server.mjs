@@ -299,7 +299,7 @@ async function main() {
     "-e", `POSTGRES_PASSWORD=${pgPassword}`,
     "-e", "POSTGRES_DB=tackui_e2e",
     "-p", `127.0.0.1:${pgPort}:5432`,
-    "postgres:16-alpine",
+    missionStack ? "pgvector/pgvector:pg16" : "postgres:16-alpine",
   ]);
   startReaper();
   const dbUrl = `postgres://postgres:${pgPassword}@127.0.0.1:${pgPort}/tackui_e2e`;

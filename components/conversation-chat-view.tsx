@@ -3,13 +3,14 @@
 import { useEffect, useState, type ComponentProps } from "react";
 import { CopilotChat, CopilotChatAttachmentRenderer, CopilotChatUserMessage, type CopilotChatReasoningMessage } from "@copilotkit/react-core/v2";
 import { attachmentId } from "@/lib/attachments/parts";
+import { ChatCitationProvider, CitationMarkdown } from "./chat-citations";
 import { ImagePreview } from "./image-preview";
 import { ConversationRunPendingContext } from "./tools/saved-query-result";
 import { ChatToolCallsView } from "./tools/tool-renders";
 
 const OPENING_DELAY_MS = 200;
 const reasoningMessage = { header: ReasoningHeader, toggle: ReasoningDetails };
-const assistantMessage = { toolCallsView: ChatToolCallsView };
+const assistantMessage = { toolCallsView: ChatToolCallsView, markdownRenderer: CitationMarkdown };
 const userMessage = Object.assign(ChatUserMessage, CopilotChatUserMessage);
 const chatMessageView = { reasoningMessage, assistantMessage, userMessage };
 const replayMessageView = {
@@ -115,11 +116,13 @@ export function OpeningConversation() {
 export function ConversationChatView(props: ComponentProps<typeof CopilotChat.View>) {
   return (
     <ConversationRunPendingContext.Provider value={Boolean(props.isRunning || props.isConnecting)}>
-      <CopilotChat.View
-        {...props}
-        connectingIndicator={OpeningConversation}
-        messageView={props.isConnecting ? replayMessageView : props.messageView ?? chatMessageView}
-      />
+      <ChatCitationProvider messages={props.messages}>
+        <CopilotChat.View
+          {...props}
+          connectingIndicator={OpeningConversation}
+          messageView={props.isConnecting ? replayMessageView : props.messageView ?? chatMessageView}
+        />
+      </ChatCitationProvider>
     </ConversationRunPendingContext.Provider>
   );
 }

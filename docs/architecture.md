@@ -538,6 +538,28 @@ without creating an AgentOS session. Supported personal models receive
 image attachments when selected. Image output uses the same private
 previews and downloads as builder chat. See [Chat attachments](chat-attachments.md).
 
+Direct Chat offers automatic web search by default. The globe by the
+composer toggles it for subsequent turns and saves the setting in the
+browser across Direct chats and reloads. The run gate forwards the
+validated setting to AgentOS for that turn.
+
+### Reply citations
+
+Direct Chat web results and retrieved workspace knowledge passages use the
+same inline citation renderer and Sources panel. Hover or focus a label
+for a short preview, then activate it to open the full excerpt. Web
+sources can open the original page. Knowledge sources identify the
+document and show page or section information when available.
+
+AgentOS gives each retrieved source an opaque ID for the current turn. A
+citation uses that ID in an internal Markdown link. AgentOS emits source
+metadata only when the assistant text cites a source from that turn, and
+binds the metadata to the assistant message ID. The runtime validates
+those events before streaming or saving them and checks workspace access
+again on replay. An unknown ID renders without a citation. See
+[Knowledge bases](knowledge-bases.md#citations-in-chat) for the access
+rules.
+
 ### Multi-agent switching
 
 `chat-shell.tsx` keys the CopilotKit chat by agent and thread and clears the

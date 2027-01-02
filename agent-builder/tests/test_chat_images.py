@@ -6,6 +6,7 @@ from agno.media import Image
 from agno.run.agent import RunCompletedEvent, RunContentEvent, ToolCallCompletedEvent
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+import pytest
 
 from chat_images import ChatImages, ResponsesImageOutput, native_image_attrs
 import dispatcher
@@ -54,13 +55,17 @@ def test_responses_parses_final_image_without_relabeling_as_function_call():
     assert tool is existing_tool
 
 
-def test_direct_chat_delivers_uploaded_bytes_and_returns_generated_image(monkeypatch):
+@pytest.mark.parametrize("web_search", [True, False])
+def test_direct_chat_delivers_uploaded_bytes_and_returns_generated_image(monkeypatch, web_search):
     class FixtureModel:
         platform_provider_slug = "google-gemini"
 
     class FixtureAgent:
-        def __init__(self, model):
+        def __init__(self, model, tools, instructions, tool_call_limit):
             self.model = model
+            assert bool(tools) is web_search
+            assert bool(instructions) is web_search
+            assert tool_call_limit == (dispatcher.MAX_CALLS if web_search else None)
 
         async def arun(self, **kwargs):
             (message,) = kwargs["input"]
@@ -94,6 +99,7 @@ def test_direct_chat_delivers_uploaded_bytes_and_returns_generated_image(monkeyp
         "context": [
             {"description": dispatcher.DIRECT_CHAT_MODEL_CONTEXT, "value": json.dumps({"provider": provider, "id": model})},
             {"description": "google_api_key", "value": "fixture-only"},
+            *([] if web_search else [{"description": dispatcher.WEB_SEARCH_CONTEXT, "value": "false"}]),
         ],
     })
     assert response.status_code == 200

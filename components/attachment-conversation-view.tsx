@@ -21,6 +21,7 @@ type DraftFile = { id: string; file: File; url: string };
 type ViewProps = ComponentProps<typeof CopilotChat.View>;
 type ComposerControls = {
   actions?: ReactNode;
+  showHint?: boolean;
   allowAttachments: boolean;
   draft: DraftFile[];
   sending: boolean;
@@ -146,6 +147,7 @@ function AttachmentComposer(props: ComponentProps<typeof CopilotChatInput>) {
       )}
       <CopilotChatInput
         {...props}
+        showDisclaimer={controls?.showHint ?? props.showDisclaimer}
         data-composer-actions={controls?.actions ? "" : undefined}
         onAddFile={controls?.sending ? undefined : props.onAddFile}
         onSubmitMessage={controls?.sending ? undefined : props.onSubmitMessage}
@@ -162,6 +164,7 @@ export function AttachmentConversationView({
   allowImages = true,
   beforeSubmit,
   composerActions,
+  showComposerHint,
   draftModel,
   onRestoreDraftModel,
   ...props
@@ -170,6 +173,7 @@ export function AttachmentConversationView({
   allowImages?: boolean;
   beforeSubmit?: () => boolean;
   composerActions?: ReactNode;
+  showComposerHint?: boolean;
   draftModel?: string;
   onRestoreDraftModel?: (model: string) => void;
 }) {
@@ -404,7 +408,7 @@ export function AttachmentConversationView({
         event.currentTarget.value = "";
       }} />
       <Controls.Provider value={{
-        actions: composerActions, allowAttachments, draft, sending, progress, error,
+        actions: composerActions, showHint: showComposerHint, allowAttachments, draft, sending, progress, error,
         cancel: () => transfer.current?.abort(), remove, submit: send,
       }}>
         <ConversationChatView

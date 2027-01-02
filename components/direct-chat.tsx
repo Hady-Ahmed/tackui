@@ -1,10 +1,11 @@
 "use client";
 
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
-import { useAgent, useCopilotKit, UseAgentUpdate } from "@copilotkit/react-core/v2";
+import { useAgent, useCopilotKit, useRenderTool, UseAgentUpdate } from "@copilotkit/react-core/v2";
 import {
-  DIRECT_CHAT_FREE_MODEL, DIRECT_CHAT_FREE_MODEL_LABEL, DIRECT_CHAT_ID, DIRECT_CHAT_MODEL_CONTEXT,
+  DIRECT_CHAT_FREE_MODEL, DIRECT_CHAT_FREE_MODEL_LABEL, DIRECT_CHAT_ID, DIRECT_CHAT_MODEL_CONTEXT, DIRECT_CHAT_WEB_SEARCH_CONTEXT, DIRECT_CHAT_WEB_SEARCH_TOOL,
 } from "@/lib/agents/direct-chat";
+import { z } from "zod";
 import type { CredentialCatalogEntry } from "@/lib/credentials/catalog";
 import { fieldForDepKey, providerForDepKey } from "@/lib/credentials/dep-keys";
 import { prettifyProviderLabel } from "@/lib/credentials/label";
@@ -32,6 +33,17 @@ const Setup = createContext<{
   saved: (credential: Credential) => void;
 } | null>(null);
 
+const webSearchResult = z.object({ results: z.array(z.unknown()) });
+const WEB_SEARCH_STORAGE = "tackui.directChat.webSearch";
+
+function readWebSearch() {
+  try {
+    return localStorage.getItem(WEB_SEARCH_STORAGE) !== "false";
+  } catch {
+    return true;
+  }
+}
+
 const controlClass = "rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-sm text-zinc-800 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100";
 const composerControlClass = "max-w-[min(16rem,62vw)] truncate min-h-11 rounded-lg px-2 text-xs font-medium text-zinc-700 hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-blue-600 disabled:opacity-60 sm:max-w-[min(11rem,36vw)] sm:text-sm md:min-h-9 dark:text-zinc-200 dark:hover:bg-zinc-700";
 const modelValue = ({ id, provider }: Pick<Model, "id" | "provider">) => JSON.stringify({ id, provider });
@@ -46,6 +58,25 @@ export function DirectChatSetup({ children, keyRequired, clearKeyError }: {
   const [catalog, setCatalog] = useState<Catalog>();
   const [error, setError] = useState(false);
   const [attempt, setAttempt] = useState(0);
+
+  useRenderTool({
+    name: DIRECT_CHAT_WEB_SEARCH_TOOL,
+    parameters: z.unknown(),
+    group: false,
+    render: ({ status, result }) => {
+      const running = status === "inProgress" || status === "executing";
+      let data = result;
+      if (typeof result === "string") {
+        try { data = JSON.parse(result); } catch { data = undefined; }
+      }
+      const completed = webSearchResult.safeParse(data).success;
+      return (
+        <div role={running ? "status" : undefined} className="my-2 text-sm text-zinc-600 dark:text-zinc-400">
+          {running ? "Searching the web…" : completed ? "Searched the web" : "Web search couldn’t complete."}
+        </div>
+      );
+    },
+  }, [DIRECT_CHAT_ID]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -94,10 +125,23 @@ export function DirectChatSetup({ children, keyRequired, clearKeyError }: {
   );
 }
 
+function WebSearchHint() {
+  return <p className="mx-auto max-w-3xl px-4 py-3 text-center text-xs text-zinc-600 dark:text-zinc-400">
+    Direct Chat can search the web and cite its sources. Try asking ‘What’s new in the latest Next.js release?’
+  </p>;
+}
+
+function WebSearchOffHint() {
+  return <p className="mx-auto max-w-3xl px-4 py-3 text-center text-xs text-zinc-600 dark:text-zinc-400">
+    Automatic web search is off. Use the globe button to turn it back on.
+  </p>;
+}
+
 export function DirectChatView(props: ComponentProps<typeof AttachmentConversationView>) {
   const setup = useContext(Setup);
   const { copilotkit } = useCopilotKit();
   const { agent } = useAgent({ agentId: DIRECT_CHAT_ID, updates: [UseAgentUpdate.OnStateChanged] });
+  const [webSearch, setWebSearch] = useState(readWebSearch);
   const [selection, setSelection] = useState<string>();
   const [dialog, setDialog] = useState<"models" | "keys" | null>(null);
   const personalModels = setup?.catalog?.models ?? [];
@@ -115,6 +159,31 @@ export function DirectChatView(props: ComponentProps<typeof AttachmentConversati
     const id = copilotkit.addContext({ description: DIRECT_CHAT_MODEL_CONTEXT, value, agentIds: [DIRECT_CHAT_ID] });
     return () => copilotkit.removeContext(id);
   }, [copilotkit, value]);
+
+  useLayoutEffect(() => {
+    const id = copilotkit.addContext({
+      description: DIRECT_CHAT_WEB_SEARCH_CONTEXT, value: String(webSearch), agentIds: [DIRECT_CHAT_ID],
+    });
+    return () => copilotkit.removeContext(id);
+  }, [copilotkit, webSearch]);
+
+  useEffect(() => {
+    function syncSearch(event: StorageEvent) {
+      if (event.key === WEB_SEARCH_STORAGE || event.key === null) setWebSearch(readWebSearch());
+    }
+    window.addEventListener("storage", syncSearch);
+    return () => window.removeEventListener("storage", syncSearch);
+  }, []);
+
+  function toggleWebSearch() {
+    const enabled = !webSearch;
+    setWebSearch(enabled);
+    try {
+      localStorage.setItem(WEB_SEARCH_STORAGE, String(enabled));
+    } catch {
+      // The setting remains available for this conversation if storage is blocked.
+    }
+  }
 
   if (!setup) return null;
   const { catalog, error, retry, keyRequired, clearKeyError, saved } = setup;
@@ -138,54 +207,73 @@ export function DirectChatView(props: ComponentProps<typeof AttachmentConversati
         allowImages={modelSupportsImageInput(chosenPersonalModel)}
         draftModel={value}
         onRestoreDraftModel={setSelection}
+        disclaimer={webSearch ? WebSearchHint : WebSearchOffHint}
+        showComposerHint={!props.isConnecting && !props.messages?.length}
         composerActions={
-          !chosen ? (
-            error ? (
-              <button type="button" className={composerControlClass} onClick={retry} title="Couldn’t load direct chat models">
-                Retry models
-              </button>
-            ) : (
-              <span role="status" className={`${composerControlClass} flex items-center`}>
-                {catalog ? "No models available" : "Loading models…"}
-              </span>
-            )
-          ) : hasPersonalModel || catalog?.freeAvailable ? (
-            <>
-              <button
-                type="button"
-                aria-label={`Chat model, ${chosenPersonalModel
-                  ? `${chosenPersonalModel.id}, ${prettifyProviderLabel(chosenPersonalModel.provider)}`
-                  : chosenLabel}`}
-                title={chosenLabel}
-                aria-haspopup="dialog"
-                className={`${composerControlClass} flex min-w-0 cursor-pointer items-center gap-1.5`}
-                disabled={props.isRunning || props.isConnecting}
-                onClick={() => setDialog("models")}
-              >
-                <span className="truncate">
-                  {chosenPersonalModel?.id ?? DIRECT_CHAT_FREE_MODEL_LABEL}
-                </span>
-                <svg aria-hidden="true" viewBox="0 0 16 16" className="size-3 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.5">
-                  <path d="m4 6 4 4 4-4" />
-                </svg>
-              </button>
-              {!hasPersonalModel && providerOptions.length > 0 && (
-                <button type="button" className={`${composerControlClass} shrink-0 whitespace-nowrap`}
-                  onClick={() => setDialog("keys")}>
-                  Add API key
-                </button>
-              )}
-            </>
-          ) : (
+          <>
             <button
               type="button"
-              aria-label="Add an API key to use models"
-              className={composerControlClass}
-              onClick={() => setDialog("keys")}
+              aria-label="Automatic web search"
+              aria-pressed={webSearch}
+              title={`Automatic web search: ${webSearch ? "On" : "Off"}`}
+              onClick={toggleWebSearch}
+              className={`${composerControlClass} inline-flex shrink-0 cursor-pointer items-center gap-1 px-1.5 aria-pressed:text-blue-700 dark:aria-pressed:text-blue-300`}
             >
-              Add API key
+              <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.4" className="size-4 shrink-0">
+                <circle cx="10" cy="10" r="7.3" />
+                <ellipse cx="10" cy="10" rx="3.1" ry="7.3" />
+                <path d="M2.7 10h14.6" />
+              </svg>
+              <span>{webSearch ? "On" : "Off"}</span>
             </button>
-          )
+            {!chosen ? (
+              error ? (
+                <button type="button" className={composerControlClass} onClick={retry} title="Couldn’t load direct chat models">
+                  Retry models
+                </button>
+              ) : (
+                <span role="status" className={`${composerControlClass} flex items-center`}>
+                  {catalog ? "No models available" : "Loading models…"}
+                </span>
+              )
+            ) : hasPersonalModel || catalog?.freeAvailable ? (
+              <>
+                <button
+                  type="button"
+                  aria-label={`Chat model, ${chosenPersonalModel
+                    ? `${chosenPersonalModel.id}, ${prettifyProviderLabel(chosenPersonalModel.provider)}`
+                    : chosenLabel}`}
+                  title={chosenLabel}
+                  aria-haspopup="dialog"
+                  className={`${composerControlClass} flex min-w-0 cursor-pointer items-center gap-1.5`}
+                  disabled={props.isRunning || props.isConnecting}
+                  onClick={() => setDialog("models")}
+                >
+                  <span className="truncate">
+                    {chosenPersonalModel?.id ?? DIRECT_CHAT_FREE_MODEL_LABEL}
+                  </span>
+                  <svg aria-hidden="true" viewBox="0 0 16 16" className="size-3 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.5">
+                    <path d="m4 6 4 4 4-4" />
+                  </svg>
+                </button>
+                {!hasPersonalModel && providerOptions.length > 0 && (
+                  <button type="button" className={`${composerControlClass} shrink-0 whitespace-nowrap`}
+                    onClick={() => setDialog("keys")}>
+                    Add API key
+                  </button>
+                )}
+              </>
+            ) : (
+              <button
+                type="button"
+                aria-label="Add an API key to use models"
+                className={composerControlClass}
+                onClick={() => setDialog("keys")}
+              >
+                Add API key
+              </button>
+            )}
+          </>
         }
         beforeSubmit={() => {
           if (!chosen) return false;

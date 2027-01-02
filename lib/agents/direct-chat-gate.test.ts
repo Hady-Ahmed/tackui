@@ -6,7 +6,7 @@ import { checkDirectChatRun } from "./direct-chat-gate";
 import { consumeFreeRouterQuota } from "@/lib/ratelimit/free-router-quota";
 import { FREE_ROUTER_LIMIT_REACHED } from "./free-router";
 import {
-  DIRECT_CHAT_FREE_MODEL, DIRECT_CHAT_FREE_UNAVAILABLE, DIRECT_CHAT_KEY_REQUIRED, DIRECT_CHAT_MODEL_CONTEXT,
+  DIRECT_CHAT_FREE_MODEL, DIRECT_CHAT_FREE_UNAVAILABLE, DIRECT_CHAT_KEY_REQUIRED, DIRECT_CHAT_MODEL_CONTEXT, DIRECT_CHAT_WEB_SEARCH_CONTEXT,
 } from "./direct-chat";
 
 const config = vi.hoisted(() => ({ key: "" }));
@@ -51,6 +51,7 @@ describe("checkDirectChatRun", () => {
     expect(result.response).toBeNull();
     expect(result.platformKeyRun).toBe(false);
     expect(result.contextItems).toEqual([
+      { description: DIRECT_CHAT_WEB_SEARCH_CONTEXT, value: "true", secret: false },
       { ...requestModel(), secret: false },
       { description: "openai_api_key", value: "saved-key" },
     ]);
@@ -67,6 +68,7 @@ describe("checkDirectChatRun", () => {
       freeRouterRun: true,
       platformKeyRun: false,
       contextItems: [
+        { description: DIRECT_CHAT_WEB_SEARCH_CONTEXT, value: "true", secret: false },
         { ...context, secret: false },
         { description: "direct_chat_openrouter_api_key", value: "operator-key" },
       ],
@@ -138,4 +140,14 @@ describe("consumeFreeRouterQuota", () => {
     expect(await limited?.json()).toMatchObject({ code: FREE_ROUTER_LIMIT_REACHED });
     expect(consumeFreeRouterQuota("another-user")).toBeNull();
   });
+});
+
+it("honors a single explicit off setting and rejects conflicting or malformed settings", async () => {
+  const setting = { description: DIRECT_CHAT_WEB_SEARCH_CONTEXT, value: "false" };
+  const result = await checkDirectChatRun(user, runRequest([requestModel(), setting]));
+  expect(result.contextItems).toContainEqual({ ...setting, secret: false });
+  for (const entries of [[setting, setting], [{ ...setting, value: "0" }]]) {
+    const invalid = await checkDirectChatRun(user, runRequest([requestModel(), ...entries]));
+    expect(invalid.response?.status).toBe(400);
+  }
 });

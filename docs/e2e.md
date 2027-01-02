@@ -55,6 +55,14 @@ through API keys & tokens. Each loopback Azure endpoint accepts its own key
 and rejects the other endpoint’s key in Chat and Missions. The harness
 uses disposable credentials and local receivers.
 
+The same harness runs `citations.spec.ts` on desktop Chromium and an
+emulated Pixel 7. It tests Direct Chat through the Free via OpenRouter,
+OpenAI Chat and Claude adapters using loopback provider responses and a
+DuckDuckGo HTML fixture. For knowledge it uploads a document, embeds it
+through the fixture API, and retrieves actual passages from PostgreSQL
+with pgvector. The spec covers source previews, keyboard and touch
+activation, reload, an invalid citation ID, and a workspace access denial.
+
 This variant uses app port 3991, AgentOS port 3996, and provider port 3997.
 The overrides are `E2E_APP_PORT`, `E2E_AGENTOS_PORT`, and
 `E2E_MISSION_PROVIDER_PORT`. The shared email catcher port is 3998

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { gunzipSync } from "node:zlib";
@@ -78,6 +79,56 @@ const matrixSenders = {
   },
 };
 
+function citationReply(request, response, body) {
+  const latest = body.messages?.findLast((message) => message.role === "user" &&
+    (typeof message.content === "string" || Array.isArray(message.content) && message.content.some((part) => part.type === "text")));
+  const prompt = typeof latest?.content === "string" ? latest.content : latest?.content.find((part) => part.type === "text")?.text;
+  if (!prompt?.startsWith("Citation fixture:")) return false;
+
+  const last = body.messages.at(-1);
+  const claude = request.url.startsWith("/v1/messages");
+  const free = request.url.startsWith("/openrouter/");
+  const credential = request.headers["x-api-key"] ?? request.headers.authorization?.replace(/^Bearer /, "");
+  if (credential !== (free ? "e2e-openrouter-free-key" : MODEL_KEY)) throw new Error("Invalid citation fixture credential");
+  const offered = (body.tools ?? []).map((tool) => tool.name ?? tool.function?.name);
+  const knowledge = prompt.includes("knowledge");
+  const tool = knowledge ? "search_knowledge_base" : "search_direct_chat_web";
+  const toolResult = claude ? last?.content?.find((part) => part.type === "tool_result")?.content
+    : last?.role === "tool" ? last.content : undefined;
+  if (prompt.includes("reject") && offered.includes(tool)) {
+    json(response, 400, { error: { message: "This model does not support tool calling", type: "invalid_request_error" } });
+    return true;
+  }
+  if (!toolResult && offered.includes(tool) && !prompt.includes("ordinary")) {
+    const args = { query: knowledge ? "shipping cutoff" : prompt.includes("failure") ? "fixture failure" : "fixture release" };
+    const toolCallId = `cite_${randomUUID()}`;
+    if (claude) {
+      claudeCompletion(response, { type: "tool_use", id: toolCallId, name: tool, input: {} }, [
+        { type: "input_json_delta", partial_json: JSON.stringify(args) },
+      ], "tool_use", body.model);
+    } else {
+      toolCall(response, toolCallId, tool, args, body.model);
+    }
+    return true;
+  }
+
+  const id = JSON.stringify(toolResult ?? "").match(/[a-f0-9]{16}/)?.[0];
+  const answer = toolResult
+    ? id
+      ? `${knowledge ? "The shipping cutoff is 2 p.m." : "The release has a new feature."} [Source](#tackui-source-${id}) [Invented source](#tackui-source-0000000000000000)`
+      : "The search did not provide sources."
+    : offered.includes(tool) ? "An ordinary reply." : "A reply without web search.";
+  if (claude) {
+    claudeCompletion(response, { type: "text", text: "" }, [{ type: "text_delta", text: answer }], "end_turn", body.model);
+  } else {
+    const send = startCompletion(response, body.model);
+    send({ role: "assistant", content: answer });
+    send({}, "stop");
+    response.end("data: [DONE]\n\n");
+  }
+  return true;
+}
+
 const REPORT_CALL_ID = "call_e2e_report";
 
 /** Test doubles at the provider HTTP boundary. The worker and dispatcher
@@ -129,6 +180,24 @@ export async function startProviderFixture() {
         }
         return json(response, 200, { jsonrpc: "2.0", id: rpc.id, error: { code: -32601, message: "Unknown tool or method" } });
       }
+      if (request.method === "POST" && request.url === "/duckduckgo") {
+        const query = new URLSearchParams(await readBody(request)).get("q");
+        await new Promise((resolve) => setTimeout(resolve, 650));
+        if (query === "fixture failure") return response.writeHead(503).end();
+        response.writeHead(200, { "Content-Type": "text/html" });
+        return response.end('<div class="body"><h2>Release Notes</h2><a href="https://docs.example.com/releases">This release adds a new feature.</a></div>');
+      }
+      if (request.method === "POST" && request.url === "/v1/embeddings") {
+        if (request.headers.authorization !== `Bearer ${MODEL_KEY}`) return json(response, 401, {});
+        const { input, model } = JSON.parse(await readBody(request));
+        if (model !== "text-embedding-3-small") throw new Error("Expected the fixture embedding model");
+        const count = Array.isArray(input) && typeof input[0] === "string" ? input.length : 1;
+        const embedding = Array.from({ length: 1536 }, (_, index) => index === 0 ? 1 : 0);
+        return json(response, 200, {
+          object: "list", model, usage: { prompt_tokens: 1, total_tokens: 1 },
+          data: Array.from({ length: count }, (_, index) => ({ object: "embedding", index, embedding })),
+        });
+      }
       if (request.method === "GET" && request.url === "/provider-matrix") {
         return json(response, 200, providerMatrix);
       }
@@ -147,6 +216,7 @@ export async function startProviderFixture() {
       const modelPost = request.method === "POST" &&
         /^\/(v1\/|azure\/|foundry\/|openrouter\/|gemini\/|groq\/|deepseek\/)/.test(request.url);
       const modelBody = modelPost ? await readBody(request) : "";
+      if (modelBody && citationReply(request, response, JSON.parse(modelBody))) return;
       if (modelPost && handleProviderMatrix({
         request, response, raw: modelBody, senders: matrixSenders, history: providerMatrix, json,
       })) return;

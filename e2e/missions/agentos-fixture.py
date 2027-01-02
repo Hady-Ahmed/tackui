@@ -6,10 +6,12 @@ from pathlib import Path
 
 import httpx
 import httpx2
+from ddgs.engines.duckduckgo import Duckduckgo
 
 root = Path.cwd()
 sys.path.insert(0, str(root))
 fixture = httpx.URL(os.environ["E2E_PROVIDER_URL"])
+Duckduckgo.search_url = f"{fixture}/duckduckgo"
 prefixes = {"openrouter.ai": b"/openrouter", "api.deepseek.com": b"/deepseek"}
 def route_provider(send):
     async def fixture_send(self, request, *args, **kwargs):
