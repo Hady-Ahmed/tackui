@@ -234,6 +234,11 @@ no Docker required, no cleanup between runs (see `vitest.config.mjs`).
   zod schema strips undeclared fields on EVERY write AND read (the
   round-trip test pins it), so removing the field silently drops the
   contract and the run gate never fires. See docs/agent-builder.md.
+- **Reply citations are server-owned AG-UI events.** Accept them only
+  from the Direct Chat or builder dispatcher. Keep them out of client
+  run inputs and synchronous thread snapshots. Recheck current
+  workspace access to the knowledge corpus on replay before returning
+  a saved excerpt. See docs/architecture.md → "Reply citations".
 - **Connection-backed toolkits are gated by `requirements.tools[].connection`,
   and the zod schema strips undeclared fields** — the marker travels
   discovery → `/api/tools` → `buildRequirements` → the agent snapshot → the

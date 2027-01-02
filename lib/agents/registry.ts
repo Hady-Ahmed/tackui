@@ -22,6 +22,7 @@ import { getRequestUser } from "@/lib/auth/context";
 import type { RequestUser } from "@/lib/auth/request-context";
 import { getRunContextItems, getReservedDepKeys } from "@/lib/auth/request-context";
 import { fetchGuardedRedirects, UnsafeUrlError } from "@/lib/net/safe-fetch";
+import { guardCitationEvents, withoutCitationMessages } from "@/lib/chat/citation-events";
 import { DIRECT_CHAT_ID } from "./direct-chat";
 import { logError } from "@/lib/log/error";
 import {
@@ -83,6 +84,7 @@ export async function getAgents(request?: Request): Promise<AgentsMap> {
     agent.use((input, next) => {
       const resolved = {
         ...input,
+        ...(input.messages && { messages: withoutCitationMessages(input.messages) }),
         context: getRunContextItems().map(({ description, value }) => ({ description, value })),
         tools: [], state: {}, forwardedProps: {},
       };
@@ -91,7 +93,7 @@ export async function getAgents(request?: Request): Promise<AgentsMap> {
             switchMap(({ input, restoreClientReferences }) => next.run(input).pipe(map(restoreClientReferences))),
           )
         : next.run(resolved);
-      return deliverGeneratedImages(events, user, { agentId: DIRECT_CHAT_ID, threadId: input.threadId });
+      return deliverGeneratedImages(guardCitationEvents(events, "direct"), user, { agentId: DIRECT_CHAT_ID, threadId: input.threadId });
     });
     agents[DIRECT_CHAT_ID] = agent;
   }
@@ -364,6 +366,7 @@ function createAgent(entry: AgentEntry, user: RequestUser, approvalPolicy?: stri
 
     const resolved = {
       ...input,
+      ...(input.messages && { messages: withoutCitationMessages(input.messages) }),
       context: [
         ...clientContext,
         // Strip internal redaction metadata before the AG-UI wire.
@@ -382,7 +385,8 @@ function createAgent(entry: AgentEntry, user: RequestUser, approvalPolicy?: stri
           switchMap(({ input, restoreClientReferences }) => next.run(input).pipe(map(restoreClientReferences))),
         )
       : next.run(resolved);
-    return deliverGeneratedImages(events, user, { agentId: entry.id, threadId: input.threadId });
+    const validated = guardCitationEvents(events, entry.origin === "builder" ? "builder" : undefined, user.orgId);
+    return deliverGeneratedImages(validated, user, { agentId: entry.id, threadId: input.threadId });
   });
   return agent;
 }

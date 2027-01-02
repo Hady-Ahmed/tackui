@@ -1216,7 +1216,14 @@ A missing session is a successful no-op, so the worker can safely retry.
 Direct chat uses the same enabled AgentOS models and credential contracts as
 the builder. Selecting a catalog model resolves to the runner's saved
 provider key, including adapters that share one vendor API key. The dispatcher
-runs text conversations without agent components, tools, Apps or knowledge.
+creates a fresh Agno agent for each turn. With automatic web search on, it
+offers a server-owned DuckDuckGo tool to both the free router and personal
+models. The model chooses whether to call it. The tool runs at most twice
+per reply, returning up to five results per call and waiting at most six
+seconds per call. Search failure returns a tool error so the model can
+still answer. If the provider rejects tool calling before a reply begins,
+AgentOS retries once with the same model and tells the user that search
+was unavailable for that reply. See [Reply citations](architecture.md#reply-citations).
 
 To offer **Free via OpenRouter** in Direct chats and Builder, set
 `DIRECT_CHAT_OPENROUTER_API_KEY` on the TackUI server and restart it. Set

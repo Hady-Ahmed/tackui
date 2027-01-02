@@ -26,6 +26,7 @@ vi.mock("@copilotkit/react-core/v2", () => {
       ),
       { SendButton: (props: ComponentProps<"button">) => <button {...props} type="button">Send</button> },
     ),
+    useRenderTool: vi.fn(),
     useAgent: () => ({ agent: { state: {} } }),
     UseAgentUpdate: { OnStateChanged: "OnStateChanged" },
     useCopilotChatConfiguration: () => null,
@@ -71,6 +72,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.clearAllMocks();
   sessionStorage.clear();
+  localStorage.clear();
 });
 
 describe("direct chat model and API key setup", () => {
@@ -222,4 +224,22 @@ describe("direct chat model and API key setup", () => {
     expect(submit).toHaveBeenCalledWith("Hello");
     expect(screen.queryByRole("dialog")).toBeNull();
   });
+});
+
+it("registers automatic search by default and restores the off setting in a new chat", async () => {
+  mockFetch([], models, true);
+  const submit = vi.fn();
+  const first = render(<Composer submit={submit} />);
+  const toggle = await screen.findByRole("button", { name: "Automatic web search" });
+  expect(toggle.getAttribute("aria-pressed")).toBe("true");
+  const setting = { description: "tackui_direct_chat_web_search", agentIds: ["direct-chat"] };
+  expect(addContext).toHaveBeenCalledWith({ ...setting, value: "true" });
+  fireEvent.click(toggle);
+  expect(addContext).toHaveBeenLastCalledWith({ ...setting, value: "false" });
+  first.unmount();
+  render(<Composer submit={submit} />);
+  const reopened = screen.getByRole("button", { name: "Automatic web search" });
+  expect(reopened.getAttribute("aria-pressed")).toBe("false");
+  fireEvent.click(reopened);
+  expect(addContext).toHaveBeenLastCalledWith({ ...setting, value: "true" });
 });

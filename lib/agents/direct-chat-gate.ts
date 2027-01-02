@@ -8,7 +8,7 @@ import { fieldForDepKey, providerForDepKey } from "@/lib/credentials/dep-keys";
 import { modelSupportsImageInput } from "@/lib/attachments/model-vision";
 import { AgentosError, fetchAgentosModels } from "./builder";
 import {
-  DIRECT_CHAT_FREE_MODEL, DIRECT_CHAT_FREE_UNAVAILABLE, DIRECT_CHAT_KEY_REQUIRED, DIRECT_CHAT_MODEL_CONTEXT,
+  DIRECT_CHAT_FREE_MODEL, DIRECT_CHAT_FREE_UNAVAILABLE, DIRECT_CHAT_KEY_REQUIRED, DIRECT_CHAT_MODEL_CONTEXT, DIRECT_CHAT_WEB_SEARCH_CONTEXT,
 } from "./direct-chat";
 import type { BuilderRunResolution } from "./run-gate";
 
@@ -44,6 +44,13 @@ export async function checkDirectChatRun(
   } catch {
     return fail(400, "Choose a model to continue.");
   }
+  const searchSettings = body.success
+    ? body.data.context.filter(({ description }) => description === DIRECT_CHAT_WEB_SEARCH_CONTEXT)
+    : [];
+  if (searchSettings.length > 1 || searchSettings.some(({ value }) => value !== "true" && value !== "false")) {
+    return fail(400, "Invalid automatic web search setting.");
+  }
+  const webSearch = { description: DIRECT_CHAT_WEB_SEARCH_CONTEXT, value: searchSettings[0]?.value ?? "true", secret: false };
   const latest = body.success ? body.data.messages?.findLast(({ role }) => role === "user") : undefined;
   if (Array.isArray(latest?.content) && latest.content.some((part: unknown) =>
     !!part && typeof part === "object" && "type" in part && part.type === "image") && !modelSupportsImageInput(model)) {
@@ -60,10 +67,11 @@ export async function checkDirectChatRun(
       ...result,
       freeRouterRun: true,
       contextItems: [
+        webSearch,
         { description: DIRECT_CHAT_MODEL_CONTEXT, value: JSON.stringify(DIRECT_CHAT_FREE_MODEL), secret: false },
         { description: FREE_ROUTER_DEP_KEY, value: DIRECT_CHAT_OPENROUTER_API_KEY },
       ],
-      reservedDepKeys: [DIRECT_CHAT_MODEL_CONTEXT, FREE_ROUTER_DEP_KEY],
+      reservedDepKeys: [DIRECT_CHAT_WEB_SEARCH_CONTEXT, DIRECT_CHAT_MODEL_CONTEXT, FREE_ROUTER_DEP_KEY],
     };
   }
   const models = await fetchAgentosModels().catch((error: unknown) => {
@@ -81,9 +89,10 @@ export async function checkDirectChatRun(
   return {
     ...result,
     contextItems: [
+      webSearch,
       { description: DIRECT_CHAT_MODEL_CONTEXT, value: JSON.stringify(model), secret: false },
       { description: depKey, value: key },
     ],
-    reservedDepKeys: [DIRECT_CHAT_MODEL_CONTEXT, depKey],
+    reservedDepKeys: [DIRECT_CHAT_WEB_SEARCH_CONTEXT, DIRECT_CHAT_MODEL_CONTEXT, depKey],
   };
 }

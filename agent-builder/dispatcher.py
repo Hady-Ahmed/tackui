@@ -36,6 +36,7 @@ prompt.
 """
 import asyncio
 import contextlib
+import functools
 import copy
 import json
 import os
@@ -47,7 +48,7 @@ import anyio
 from data_sources.toolkit import DATA_SOURCE_DEP, QueryError, toolkit_for_run
 
 from ag_ui.core import (
-    CustomEvent, EventType, RunAgentInput, RunErrorEvent, RunFinishedInterruptOutcome, RunStartedEvent, StateSnapshotEvent,
+    CustomEvent, EventType, RunAgentInput, RunErrorEvent, RunFinishedInterruptOutcome, RunStartedEvent, StateSnapshotEvent, ToolCallResultEvent, ToolCallStartEvent,
 )
 from ag_ui.encoder import EventEncoder
 from fastapi import FastAPI, HTTPException, Request
@@ -94,6 +95,10 @@ from composio_apps import (
 # call below must resolve the attribute at call time (a ``from knowledge
 # import build_knowledge_for`` would pin the original past the patch).
 import knowledge as knowledge_store
+from chat_citations import CITATION_INSTRUCTIONS, ReplyCitations
+from direct_web_search import (
+    MAX_CALLS, WEB_SEARCH_CONTEXT, WEB_SEARCH_INSTRUCTIONS, build_web_search, retry_without_web_search,
+)
 
 # Same module-style import: the mission tool factory is the seam tests
 # monkeypatch, and the dispatcher must see the patched version at run time.
@@ -689,6 +694,8 @@ async def _stream_component_run(
     chat_tool_names: Optional[dict[str, str]] = None,
     app_approval_name: Optional[str] = None,
     direct_history: Optional[List[Message]] = None,
+    citations: Optional[ReplyCitations] = None,
+    direct_web_search: bool = False,
 ) -> AsyncIterator:
     """The stock AG-UI ``run_entity`` flow, with two deliberate changes:
 
@@ -757,7 +764,8 @@ async def _stream_component_run(
                 run_kwargs={},
             )
         else:
-            response_stream = agent.arun(
+            run = functools.partial(retry_without_web_search, agent) if direct_web_search else agent.arun
+            response_stream = run(
                 input=user_input,
                 stream=True,
                 stream_events=True,
@@ -822,8 +830,19 @@ async def _stream_component_run(
             run_id=run_id,
             run_state=session_state,
         )
+        knowledge_calls = set()
         try:
             async for event in events_iter:
+                if citations is not None and direct_history is None:
+                    if isinstance(event, ToolCallStartEvent) and event.tool_call_name == "search_knowledge_base":
+                        knowledge_calls.add(event.tool_call_id)
+                    if isinstance(event, ToolCallResultEvent) and event.tool_call_id in knowledge_calls:
+                        # The model receives the full passage, while the browser gets only
+                        # the citation payload gated on current workspace access.
+                        receipt = "Knowledge search couldn't complete." if event.content.startswith(
+                            "Error searching knowledge base:"
+                        ) else "Knowledge search completed."
+                        event = event.model_copy(update={"content": receipt})
                 if chat_images is not None and event.type == EventType.RUN_FINISHED:
                     for image_event in chat_images.events():
                         yield image_event
@@ -842,6 +861,8 @@ async def _stream_component_run(
                     if retry is not None:
                         yield retry
                 yield _sanitize_wire_event(event, provider_slug)
+                if citations is not None and (source_event := citations.after_event(event)):
+                    yield source_event
         finally:
             # Cancellation hygiene: when the client disconnects, GeneratorExit
             # is thrown into THIS generator at its yield point — the async for
@@ -997,16 +1018,24 @@ def attach_direct_chat_route(app: FastAPI, agent_os: AgentOS) -> None:
         if not history or history[-1].role != "user":
             return run_error("DIRECT_CHAT_MESSAGE_REQUIRED", "Enter a message to continue.")
 
-        # TackUI owns history and thread access. The AgentOS invocation has
-        # no session store, tools or client-supplied instructions.
-        agent = Agent(model=model)
+        search_enabled = context.get(WEB_SEARCH_CONTEXT) != "false"
+        citations = ReplyCitations() if search_enabled else None
+        agent = Agent(
+            model=model,
+            tools=[build_web_search(citations)] if citations is not None else None,
+            instructions=[WEB_SEARCH_INSTRUCTIONS, CITATION_INSTRUCTIONS] if search_enabled else None,
+            tool_call_limit=MAX_CALLS if search_enabled else None,
+        )
         run_input.state = {"directChatModel": {"provider": provider, "id": model_id}}
         deps = {dep_key: key}
 
         async def events():
             token = set_run_credentials(deps)
             log_token = mute_run_logs()
-            stream = _stream_component_run(agent, run_input, user_id, deps, direct_history=history)
+            stream = _stream_component_run(
+                agent, run_input, user_id, deps, direct_history=history,
+                citations=citations, direct_web_search=search_enabled,
+            )
             try:
                 async for event in stream:
                     if free and isinstance(event, RunErrorEvent) and event.code not in ("abort", FREE_ROUTER_LIMIT_REACHED):
@@ -1326,9 +1355,16 @@ def attach_stored_agent_routes(app: FastAPI, agent_os: AgentOS) -> None:
                     names = apply_chat_tool_approvals(
                         agent, chat_approvals, discovered or {}, connector_index, app_approval_name,
                     )
+                    citations = None
+                    knowledge_config = stored_config.get("knowledge")
+                    if claimed_agent_id == agent_id and agent.knowledge is not None and isinstance(knowledge_config, dict):
+                        corpus = knowledge_config.get("name")
+                        if isinstance(corpus, str) and corpus:
+                            citations = ReplyCitations()
+                            citations.attach_knowledge(agent, corpus)
                     inner = _stream_component_run(
                         agent, run_input, user_id=user_id, deps=deps,
-                        chat_tool_names=names, app_approval_name=app_approval_name,
+                        chat_tool_names=names, app_approval_name=app_approval_name, citations=citations,
                     )
                 try:
                     async for event in inner:
