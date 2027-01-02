@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { gunzipSync } from "node:zlib";
@@ -100,12 +101,13 @@ function citationReply(request, response, body) {
   }
   if (!toolResult && offered.includes(tool) && !prompt.includes("ordinary")) {
     const args = { query: knowledge ? "shipping cutoff" : prompt.includes("failure") ? "fixture failure" : "fixture release" };
+    const toolCallId = `cite_${randomUUID()}`;
     if (claude) {
-      claudeCompletion(response, { type: "tool_use", id: "cite_tool", name: tool, input: {} }, [
+      claudeCompletion(response, { type: "tool_use", id: toolCallId, name: tool, input: {} }, [
         { type: "input_json_delta", partial_json: JSON.stringify(args) },
       ], "tool_use", body.model);
     } else {
-      toolCall(response, "cite_tool", tool, args, body.model);
+      toolCall(response, toolCallId, tool, args, body.model);
     }
     return true;
   }
